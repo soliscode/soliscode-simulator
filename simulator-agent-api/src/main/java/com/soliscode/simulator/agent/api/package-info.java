@@ -11,4 +11,7 @@
  * onPrivateSignal} handler extension). Annotation-free Java; no Spring
  * dependency — user-supplied agent kinds depend on this module only.
  */
+@NullMarked
 package com.soliscode.simulator.agent.api;
+
+import org.jspecify.annotations.NullMarked;

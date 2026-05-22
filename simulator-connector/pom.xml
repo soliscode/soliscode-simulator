@@ -10,9 +10,17 @@
     </parent>
     <artifactId>simulator-connector</artifactId>
     <packaging>jar</packaging>
-    <description>Artio-backed MarketConnector implementation: one FixLibrary per agent process hosting all sessions; per-agent OE+MD session pairs in split mode or single session in shared mode. Per ADR-003. Implementation deferred to a later session.</description>
+    <description>Artio-backed MarketConnector implementation: one FixLibrary per agent process hosting all sessions; per-agent OE+MD session pairs in split mode or single session in shared mode. Per ADR-003.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
+        <dependency><groupId>org.agrona</groupId><artifactId>agrona</artifactId></dependency>
+        <dependency><groupId>uk.co.real-logic</groupId><artifactId>artio-core</artifactId></dependency>
+        <dependency><groupId>uk.co.real-logic</groupId><artifactId>artio-codecs</artifactId></dependency>
+        <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
         <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.mockito</groupId><artifactId>mockito-core</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-simple</artifactId><scope>test</scope></dependency>
     </dependencies>
 </project>

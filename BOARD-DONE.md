@@ -4,6 +4,32 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0015
+
+id: T-0015
+feature: F-003 MarketConnector
+component: simulator-agent-api + simulator-connector
+tags: feature, connector, artio, session-2
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**F-003 — MarketConnector**
+
+Per ADR-003.
+
+Acceptance criteria:
+- [x] `docs/design/features/003-market-connector/requirements.md` exists with rules (R-XX) and ACs (AC-XX) and configuration table
+- [x] `docs/design/features/003-market-connector/design.md` exists with derivation notes, implementation approach, error handling
+- [x] `MarketConnector` interface compiled, with methods `connect()`, `disconnect()`, `submit(Order)`, `cancel(CancelRequest)`, `subscribe(MarketDataSubscriptionRequest)`, `state()` and inbound delivery via callbacks routed into the agent's mailbox
+- [x] `Order` / `Side` / `OrderType` / `TimeInForce` / `CancelRequest` / `MarketDataSubscriptionRequest` / `MarketConnectorState` types exist
+- [x] `ArtioMarketConnector` compiles against the pinned Artio 0.177 dependency and exposes the connector interface
+- [x] Connector state machine unit-tested: state transitions on logon/disconnect/reconnect signals
+- [x] `.errorprone` marker added to `simulator-agent-api`, `simulator-kernel`, `simulator-connector`; `mvn -P error-prone -DskipTests install` succeeds with 0 ErrorProne / NullAway findings on the touched modules
+- [x] Full `mvn install` succeeds; checkstyle 0 violations; all existing tests pass
+
+Outcome: F-003 spec written. `MarketConnector` interface + supporting types (`Order`, `CancelRequest`, `MarketDataSubscriptionRequest`, `ClOrdId`, `Side`, `OrderType`, `TimeInForce`, `ExecType`, `MarketConnectorState`, `ConnectorNotReadyException`, `MailboxSink`) in `simulator-agent-api`. `ExecutionReportEvent` + `MarketDataEvent` promoted from string-stubs to typed records. `ArtioMarketConnector` in `simulator-connector` implements the state machine (NEW → CONNECTING → READY ↔ DEGRADED → STOPPING → STOPPED, plus terminal FAILED), routes orders/cancels on OE session and subscribes on MD session in `split` mode, dispatches inbound events into the agent's mailbox via `MailboxSink`. `FixOutboundMessage` sealed type is the connector → `SessionSender` boundary; the Artio runtime adapter (real `Session` + Aeron MediaDriver) is left as plumbing for the deferred Topology A smoke. 16 unit tests pass, all 14 modules build clean, ErrorProne + NullAway clean on the three opted-in modules (`simulator-agent-api`, `simulator-kernel`, `simulator-connector`). See [003-market-connector/](docs/design/features/003-market-connector/).
+
 ### T-0014
 
 id: T-0014

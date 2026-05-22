@@ -1,0 +1,274 @@
+package com.soliscode.simulator.connector;
+
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.CancelRequest;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.KernelHandle;
+import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
+
+/**
+ * Artio-backed {@link MarketConnector}. One instance per agent; holds
+ * two {@link SessionSender} references in {@code split} mode (the
+ * default in v1) — one for order entry, one for market data.
+ *
+ * <p>Per ADR-003 + F-003. This class implements the state machine,
+ * outbound message construction, and inbound dispatch. The actual
+ * Artio session plumbing (Aeron MediaDriver, FixLibrary, Session
+ * initiation) is delegated to {@link SessionSender} implementations
+ * supplied at construction.
+ *
+ * <p>Thread model: outbound {@link #submit} / {@link #cancel} / {@link
+ * #subscribe} are called from the agent's drain thread. Inbound
+ * {@link #onExecutionReport} / {@link #onMarketData} / {@link
+ * #onSessionStateChange} are called from the underlying transport's
+ * I/O thread. The two paths share only the atomic state reference; no
+ * other mutable state is touched concurrently.
+ */
+public final class ArtioMarketConnector implements MarketConnector {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ArtioMarketConnector.class);
+
+    private final AgentId agentId;
+    private final KernelHandle kernel;
+    private final MailboxSink mailbox;
+    private final SessionSender orderEntrySession;
+    private final SessionSender marketDataSession;
+    private final AtomicLong clOrdSequence = new AtomicLong();
+    private final AtomicLong mdReqSequence = new AtomicLong();
+    private final AtomicReference<MarketConnectorState> state =
+            new AtomicReference<>(MarketConnectorState.NEW);
+
+    public ArtioMarketConnector(final AgentId agentIdArg,
+                                final KernelHandle kernelArg,
+                                final MailboxSink mailboxArg,
+                                final SessionSender orderEntryArg,
+                                final SessionSender marketDataArg) {
+        this.agentId = Objects.requireNonNull(agentIdArg, "agentId");
+        this.kernel = Objects.requireNonNull(kernelArg, "kernel");
+        this.mailbox = Objects.requireNonNull(mailboxArg, "mailbox");
+        this.orderEntrySession = Objects.requireNonNull(orderEntryArg, "orderEntry");
+        this.marketDataSession = Objects.requireNonNull(marketDataArg, "marketData");
+    }
+
+    // ---- MarketConnector ---------------------------------------------------
+
+    @Override
+    public AgentId agentId() {
+        return agentId;
+    }
+
+    @Override
+    public MarketConnectorState state() {
+        return currentState();
+    }
+
+    /** Non-null view of the state reference. The atomic always holds a value. */
+    private MarketConnectorState currentState() {
+        return Objects.requireNonNull(state.get());
+    }
+
+    @Override
+    public void connect() {
+        // Idempotent — return if we're already past NEW.
+        final MarketConnectorState current = currentState();
+        if (current == MarketConnectorState.CONNECTING
+                || current == MarketConnectorState.READY
+                || current == MarketConnectorState.DEGRADED
+                || current == MarketConnectorState.STOPPING
+                || current == MarketConnectorState.STOPPED
+                || current == MarketConnectorState.FAILED) {
+            return;
+        }
+        // The Artio FixLibrary.initiate() bootstrap and the asynchronous
+        // wait for logon are handled by whoever owns the SessionSender
+        // implementations — this class only observes the resulting
+        // session-state transitions via onSessionStateChange().
+        // Here we just record the intent.
+        transitionTo(MarketConnectorState.CONNECTING);
+    }
+
+    @Override
+    public void disconnect() {
+        final MarketConnectorState current = currentState();
+        if (current == MarketConnectorState.STOPPING || current == MarketConnectorState.STOPPED) {
+            return;
+        }
+        transitionTo(MarketConnectorState.STOPPING);
+        orderEntrySession.requestDisconnect();
+        marketDataSession.requestDisconnect();
+    }
+
+    @Override
+    public ClOrdId submit(final Order order) {
+        ensureReady(null);
+        final ClOrdId clOrdId = nextClOrdId();
+        final FixOutboundMessage.NewOrder msg = new FixOutboundMessage.NewOrder(
+                clOrdId,
+                order.instrument(),
+                order.side(),
+                order.type(),
+                order.tif(),
+                order.quantity(),
+                order.limitPriceTicks(),
+                order.account());
+        if (!orderEntrySession.send(msg)) {
+            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on OE session");
+        }
+        return clOrdId;
+    }
+
+    @Override
+    public ClOrdId cancel(final CancelRequest request) {
+        ensureReady(null);
+        final ClOrdId clOrdId = nextClOrdId();
+        final FixOutboundMessage.OrderCancel msg = new FixOutboundMessage.OrderCancel(
+                clOrdId,
+                request.origClOrdId(),
+                request.instrument(),
+                request.side(),
+                request.quantity());
+        if (!orderEntrySession.send(msg)) {
+            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on OE session");
+        }
+        return clOrdId;
+    }
+
+    @Override
+    public void subscribe(final MarketDataSubscriptionRequest request) {
+        ensureReady(null);
+        final String mdReqId = nextMdReqId();
+        final FixOutboundMessage.MarketDataRequest msg = new FixOutboundMessage.MarketDataRequest(
+                mdReqId,
+                request.instruments(),
+                request.depth(),
+                request.includeTrades(),
+                request.incremental(),
+                FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+        if (!marketDataSession.send(msg)) {
+            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on MD session");
+        }
+    }
+
+    // ---- Inbound dispatch (called from transport I/O thread) ---------------
+
+    /**
+     * Deliver an inbound execution report to the agent's mailbox. Called
+     * by the underlying transport adapter when a FIX {@code
+     * ExecutionReport} (35=8) arrives on the order-entry session.
+     */
+    public void onExecutionReport(final ExecutionReportEvent event) {
+        Objects.requireNonNull(event, "event");
+        mailbox.enqueue(agentId, event);
+    }
+
+    /**
+     * Deliver an inbound market-data update to the agent's mailbox.
+     * Called by the underlying transport adapter when a FIX {@code
+     * MarketDataSnapshotFullRefresh} (35=W) or {@code
+     * MarketDataIncrementalRefresh} (35=X) arrives on the market-data
+     * session.
+     */
+    public void onMarketData(final MarketDataEvent event) {
+        Objects.requireNonNull(event, "event");
+        mailbox.enqueue(agentId, event);
+    }
+
+    /**
+     * Notification that the state of one constituent session has
+     * changed. Updates the aggregate {@link MarketConnectorState} and
+     * emits a {@link SessionStateEvent}.
+     */
+    public void onSessionStateChange(final SessionRole role, final boolean nowLoggedOn) {
+        Objects.requireNonNull(role, "role");
+        recomputeAggregateState();
+    }
+
+    // ---- Internals ---------------------------------------------------------
+
+    private ClOrdId nextClOrdId() {
+        return new ClOrdId(agentId.value() + "-" + clOrdSequence.incrementAndGet());
+    }
+
+    private String nextMdReqId() {
+        return agentId.value() + "-MD-" + mdReqSequence.incrementAndGet();
+    }
+
+    private void ensureReady(final @Nullable String detail) {
+        final MarketConnectorState s = currentState();
+        if (s != MarketConnectorState.READY) {
+            throw new ConnectorNotReadyException(s, detail);
+        }
+    }
+
+    private void recomputeAggregateState() {
+        final MarketConnectorState current = currentState();
+        // Terminal states are sticky.
+        if (current == MarketConnectorState.STOPPED || current == MarketConnectorState.FAILED) {
+            return;
+        }
+
+        final boolean oeUp = orderEntrySession.isLoggedOn();
+        final boolean mdUp = marketDataSession.isLoggedOn();
+
+        // STOPPING → STOPPED once both sessions have left LoggedOn.
+        if (current == MarketConnectorState.STOPPING) {
+            if (!oeUp && !mdUp) {
+                transitionTo(MarketConnectorState.STOPPED);
+            }
+            return;
+        }
+
+        if (oeUp && mdUp) {
+            transitionTo(MarketConnectorState.READY);
+        } else {
+            // Any session not LoggedOn (and we're not stopping):
+            // CONNECTING if we haven't yet seen a successful logon, else
+            // DEGRADED.
+            if (current == MarketConnectorState.NEW || current == MarketConnectorState.CONNECTING) {
+                transitionTo(MarketConnectorState.CONNECTING);
+            } else {
+                transitionTo(MarketConnectorState.DEGRADED);
+            }
+        }
+    }
+
+    /**
+     * Force the connector into a terminal {@link MarketConnectorState#FAILED}
+     * state. Intended for the underlying transport adapter to call when
+     * logon times out, the counterparty rejects, or reconnect attempts
+     * are exhausted.
+     */
+    public void onFailure(final @Nullable String reason) {
+        final MarketConnectorState prev = state.getAndSet(MarketConnectorState.FAILED);
+        if (prev != MarketConnectorState.FAILED) {
+            LOG.warn("Connector for agent {} → FAILED ({})", agentId, reason);
+            mailbox.enqueue(agentId,
+                    new SessionStateEvent(kernel.currentTime(), MarketConnectorState.FAILED.name()));
+        }
+    }
+
+    private void transitionTo(final MarketConnectorState target) {
+        final MarketConnectorState previous = state.getAndSet(target);
+        if (previous != target) {
+            LOG.debug("Connector for agent {}: {} → {}", agentId, previous, target);
+            mailbox.enqueue(agentId,
+                    new SessionStateEvent(kernel.currentTime(), target.name()));
+        }
+    }
+}
