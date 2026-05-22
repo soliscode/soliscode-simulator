@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0003
+
+id: T-0003
+feature: design
+component: docs/design/system/decisions
+tags: adr, agent-taxonomy, design
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**ADR-005: Agent Taxonomy**
+
+Write [`docs/design/system/decisions/005-agent-taxonomy.md`](docs/design/system/decisions/005-agent-taxonomy.md) enumerating the agent kinds the simulator ships, their hierarchy, and the behavioural contract each kind commits to. Aligned with ADR-004's `Agent` base class and ADR-007's `MarketEvent` taxonomy (deferred — must not depend on the specific event categories).
+
+Acceptance criteria:
+- [x] ADR file exists at `docs/design/system/decisions/005-agent-taxonomy.md`
+- [x] Follows the established structure: Status, Deciders, Date, Dependencies, Context, Survey of Existing Simulators, Options Considered, Decision, Consequences
+- [x] Survey section cites concrete sources (ABIDES, SHIFT, MAXE, Stockyard, plus the classical agent-zoo academic precedent — Santa Fe, Chiarella, Lux/Marchesi, etc.) for the agent kinds they ship
+- [x] At least three options considered for the taxonomy structure (flat list vs. hierarchical class tree vs. behaviour-composition / mixin) with pros and cons
+- [x] Decision enumerates a concrete starter set of agent kinds with one-line behavioural contracts each, organised as a hierarchy under `Agent` (ADR-004)
+- [x] Consequences enumerate what the decision requires of ADR-006 (Valuation) and ADR-009 (Scenario config), and call out the extensibility surface for user-supplied agent kinds
+
+Outcome: shallow hierarchy under ADR-004's `Agent`: `TradingAgent` (state-holding) → behavioural bases (`LiquidityProviderAgent`, `LiquidityTakerAgent`, `ExecutionAlgoAgent`) → eleven concrete starter kinds (`NoiseAgent`, `ZeroIntelligenceAgent`, `ValueAgent`, `MomentumAgent`, `MeanReversionAgent`, `InformedAgent`, `NewsTraderAgent`, `MarketMakerAgent`, `TwapAgent`, `VwapAgent`, `PovAgent`, `IcebergAgent`). First-class `InstrumentSelector` with `EXPLICIT(set)` / `ALL` / `MATCH(pattern)` forms; `ALL` is the canonical market-maker configuration. Multi-instrument supported and expected; cross-instrument strategies deferred. Switching agents (Lux-Marchesi) and component composition (Chiarella-Iori) listed as second-wave extensions the hierarchy already accommodates. See [005-agent-taxonomy.md](docs/design/system/decisions/005-agent-taxonomy.md).
+
 ### T-0002
 
 id: T-0002
