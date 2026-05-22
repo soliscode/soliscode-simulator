@@ -80,6 +80,19 @@ The simulator inherits the market's three-topology vocabulary verbatim. `simulat
 
 `simulator.topology` must match the market's deployed topology. The simulation controller (ADR-002 Tier 2) validates this against the market's deployment manifest at scenario startup and refuses to launch if they disagree.
 
+External vs. managed market
+Across all three topologies, the market under test can be reached in one of two deployment-time modes. The wire-level behavior — FIX 4.4 over TCP to the market's session-layer acceptor(s) — is identical between the two; the difference is who owns the market's process lifecycle.
+
+- **External market**: the operator (or an external orchestrator: docker compose, Kubernetes, a CI fixture, a long-running staging environment) starts the market independently of the simulator. The simulator's deployment.yaml declares only how to *reach* the market — host(s) and port(s). The simulator's controller never touches the market's process lifecycle; on simulator shutdown, the market keeps running. This is the natural mode for shared dev environments, staging-against-production-like-market scenarios, and any long-lived demo where the market is a stable target.
+
+- **Managed market**: the simulator's controller launches the market from market-project JARs and shuts it down at simulator scenario end. The deployment.yaml declares the market application JAR (or Maven coordinates), an *operator-supplied* market config YAML, JVM options, and a readiness probe. The simulator does not synthesize the market's configuration — it accepts a complete market-config YAML authored by the operator and hands it to the market launch command verbatim. This separation respects the market's ownership of its own configuration schema and avoids the simulator having to track the market's evolving config surface. Topology selection on the market side, persistence configuration, port assignments, TLS, session credentials, instrument catalogues — all of these live in the operator-supplied market config, not in the simulator. The full deployment-yaml schema for this mode is committed in ADR-009.
+
+Topology A is necessarily managed: by definition the market is embedded in the simulator JVM via Spring, so its lifecycle is the simulator's lifecycle. Topology B and C support either mode by deployment configuration. The same scenario.yaml runs unchanged across both modes — only deployment.yaml differs.
+
+Operationally: in managed mode the controller waits for the market's FIX acceptor to be ready (TCP-probe on the configured port with a configurable timeout) before launching agent processes. On shutdown, the controller drives the ordered sequence agent-STOP → wait for orders to settle → market-shutdown → final report. In external mode none of this orchestration applies; agents start as soon as the simulator confirms it can reach the configured market endpoint, and on shutdown only the simulator's own processes are touched.
+
+This decision is intentionally minimal: the connector, the session state machine, the agent code, the controller's per-process orchestration of *agents*, and the metrics surface are all unchanged. The only new responsibility is an optional `MarketLauncher` component in the controller that knows how to spawn-and-supervise a market process from JARs. The implementation details (subprocess management, log forwarding, readiness probing, supervision of crashes) are deferred to the deployment feature spec.
+
 Connector
 Each agent owns a logical `MarketConnector`. The connector wraps either one or two Artio `Session` objects (per session-structure mode below) and exposes a narrow API to agent code: `submit(order)`, `cancel(orderId)`, `onMarketData(handler)`, `onExecutionReport(handler)`. The agent never sees Artio types directly; the connector translates between domain types and Artio's flyweight encoders. One `FixLibrary` instance per JVM hosts all sessions for all agents in that process.
 
