@@ -4,6 +4,33 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0014
+
+id: T-0014
+feature: scaffold + kernel
+component: top-level + simulator-agent-api + simulator-kernel + simulator-agents-core
+tags: scaffold, kernel, walking-skeleton, session-1
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**Session 1 — scaffold + kernel walking-skeleton**
+
+First implementation slice per the walking-skeleton plan.
+
+Acceptance criteria:
+- [x] Root `pom.xml` exists and declares all 14 modules; `mvn validate` succeeds on the multi-module project
+- [x] `mvn -pl simulator-agent-api,simulator-kernel,simulator-agents-core -am compile` succeeds
+- [x] `docs/design/features/001-des-kernel/requirements.md` and `design.md` exist
+- [x] `docs/design/features/002-agent-kernel/requirements.md` and `design.md` exist
+- [x] `Agent`, `Scheduler`, `Mailbox`, `AgentKernel` (or similarly-named) classes exist with the contract from ADR-004 (lifecycle states, handlers as overridable methods, mailbox per agent, FJP execution)
+- [x] `NoiseAgent` extends `Agent` and demonstrates the wakeup self-scheduling pattern
+- [x] A JUnit test (`AgentKernelSmokeTest` or similar) drives a `NoiseAgent` through ≥ 5 wakeups in deterministic simulated-time order
+- [x] No real FIX, no real Aeron, no Spring required for the smoke test — pure in-process kernel exercise
+- [x] Per-module status-analysis (checkstyle, error-prone, NullAway) wiring is in place at the root POM; modules opted-in this session ship a `.errorprone` marker
+
+Outcome: full 14-module Maven scaffold mirroring market conventions (Java 25, Spring Boot 3.x, pinned Artio 0.177 / Aeron 1.51.0 / Agrona 2.4.0 in lockstep, Micrometer, JCTools, Chronicle Queue, Jackson, JUnit 5). 14/14 modules compile clean with 0 Checkstyle violations. F-001 (DES kernel) + F-002 (Agent kernel) feature specs written. Kernel implementation: `DefaultScheduler` (PriorityBlockingQueue, O(1) cancel via flag), `Agent` abstract class with 10 overridable handlers + sealed `Event` hierarchy + `AgentDriver` companion for cross-module access, `AgentKernel` with per-agent MpscArrayQueue lanes + AtomicBoolean guard + FJP drain. Scheduled wakeups dispatch synchronously on the scheduler thread for DES semantics; FJP path reserved for asynchronous sources in later sessions. `NoiseAgent` stub demonstrates Poisson self-scheduling. Two smoke tests pass: agent processes ≥5 wakeups in non-decreasing time order; requestStop → onStop → STOPPED lifecycle. See [001-des-kernel/](docs/design/features/001-des-kernel/) and [002-agent-kernel/](docs/design/features/002-agent-kernel/) + the simulator-* modules.
+
 ### T-0013
 
 id: T-0013
