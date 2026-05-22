@@ -11,4 +11,7 @@
  * <p>Per ADR-001 (DES time model), ADR-002 (concurrency model), ADR-004
  * (agent base class + mailbox contract), and ADR-008 (latency model).
  */
+@NullMarked
 package com.soliscode.simulator.kernel;
+
+import org.jspecify.annotations.NullMarked;

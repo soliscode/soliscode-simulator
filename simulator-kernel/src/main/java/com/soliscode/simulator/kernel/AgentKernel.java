@@ -19,6 +19,7 @@ import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.InitContext;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.LifecycleState;
+import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.StartContext;
 import com.soliscode.simulator.agent.api.StopEvent;
 import com.soliscode.simulator.agent.api.WakeupEvent;
@@ -33,7 +34,7 @@ import com.soliscode.simulator.agent.api.WakeupEvent;
  * first, then best-effort. Real {@code LatencyApplier} integration
  * (ADR-008) lands in a later session.
  */
-public final class AgentKernel implements KernelHandle {
+public final class AgentKernel implements KernelHandle, MailboxSink {
 
     /** Default mailbox capacity per lane. Total per-agent capacity is 2x this. */
     public static final int DEFAULT_LANE_CAPACITY = 1024;

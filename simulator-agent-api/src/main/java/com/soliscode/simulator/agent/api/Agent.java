@@ -37,7 +37,7 @@ public abstract class Agent {
     }
 
     public final LifecycleState state() {
-        return state.get();
+        return Objects.requireNonNull(state.get());
     }
 
     /**
@@ -45,11 +45,8 @@ public abstract class Agent {
      * fired. Throws {@link IllegalStateException} if called before init.
      */
     protected final KernelHandle kernel() {
-        final KernelHandle k = kernel;
-        if (k == null) {
-            throw new IllegalStateException("kernel handle not yet wired; called from before onInit?");
-        }
-        return k;
+        return Objects.requireNonNull(kernel,
+                "kernel handle not yet wired; called from before onInit?");
     }
 
     // ---- handlers; override as needed -------------------------------------

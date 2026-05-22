@@ -1,0 +1,70 @@
+package com.soliscode.simulator.agent.api;
+
+/**
+ * The agent's only outbound surface to the market. One connector per
+ * agent (F-003 R-01).
+ *
+ * <p>Outbound calls ({@link #submit}, {@link #cancel}, {@link #subscribe})
+ * are synchronous-but-non-blocking — they encode the message and hand
+ * off to the underlying transport without waiting for acknowledgement.
+ * The agent receives execution reports, market data, and session-state
+ * changes asynchronously via the kernel's per-agent mailbox (F-002).
+ *
+ * <p>Implementations are thread-safe with respect to concurrent calls
+ * from the agent's drain thread (outbound) and the transport's I/O
+ * thread (inbound).
+ */
+public interface MarketConnector {
+
+    /**
+     * Initiate session logon. Idempotent — calling while {@link #state()}
+     * is already {@link MarketConnectorState#CONNECTING} or {@link
+     * MarketConnectorState#READY} is a no-op.
+     */
+    void connect();
+
+    /**
+     * Initiate graceful disconnect (FIX Logout on each constituent
+     * session). Idempotent — calling while {@link #state()} is already
+     * {@link MarketConnectorState#STOPPING} or {@link
+     * MarketConnectorState#STOPPED} is a no-op.
+     */
+    void disconnect();
+
+    /**
+     * Submit an order. Encodes a FIX {@code NewOrderSingle} (35=D) and
+     * sends it on the agent's order-entry session.
+     *
+     * @return the generated {@link ClOrdId} the agent can correlate with
+     *         subsequent {@link ExecutionReportEvent} deliveries.
+     * @throws ConnectorNotReadyException if {@link #state()} is not
+     *         {@link MarketConnectorState#READY}, or if the outbound
+     *         buffer is full (back-pressure).
+     */
+    ClOrdId submit(Order order);
+
+    /**
+     * Submit a cancel request. Encodes a FIX {@code OrderCancelRequest}
+     * (35=F) and sends it on the agent's order-entry session.
+     *
+     * @return the generated {@link ClOrdId} of the cancel request itself.
+     * @throws ConnectorNotReadyException if {@link #state()} is not
+     *         {@link MarketConnectorState#READY}.
+     */
+    ClOrdId cancel(CancelRequest request);
+
+    /**
+     * Subscribe to market data. Encodes a FIX {@code MarketDataRequest}
+     * (35=V) and sends it on the agent's market-data session.
+     *
+     * @throws ConnectorNotReadyException if {@link #state()} is not
+     *         {@link MarketConnectorState#READY}.
+     */
+    void subscribe(MarketDataSubscriptionRequest request);
+
+    /** Current aggregate state. */
+    MarketConnectorState state();
+
+    /** The agent this connector serves. */
+    AgentId agentId();
+}
