@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0005
+
+id: T-0005
+feature: design
+component: docs/design/system/decisions
+tags: adr, event-model, design
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**ADR-007: Event Model**
+
+Write [`docs/design/system/decisions/007-event-model.md`](docs/design/system/decisions/007-event-model.md) defining the full `MarketEvent` taxonomy and the controller-side mechanism for generating, scheduling, and injecting exogenous events. Aligned with ADR-004's `onMarketEvent` handler + `InstrumentScope`, ADR-005's `NewsTraderAgent` and `InformedAgent` consumers, and ADR-006's `MarketEvent.fundamental_impact` payload commitment.
+
+Acceptance criteria:
+- [x] ADR file exists at `docs/design/system/decisions/007-event-model.md`
+- [x] Follows the established structure: Status, Deciders, Date, Dependencies, Context, Survey of Existing Simulators, Options Considered, Decision, Consequences
+- [x] Survey section cites concrete sources (ABIDES news/oracle shocks, Poisson and Hawkes news arrival models, regime-change literature, commercial-simulator event injection)
+- [x] At least three options considered for event generation (scripted/scheduled vs. stochastic process vs. hybrid; per-instrument vs. broadcast)
+- [x] Decision fixes: (a) the full `MarketEvent` category taxonomy with payload schema per category, (b) the controller-side generation/scheduling mechanism, (c) the advance-knowledge delivery model for `InformedAgent`, (d) the relationship between `MarketEvent` arrival and the ADR-006 fundamental-impact jump
+- [x] Consequences enumerate what the decision requires of ADR-008 (event routing/scope-filter delivery), ADR-009 (scenario YAML for event scripts and stochastic-event generators), and ADR-010 (event-arrival metrics)
+
+Outcome: hybrid scripted + stochastic event generation populating a single chronological EventTimeline owned by the controller. Nine starter categories (NEWS, EARNINGS, MACRO_INDICATOR, REGIME_CHANGE, HALT, RESUME, DIVIDEND, CORPORATE_ACTION, CUSTOM); enum open via ServiceLoader-style SPI. Event header carries fundamental_impact / volatility_regime_change / ou_parameter_swap; cleanly drives ADR-006's engine. Three-timestamp delivery: informedReleaseTime → effectiveTime → publicReleaseTime, with the same eventId in both deliveries for dedup. Poisson and Hawkes arrival processes ship; more via SPI. CUSTOM category and unseeded-by-default stochastic generators consistent with the user's no-reproducibility-mandate. See [007-event-model.md](docs/design/system/decisions/007-event-model.md).
+
 ### T-0004
 
 id: T-0004
