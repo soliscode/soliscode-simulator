@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0006
+
+id: T-0006
+feature: design
+component: docs/design/system/decisions
+tags: adr, information-model, design
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**ADR-008: Information Model**
+
+Write [`docs/design/system/decisions/008-information-model.md`](docs/design/system/decisions/008-information-model.md) defining the agent's information surface: the three distinct information channels (public market data via FIX, exogenous `MarketEvent` from the controller, private `PrivateSignal` from the controller), the per-channel subscription/visibility rules, the latency model on each channel, and the routing/scope-filtering layer that delivers each event kind from its producer to the appropriate agents.
+
+Acceptance criteria:
+- [x] ADR file exists at `docs/design/system/decisions/008-information-model.md`
+- [x] Follows the established structure: Status, Deciders, Date, Dependencies, Context, Survey of Existing Simulators, Options Considered, Decision, Consequences
+- [x] Survey section cites concrete sources (ABIDES per-pair latency matrix, MAXE delay model, Stockyard network-latency matrix, real-market data feed structure such as ITCH/MDPL/MDP3)
+- [x] At least three options considered for the latency model (zero/idealised, fixed per-channel, per-pair matrix as ABIDES does, distribution-based jitter)
+- [x] Decision fixes: (a) the three information channels and what each carries, (b) the subscription/visibility rules per agent kind, (c) the latency model on each channel including the public-data parity guarantee for `InformedAgent`, (d) the routing/scope-filtering layer (per-process and per-agent)
+- [x] Consequences enumerate what the decision requires of ADR-009 (per-agent and per-channel latency configuration in scenarios) and ADR-010 (per-channel latency histograms, drop counters, parity-violation alarms)
+
+Outcome: three channels (public market data via FIX, MarketEvent + PrivateSignal both via Aeron control plane with distinct SBE schemas). Per-agent LatencyProfile per channel — additive over the transport-derived process baseline, never subtractive; optional jitter distribution. parity_group is the structural anti-leak primitive: agents in the same group get one shared base+jitter draw, so InformedAgent cannot ever receive public market data earlier than NoiseAgent by accident. Default public-md parity group covers every agent. Two-tier scope filtering (per-process at controller, per-agent at process boundary) with pre-computed indexes. Per-kind defaults for MarketDataSubscription and MarketEventSubscription. Pairwise agent-to-agent latency deliberately not modelled — agents don't communicate. See [008-information-model.md](docs/design/system/decisions/008-information-model.md).
+
 ### T-0005
 
 id: T-0005
