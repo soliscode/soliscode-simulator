@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0013
+
+id: T-0013
+feature: design
+component: docs/design/system/decisions
+tags: adr, scenario-configuration, deployment, amendment
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**Amend ADR-009 — `market:` deployment block with connect_to vs. launch**
+
+Replace the simple `market_connection:` block with a richer `market:` block that takes exactly one of two sub-blocks.
+
+Acceptance criteria:
+- [x] ADR-009's deployment.yaml example shows the new `market:` block with both `connect_to:` and `launch:` forms documented
+- [x] Validation rule "exactly one of `connect_to:` or `launch:` is set" is captured
+- [x] Topology A scenarios use `market.launch:` form (or an implicit embed form documented in ADR-003)
+- [x] Cross-reference to ADR-003's managed-market discussion
+- [x] No regression: bounded-scenario / ongoing-mode examples elsewhere in the ADR remain valid
+
+Outcome: `market.connect_to: { host, port_a, port_b }` (external) or `market.launch: { jar | maven_coords, config_yaml, jvm_opts, port_a, port_b, ready_check, shutdown_grace }` (managed). The simulator hands `config_yaml` to the market launch command verbatim; market config schema is the market's concern. `simulator.topology` and the market's topology (inside `config_yaml`) are independent in managed mode; operators author matching pairs. Topology A may omit `market:` entirely for default-embedded behaviour. See [009-scenario-configuration-model.md](docs/design/system/decisions/009-scenario-configuration-model.md).
+
 ### T-0012
 
 id: T-0012

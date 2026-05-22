@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0013
+Next task ID: T-0014
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -13,6 +13,7 @@ _(empty)_
 ## In Progress
 
 _(empty)_
+
 
 
 
