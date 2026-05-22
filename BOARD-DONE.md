@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0009
+
+id: T-0009
+feature: design
+component: docs/design/system/decisions
+tags: adr, scenario-configuration, ongoing-mode, amendment
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**Amend ADR-009 for ongoing-mode support**
+
+Amend [`docs/design/system/decisions/009-scenario-configuration-model.md`](docs/design/system/decisions/009-scenario-configuration-model.md) to add explicit support for ongoing scenarios.
+
+Acceptance criteria:
+- [x] ADR-009 carries an "Ongoing mode" subsection that defines the `duration: ongoing` form
+- [x] Validation rule against `ongoing + ACCELERATED` is documented
+- [x] Relative-timestamp event-script form (`at: "+Nh"`) is described with an example
+- [x] The ControlEvent semantics for ongoing termination are clarified
+- [x] No regression: existing bounded-scenario examples in the ADR remain valid
+
+Outcome: `scenario.duration` accepts `ongoing` (or `null`) in addition to ISO-8601 duration strings. Ongoing + ACCELERATED rejected at validation. Relative-timestamp event form (`at: "+1h"`) added — the natural form for ongoing scenarios; absolute timestamps continue to work in bounded scenarios. Termination only via operator-issued STOP via admin API, signal handler, or scripted controls entry. See [009-scenario-configuration-model.md](docs/design/system/decisions/009-scenario-configuration-model.md).
+
 ### T-0008
 
 id: T-0008

@@ -84,8 +84,8 @@ schema_version: 1
 scenario:
   id: rmsc03-equivalent           # human-readable run identifier prefix
   description: "ABIDES RMSC03 reference population, single instrument, 6.5h"
-  duration: "6h30m"               # simulated time
-  time_mode: WALL_CLOCK           # or ACCELERATED with speedup
+  duration: "6h30m"               # simulated time; "ongoing" / null for run-until-stopped
+  time_mode: WALL_CLOCK           # or ACCELERATED with speedup; ACCELERATED + ongoing rejected
   seed: null                      # null = unseeded (default per ADR-001/007 policy)
 
 instruments:
@@ -275,6 +275,37 @@ Time configuration
 
 The market under test must be configured to honour the same clock signal; the controller validates this at startup by exchanging a clock-mode handshake message and refuses to run if the market does not echo the requested mode.
 
+Duration: bounded and ongoing modes
+`scenario.duration` takes one of two forms:
+- A simulated-time duration expressed as an ISO-8601-style string (`"6h30m"`, `"30s"`, `"7d"`): a **bounded** scenario. The controller terminates by issuing `STOP` at that point. This is the form shown in the examples above and is the default expectation for research scenarios.
+- The literal value `ongoing` (or equivalently `null`): an **ongoing** scenario. The scenario runs until the operator issues a `STOP` ControlEvent — via the controller's admin API, by signal (`SIGTERM`/`SIGINT` to the controller process), or by a scripted `controls:` entry at a known wall-clock time. Useful for long-running demos, soak tests, continuous-stress environments, and dev environments where the simulator stays up between iterations.
+
+Example ongoing scenario:
+
+```yaml
+schema_version: 1
+scenario:
+  id: continuous-demo
+  description: "Trading floor demo, runs until stopped"
+  duration: ongoing
+  time_mode: WALL_CLOCK
+```
+
+Validation rule: `duration: ongoing` together with `time_mode: ACCELERATED` is **rejected** at config-validation time. The combination is semantically incoherent — a speedup factor on a duration that never ends means "advance simulated time faster than wall clock, forever", which is well-defined mathematically but introduces edge cases the platform does not commit to support (clock-broadcast cadence interacting with periodic checkpoint reports per ADR-010, JVM long-uptime numerical drift on the accelerated clock, etc.). Operators who want compressed-time soak testing run a *bounded* accelerated scenario with a long simulated duration (e.g. `duration: "30d"`, `time_mode: ACCELERATED`, `speedup: 100x`) which terminates cleanly. The platform may revisit this in a future ADR if a concrete use case for ongoing+accelerated arises.
+
+Event timestamps in ongoing scenarios
+Scripted `events:` entries support two timestamp forms:
+- **Absolute**: `at: "2026-06-01T09:30:00"` — a specific simulated wall-clock time. Works in bounded scenarios; meaningless in ongoing scenarios (the run may have started at any wall-clock time, and the simulated wall-clock has no fixed anchor). The validator warns when an absolute timestamp is used in an ongoing scenario.
+- **Relative**: `at: "+1h"`, `at: "+30m"`, `at: "+15s"` — offset from scenario start. The natural form for ongoing scenarios; also valid in bounded scenarios. Multiple relative events at the same offset are processed in declaration order at that offset.
+
+`event_generators:` are unchanged for ongoing mode — their arrival processes (Poisson, Hawkes) run indefinitely by construction. ADR-007 commits the implementation discipline that the `EventTimeline` must be implemented as a *lazy* / *live* data structure for ongoing-mode correctness.
+
+Termination semantics
+- Bounded scenarios terminate when simulated time reaches `duration`, via a `STOP` ControlEvent issued by the controller.
+- Ongoing scenarios terminate only via an operator-issued `STOP`. The mechanisms are: the controller's admin API (`POST /controller/stop` or equivalent CLI), a UNIX signal (`SIGTERM`/`SIGINT`) handler installed by the controller that issues `STOP` cleanly before exit, or a scripted `controls:` entry (`- at: "+8h"\n  category: STOP`) — though the third form is functionally a bounded scenario in disguise and should be expressed as `duration: "8h"` instead.
+
+In all cases, `STOP` triggers each agent's `onStop` lifecycle handler (ADR-004), graceful FIX logout via the connector (ADR-003), the controller's per-run report generation (ADR-010 — or in ongoing mode, the final checkpoint report), and process shutdown.
+
 ControlEvent taxonomy
 The controller delivers kernel-level control messages to agent processes through the Aeron control plane (ADR-008). These are distinct from `MarketEvent`s (ADR-007) — control events are operational, not semantic. The starter ControlEvent categories are:
 
@@ -326,7 +357,7 @@ Per-kind agent parameter schemas are exposed via the `AgentFactory` SPI (ADR-004
 
 ADR-010 (Observability) commits the per-run metadata bundle: scenario file hash, deployment file hash, controller version, agent process versions, seed (if any), start time, end time, configured topology. This metadata is the join key between the scenario configuration and the resulting metrics — every metric emitted during a run is tagged with the run identifier.
 
-The `scenario.duration` field is the *simulated* duration. In wall-clock mode this equals real elapsed time; in accelerated mode it differs by the speedup factor. The controller terminates the run by issuing a `STOP` ControlEvent when simulated time reaches `duration`. Scenarios may also terminate early via an admin-issued `STOP`.
+The `scenario.duration` field is the *simulated* duration for bounded scenarios. In wall-clock mode this equals real elapsed time; in accelerated mode it differs by the speedup factor. The controller terminates the run by issuing a `STOP` ControlEvent when simulated time reaches `duration`. Scenarios may also terminate early via an admin-issued `STOP`. The literal `ongoing` (or `null`) form selects ongoing mode — see "Duration: bounded and ongoing modes" above. Ongoing scenarios terminate only via operator-issued `STOP`; this interacts with the per-run report generation (ADR-010 commits a checkpoint-report mechanism for ongoing mode rather than a single end-of-run report).
 
 The decision to keep deployment and scenario as separate files is operationally consequential: the same scenario YAML is the input to a unit test (Topology A), a CI smoke test (Topology B), and a production benchmark run (Topology C). Only the deployment file changes. This is the cross-topology invariance promised in ADR-003.
 
