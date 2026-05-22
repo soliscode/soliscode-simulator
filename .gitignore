@@ -1,0 +1,34 @@
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.iml
+.project
+.classpath
+.settings/
+
+# Maven
+target/
+build/
+*.jar
+*.war
+*.class
+
+# Java
+hs_err_pid*
+replay_pid*
+
+# Logs and runtime
+*.log
+logs/
+tmp/
+*.pid
+
+# Generated SBE sources
+**/generated-sources/
+**/generated-test-sources/
+
+# OS
+Thumbs.db
