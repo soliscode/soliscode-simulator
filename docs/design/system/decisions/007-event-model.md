@@ -169,6 +169,15 @@ Each generator runs independently per its arrival process (Poisson, Hawkes, or s
 
 The two streams merge into a single chronologically-ordered timeline. The controller fires events from the head of the timeline at their `effectiveTime`. A scenario with neither script nor generators sees no `MarketEvent`s, which matches the baseline ABIDES behaviour and is a useful no-event control condition.
 
+Implementation discipline: lazy / live EventTimeline
+The `EventTimeline` must be implemented as a **lazy** data structure that holds, at any given moment, only the events whose `effectiveTime` lies within a bounded look-ahead window from the current simulated time (default: a configurable horizon, with `1h` as a starting value). Pre-resolving the full timeline at scenario load — collecting every scripted event plus a pre-sampled list of every stochastic generator's future arrivals — is incompatible with ADR-009's `duration: ongoing` mode (an ongoing scenario has no upper bound on the number of events to materialise) and unnecessarily wasteful even for long bounded scenarios. Concretely:
+
+- **Scripted events** are inserted into the timeline at parse time with their resolved effective times. Relative timestamps (`at: "+1h"` per ADR-009) are resolved against scenario start. The number of scripted events is bounded by the script's length, so they may be materialised eagerly.
+- **Stochastic generators** are *not* sampled at parse time. Each generator holds its arrival-process state (last fire time, current Hawkes excitation level, etc.) and is queried by the controller for "the next arrival after time `t`" as the timeline advances. The controller pulls one or a few future arrivals from each generator into the timeline's look-ahead window, processes them when they fire, and pulls more as the window advances. Generators are infinite event sources; the timeline holds a finite slice of them at any given moment.
+- The timeline data structure is a min-heap by effective time, with generator handles registered as continuation sources. When the head of the heap fires, the controller asks the generator that produced it (if any) for its next sample and inserts that into the heap. This keeps the heap's size bounded by `O(scripted_events_remaining + active_generators)` rather than `O(total_events_ever)`.
+
+This discipline is correctness-critical for `duration: ongoing`: a naive eager materialisation would either run out of memory or fail at parse time when trying to enumerate "all" arrivals of a Poisson process with no terminating bound. The same discipline serves long bounded scenarios well — a 30-day accelerated scenario at `speedup: 100x` with a low-rate Poisson news generator produces millions of events at parse time under eager materialisation but only tens within the look-ahead window under lazy.
+
 Advance-knowledge delivery
 Every `MarketEvent` has two delivery times:
 
@@ -197,7 +206,7 @@ The user has explicitly disclaimed a reproducibility mandate. Stochastic generat
 
 Consequences
 
-The controller process implements an `EventTimeline` component that merges scripted events with stochastic-generator outputs into a single chronological timeline. It is part of the `simulator-controller` module. The arrival processes (Poisson, Hawkes) are implementations of a `EventArrivalProcess` SPI; new processes (e.g. inhomogeneous Poisson, mark-modulated Markov) may be added by registering implementations via `ServiceLoader`.
+The controller process implements an `EventTimeline` component that merges scripted events with stochastic-generator outputs into a single chronological timeline. It is part of the `simulator-controller` module. The arrival processes (Poisson, Hawkes) are implementations of a `EventArrivalProcess` SPI; new processes (e.g. inhomogeneous Poisson, mark-modulated Markov) may be added by registering implementations via `ServiceLoader`. The `EventArrivalProcess` SPI exposes a `sampleNext(now)` method rather than a `sampleAll(start, end)` method, in keeping with the lazy-timeline discipline above — generator implementations must be incremental.
 
 The `MarketEvent.Category` enum is open for extension via a registered category SPI mirroring the `AgentFactory` pattern. Built-in categories ship with documented payload schemas; user-supplied categories declare their schema as part of their registration. Scenarios validating against an unknown category at load time fail-fast with an explicit error.
 
