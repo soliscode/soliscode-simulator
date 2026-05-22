@@ -4,6 +4,28 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0010
+
+id: T-0010
+feature: design
+component: docs/design/system/decisions
+tags: adr, event-model, ongoing-mode, amendment
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**Amend ADR-007 — EventTimeline must be lazy/live for ongoing-mode correctness**
+
+Add an implementation-discipline note to [`docs/design/system/decisions/007-event-model.md`](docs/design/system/decisions/007-event-model.md) clarifying that the controller's `EventTimeline` must be implemented as a lazy / live data structure so it supports ongoing scenarios without unbounded memory growth.
+
+Acceptance criteria:
+- [x] ADR-007 carries an "Implementation discipline: lazy EventTimeline" note in the Decision or Consequences section
+- [x] The note explains why the timeline cannot be pre-resolved into a list at scenario load for ongoing scenarios
+- [x] Relative-timestamp event-script form is acknowledged (cross-references ADR-009)
+- [x] No regression: bounded-scenario behaviour is unchanged
+
+Outcome: timeline implementation must hold only a bounded look-ahead window (default 1h horizon, configurable). Scripted events materialise eagerly (finite by definition); stochastic generators are queried incrementally via `sampleNext(now)` and produce future arrivals one or a few at a time. The `EventArrivalProcess` SPI is constrained to expose `sampleNext` rather than `sampleAll`, making the discipline an interface-level contract. See [007-event-model.md](docs/design/system/decisions/007-event-model.md).
+
 ### T-0009
 
 id: T-0009
