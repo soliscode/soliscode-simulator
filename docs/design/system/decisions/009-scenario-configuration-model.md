@@ -186,10 +186,25 @@ deployment:
   sessions:
     mode: split                   # ADR-003
 
-  market_connection:
-    host: market.local
-    port_a: 9876                  # FIX order entry
-    port_b: 9877                  # FIX market data
+  market:                         # ADR-003 external-vs-managed; exactly one of connect_to or launch
+    connect_to:                   # external mode — market started by operator
+      host: market.local
+      port_a: 9876                # FIX order entry
+      port_b: 9877                # FIX market data
+    # alternatively, managed mode (mutually exclusive with connect_to):
+    # launch:
+    #   jar: "/opt/market/market-app-1.0.0-SNAPSHOT.jar"
+    #   # or: maven_coords: "com.soliscode:market-app:1.0.0-SNAPSHOT"
+    #   config_yaml: "/opt/market/configs/topology-a-local.yaml"
+    #   jvm_opts: ["-Xmx8g", "-XX:+UseZGC"]
+    #   port_a: 9876              # exposed for the simulator's connect step
+    #   port_b: 9877
+    #   ready_check:
+    #     kind: TCP_PROBE
+    #     target: "127.0.0.1:9876"
+    #     timeout: "60s"
+    #     interval: "1s"
+    #   shutdown_grace: "30s"     # how long to wait for clean market shutdown after agents stop
 
   controller:
     host: controller.local
@@ -213,7 +228,28 @@ deployment:
         - { population: noise_traders, range: ALL }
 ```
 
-A scenario file is meaningful without a deployment file (the controller's `--scenario` flag with a default-local deployment runs Topology A on `localhost`); a deployment file requires a scenario. The two are validated separately and composed at controller startup.
+A scenario file is meaningful without a deployment file (the controller's `--scenario` flag with a default-local deployment runs Topology A on `localhost` with an embedded market); a deployment file requires a scenario. The two are validated separately and composed at controller startup.
+
+The `market:` block — external vs. managed
+The `deployment.market:` block selects between the two market deployment modes committed by ADR-003. It contains **exactly one** of two sub-blocks; the validator rejects deployments where both or neither are present (or where Topology A is paired with `connect_to:` — Topology A is necessarily managed and embedded in the simulator JVM).
+
+| Sub-block | Mode | Semantics |
+|-----------|------|-----------|
+| `connect_to:` | External | Operator (or external orchestrator: docker compose, Kubernetes, CI fixture) started the market; simulator just dials its FIX acceptor. Fields: `host`, `port_a`, `port_b`, optional `tls`. |
+| `launch:` | Managed | Simulator's controller spawns the market from market-project JARs at scenario start and shuts it down at scenario end. The operator supplies a complete market-config YAML; the simulator hands it to the market launch command verbatim. |
+
+`launch:` fields:
+- `jar:` — absolute path to the market application JAR (mutually exclusive with `maven_coords:`)
+- `maven_coords:` — Maven coordinates the controller can resolve (`com.soliscode:market-app:1.0.0-SNAPSHOT`) when running with a local repository or Nexus access (mutually exclusive with `jar:`)
+- `config_yaml:` — path to the operator-authored market-config YAML. The simulator does **not** parse or modify this file; it is handed to the market launch command (`java -jar … --spring.config.location=<config_yaml>` or equivalent). The market's configuration schema, profiles, and validation are entirely the market's concern.
+- `jvm_opts:` — list of JVM options to apply to the launched market process.
+- `port_a:`, `port_b:` — the simulator must know which ports to connect to once the market is up. These are *informational* for the simulator (it does not pass them to the market — they must already be configured in `config_yaml` to match) but the validator cross-checks them against any explicit binding in `config_yaml` it can parse.
+- `ready_check:` — how the controller verifies the market is up before launching agents. The starter form is `TCP_PROBE` with `target`, `timeout`, and `interval`; an `HTTP_PROBE` variant against the market's Actuator health endpoint is a near-term extension. Without a successful probe the controller fails the scenario before any agent is started.
+- `shutdown_grace:` — how long the controller waits for the market to exit cleanly after all agents have STOPPED before sending `SIGKILL`. Default 30s.
+
+The `simulator.topology` field (`A`/`B`/`C`) and the market's chosen topology (inside `config_yaml`) are independent in managed mode: the simulator's topology controls how the simulator deploys *itself* (process layout, FIX-session routing); the market's config controls how the market deploys itself. The two must be compatible — a simulator in Topology C cannot point at a single-process market unless that market exposes a reachable FIX endpoint — but the validator does not parse the market's config to verify the pairing. Operators are expected to author matching pairs; mismatches surface at controller startup as failed ready-check or as connection refused.
+
+For Topology A the entire `market.launch:` form is unnecessary — the simulator embeds the market via Spring (ADR-003). A Topology A deployment may omit the `market:` block entirely, in which case the controller's local-default Topology A behaviour applies (embedded market, ports auto-assigned on loopback). For explicit Topology A managed deployments that want non-default ports or custom market configuration, the `market.launch:` form is still usable; `jar:` is then interpreted as "the market-app JAR to load via Spring" and the launch happens in-process rather than as a subprocess.
 
 The simple-to-complex spectrum
 The same schema spans from a minimal smoke-test scenario to a full production-scale one. The simple end:
