@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0011
+
+id: T-0011
+feature: design
+component: docs/design/system/decisions
+tags: adr, observability, ongoing-mode, amendment
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-22
+
+**Amend ADR-010 — checkpoint reports + CSV rotation for ongoing mode**
+
+Amend [`docs/design/system/decisions/010-observability.md`](docs/design/system/decisions/010-observability.md) to add ongoing-mode observability.
+
+Acceptance criteria:
+- [x] ADR-010 carries an "Ongoing-mode observability" section
+- [x] Checkpoint report mechanism is defined (per-cadence ZIP + `current` symlink, no default cadence)
+- [x] CSV rotation policy is defined (rotation by size or by time, with retention window)
+- [x] Rolling-window stylised-fact computation is committed alongside the per-run-end form
+- [x] No regression: bounded-scenario observability remains unchanged
+
+Outcome: three-part adaptation. (1) Checkpoint report ZIPs at a scenario-configured cadence (no default; author must specify); `{run_id}-current` symlink to the most recent. (2) Per-CSV rotation by size (default 256 MiB) or simulated-time window (default 1d) with `metrics/INDEX.csv` mapping segments to time ranges; each checkpoint captures only segments since the previous one — full run lives across the checkpoint sequence. (3) Rolling-window stylised-fact statistics (default 1h window) at each checkpoint, with a `window:` block in `report.json` so downstream tooling treats bounded and ongoing reports uniformly. See [010-observability.md](docs/design/system/decisions/010-observability.md).
+
 ### T-0010
 
 id: T-0010

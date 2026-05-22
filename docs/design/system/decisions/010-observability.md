@@ -179,6 +179,42 @@ Every scenario run produces a single ZIP archive `{run_id}.zip` under `deploymen
 
 The CSV files are the raw time-series; pandas can read them in two lines. The JSON files are the structured summaries; jq, Python, or anything else reads them trivially.
 
+Ongoing-mode observability
+ADR-009 introduces `duration: ongoing` for scenarios that run until operator-stopped. The "single ZIP at scenario end" model above does not apply: there is no scenario end until an operator issues `STOP`, and the time-series CSVs would grow without bound. Ongoing-mode scenarios use a three-part adaptation:
+
+**Checkpoint reports.** The scenario declares a checkpoint cadence in scenario configuration:
+
+```yaml
+observability:
+  metrics_sample_rate_hz: 1
+  scenario_report_format: [JSON, CSV]
+  checkpoint:
+    cadence: "1h"          # required for ongoing scenarios; no default
+    keep_last: 24          # retain the 24 most recent checkpoints, GC the older ones
+```
+
+There is no default `checkpoint.cadence` — the scenario author must specify one for ongoing scenarios (the validator rejects an `ongoing` scenario whose `observability.checkpoint.cadence` is unset). This is deliberate: a checkpoint cadence trades disk usage against report freshness, and the right value depends on the scenario's lifetime, expected agent count, and event rate. Forcing the author to choose surfaces the decision rather than hiding it behind a default.
+
+At each cadence interval, the controller writes a checkpoint ZIP `{run_id}-checkpoint-{N}.zip` to the report directory, where `N` is a monotonically increasing index. The checkpoint contains the same structure as the bounded-scenario report ZIP (`metadata.json`, `report.json`, `alarms.json`, `events.csv`, `metrics/*.csv`, `fundamentals/*.csv`, etc.), but:
+- `metadata.end_time_wall_clock` is the checkpoint time, not the scenario end.
+- `metadata.duration_simulated` is the simulated time elapsed *so far*.
+- `report.json` reflects statistics computed over the entire run-so-far (see rolling windows below).
+- The CSVs are snapshots of the time-series up to the checkpoint time, with rotation applied per below.
+
+A `{run_id}-current` symbolic link (or sentinel file on Windows) always points to the most recent checkpoint, so operator tooling can fetch the latest report without knowing the index. On scenario `STOP`, a final checkpoint is written and the link is updated; this is the equivalent of the bounded-scenario end-of-run report.
+
+`keep_last: N` is a retention knob — only the most recent `N` checkpoints are kept on disk; older ones are deleted as new ones land. Defaults to keeping all when unset. The deleted-and-rewritten cycle means downstream consumers of the report directory must not assume checkpoint files are immutable.
+
+**CSV rotation.** The per-metric time-series CSVs under `metrics/`, `fundamentals/`, and similar grow continuously while the scenario runs. To bound disk usage between checkpoints, each CSV is rotated when it exceeds a configurable size threshold (default: `csv_rotation_size: 256MiB`) or a configurable time window (default: `csv_rotation_window: "1d"` of simulated time), whichever comes first. A rotated CSV gets a `.001`, `.002`, ... suffix; an index file `metrics/INDEX.csv` records the time range covered by each segment.
+
+Each checkpoint ZIP captures *the rotation segments produced since the previous checkpoint*, not the entire run history. This is the key design constraint that keeps each checkpoint a bounded size — the full run's time-series data lives across the sequence of checkpoint ZIPs, not duplicated in each. A `simulator-cli stitch` command (deferred to implementation) concatenates the per-checkpoint CSV segments into a single per-run time-series file for downstream analysis.
+
+**Rolling-window stylised-fact statistics.** The bounded-scenario `report.json` computes stylised facts over the entire run. For ongoing scenarios, the same statistics are computed over a configured rolling window (default: `stylised_facts_window: "1h"` of simulated time, or `"1d"` for daily-cadence checkpoints) at each checkpoint. The window slides; checkpoint `N`'s `report.json` reflects the rolling statistics ending at checkpoint time `N`. Authors who want cumulative-run statistics in ongoing mode can post-process the stitched CSVs separately.
+
+The `report.json` schema for ongoing-mode checkpoints adds a `window:` block declaring the rolling-window length and the simulated-time range it covers; otherwise the schema is identical to the bounded-scenario form. Downstream tooling that loads the JSON can treat both forms uniformly, conditional on the presence of `window:`.
+
+This three-part adaptation lets ongoing scenarios run for arbitrary lengths with bounded disk usage and fresh-enough reports. It is the observability counterpart to ADR-007's lazy `EventTimeline` and ADR-009's `duration: ongoing` — three commitments that together make the ongoing-mode pathway coherent across the design.
+
 Parity-violation alarm wiring (from ADR-008)
 The `simulator.controller.parity_violation` counter is the centralised view of every parity violation detected. The controller has a configured alarm threshold (default: 0 — any violation alarms). On alarm:
 
