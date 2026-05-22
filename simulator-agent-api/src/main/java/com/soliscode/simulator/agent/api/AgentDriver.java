@@ -1,0 +1,33 @@
+package com.soliscode.simulator.agent.api;
+
+/**
+ * Internal kernel-side accessor for {@link Agent}'s package-private
+ * driver hooks. Kernel implementations call these static methods to
+ * wire the agent's kernel handle, transition the lifecycle state, and
+ * dispatch events into the appropriate handler. Java without JPMS
+ * cannot enforce kernel-only access; this class is the convention.
+ *
+ * <p><strong>Do not call from agent code.</strong> All methods here are
+ * package-internal-by-intent and exposed publicly only because the
+ * kernel lives in a separate module ({@code simulator-kernel}). User-
+ * supplied agent kinds have no reason to touch this class.
+ */
+public final class AgentDriver {
+
+    private AgentDriver() { }
+
+    /** Update the agent's lifecycle state. Kernel-only. */
+    public static void setLifecycleState(final Agent agent, final LifecycleState newState) {
+        agent.setLifecycleState(newState);
+    }
+
+    /** Bind the kernel handle the agent will use for time + wakeup access. Kernel-only. */
+    public static void wireKernel(final Agent agent, final KernelHandle kernel) {
+        agent.wireKernel(kernel);
+    }
+
+    /** Dispatch an event to the agent's appropriate handler. Kernel-only. */
+    public static void dispatch(final Agent agent, final Event event) {
+        agent.accept(event);
+    }
+}

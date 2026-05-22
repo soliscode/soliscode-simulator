@@ -1,0 +1,191 @@
+# Feature 002 — Agent Kernel: Design
+
+## Summary
+
+Wraps the F-001 scheduler with per-agent mailboxes (JCTools `MpscArrayQueue`), per-agent `AtomicBoolean` guards, and `ForkJoinPool` drain tasks. Implements the agent lifecycle state machine from ADR-004 and the 10-handler dispatch (`onInit` through `onStop` plus `onPrivateSignal` from ADR-006). Default `Agent` base class is annotation-free Java and lives in `simulator-agent-api`; the kernel implementation lives in `simulator-kernel`.
+
+## Scope
+
+**In scope:**
+- `Agent` abstract class with ten overridable handlers (lives in `simulator-agent-api`)
+- `Mailbox` interface + two-tier ring-buffer implementation
+- Per-agent `AtomicBoolean` running guard
+- `AgentKernel` class: orchestrates `Scheduler`, mailbox routing, FJP drain submission, lifecycle transitions
+- Agent lifecycle state machine
+- Default `onStop` cancel-all behaviour (when the concrete agent extends `TradingAgent`)
+
+**Out of scope:**
+- The `TradingAgent` base and the concrete `NoiseAgent` etc. (they live in `simulator-agents-core`; F-002 only requires their interface)
+- `MarketConnector` integration (F-003, later session)
+- `LatencyApplier` per-parity-group delivery (F-008, later session)
+- Controller-side `PrivateSignal` and `MarketEvent` injection (controller-side features)
+
+## Derivation Notes
+
+| Question | Answer | Rationale |
+|----------|--------|-----------|
+| MPSC or SPSC mailbox? | MPSC (`MpscArrayQueue` from JCTools) | ADR-004 mentioned SPSC, but the real producer set is the Disruptor handler *plus* any code path that delivers `MarketEvent`/`PrivateSignal`/`ControlEvent` *plus* the agent's own self-scheduling wakeup. Multiple producers are realistic; the single-consumer property comes from the per-agent guard, not from a structural SPSC constraint. The `MpscArrayQueue` is the right choice. |
+| How are the two tiers implemented? | Two separate JCTools queues per agent — one MPSC for must-deliver, one MPSC for best-effort | Implementing a two-tier policy on a single ring buffer is doable but complex; two queues with a reserved-capacity check at the must-deliver insertion site is much simpler and the per-event overhead is negligible. Trade-off: two queue.poll() calls per drained event (must-deliver first, then best-effort if empty). |
+| What's the drain order across tiers? | Must-deliver first, then best-effort, repeated until both empty | Ensures fills, session state changes, and market events are not starved by a flood of market-data updates. |
+| How is per-event dispatch wired? | Sealed `Event` interface with concrete subclasses; agent's `accept(Event)` does an `instanceof` dispatch to the right handler | Sealed types + pattern matching in Java 25 give compile-time exhaustiveness. Avoids reflection. |
+| Where does `currentTime()` come from inside a handler? | A `KernelHandle` passed as part of each event's context, or callable from the agent base class | The agent should not statically depend on the kernel; the context-passing keeps the test harness clean. |
+| How is the smoke test (session 1) wired without a real connector? | A `SyntheticEventSource` test helper schedules synthetic wakeups into the kernel + delivers synthetic events into the mailbox directly | Bypasses the Disruptor + connector for v1. The session-1 smoke test uses this; later sessions replace with the real connector. |
+
+## Implementation Approach
+
+Public API (in `simulator-agent-api`):
+
+```java
+public abstract class Agent {
+    public void onInit(InitContext ctx) { }
+    public void onStart(StartContext ctx) { }
+    public void onWakeup(WakeupContext ctx) { }
+    public void onMarketData(MarketDataEvent e) { }
+    public void onExecutionReport(ExecutionReportEvent e) { }
+    public void onSessionState(SessionStateEvent e) { }
+    public void onMarketEvent(MarketEvent e) { }
+    public void onPrivateSignal(PrivateSignal s) { }
+    public void onControl(ControlEvent e) { }
+    public void onStop(StopContext ctx) { }
+
+    public final AgentId id() { return this.id; }
+    public final LifecycleState state() { return this.state.get(); }
+
+    // package-private setters used by the kernel
+}
+```
+
+Event hierarchy (sealed, in `simulator-agent-api`):
+
+```java
+public sealed interface Event
+        permits WakeupEvent, MarketDataEvent, ExecutionReportEvent,
+                SessionStateEvent, MarketEvent, PrivateSignal,
+                ControlEvent, StopEvent {
+    long deliveredAt();   // simulated time of mailbox arrival
+    boolean isMustDeliver();
+}
+```
+
+Implementation (in `simulator-kernel`):
+
+```java
+final class AgentSlot {
+    final Agent agent;
+    final MpscArrayQueue<Event> mustDeliverLane;
+    final MpscArrayQueue<Event> bestEffortLane;
+    final AtomicBoolean running = new AtomicBoolean(false);
+    final AtomicLong errorCount = new AtomicLong();
+    volatile LifecycleState state = LifecycleState.NEW;
+}
+
+public final class AgentKernel {
+    private final Scheduler scheduler;       // F-001
+    private final ForkJoinPool fjp;
+    private final Map<AgentId, AgentSlot> agents;
+
+    public void register(Agent a) { ... }
+
+    public void enqueue(AgentId target, Event e) {
+        var slot = agents.get(target);
+        var lane = e.isMustDeliver() ? slot.mustDeliverLane : slot.bestEffortLane;
+        boolean accepted = lane.offer(e);
+        if (!accepted) onOverflow(slot, e);
+        if (slot.running.compareAndSet(false, true)) {
+            fjp.execute(() -> drain(slot));
+        }
+    }
+
+    public void scheduleWakeup(AgentId target, long delay, String reasonTag) {
+        long when = scheduler.currentTime() + delay;
+        scheduler.scheduleAt(when, () -> enqueue(target, new WakeupEvent(when, reasonTag)));
+    }
+
+    private void drain(AgentSlot slot) {
+        try {
+            while (true) {
+                Event e = poll(slot);
+                if (e == null) break;
+                try {
+                    slot.agent.accept(e);   // dispatches to onX handler
+                } catch (Throwable t) {
+                    recordError(slot, e, t);
+                }
+            }
+        } finally {
+            slot.running.set(false);
+            // re-check race: producer might have enqueued while we held the guard
+            if (!slot.mustDeliverLane.isEmpty() || !slot.bestEffortLane.isEmpty()) {
+                if (slot.running.compareAndSet(false, true)) {
+                    fjp.execute(() -> drain(slot));
+                }
+            }
+        }
+    }
+
+    private Event poll(AgentSlot slot) {
+        Event e = slot.mustDeliverLane.poll();
+        return e != null ? e : slot.bestEffortLane.poll();
+    }
+}
+```
+
+The `Agent.accept(Event)` method is a package-private final dispatcher in the base class (not overridable):
+
+```java
+final void accept(Event e) {
+    switch (e) {
+        case WakeupEvent w -> onWakeup(WakeupContext.from(w));
+        case MarketDataEvent m -> onMarketData(m);
+        case ExecutionReportEvent r -> onExecutionReport(r);
+        case SessionStateEvent s -> onSessionState(s);
+        case MarketEvent me -> onMarketEvent(me);
+        case PrivateSignal ps -> onPrivateSignal(ps);
+        case ControlEvent c -> onControl(c);
+        case StopEvent st -> onStop(StopContext.from(st));
+    }
+}
+```
+
+(Java 25 sealed types make this dispatch compile-time exhaustive.)
+
+## Data Flow
+
+```mermaid
+sequenceDiagram
+    participant P as Producer (Disruptor / scheduler)
+    participant M as Mailbox (MPSC ring)
+    participant G as Running Guard
+    participant FJP as ForkJoinPool
+    participant A as Agent
+
+    P->>M: offer(event)
+    P->>G: compareAndSet(false, true)
+    alt CAS won
+        P->>FJP: execute(drainTask)
+        FJP->>M: poll()
+        M-->>FJP: event
+        FJP->>A: accept(event)
+        Note over FJP: loop until both lanes empty
+        FJP->>G: set(false)
+        FJP->>M: re-check
+        Note over FJP: if non-empty, re-acquire and continue
+    else CAS lost (drain in progress)
+        Note over P: in-flight drain will see the new event
+    end
+```
+
+## Error Handling
+
+| Condition | Behavior | Rationale |
+|-----------|----------|-----------|
+| Handler throws `Throwable` | Logged at ERROR with agent id + event; `errorCount` incremented; drain continues with next event | R-08; one bad event must not poison the kernel. |
+| Two errors within `error.window` | Agent transitions to `FAILED`; controller notified; no more events delivered | R-08; pattern of failures indicates a bug worth halting that agent for. |
+| `onStop` throws | Logged; lifecycle still transitions to `STOPPED` | Shutdown is not blocked by a buggy stop handler. |
+| Must-deliver-lane overflow | Producer blocks (back-pressure) | R-04; dropping a fill is never the right choice. |
+| Producer-consumer race on guard release | Drain re-acquires and continues | R-03; standard MPSC-with-async-handoff pattern. |
+
+## Open Questions
+
+- **Should `onStart` errors be allowed once before `FAILED`?** Currently an error in `onStart` counts as one of the two consecutive errors needed for `FAILED`, meaning a single `onStart` failure does *not* fail the agent — the next handler is the second strike. This feels too lenient; a startup failure is structurally different from a runtime failure. Candidate refinement: errors before `READY` immediately `FAILED`.
+- **Should `errorCount` reset on successful handler returns or use a sliding window only?** Currently a sliding window; the implementation is straightforward but the sliding-window-clock under accelerated time deserves a closer look.

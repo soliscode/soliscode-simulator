@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.soliscode</groupId>
+        <artifactId>simulator</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>simulator-control</artifactId>
+    <packaging>jar</packaging>
+    <description>SBE schemas for the control plane: scenario broadcast, clock advance, MarketEvent, PrivateSignal, ControlEvent, and metrics snapshot streams. Generated codecs under target/generated-sources/sbe/. Per ADR-003, ADR-007, ADR-008, ADR-009, ADR-010. Schemas deferred to a later session.</description>
+    <dependencies>
+        <dependency><groupId>org.agrona</groupId><artifactId>agrona</artifactId></dependency>
+        <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+    </dependencies>
+</project>

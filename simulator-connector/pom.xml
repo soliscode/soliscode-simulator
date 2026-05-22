@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.soliscode</groupId>
+        <artifactId>simulator</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>simulator-connector</artifactId>
+    <packaging>jar</packaging>
+    <description>Artio-backed MarketConnector implementation: one FixLibrary per agent process hosting all sessions; per-agent OE+MD session pairs in split mode or single session in shared mode. Per ADR-003. Implementation deferred to a later session.</description>
+    <dependencies>
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
+        <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+    </dependencies>
+</project>
