@@ -20,6 +20,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 
 /**
@@ -49,11 +50,18 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final MailboxSink mailbox;
     private final SessionSender orderEntrySession;
     private final SessionSender marketDataSession;
+    private final SessionMode sessionMode;
     private final AtomicLong clOrdSequence = new AtomicLong();
     private final AtomicLong mdReqSequence = new AtomicLong();
     private final AtomicReference<MarketConnectorState> state =
             new AtomicReference<>(MarketConnectorState.NEW);
 
+    @Nullable private Reconnector reconnector;
+
+    /**
+     * Construct a {@link SessionMode#SPLIT}-mode connector with distinct
+     * order-entry and market-data sessions.
+     */
     public ArtioMarketConnector(final AgentId agentIdArg,
                                 final KernelHandle kernelArg,
                                 final MailboxSink mailboxArg,
@@ -64,6 +72,40 @@ public final class ArtioMarketConnector implements MarketConnector {
         this.mailbox = Objects.requireNonNull(mailboxArg, "mailbox");
         this.orderEntrySession = Objects.requireNonNull(orderEntryArg, "orderEntry");
         this.marketDataSession = Objects.requireNonNull(marketDataArg, "marketData");
+        this.sessionMode = SessionMode.SPLIT;
+    }
+
+    /**
+     * Construct a {@link SessionMode#SHARED}-mode connector with a
+     * single session carrying both order-entry and market-data traffic.
+     * Only valid against a market configured with a combined acceptor
+     * port.
+     */
+    public ArtioMarketConnector(final AgentId agentIdArg,
+                                final KernelHandle kernelArg,
+                                final MailboxSink mailboxArg,
+                                final SessionSender sharedSessionArg) {
+        this.agentId = Objects.requireNonNull(agentIdArg, "agentId");
+        this.kernel = Objects.requireNonNull(kernelArg, "kernel");
+        this.mailbox = Objects.requireNonNull(mailboxArg, "mailbox");
+        final SessionSender shared = Objects.requireNonNull(sharedSessionArg, "sharedSession");
+        this.orderEntrySession = shared;
+        this.marketDataSession = shared;
+        this.sessionMode = SessionMode.SHARED;
+    }
+
+    /** The session topology this connector was constructed for. */
+    public SessionMode mode() {
+        return sessionMode;
+    }
+
+    /**
+     * Attach a {@link Reconnector}. Calling this is opt-in; without a
+     * reconnector the connector does not retry dropped sessions. Per
+     * F-003 R-10. Must be called before {@link #connect()}.
+     */
+    public void setReconnector(final Reconnector reconnectorArg) {
+        this.reconnector = Objects.requireNonNull(reconnectorArg, "reconnector");
     }
 
     // ---- MarketConnector ---------------------------------------------------
@@ -111,7 +153,11 @@ public final class ArtioMarketConnector implements MarketConnector {
         }
         transitionTo(MarketConnectorState.STOPPING);
         orderEntrySession.requestDisconnect();
-        marketDataSession.requestDisconnect();
+        // In SHARED mode the two references point to the same session;
+        // avoid a redundant disconnect call.
+        if (marketDataSession != orderEntrySession) {
+            marketDataSession.requestDisconnect();
+        }
     }
 
     @Override
@@ -269,6 +315,25 @@ public final class ArtioMarketConnector implements MarketConnector {
             LOG.debug("Connector for agent {}: {} → {}", agentId, previous, target);
             mailbox.enqueue(agentId,
                     new SessionStateEvent(kernel.currentTime(), target.name()));
+            notifyReconnector(previous, target);
+        }
+    }
+
+    private void notifyReconnector(final MarketConnectorState previous,
+                                   final MarketConnectorState target) {
+        final Reconnector r = reconnector;
+        if (r == null) {
+            return;
+        }
+        // Unexpected drop while we were operational: kick off reconnect.
+        if (previous == MarketConnectorState.READY && target == MarketConnectorState.DEGRADED) {
+            r.sessionDropped();
+        }
+        // Came back up: cancel any pending attempts.
+        if (target == MarketConnectorState.READY
+                && (previous == MarketConnectorState.DEGRADED
+                || previous == MarketConnectorState.CONNECTING)) {
+            r.sessionRecovered();
         }
     }
 }
