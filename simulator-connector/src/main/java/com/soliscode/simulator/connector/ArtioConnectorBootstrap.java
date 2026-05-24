@@ -219,6 +219,23 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 t.setDaemon(true);
                 pollThread = t;
                 t.start();
+
+                // Wait for the FixLibrary to attach to the FixEngine
+                // before returning. Until isConnected() turns true,
+                // `library.initiate(...)` reports
+                // FixGatewayException("Not connected to the Gateway").
+                // The polling thread drives the connection progress.
+                final FixLibrary lib = fixLibrary;
+                final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
+                while (lib != null && !lib.isConnected()
+                        && System.nanoTime() < deadlineNs) {
+                    LockSupport.parkNanos(POLL_PARK_NANOS);
+                }
+                if (lib == null || !lib.isConnected()) {
+                    throw new IllegalStateException(
+                            "FixLibrary did not connect to FixEngine within "
+                                    + Duration.ofNanos(config.logonTimeoutNanos));
+                }
             } catch (final Throwable t) {
                 started.set(false);
                 throw new IllegalStateException("Failed to start Artio runtime", t);
