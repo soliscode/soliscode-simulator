@@ -1,0 +1,148 @@
+# application-topology-a.yml — Topology A embedded-market smoke fixture (F-004).
+#
+# Loaded automatically by Spring on top of market-app's bundled
+# application.yml when the `topology-a` profile group is active
+# (TopologyAEmbeddedMarketSmokeTest passes profiles("topology-a")
+# to SpringApplicationBuilder).
+#
+# Mirrors market-system-tests/src/test/resources/application-topology-a.yml,
+# trimmed to the surface the smoke exercises and extended with the
+# simulator-side SenderCompIDs:
+#   * SIM_AGENT1.OE — order-entry session (firms list, firm id 10)
+#   * SIM_AGENT1.MD — market-data session  (sessions.list, MARKET_DATA)
+# The market's PasswordAuthenticator accepts logons without a registered
+# bcrypt hash, so no password is configured. AAPL is the only instrument.
+#
+# Ports default to 0 here; the smoke test overrides them with Spring
+# properties allocated via ServerSocket(0) at @BeforeEach time.
+
+market:
+  config:
+    source: YAML
+  topology: SINGLE_PROCESS
+  transport:
+    type: IN_PROCESS
+    inbound-queue-capacity: 128
+    outbound-queue-capacity: 64
+  persistence:
+    enabled: false
+  metrics:
+    enabled: false
+  matching:
+    thread-count: 1
+    order-state-pool-size: 1024
+    cancel-replace-priority: RESET_ON_ANY_CHANGE
+    self-match-prevention: CANCEL_BOTH
+    market-order-no-liquidity: CANCEL
+    market-order-price-protection: NONE
+    max-price-levels-per-instrument: 500
+    stop-trigger-mode: DEFERRED
+    stop-trigger-batch-size: 10
+    stop-cascade-depth-limit: 8
+    iceberg:
+      display-priority-rule: SAME_PRIORITY
+  pre-trade:
+    max-resting-orders: 512
+  market-data:
+    port: 0
+    depth: 5
+    io-threads: 1
+  order-entry:
+    port: 0
+  lease:
+    type: IN_MEMORY
+    ttl-seconds: 10
+    heartbeat-interval-seconds: 3
+  testing:
+    reset-enabled: true
+  admin:
+    enabled: true
+    command-rate-limit: 100
+  rate-limit:
+    enabled: false
+  risk:
+    max-net-long-position: 1000000
+    max-net-short-position: 1000000
+    max-gross-position: 2000000
+    max-daily-qty: 1000000
+    max-daily-notional: 10000000000000
+    max-open-exposure: 10000000000000
+    max-firm-open-exposure: 10000000000000
+    max-order-notional: 10000000000000
+  drop-copy:
+    enabled: true
+    port: 0
+    store-path: ${java.io.tmpdir}/simulator-smoke-dc-store
+  rfq:
+    enabled: false
+  eod:
+    output-dir: /tmp/simulator-smoke-eod
+    admin-cut-time: "23:59"
+    timezone: UTC
+  # Artio FIX engine: serves market-data on `market.market-data.port`.
+  # The simulator's `SIM_AGENT1.MD` session connects here.
+  artio:
+    enabled: true
+    external-driver: false
+    aeron-directory: ""
+    media-driver-threading-mode: SHARED
+    engine:
+      acceptor-bind-host: 127.0.0.1
+      message-store: in-memory
+    market-data:
+      enabled: true
+      library-poll-idle-ms: 1
+  md-fix:
+    enabled: true
+    default-dialect: fix.4.4.standard
+  instruments:
+    - id: 1
+      symbol: AAPL
+      tick-size: 1
+      min-price: 1
+      max-price: 10000000
+      min-qty: 1
+      max-qty: 10000000
+      lot-size: 1
+      shard: 0
+
+  # Firm-nested session model — the simulator agent's OE session lives here.
+  firms:
+    - name: "Simulator Firm"
+      id: 10
+      sessions:
+        - target-comp-id: SIM_AGENT1.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+
+  # Infrastructure sessions (no firm affiliation) — MD session, drop-copy.
+  sessions:
+    acceptor-comp-id: MARKET
+    heartbeat-policy: SERVER_WINS
+    seq-num-reset-policy: CONTINUE
+    double-logon-policy: FORCE_LOGOUT_OLD
+    min-heartbeat-interval: 5
+    max-auth-failures: 5
+    auth-failure-window-seconds: 60
+    auth-lockout-seconds: 300
+    list:
+      - target-comp-id: SIM_AGENT1.MD
+        heartbeat-interval: 30
+        cancel-on-disconnect: false
+        session-type: MARKET_DATA
+
+  session:
+    store-type: MEMORY
+    reference-price:
+      store-type: NONE
+
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
+  main:
+    allow-bean-definition-overriding: false
+  config:
+    import: classpath:application-features-full.yml

@@ -3,9 +3,13 @@ package com.soliscode.simulator.connector;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -30,43 +34,57 @@ import uk.co.real_logic.artio.session.Session;
  * Per-JVM Artio runtime bootstrap. One instance per agent process
  * lifecycle.
  *
- * <p>Owns the embedded {@link MediaDriver}, {@link FixEngine}, and
- * {@link FixLibrary} that every per-agent connector shares. The
- * lifecycle is start-on-first-use, stop-on-explicit-close: the first
- * call to {@link #createSplitConnector} (or {@link #createSharedConnector})
- * starts the runtime; {@link #close} tears it down.
+ * <p>Owns the embedded {@link MediaDriver}, {@link FixEngine}, {@link
+ * FixLibrary}, and the FixLibrary polling thread shared by every
+ * per-agent connector. The lifecycle is start-on-first-use, stop-on-
+ * explicit-close: the first call to {@link #createSplitConnector} (or
+ * {@link #createSharedConnector}) starts the runtime; {@link #close}
+ * tears it down.
  *
- * <p>This class is the structural integration point between the
- * F-003 connector logic and Artio's runtime. Full FIX round-trip
- * verification — wiring this bootstrap against an in-process Artio
- * acceptor — is part of the Topology A embedded-market smoke (a
- * separate session that also embeds the market-app via Spring).
- *
- * <p>Until that session lands, this class is structurally complete
- * but not integration-tested. The unit-test layer is the per-component
- * tests in {@link ArtioMarketConnectorTest}, {@link
- * ArtioSessionSenderEncodingTest}, etc.
+ * <p>{@link #createSplitConnector} drives {@code FixLibrary.initiate(...)}
+ * to completion with a configurable logon timeout, returning a fully
+ * wired {@link ArtioMarketConnector} in the {@code READY} state on
+ * success or throwing {@link ArtioInitiationException} on logon
+ * failure / timeout. Inbound application messages (currently {@code
+ * ExecutionReport} only — see F-004 R-08) are routed back to the
+ * correct connector via {@link ArtioInboundSessionHandler}, which the
+ * bootstrap installs as the library's {@code SessionAcquireHandler}.
  */
 public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioConnectorBootstrap.class);
 
+    private static final long POLL_JOIN_TIMEOUT_MS = 2_000L;
+    private static final long POLL_PARK_NANOS = 1_000_000L;
+
     private final BootstrapConfig config;
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean shutdownRequested = new AtomicBoolean();
+    private final Map<Long, ArtioMarketConnector> connectorBySessionId =
+            new ConcurrentHashMap<>();
 
     @Nullable private MediaDriver mediaDriver;
     @Nullable private FixEngine fixEngine;
-    @Nullable private FixLibrary fixLibrary;
+    @Nullable private volatile FixLibrary fixLibrary;
+    @Nullable private volatile Thread pollThread;
 
+    /** @param configArg bootstrap configuration; never null */
     public ArtioConnectorBootstrap(final BootstrapConfig configArg) {
         this.config = Objects.requireNonNull(configArg, "config");
     }
 
     /**
-     * Create a {@link SessionMode#SPLIT}-mode connector for an agent,
-     * initiating two FIX sessions (OE + MD) at the supplied host:port
-     * pairs. Lazily starts the runtime on first call.
+     * Create a {@link SessionMode#SPLIT}-mode connector for an agent.
+     * Synchronously initiates two FIX sessions (OE + MD) at the supplied
+     * host:port pairs and waits for both logons up to the configured
+     * timeout.
+     *
+     * @return a connector in {@link
+     *         com.soliscode.simulator.agent.api.MarketConnectorState#READY}
+     *         on return
+     * @throws ArtioInitiationException if either logon does not complete
+     *         within the configured timeout
      */
     public ArtioMarketConnector createSplitConnector(final AgentId agentId,
                                                      final KernelHandle kernel,
@@ -74,20 +92,29 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                                      final SessionEndpoint orderEntry,
                                                      final SessionEndpoint marketData) {
         ensureStarted();
-        final Session oeSession = initiate(agentId.value() + ".OE", orderEntry);
-        final Session mdSession = initiate(agentId.value() + ".MD", marketData);
-        return new ArtioMarketConnector(
-                agentId,
-                kernel,
-                mailbox,
-                new ArtioSessionSender(oeSession, agentId.value() + ".OE"),
-                new ArtioSessionSender(mdSession, agentId.value() + ".MD"));
+        final String oeCompId = agentId.value() + SessionRole.OE_SUFFIX;
+        final String mdCompId = agentId.value() + SessionRole.MD_SUFFIX;
+        final Session oeSession = initiate(oeCompId, orderEntry);
+        final Session mdSession = initiate(mdCompId, marketData);
+        final ArtioMarketConnector connector = new ArtioMarketConnector(
+                agentId, kernel, mailbox,
+                new ArtioSessionSender(oeSession, oeCompId),
+                new ArtioSessionSender(mdSession, mdCompId));
+        connectorBySessionId.put(oeSession.id(), connector);
+        connectorBySessionId.put(mdSession.id(), connector);
+        // Sessions are already LoggedOn — drive the connector to READY
+        // explicitly since the I/O-thread state callbacks fired before
+        // the connector existed.
+        connector.connect();
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        return connector;
     }
 
     /**
-     * Create a {@link SessionMode#SHARED}-mode connector for an agent,
-     * initiating a single FIX session carrying both order entry and
-     * market data. Only valid against a market configured with a
+     * Create a {@link SessionMode#SHARED}-mode connector for an agent.
+     * Synchronously initiates one FIX session carrying both order entry
+     * and market data. Only valid against a market configured with a
      * combined acceptor port.
      */
     public ArtioMarketConnector createSharedConnector(final AgentId agentId,
@@ -96,11 +123,14 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                                       final SessionEndpoint shared) {
         ensureStarted();
         final Session session = initiate(agentId.value(), shared);
-        return new ArtioMarketConnector(
-                agentId,
-                kernel,
-                mailbox,
+        final ArtioMarketConnector connector = new ArtioMarketConnector(
+                agentId, kernel, mailbox,
                 new ArtioSessionSender(session, agentId.value()));
+        connectorBySessionId.put(session.id(), connector);
+        connector.connect();
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        return connector;
     }
 
     @Override
@@ -109,26 +139,39 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return;
         }
         LOG.info("Shutting down ArtioConnectorBootstrap");
+        shutdownRequested.set(true);
+        final Thread t = pollThread;
+        if (t != null) {
+            // Interrupt so LockSupport.parkNanos returns immediately;
+            // the loop then observes shutdownRequested and exits.
+            t.interrupt();
+            try {
+                t.join(POLL_JOIN_TIMEOUT_MS);
+            } catch (final InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        connectorBySessionId.clear();
         try {
             if (fixLibrary != null) {
                 fixLibrary.close();
             }
-        } catch (final Throwable t) {
-            LOG.warn("FixLibrary close threw", t);
+        } catch (final Throwable th) {
+            LOG.warn("FixLibrary close threw", th);
         }
         try {
             if (fixEngine != null) {
                 fixEngine.close();
             }
-        } catch (final Throwable t) {
-            LOG.warn("FixEngine close threw", t);
+        } catch (final Throwable th) {
+            LOG.warn("FixEngine close threw", th);
         }
         try {
             if (mediaDriver != null) {
                 mediaDriver.close();
             }
-        } catch (final Throwable t) {
-            LOG.warn("MediaDriver close threw", t);
+        } catch (final Throwable th) {
+            LOG.warn("MediaDriver close threw", th);
         }
     }
 
@@ -149,15 +192,53 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 engineCfg.libraryAeronChannel("aeron:ipc")
                         .aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 engineCfg.logFileDir(
-                        config.engineLogDir != null
-                                ? config.engineLogDir.toString()
-                                : Files.createTempDirectory("simulator-artio-").toString());
+                                config.engineLogDir != null
+                                        ? config.engineLogDir.toString()
+                                        : Files.createTempDirectory("simulator-artio-").toString())
+                        // In-memory store mode — disable inbound/outbound
+                        // message persistence so Artio does not initialise
+                        // an AeronArchive client (which requires extra
+                        // configuration the simulator doesn't carry).
+                        // Same pattern as the market's
+                        // ArtioInfrastructureConfiguration.
+                        .logInboundMessages(false)
+                        .logOutboundMessages(false)
+                        .deleteLogFileDirOnStart(true)
+                        // Bundled FIX 4.4 dictionary lookup — avoids
+                        // "No FIX Dictionary specified" at engine boot.
+                        .lookupDefaultAcceptorfixDictionary(true)
+                        .printStartupWarnings(false);
                 fixEngine = FixEngine.launch(engineCfg);
 
                 final LibraryConfiguration libCfg = new LibraryConfiguration()
-                        .libraryAeronChannels(Collections.singletonList("aeron:ipc"));
+                        .libraryAeronChannels(Collections.singletonList("aeron:ipc"))
+                        .sessionAcquireHandler((session, info) ->
+                                new ArtioInboundSessionHandler(
+                                        connectorBySessionId::get,
+                                        id -> connectorBySessionId.remove(id)));
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 fixLibrary = FixLibrary.connect(libCfg);
+
+                final Thread t = new Thread(this::pollLoop, "simulator-artio-poll");
+                t.setDaemon(true);
+                pollThread = t;
+                t.start();
+
+                // Wait for the FixLibrary to attach to the FixEngine —
+                // until isConnected() turns true, library.initiate(...)
+                // throws FixGatewayException("Not connected to the
+                // Gateway"). The polling thread drives the connection
+                // progress; we just spin until ready or timeout.
+                final FixLibrary lib = Objects.requireNonNull(fixLibrary);
+                final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
+                while (!lib.isConnected() && System.nanoTime() < deadlineNs) {
+                    LockSupport.parkNanos(POLL_PARK_NANOS);
+                }
+                if (!lib.isConnected()) {
+                    throw new IllegalStateException(
+                            "FixLibrary did not connect to FixEngine within "
+                                    + Duration.ofNanos(config.logonTimeoutNanos));
+                }
             } catch (final Throwable t) {
                 started.set(false);
                 throw new IllegalStateException("Failed to start Artio runtime", t);
@@ -165,8 +246,23 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         }
     }
 
+    private void pollLoop() {
+        try {
+            while (!shutdownRequested.get()) {
+                final FixLibrary lib = fixLibrary;
+                final int fragments = lib == null ? 0 : lib.poll(config.pollFragmentLimit);
+                if (fragments == 0) {
+                    LockSupport.parkNanos(config.idleParkNanos);
+                }
+            }
+        } catch (final Throwable t) {
+            LOG.error("Artio polling thread exiting due to exception", t);
+        }
+    }
+
     private Session initiate(final String senderCompId, final SessionEndpoint endpoint) {
-        if (fixLibrary == null) {
+        final FixLibrary lib = fixLibrary;
+        if (lib == null) {
             throw new IllegalStateException("fixLibrary not started");
         }
         final SessionConfiguration cfg = SessionConfiguration.builder()
@@ -174,18 +270,37 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 .senderCompId(senderCompId)
                 .targetCompId(endpoint.targetCompId())
                 .build();
-        final Reply<Session> reply = fixLibrary.initiate(cfg);
-        // For v1 we don't poll the reply — that's the integration-test
-        // surface owned by the Topology A smoke. Production code will
-        // poll reply.hasCompleted() on the agent process's main thread
-        // and surface errors as connector FAILED.
-        final Session result = reply.resultIfPresent();
-        if (result == null) {
-            throw new IllegalStateException(
-                    "initiate() did not return a Session synchronously for " + senderCompId
-                            + " (full async logon wiring lands with Topology A smoke)");
+        final Reply<Session> reply = lib.initiate(cfg);
+
+        final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
+        while (reply.isExecuting() && System.nanoTime() < deadlineNs) {
+            LockSupport.parkNanos(POLL_PARK_NANOS);
         }
-        return result;
+
+        switch (reply.state()) {
+            case COMPLETED:
+                final Session result = reply.resultIfPresent();
+                if (result == null) {
+                    throw new ArtioInitiationException(
+                            "Reply state=COMPLETED but resultIfPresent()=null for " + senderCompId,
+                            null);
+                }
+                return result;
+            case ERRORED:
+                throw new ArtioInitiationException(
+                        "Logon ERRORED for " + senderCompId + ": " + reply.error(),
+                        reply.error());
+            case TIMED_OUT:
+                throw new ArtioInitiationException(
+                        "Logon TIMED_OUT for " + senderCompId, null);
+            case EXECUTING:
+            default:
+                throw new ArtioInitiationException(
+                        "Logon did not complete within "
+                                + Duration.ofNanos(config.logonTimeoutNanos)
+                                + " for " + senderCompId,
+                        null);
+        }
     }
 
     /**
@@ -196,15 +311,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     public record SessionEndpoint(String host, int port, String targetCompId) { }
 
     /**
-     * Bootstrap-time configuration. v1 carries only the engine log
-     * directory; production deployments will grow TLS, sequence-number
-     * persistence, heartbeat-interval defaults, etc.
+     * Bootstrap-time configuration. v1 carries the engine log directory,
+     * the FixLibrary poll fragment limit, the polling-thread idle-park
+     * duration, and the logon timeout.
      */
-    public record BootstrapConfig(@Nullable Path engineLogDir) {
+    public record BootstrapConfig(
+            @Nullable Path engineLogDir,
+            int pollFragmentLimit,
+            long idleParkNanos,
+            long logonTimeoutNanos) {
 
         public BootstrapConfig {
-            // Reify File-based validation in the future; v1 accepts any
-            // path (null means "use a temp dir").
             if (engineLogDir != null) {
                 final File f = engineLogDir.toFile();
                 if (f.exists() && !f.isDirectory()) {
@@ -212,10 +329,27 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                             "engineLogDir exists and is not a directory: " + engineLogDir);
                 }
             }
+            if (pollFragmentLimit <= 0) {
+                throw new IllegalArgumentException(
+                        "pollFragmentLimit must be positive, was: " + pollFragmentLimit);
+            }
+            if (idleParkNanos < 0L) {
+                throw new IllegalArgumentException(
+                        "idleParkNanos must be non-negative, was: " + idleParkNanos);
+            }
+            if (logonTimeoutNanos <= 0L) {
+                throw new IllegalArgumentException(
+                        "logonTimeoutNanos must be positive, was: " + logonTimeoutNanos);
+            }
         }
 
+        /**
+         * Default configuration: no log dir override, fragmentLimit=10,
+         * idle-park=1 ms, logon timeout=10 s. Honors F-003 R-05 +
+         * F-004 R-06.
+         */
         public static BootstrapConfig defaults() {
-            return new BootstrapConfig(null);
+            return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L);
         }
     }
 }
