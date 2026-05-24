@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
@@ -47,6 +48,7 @@ public final class NoiseAgent extends Agent {
     private final AtomicLong wakeupCount = new AtomicLong();
     private final AtomicLong submittedOrders = new AtomicLong();
     private final AtomicLong receivedReports = new AtomicLong();
+    private final AtomicLong receivedTrades = new AtomicLong();
     private final AtomicLong submitFailures = new AtomicLong();
 
     /**
@@ -113,6 +115,18 @@ public final class NoiseAgent extends Agent {
     }
 
     /**
+     * Count of inbound {@link ExecutionReportEvent}s with an {@link
+     * ExecType} signalling an actual trade ({@link ExecType#TRADE},
+     * {@link ExecType#FILL}, {@link ExecType#PARTIAL_FILL}). Distinct
+     * from {@link #receivedReports} which counts all reports — useful
+     * for assertions about the matching engine vs. the FIX session
+     * layer.
+     */
+    public long receivedTrades() {
+        return receivedTrades.get();
+    }
+
+    /**
      * Total submit failures (typically {@link ConnectorNotReadyException}
      * due to transient state or back-pressure).
      */
@@ -152,8 +166,14 @@ public final class NoiseAgent extends Agent {
     @Override
     public void onExecutionReport(final ExecutionReportEvent e) {
         receivedReports.incrementAndGet();
+        final ExecType execType = e.execType();
+        if (execType == ExecType.TRADE
+                || execType == ExecType.FILL
+                || execType == ExecType.PARTIAL_FILL) {
+            receivedTrades.incrementAndGet();
+        }
         LOG.debug("Agent {} received {} for {} (cumQty={} leavesQty={})",
-                id(), e.execType(), e.clOrdId(), e.cumQty(), e.leavesQty());
+                id(), execType, e.clOrdId(), e.cumQty(), e.leavesQty());
     }
 
     private void scheduleNext() {

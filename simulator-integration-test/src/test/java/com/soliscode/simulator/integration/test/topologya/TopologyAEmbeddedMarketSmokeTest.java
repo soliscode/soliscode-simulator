@@ -19,6 +19,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
 import com.soliscode.market.app.MarketApplication;
+import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agents.core.NoiseAgent;
@@ -30,39 +31,36 @@ import com.soliscode.simulator.kernel.DefaultScheduler;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Topology A embedded-market smoke (F-004 / T-0018). First real
- * end-to-end FIX 4.4 round-trip between the simulator and the sibling
- * market — both running inside this JVM.
+ * Topology A embedded-market smoke (F-004 / T-0018, tightened in T-0019).
+ * First real end-to-end FIX 4.4 round-trip between the simulator and
+ * the sibling market — both running inside this JVM — that also
+ * exercises the matching engine.
  *
- * <p>Steps:
- * <ol>
- *   <li>Allocate free TCP ports for the market's order-entry,
- *       market-data, and drop-copy acceptors.</li>
- *   <li>Start the market application via Spring with the
- *       {@code topology-a} profile.</li>
- *   <li>Boot the simulator's {@link ArtioConnectorBootstrap}; build a
- *       {@link ArtioMarketConnector} for one {@link NoiseAgent} that
- *       opens an OE+MD session pair over loopback.</li>
- *   <li>Run the kernel briefly; assert that at least one
- *       {@link com.soliscode.simulator.agent.api.ExecutionReportEvent}
- *       was delivered to the agent's mailbox.</li>
- * </ol>
+ * <p>Two {@link NoiseAgent}s ({@code SIM_AGENT1}, {@code SIM_AGENT2})
+ * each open an OE+MD FIX session pair against the embedded market and
+ * submit random-direction LIMIT orders at the same {@code AAPL} price.
+ * Random sides plus two firms (so self-match-prevention does not fire)
+ * means cross-agent fills are practically guaranteed. The market state
+ * is explicitly opened in {@link #startMarketAndConnector()} so the
+ * matching engine accepts orders instead of returning
+ * {@code REJECTED("Market not open for trading")}.
  *
- * <p>Teardown order (per F-004 R-10): agent {@code requestStop} →
- * connector {@code disconnect} → market context close → bootstrap
+ * <p>Teardown order (per F-004 R-10): agents {@code requestStop} →
+ * connectors {@code disconnect} → market context close → bootstrap
  * close (FixLibrary, FixEngine, MediaDriver).
  */
 final class TopologyAEmbeddedMarketSmokeTest {
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAEmbeddedMarketSmokeTest.class);
 
-    private static final String AGENT_ID = "SIM_AGENT1";
+    private static final String AGENT1_ID = "SIM_AGENT1";
+    private static final String AGENT2_ID = "SIM_AGENT2";
     private static final String MARKET_COMP_ID = "MARKET";
     private static final String INSTRUMENT = "AAPL";
     private static final long ORDER_QTY = 100L;
     /// AAPL `tick-size` is 1 in the fixture YAML, so `limitPriceTicks`
-    /// is a raw integer price. 100 chosen to land mid-book; the
-    /// matching engine accepts it whether or not it crosses.
+    /// is a raw integer price. Both agents use the same price so their
+    /// random-side orders cross.
     private static final long ORDER_PRICE_TICKS = 100L;
 
     @Nullable private ConfigurableApplicationContext marketContext;
@@ -70,8 +68,10 @@ final class TopologyAEmbeddedMarketSmokeTest {
     @Nullable private DefaultScheduler scheduler;
     @Nullable private AgentKernel kernel;
     @Nullable private ForkJoinPool fjp;
-    @Nullable private ArtioMarketConnector connector;
-    @Nullable private NoiseAgent agent;
+    @Nullable private ArtioMarketConnector connector1;
+    @Nullable private ArtioMarketConnector connector2;
+    @Nullable private NoiseAgent agent1;
+    @Nullable private NoiseAgent agent2;
 
     @BeforeEach
     void startMarketAndConnector() {
@@ -95,6 +95,10 @@ final class TopologyAEmbeddedMarketSmokeTest {
                         "--market.market-data.port=" + mdPort,
                         "--market.drop-copy.port=" + dcPort);
 
+        // Open the market so submitted orders book / match instead of
+        // rejecting with "Market not open for trading".
+        marketContext.getBean(MarketStateManager.class).open();
+
         Awaitility.await("market OE port bind")
                 .atMost(20, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -110,70 +114,70 @@ final class TopologyAEmbeddedMarketSmokeTest {
         fjp = new ForkJoinPool(2);
         kernel = new AgentKernel(scheduler, fjp);
 
-        final AgentId agentId = new AgentId(AGENT_ID);
-        connector = bootstrap.createSplitConnector(
-                agentId, kernel, kernel,
-                new ArtioConnectorBootstrap.SessionEndpoint("127.0.0.1", oePort, MARKET_COMP_ID),
-                new ArtioConnectorBootstrap.SessionEndpoint("127.0.0.1", mdPort, MARKET_COMP_ID));
+        connector1 = openConnector(bootstrap, kernel, AGENT1_ID, oePort, mdPort);
+        connector2 = openConnector(bootstrap, kernel, AGENT2_ID, oePort, mdPort);
 
-        Awaitility.await("connector READY")
-                .atMost(15, TimeUnit.SECONDS)
-                .pollInterval(50, TimeUnit.MILLISECONDS)
-                .until(() -> connector != null && connector.state() == MarketConnectorState.READY);
-
-        agent = new NoiseAgent(
-                agentId, connector,
+        agent1 = new NoiseAgent(
+                new AgentId(AGENT1_ID), connector1,
                 new Random(42L),
                 /* arrivalRateHz */ 20.0,
                 /* stopAfterWakeups */ 50L,
                 INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS);
-        kernel.register(agent);
+        agent2 = new NoiseAgent(
+                new AgentId(AGENT2_ID), connector2,
+                new Random(99L),
+                20.0,
+                50L,
+                INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS);
+        kernel.register(agent1);
+        kernel.register(agent2);
     }
 
     @Test
-    void noiseAgentRoundTripsAtLeastOneExecutionReport() {
-        // Drive simulated time forward — the scheduler's `runUntil`
-        // dispatches each wakeup synchronously. We run for 2 s of
-        // simulated time which, at the 20 Hz Poisson rate, yields ~40
-        // wakeups; each surviving READY wakeup submits one NewOrderSingle.
+    void crossingAgentsProduceAtLeastOneTrade() {
+        // Drive simulated time forward — the scheduler dispatches each
+        // wakeup synchronously. 2 s × 20 Hz × 2 agents → ~80 outbound
+        // orders; random sides on the same instrument+price produce
+        // cross-agent matches via the open AAPL book.
         scheduler.runUntil(2_000_000_000L);
 
-        final NoiseAgent a = agent;
-        assertThat(a).as("agent registered").isNotNull();
+        final NoiseAgent a1 = agent1;
+        final NoiseAgent a2 = agent2;
+        assertThat(a1).as("agent1 registered").isNotNull();
+        assertThat(a2).as("agent2 registered").isNotNull();
 
-        Awaitility.await("agent submitted at least one order")
+        Awaitility.await("agents submitted at least one order each")
                 .atMost(10, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
-                .until(() -> a.submittedOrders() >= 1L);
+                .until(() -> a1.submittedOrders() >= 1L && a2.submittedOrders() >= 1L);
 
-        Awaitility.await("agent received at least one ExecutionReport")
-                .atMost(10, TimeUnit.SECONDS)
+        // The strict tightening — at least one ExecType.TRADE landed on
+        // one of the two agents, which can only happen if the matching
+        // engine matched orders end-to-end.
+        Awaitility.await("at least one ExecType.TRADE delivered")
+                .atMost(15, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
-                .until(() -> a.receivedReports() >= 1L);
+                .until(() -> a1.receivedTrades() + a2.receivedTrades() >= 1L);
 
-        assertThat(a.submittedOrders())
-                .as("submitted orders").isPositive();
-        assertThat(a.receivedReports())
-                .as("received execution reports").isPositive();
+        assertThat(a1.submittedOrders()).as("agent1 submitted orders").isPositive();
+        assertThat(a2.submittedOrders()).as("agent2 submitted orders").isPositive();
+        assertThat(a1.receivedReports() + a2.receivedReports())
+                .as("total execution reports").isPositive();
+        assertThat(a1.receivedTrades() + a2.receivedTrades())
+                .as("cross-agent trades").isPositive();
     }
 
     @AfterEach
     void teardown() {
-        // Per F-004 R-10: agent → connector → market context → bootstrap.
-        if (agent != null && kernel != null) {
-            try {
-                kernel.requestStop(agent.id(), "test-end");
-            } catch (final RuntimeException e) {
-                LOG.warn("requestStop threw during teardown", e);
-            }
+        // Per F-004 R-10: agents → connectors → market context → bootstrap.
+        if (agent1 != null && kernel != null) {
+            stopAgent(agent1.id());
         }
-        if (connector != null) {
-            try {
-                connector.disconnect();
-            } catch (final RuntimeException e) {
-                LOG.warn("connector.disconnect threw during teardown", e);
-            }
+        if (agent2 != null && kernel != null) {
+            stopAgent(agent2.id());
         }
+        disconnectQuietly(connector1);
+        disconnectQuietly(connector2);
         if (marketContext != null) {
             try {
                 marketContext.close();
@@ -194,6 +198,46 @@ final class TopologyAEmbeddedMarketSmokeTest {
     }
 
     // ---- helpers ---------------------------------------------------------
+
+    private static ArtioMarketConnector openConnector(final ArtioConnectorBootstrap b,
+                                                      final AgentKernel kernelArg,
+                                                      final String agentId,
+                                                      final int oePort,
+                                                      final int mdPort) {
+        // AgentKernel implements both KernelHandle (for inbound timestamps)
+        // and MailboxSink (for enqueueing inbound events into the agent's
+        // mailbox), so it's passed twice.
+        final ArtioMarketConnector c = b.createSplitConnector(
+                new AgentId(agentId), kernelArg, kernelArg,
+                new ArtioConnectorBootstrap.SessionEndpoint("127.0.0.1", oePort, MARKET_COMP_ID),
+                new ArtioConnectorBootstrap.SessionEndpoint("127.0.0.1", mdPort, MARKET_COMP_ID));
+        Awaitility.await("connector READY for " + agentId)
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> c.state() == MarketConnectorState.READY);
+        return c;
+    }
+
+    private void stopAgent(final AgentId id) {
+        try {
+            if (kernel != null) {
+                kernel.requestStop(id, "test-end");
+            }
+        } catch (final RuntimeException e) {
+            LOG.warn("requestStop threw during teardown for {}", id, e);
+        }
+    }
+
+    private static void disconnectQuietly(final @Nullable ArtioMarketConnector c) {
+        if (c == null) {
+            return;
+        }
+        try {
+            c.disconnect();
+        } catch (final RuntimeException e) {
+            LOG.warn("connector.disconnect threw during teardown", e);
+        }
+    }
 
     private static boolean portIsOpen(final String host, final int port) {
         try (Socket s = new Socket()) {
