@@ -1,0 +1,350 @@
+# Feature 004 — Topology A embedded-market smoke: Design
+
+## Summary
+
+A single JUnit 5 + Spring Boot + Awaitility smoke test in `simulator-integration-test` that drives the first real end-to-end FIX 4.4 round-trip between the simulator's Artio initiator and the market application's QuickFIX/J acceptor — both running inside the test JVM. The test exists to close the structural gap that F-003 (T-0015 / T-0016 / T-0017) explicitly deferred: until now, the connector code has been exercised only against `StubSessionSender`. This is where the real Artio runtime, the real wire format, the real session-layer authentication, and the real matching engine first meet.
+
+To make the smoke pass, three structural pieces land here that F-003 left unfilled:
+
+1. **`ArtioConnectorBootstrap` polling thread** — Artio's `FixLibrary` makes no progress unless something calls `poll(fragmentLimit)`. Today nothing does.
+2. **Async logon polling** — `initiate(...)` throws if `reply.resultIfPresent()` returns null synchronously. It always does on a real Aeron+TCP path.
+3. **Inbound Artio `SessionHandler`** — `ArtioMarketConnector.onExecutionReport(...)` is reachable from unit tests but no Artio code path invokes it today.
+
+The fourth piece is the smoke test itself, plus the market-app integration plumbing (Maven dep, Spring profile, fixture YAML, port allocation).
+
+## Scope
+
+**In scope:**
+- F-004 documentation (`requirements.md`, this file)
+- `simulator-connector` polling thread + async logon + inbound `SessionHandler` with `ExecutionReport` decoder + inbound routing registry
+- `simulator-agents-core` — `NoiseAgent` extended to actually submit orders via its `MarketConnector`
+- `simulator-integration-test` — Maven dependency on `market-app`; topology-a YAML fixture; `TopologyAEmbeddedMarketSmokeTest`
+- Free-port allocator helper for the test
+- Lifecycle / teardown ordering
+
+**Out of scope:**
+- Market-data inbound decoding (`MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh`)
+- Cancel/replace flow (`OrderCancelRequest`, `OrderCancelReplaceRequest`)
+- Multi-agent smoke
+- Reconnect smoke (kill connection mid-flight, assert reconnect)
+- Accelerated time
+- TLS
+- Drop-copy session decoding
+
+## Derivation Notes
+
+| Question | Answer | Rationale |
+|----------|--------|-----------|
+| Do simulator and market share an Aeron MediaDriver? | No — each runs its own embedded MediaDriver with separate Aeron directories. | They communicate only over TCP-FIX on the wire. Sharing the MediaDriver would couple their internal threading without buying anything; the wire format is FIX regardless. The two Aeron domains are internal-only to each side's Artio engine ↔ library comms. |
+| Polling thread or test-driven `pollOnce()`? | Background polling thread, started lazily on `ensureStarted()`. | Production code is single-process; the polling thread is what production will use too. Exposing a `pollOnce()` for tests creates two code paths to keep in sync. The smoke uses `Awaitility` against side effects (state, fill counter) — no need to drive polling explicitly. |
+| Where does inbound routing live? | A per-bootstrap `Map<Long, ArtioMarketConnector>` keyed on `session.id()`, populated when `initiate(...)` returns. | Artio's `SessionHandler` receives a `Session` reference on every callback; mapping by `session.id()` (a stable long set at logon) is O(1) and avoids holding the connector reference in a side-channel. The bootstrap is the natural owner because it owns the FixLibrary; the connector itself stays Artio-clean (`SessionSender` is the only Artio touchpoint per F-003). |
+| One SessionHandler or one per session? | One bootstrap-level handler that demultiplexes by `session.id()`. | The Artio API gives the handler a `Session` argument on every callback. Allocating per-session handlers would add fan-out without saving any lookup work. |
+| Does the smoke use the FIX 4.4 generated decoder for ExecutionReport? | Yes — the same exec-maven-plugin generation that F-003 wired in T-0017 also produced `ExecutionReportDecoder`. | Already on the classpath, already covered by the codec-generation pipeline. No need for hand-rolled OTF parsing. |
+| Sync wait for logon or pure event-driven? | Sync wait with a deadline. `initiate()` polls the `Reply` (with `Thread.yield()`) until `Reply.isExecuting() == false` or the deadline elapses; on success returns the `Session`; on failure throws an `ArtioInitiationException`. The polling thread runs concurrently and makes the FixLibrary tick. | The agent kernel does not start submitting until the connector is `READY`. Blocking the caller of `createSplitConnector(...)` keeps the API synchronous to the agent's controller, which is the natural shape: "wire up an agent and tell me when its connector is ready". An event-driven variant is possible but adds state-machine complexity that the smoke does not need. |
+| How does the test give the market a different port each run? | `DynamicPropertyRegistry` is not used (the test doesn't extend a Spring base class); instead, the test allocates ports first, then constructs a `Map<String, Object>` of property overrides and passes them via `SpringApplicationBuilder.properties(...)`. | Avoids depending on `@SpringBootTest` / `@DynamicPropertySource` machinery — the test stands alone. Property names match the market's `application-topology-a.yml` schema (`market.order-entry.port`, `market.market-data.port`, `market.drop-copy.port`). |
+| Topology A profile or topology-a profile? | `topology-a` — the market's profile name uses a hyphen and that matches the `spring.profiles.group.topology-a` declaration in `application.yml`. | One source of truth: whatever the market declares is what the simulator activates. |
+| Bcrypt password or anonymous logon? | Anonymous logon. The market's `PasswordAuthenticator.authenticate(senderCompId, plaintextPassword)` returns `true` when no hash is registered for that `SenderCompID`. The fixture YAML does not register any. | Bcrypt round-trip is unnecessary noise for a connectivity smoke; the password layer is exercised separately in market-side tests. |
+| What instrument does the NoiseAgent trade? | `AAPL` (instrument id 1, tick-size 10000 per the topology-a fixture). | Matches the market's smallest test instrument. The agent's `Order.limitPriceTicks` is a wire-level integer; the smoke uses a sensible mid-market value (`5_000_000` ticks). |
+| Test runs how long? | `Awaitility.atMost(10, SECONDS).pollInterval(100, MILLISECONDS)` between events; total wall-clock budget per test method ~30 s including market boot. | Market boot is the long pole. A 10 s logon ceiling plus a 10 s "first ER" ceiling plus 10 s teardown matches the market's own `TopologyASystemTest` cadence. |
+| Where do test fixtures live? | `simulator-integration-test/src/test/resources/topology-a/market-config.yml`. | Mirrors the market's own naming. Loaded with `spring.config.location=...`. |
+
+## Implementation Approach
+
+### Module changes
+
+```
+simulator-connector/
+└── src/main/java/com/soliscode/simulator/connector/
+    ├── ArtioConnectorBootstrap.java                 (extend: polling thread, async initiate, inbound handler)
+    ├── ArtioInboundSessionHandler.java              (NEW — implements uk.co.real_logic.artio.library.SessionHandler)
+    └── ArtioInitiationException.java                (NEW — initiator-side failure)
+
+simulator-agents-core/
+└── src/main/java/com/soliscode/simulator/agents/core/
+    └── NoiseAgent.java                              (extend: takes MarketConnector; submits on wakeup)
+
+simulator-integration-test/
+├── pom.xml                                          (add market-app + Awaitility deps)
+├── src/test/java/com/soliscode/simulator/integration/test/topologya/
+│   ├── TopologyAEmbeddedMarketSmokeTest.java        (NEW)
+│   └── FreePort.java                                (NEW — free-port allocator helper)
+└── src/test/resources/topology-a/
+    └── market-config.yml                            (NEW — minimal market fixture)
+```
+
+### Bootstrap polling thread + inbound dispatch
+
+```java
+public final class ArtioConnectorBootstrap implements AutoCloseable {
+
+    private final AtomicReference<Thread> pollThread = new AtomicReference<>();
+    private final Map<Long, ArtioMarketConnector> sessionRoutes = new ConcurrentHashMap<>();
+    private final AtomicBoolean shutdownRequested = new AtomicBoolean();
+
+    private void ensureStarted() {
+        if (started.compareAndSet(false, true)) {
+            // ...launch MediaDriver, FixEngine
+            final LibraryConfiguration libCfg = new LibraryConfiguration()
+                    .libraryAeronChannels(List.of("aeron:ipc"))
+                    .sessionAcquireHandler((session, info) ->
+                            new ArtioInboundSessionHandler(session, this::routeFor));
+            fixLibrary = FixLibrary.connect(libCfg);
+
+            // Polling thread — drives library.poll until close.
+            final Thread t = new Thread(this::pollLoop, "simulator-artio-poll");
+            t.setDaemon(true);
+            pollThread.set(t);
+            t.start();
+        }
+    }
+
+    private void pollLoop() {
+        while (!shutdownRequested.get()) {
+            final int fragments = fixLibrary.poll(config.pollFragmentLimit);
+            if (fragments == 0) {
+                LockSupport.parkNanos(config.idleParkNanos);
+            }
+        }
+    }
+}
+```
+
+Inbound message dispatch routes via `session.id()`:
+
+```java
+final class ArtioInboundSessionHandler implements SessionHandler {
+
+    private final LongFunction<ArtioMarketConnector> router;
+    // ExecutionReportDecoder is package-private + reused; one per handler instance.
+    private final ExecutionReportDecoder decoder = new ExecutionReportDecoder();
+    private final AsciiBuffer asciiBuffer = new MutableAsciiBuffer();
+
+    public Action onMessage(DirectBuffer buffer, int offset, int length, int libraryId,
+                            Session session, int sequenceIndex, long messageType, ...) {
+        if (messageType != EXECUTION_REPORT_MSG_TYPE) {
+            return Action.CONTINUE;
+        }
+        final ArtioMarketConnector route = router.apply(session.id());
+        if (route == null) {
+            // Unknown session — log and drop.
+            return Action.CONTINUE;
+        }
+        asciiBuffer.wrap(buffer);
+        decoder.decode(asciiBuffer, offset, length);
+        final ExecutionReportEvent event = toEvent(decoder, route);
+        route.onExecutionReport(event);
+        return Action.CONTINUE;
+    }
+}
+```
+
+`initiate(...)` becomes:
+
+```java
+private Session initiate(String senderCompId, SessionEndpoint endpoint, ArtioMarketConnector connector) {
+    final Reply<Session> reply = fixLibrary.initiate(
+            SessionConfiguration.builder()
+                    .address(endpoint.host(), endpoint.port())
+                    .senderCompId(senderCompId)
+                    .targetCompId(endpoint.targetCompId())
+                    .build());
+
+    final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
+    while (System.nanoTime() < deadlineNs) {
+        if (!reply.isExecuting()) {
+            final Session result = reply.resultIfPresent();
+            if (result != null) {
+                sessionRoutes.put(result.id(), connector);
+                return result;
+            }
+            throw new ArtioInitiationException(
+                    "Logon failed for " + senderCompId + ": state=" + reply.state(),
+                    reply.error());
+        }
+        Thread.yield();
+    }
+    throw new ArtioInitiationException("Logon timed out for " + senderCompId, null);
+}
+```
+
+When `createSplitConnector(...)` catches an `ArtioInitiationException`, it surfaces `connector.onFailure(...)` and rethrows.
+
+### NoiseAgent submit-on-wakeup
+
+```java
+public final class NoiseAgent extends Agent {
+
+    private final MarketConnector connector;
+    private final Random rng;
+    private final double arrivalRateHz;
+    private final long stopAfterWakeups;
+    private final String instrument;
+    private final long quantity;
+    private final long limitPriceTicks;
+
+    private final AtomicLong wakeupCount = new AtomicLong();
+    private final AtomicLong submittedOrders = new AtomicLong();
+    private final AtomicLong receivedReports = new AtomicLong();
+
+    @Override
+    public void onWakeup(WakeupContext ctx) {
+        final long count = wakeupCount.incrementAndGet();
+        if (connector.state() == MarketConnectorState.READY) {
+            try {
+                final Side side = rng.nextBoolean() ? Side.BUY : Side.SELL;
+                connector.submit(new Order(instrument, side, OrderType.LIMIT,
+                        TimeInForce.DAY, quantity, limitPriceTicks, null));
+                submittedOrders.incrementAndGet();
+            } catch (ConnectorNotReadyException e) {
+                // back-pressure or transient state — count, swallow, re-schedule
+            }
+        }
+        if (count < stopAfterWakeups) {
+            scheduleNext();
+        }
+    }
+
+    @Override
+    public void onExecutionReport(ExecutionReportEvent e) {
+        receivedReports.incrementAndGet();
+    }
+}
+```
+
+The first call site for this constructor is the smoke test itself. The existing kernel walking-skeleton smoke test (the one from T-0014) uses the old NoiseAgent that didn't take a connector — to keep it green a second constructor (no connector) or a `NullMarketConnector` test double is provided. The simpler path is: keep the connector-required constructor as the only one, and update the walking-skeleton smoke to pass a null-pattern connector.
+
+### Smoke test shape
+
+```java
+final class TopologyAEmbeddedMarketSmokeTest {
+
+    private @Nullable ConfigurableApplicationContext marketContext;
+    private @Nullable ArtioConnectorBootstrap bootstrap;
+    private @Nullable AgentKernel kernel;
+    private @Nullable ForkJoinPool fjp;
+
+    @BeforeEach
+    void startMarketAndConnector() {
+        final int oePort = FreePort.allocate();
+        final int mdPort = FreePort.allocate();
+        final int dcPort = FreePort.allocate();
+        marketContext = new SpringApplicationBuilder(MarketApplication.class)
+                .profiles("topology-a")
+                .properties(Map.of(
+                        "spring.config.location", "classpath:topology-a/market-config.yml",
+                        "market.order-entry.port", oePort,
+                        "market.market-data.port", mdPort,
+                        "market.drop-copy.port", dcPort))
+                .web(WebApplicationType.NONE)
+                .run();
+
+        // Wait for OE acceptor to bind.
+        Awaitility.await().atMost(15, SECONDS).until(() -> portIsOpen("127.0.0.1", oePort));
+
+        bootstrap = new ArtioConnectorBootstrap(BootstrapConfig.defaults());
+        fjp = new ForkJoinPool(2);
+        final DefaultScheduler scheduler = new DefaultScheduler();
+        kernel = new AgentKernel(scheduler, fjp);
+        scheduler.start();
+
+        final AgentId agentId = new AgentId("SIM_AGENT1");
+        final MarketConnector connector = bootstrap.createSplitConnector(
+                agentId, kernel, kernel,
+                new SessionEndpoint("127.0.0.1", oePort, "MARKET"),
+                new SessionEndpoint("127.0.0.1", mdPort, "MARKET"));
+        connector.connect();
+
+        Awaitility.await().atMost(10, SECONDS)
+                .until(() -> connector.state() == MarketConnectorState.READY);
+
+        final NoiseAgent agent = new NoiseAgent(agentId, connector,
+                new Random(42), /* rateHz */ 10.0,
+                /* stopAfter */ 5L, "AAPL", 100L, 5_000_000L);
+        kernel.register(agent);
+
+        this.agent = agent;
+        this.connector = connector;
+    }
+
+    @Test
+    void executionReportRoundTrip() {
+        Awaitility.await().atMost(10, SECONDS)
+                .pollInterval(100, MILLISECONDS)
+                .until(() -> agent.receivedReports() >= 1);
+
+        assertThat(agent.submittedOrders()).isPositive();
+        assertThat(agent.receivedReports()).isPositive();
+    }
+
+    @AfterEach
+    void teardown() {
+        if (agent != null) kernel.requestStop(agent.id(), "test-end");
+        if (connector != null) connector.disconnect();
+        if (marketContext != null) marketContext.close();
+        if (bootstrap != null) bootstrap.close();
+        if (fjp != null) fjp.shutdownNow();
+    }
+}
+```
+
+### Fixture YAML shape
+
+`simulator-integration-test/src/test/resources/topology-a/market-config.yml` is a minimal copy of the market's own `application-topology-a.yml` with:
+
+- `market.firms[]` adding a "Simulator Firm" with `target-comp-id: SIM_AGENT1.OE`
+- `market.sessions.list[]` adding `target-comp-id: SIM_AGENT1.MD` of session-type `MARKET_DATA`
+- The standard topology-a defaults (in-memory store, persistence off, metrics off, ports set to `0` then overridden by Spring properties)
+- One AAPL instrument
+
+The market's own existing topology-a defaults are sourced via `spring.config.import` to keep the fixture minimal.
+
+## Data Flow
+
+```mermaid
+sequenceDiagram
+    participant T as TopologyAEmbeddedMarketSmokeTest
+    participant M as MarketApplication (Spring)
+    participant B as ArtioConnectorBootstrap
+    participant C as ArtioMarketConnector
+    participant K as AgentKernel
+    participant A as NoiseAgent
+    participant FE as Market QFJ FIX acceptor
+    participant FI as Simulator Artio FIX initiator
+
+    T->>M: SpringApplicationBuilder.run(topology-a)
+    M->>FE: bind OE acceptor on port P
+    T->>B: new ArtioConnectorBootstrap(defaults)
+    T->>B: createSplitConnector(agent, kernel, mailbox, P, Q)
+    B->>FI: FixLibrary.initiate(SessionConfiguration to 127.0.0.1:P)
+    FI->>FE: TCP connect, FIX Logon (35=A)
+    FE-->>FI: Logon (35=A)
+    B->>C: route session.id → connector
+    T->>K: kernel.register(noiseAgent)
+    K->>A: onStart, scheduleNext
+    Note over A: scheduler fires wakeup
+    A->>C: submit(Order)
+    C->>FI: Session.trySend(NewOrderSingleEncoder)
+    FI->>FE: FIX 35=D
+    FE-->>FI: FIX 35=8 ExecutionReport(NEW)
+    FI->>B: SessionHandler.onMessage(35=8)
+    B->>C: connector.onExecutionReport(event)
+    C->>K: enqueue(agentId, event)
+    K->>A: drain → onExecutionReport, increment counter
+    T->>T: Awaitility receivedReports() >= 1 → pass
+```
+
+## Error Handling
+
+| Condition | Behavior |
+|-----------|----------|
+| Market context fails to start | `SpringApplicationBuilder.run(...)` throws; test fails fast. |
+| Logon times out | `ArtioConnectorBootstrap.initiate` throws `ArtioInitiationException`; `createSplitConnector` wraps with `connector.onFailure(...)` so the agent observes `FAILED`; the test's `Awaitility` on `READY` fails with a clear timeout message. |
+| `Session.trySend` returns negative (back-pressure / not LoggedOn) | `ArtioSessionSender.send` returns false; connector throws `ConnectorNotReadyException`; `NoiseAgent.onWakeup` swallows and re-schedules. The agent may still hit the `≥1 ER` criterion on a later wakeup. |
+| Inbound `ExecutionReport` for an unknown `session.id()` | `ArtioInboundSessionHandler` logs at WARN and drops. |
+| Teardown order inverted (bootstrap closed before market context) | Documented constraint; the smoke teardown enforces the right order via sequential `@AfterEach` statements. |
+| Polling thread throws | The thread logs and exits; `close()` joins normally. The bootstrap is one-shot per test, so a poll-thread crash effectively fails subsequent FIX traffic — Awaitility will time out on `READY`. |
+
+## Open Questions
+
+- **Where should the polling-thread fragment limit + idle park be configurable from?** v1 hard-codes them in `BootstrapConfig`. A scenario/deployment YAML field is the long-term home; deferred until F-002 plumbs the controller-side config flow.
+- **Should the smoke also assert that the order produced a fill (`ExecType.TRADE`)?** v1 asserts `≥1 ExecutionReport` (any type) — sufficient to prove the round-trip works. A "fill" assertion requires seeding the book with a counter-party order first; that's the natural next test.
