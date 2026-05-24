@@ -1,0 +1,154 @@
+package com.soliscode.simulator.connector;
+
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Schedules reconnect attempts with exponential backoff. Per F-003 R-10.
+ *
+ * <p>Lifecycle:
+ * <ul>
+ *   <li>The owning {@link ArtioMarketConnector} calls {@link
+ *       #sessionDropped()} when a session it relied on goes down
+ *       unexpectedly while the connector was {@code READY}.</li>
+ *   <li>The reconnector schedules the first attempt via {@link
+ *       ReconnectScheduler#scheduleIn} at {@code
+ *       ReconnectPolicy.initialBackoffNanos()}.</li>
+ *   <li>When the scheduled attempt fires, the reconnector invokes the
+ *       supplied {@code attemptCallback}. The callback is expected to
+ *       initiate a fresh logon via the underlying transport
+ *       (production: {@code FixLibrary.initiate(...)}).</li>
+ *   <li>If logon succeeds, the connector notifies the reconnector via
+ *       {@link #sessionRecovered()}; pending state is cleared and the
+ *       attempt counter resets.</li>
+ *   <li>If logon fails (no recovery notification before the next
+ *       scheduled fire), the reconnector schedules another attempt at
+ *       a doubled backoff, capped at {@code maxBackoffNanos}.</li>
+ *   <li>After {@code maxAttempts} attempts (when {@code maxAttempts > 0})
+ *       without recovery, the reconnector invokes {@code failureCallback}
+ *       and stops. {@code maxAttempts == 0} means unlimited.</li>
+ * </ul>
+ *
+ * <p>Thread model: methods are intended to be called from the connector's
+ * inbound-dispatch thread (state-change observers); {@link
+ * ReconnectScheduler} fires the scheduled task on whichever thread the
+ * underlying scheduler dispatches on. State writes happen under an
+ * {@link AtomicBoolean} guard for the same reason {@code AgentKernel}
+ * uses one — exactly one drain in flight at a time.
+ */
+public final class Reconnector {
+
+    private static final Logger LOG = LoggerFactory.getLogger(Reconnector.class);
+
+    private final ReconnectScheduler scheduler;
+    private final ReconnectPolicy policy;
+    private final Runnable attemptCallback;
+    private final Runnable failureCallback;
+    private final AtomicBoolean active = new AtomicBoolean();
+
+    private int attemptsTaken;
+    private @Nullable Runnable pendingTask;
+
+    public Reconnector(final ReconnectScheduler schedulerArg,
+                       final ReconnectPolicy policyArg,
+                       final Runnable attemptCallbackArg,
+                       final Runnable failureCallbackArg) {
+        this.scheduler = Objects.requireNonNull(schedulerArg, "scheduler");
+        this.policy = Objects.requireNonNull(policyArg, "policy");
+        this.attemptCallback = Objects.requireNonNull(attemptCallbackArg, "attemptCallback");
+        this.failureCallback = Objects.requireNonNull(failureCallbackArg, "failureCallback");
+    }
+
+    /** True iff a reconnect cycle is currently in progress. */
+    public boolean isActive() {
+        return active.get();
+    }
+
+    /** Number of attempts taken in the current cycle (0 when not active). */
+    public int attemptsTaken() {
+        return attemptsTaken;
+    }
+
+    /**
+     * Notify the reconnector that a session it relied on has dropped.
+     * Idempotent — if a reconnect cycle is already active, this call
+     * is ignored.
+     */
+    public void sessionDropped() {
+        if (!active.compareAndSet(false, true)) {
+            return;
+        }
+        attemptsTaken = 0;
+        scheduleNext();
+    }
+
+    /**
+     * Notify the reconnector that the session has come back up. Cancels
+     * any pending attempt and resets the cycle. Idempotent.
+     */
+    public void sessionRecovered() {
+        if (!active.compareAndSet(true, false)) {
+            return;
+        }
+        LOG.debug("Reconnector: session recovered after {} attempts", attemptsTaken);
+        attemptsTaken = 0;
+        pendingTask = null;
+    }
+
+    private void scheduleNext() {
+        final long backoff = policy.backoffForAttempt(attemptsTaken);
+        final Runnable task = this::fireAttempt;
+        pendingTask = task;
+        scheduler.scheduleIn(backoff, task);
+    }
+
+    private void fireAttempt() {
+        // A late-firing task whose cycle was cancelled by sessionRecovered
+        // is a no-op.
+        if (!active.get() || pendingTask != currentTaskRef()) {
+            return;
+        }
+        attemptsTaken++;
+        LOG.debug("Reconnector: attempt {} firing", attemptsTaken);
+        try {
+            attemptCallback.run();
+        } catch (final Throwable t) {
+            LOG.warn("Reconnector: attemptCallback threw", t);
+        }
+
+        // If the callback synchronously recovered the session, the
+        // recover hook will have flipped `active` to false.
+        if (!active.get()) {
+            return;
+        }
+
+        if (policy.maxAttempts() > 0 && attemptsTaken >= policy.maxAttempts()) {
+            LOG.warn("Reconnector: max attempts ({}) exhausted, firing failureCallback",
+                    policy.maxAttempts());
+            active.set(false);
+            attemptsTaken = 0;
+            pendingTask = null;
+            try {
+                failureCallback.run();
+            } catch (final Throwable t) {
+                LOG.error("Reconnector: failureCallback threw", t);
+            }
+            return;
+        }
+
+        scheduleNext();
+    }
+
+    /**
+     * Read the {@code pendingTask} reference. Wrapped to make the
+     * identity-comparison in {@link #fireAttempt} read more naturally;
+     * also gives NullAway a single point at which the field is read.
+     */
+    private @Nullable Runnable currentTaskRef() {
+        return pendingTask;
+    }
+}
