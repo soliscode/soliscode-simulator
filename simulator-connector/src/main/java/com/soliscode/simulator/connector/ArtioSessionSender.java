@@ -1,0 +1,188 @@
+package com.soliscode.simulator.connector;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Objects;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
+
+import uk.co.real_logic.artio.builder.Encoder;
+import uk.co.real_logic.artio.session.Session;
+
+/**
+ * Production {@link SessionSender} that wraps an Artio {@link Session}
+ * and translates {@link FixOutboundMessage} values into the Artio
+ * generated FIX 4.4 encoders.
+ *
+ * <p>Per F-003. The encoders are pre-allocated mutable flyweights;
+ * each {@code send} call resets and re-populates the relevant encoder
+ * before calling {@link Session#trySend(Encoder)}. The encoders are
+ * accessed only from the agent's drain thread (per {@link SessionSender}'s
+ * threading contract), so no synchronisation is required around them.
+ *
+ * <p>Note on {@code transactTime}: FIX 4.4 expects the UTC timestamp
+ * formatted as {@code YYYYMMDD-HH:MM:SS.sss}. v1 takes the value from
+ * the JVM's wall clock at encode time; a future refinement could plug
+ * in a simulated-time source from the kernel for accelerated-mode runs.
+ */
+public final class ArtioSessionSender implements SessionSender {
+
+    /** FIX UTCTimestamp format, milliseconds precision. */
+    private static final DateTimeFormatter FIX_UTC =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
+
+    private static final Logger LOG = LoggerFactory.getLogger(ArtioSessionSender.class);
+
+    private final Session session;
+    private final String compId;
+
+    // Pre-allocated encoders. Reused across calls; reset before each populate.
+    private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
+    private final OrderCancelRequestEncoder cancelEncoder = new OrderCancelRequestEncoder();
+    private final MarketDataRequestEncoder mdRequestEncoder = new MarketDataRequestEncoder();
+
+    public ArtioSessionSender(final Session sessionArg, final String compIdArg) {
+        this.session = Objects.requireNonNull(sessionArg, "session");
+        this.compId = Objects.requireNonNull(compIdArg, "compId");
+    }
+
+    @Override
+    public boolean send(final FixOutboundMessage message) {
+        Objects.requireNonNull(message, "message");
+        final Encoder encoder = switch (message) {
+            case FixOutboundMessage.NewOrder n -> {
+                populateNewOrder(newOrderEncoder, n);
+                yield newOrderEncoder;
+            }
+            case FixOutboundMessage.OrderCancel c -> {
+                populateCancel(cancelEncoder, c);
+                yield cancelEncoder;
+            }
+            case FixOutboundMessage.MarketDataRequest m -> {
+                populateMarketDataRequest(mdRequestEncoder, m);
+                yield mdRequestEncoder;
+            }
+        };
+        final long result = session.trySend(encoder);
+        if (result < 0) {
+            // Artio's negative return codes signal back-pressure or session
+            // not-LoggedOn. Treat both as "not accepted" — the caller throws
+            // ConnectorNotReadyException.
+            LOG.debug("Artio Session.trySend returned {} on {} for compId={}",
+                    result, message.getClass().getSimpleName(), compId);
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean isLoggedOn() {
+        return session.isActive();
+    }
+
+    @Override
+    public void requestDisconnect() {
+        session.requestDisconnect();
+    }
+
+    @Override
+    public String compId() {
+        return compId;
+    }
+
+    // ---- Encoders (package-private static for unit-testability) -----------
+
+    static void populateNewOrder(final NewOrderSingleEncoder encoder,
+                                 final FixOutboundMessage.NewOrder n) {
+        encoder.reset();
+        encoder.clOrdID(n.clOrdId().value())
+                .side(n.side().wireValue())
+                .ordType(n.type().wireValue())
+                .timeInForce(n.tif().wireValue())
+                .transactTime(nowFixTimestamp());
+
+        encoder.instrument().symbol(n.instrument());
+        // OrderQty is integer; scale 0 (no fractional shares in v1).
+        encoder.orderQtyData().orderQty(n.quantity(), 0);
+
+        if (n.type() != OrderType.MARKET) {
+            // limitPriceTicks is the wire-level integer price; the
+            // instrument's tick-size factor lives outside the connector
+            // and is the agent's responsibility to apply. Scale 0 here
+            // means "use the value as-is on the wire" — for a real-money
+            // FIX run we'd negotiate the scale per instrument.
+            encoder.price(n.limitPriceTicks(), 0);
+        }
+
+        final String account = n.account();
+        if (account != null) {
+            encoder.account(account);
+        }
+    }
+
+    static void populateCancel(final OrderCancelRequestEncoder encoder,
+                               final FixOutboundMessage.OrderCancel c) {
+        encoder.reset();
+        encoder.clOrdID(c.clOrdId().value())
+                .origClOrdID(c.origClOrdId().value())
+                .side(c.side().wireValue())
+                .transactTime(nowFixTimestamp());
+
+        encoder.instrument().symbol(c.instrument());
+        encoder.orderQtyData().orderQty(c.quantity(), 0);
+    }
+
+    static void populateMarketDataRequest(final MarketDataRequestEncoder encoder,
+                                          final FixOutboundMessage.MarketDataRequest m) {
+        encoder.reset();
+        encoder.mDReqID(m.mdReqId())
+                .subscriptionRequestType(subscriptionTypeWire(m.subscriptionType()))
+                .marketDepth(m.depth())
+                .mDUpdateType(m.incremental() ? 1 : 0);
+
+        // FIX MDEntryTypes group: BID (0), OFFER (1), TRADE (2 — when
+        // includeTrades). v1 always requests BID + OFFER; TRADE is added
+        // when the agent's subscription opts in.
+        //
+        // Artio group-encoder convention: mDEntryTypesGroup(N) returns
+        // the *first* entry; call next() to advance to subsequent
+        // entries.
+        final int entryCount = m.includeTrades() ? 3 : 2;
+        var entry = encoder.mDEntryTypesGroup(entryCount).mDEntryType('0');  // BID
+        entry = entry.next().mDEntryType('1');                               // OFFER
+        if (m.includeTrades()) {
+            entry.next().mDEntryType('2');                                   // TRADE
+        }
+
+        // Related-symbols group. Each entry exposes an InstrumentEncoder
+        // via instrument() that carries the symbol setter.
+        final int symbolCount = m.instruments().size();
+        var related = encoder.relatedSymGroup(symbolCount);
+        for (int i = 0; i < symbolCount; i++) {
+            related.instrument().symbol(m.instruments().get(i));
+            if (i + 1 < symbolCount) {
+                related = related.next();
+            }
+        }
+    }
+
+    private static char subscriptionTypeWire(final FixOutboundMessage.SubscriptionType t) {
+        return switch (t) {
+            case SNAPSHOT -> '0';
+            case SUBSCRIBE -> '1';
+            case UNSUBSCRIBE -> '2';
+        };
+    }
+
+    private static byte[] nowFixTimestamp() {
+        return FIX_UTC.format(Instant.now()).getBytes(StandardCharsets.US_ASCII);
+    }
+}

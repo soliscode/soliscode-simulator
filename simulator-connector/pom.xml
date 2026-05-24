@@ -23,4 +23,84 @@
         <dependency><groupId>org.mockito</groupId><artifactId>mockito-core</artifactId><scope>test</scope></dependency>
         <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-simple</artifactId><scope>test</scope></dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <!--
+                Artio FIX 4.4 codec generation. Runs at generate-sources;
+                produces encoders / decoders under
+                target/generated-sources/codec/ in the
+                com.soliscode.simulator.connector.codec package.
+
+                The generated package path is set via the
+                fix.codecs.parent_package system property, which the
+                Artio CodecGenerationTool reads at runtime.
+            -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>generate-fix-codecs</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>java</executable>
+                            <arguments>
+                                <argument>--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED</argument>
+                                <argument>--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED</argument>
+                                <argument>--sun-misc-unsafe-memory-access=allow</argument>
+                                <argument>-Dfix.codecs.parent_package=com.soliscode.simulator.connector.codec</argument>
+                                <argument>-classpath</argument>
+                                <classpath/>
+                                <argument>uk.co.real_logic.artio.dictionary.CodecGenerationTool</argument>
+                                <argument>${project.build.directory}/generated-sources/codec</argument>
+                                <argument>${project.basedir}/src/main/resources/fix/FIX44.xml</argument>
+                            </arguments>
+                            <classpathScope>compile</classpathScope>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!--
+                Add the generated-codec directory to the compile source roots
+                so the generated encoders / decoders compile with the rest of
+                simulator-connector.
+            -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <id>add-generated-codec-sources</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>add-source</goal>
+                        </goals>
+                        <configuration>
+                            <sources>
+                                <source>${project.build.directory}/generated-sources/codec</source>
+                            </sources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!--
+                Exclude generated codec sources from Checkstyle. The
+                generated code is not subject to our hand-written-code
+                style rules.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-checkstyle-plugin</artifactId>
+                <configuration>
+                    <excludes>**/generated-sources/**,**/codec/**</excludes>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

@@ -4,6 +4,31 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0017
+
+id: T-0017
+feature: F-003 MarketConnector (Artio runtime)
+component: simulator-connector
+tags: feature, connector, artio, codec-generation, session-2-final
+blocked-by: []
+created: 2026-05-24
+updated: 2026-05-24
+
+**Finish F-003 — Artio codec generation + ArtioSessionSender + bootstrap**
+
+Acceptance criteria:
+- [x] `simulator-connector/src/main/resources/fix/FIX44.xml` exists (extracted from quickfixj-core 2.3.1)
+- [x] `mvn -pl simulator-connector generate-sources` produces FIX 4.4 codec classes under `target/generated-sources/codec/` (466 classes generated)
+- [x] Generated codecs are on the compile classpath; `simulator-connector` compiles them alongside hand-written sources
+- [x] Generated sources are excluded from Checkstyle (per-module excludes) and ErrorProne (root POM `-XepExcludedPaths` already covers `generated-sources`)
+- [x] `ArtioSessionSender` class exists; implements `SessionSender`; wraps `uk.co.real_logic.artio.session.Session`
+- [x] `ArtioSessionSender.send` dispatches `FixOutboundMessage.NewOrder` / `OrderCancel` / `MarketDataRequest` to the generated Artio encoders and calls `Session.trySend(...)`
+- [x] Unit tests instantiate the generated encoders directly (no Aeron runtime) and verify that each `FixOutboundMessage` variant populates the encoder with the right FIX field values (encode → decode round-trip)
+- [x] `ArtioConnectorBootstrap` class exists with `createSplitConnector` / `createSharedConnector` factory methods (full async logon polling deferred per scope note to the Topology A smoke session)
+- [x] Full `mvn clean install` succeeds; checkstyle 0 violations; ErrorProne + NullAway 0 findings on opted-in modules; all existing tests pass
+
+Outcome: F-003 MarketConnector is structurally complete. `FIX44.xml` extracted from `quickfixj-core` lives under `simulator-connector/src/main/resources/fix/`. `exec-maven-plugin` (forked JVM with `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` for Agrona's UnsafeApi on Java 25) runs `CodecGenerationTool` at `generate-sources`, producing 466 codec classes under `com.soliscode.simulator.connector.codec.{builder,decoder}`. `build-helper-maven-plugin` adds the generated dir to compile source roots. `ArtioSessionSender` translates `FixOutboundMessage` variants to the generated Artio encoders (NewOrderSingle / OrderCancelRequest / MarketDataRequest) via package-private static `populate*` helpers, then calls `Session.trySend`. `ArtioConnectorBootstrap` owns the per-JVM `MediaDriver` (embedded, SHARED threading) + `FixEngine` + `FixLibrary` lifecycle; `SessionEndpoint` + `BootstrapConfig` records. 40 tests pass (38 connector + 2 kernel). Surefire argLine grew an `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` for Agrona on Java 25. The full Artio round-trip with an in-process acceptor is the next session's responsibility — it shares the Aeron MediaDriver runtime setup with the Topology A embedded-market smoke.
+
 ### T-0016
 
 id: T-0016

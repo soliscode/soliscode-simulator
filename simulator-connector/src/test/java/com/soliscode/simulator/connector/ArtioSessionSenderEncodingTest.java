@@ -1,0 +1,215 @@
+package com.soliscode.simulator.connector;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.TimeInForce;
+import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestDecoder;
+import com.soliscode.simulator.connector.codec.decoder.NewOrderSingleDecoder;
+import com.soliscode.simulator.connector.codec.decoder.OrderCancelRequestDecoder;
+
+import uk.co.real_logic.artio.util.MutableAsciiBuffer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Encode → decode round-trip tests for the static {@code populate*}
+ * helpers on {@link ArtioSessionSender}. Validates that each {@link
+ * FixOutboundMessage} variant populates the Artio FIX 4.4 encoders with
+ * the correct field values on the wire.
+ *
+ * <p>No Aeron runtime, no Artio Session — just the encoder/decoder
+ * round-trip, which is the only correctness-critical surface the
+ * sender owns.
+ */
+final class ArtioSessionSenderEncodingTest {
+
+    private static final int BUFFER_BYTES = 4096;
+
+    @Test
+    void shouldEncodeNewOrderSingleWithAllFields() {
+        final NewOrderSingleEncoder encoder = new NewOrderSingleEncoder();
+        final FixOutboundMessage.NewOrder n = new FixOutboundMessage.NewOrder(
+                new ClOrdId("AGENT01-42"),
+                "AAPL",
+                Side.BUY,
+                OrderType.LIMIT,
+                TimeInForce.GOOD_TILL_CANCEL,
+                100,
+                19000,
+                "ACC1");
+
+        ArtioSessionSender.populateNewOrder(encoder, n);
+        final NewOrderSingleDecoder decoded = roundTrip(encoder, new NewOrderSingleDecoder());
+
+        assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-42");
+        // NewOrderSingleDecoder implements InstrumentDecoder, OrderQtyDataDecoder
+        // directly — fields are accessed without a component getter.
+        assertThat(decoded.symbolAsString()).isEqualTo("AAPL");
+        assertThat(decoded.side()).isEqualTo(Side.BUY.wireValue());
+        assertThat(decoded.ordType()).isEqualTo(OrderType.LIMIT.wireValue());
+        assertThat(decoded.timeInForce()).isEqualTo(TimeInForce.GOOD_TILL_CANCEL.wireValue());
+        assertThat(decoded.orderQty().value()).isEqualTo(100L);
+        assertThat(decoded.price().value()).isEqualTo(19000L);
+        assertThat(decoded.accountAsString()).isEqualTo("ACC1");
+    }
+
+    @Test
+    void shouldOmitPriceForMarketOrder() {
+        final NewOrderSingleEncoder encoder = new NewOrderSingleEncoder();
+        final FixOutboundMessage.NewOrder n = new FixOutboundMessage.NewOrder(
+                new ClOrdId("AGENT01-1"),
+                "MSFT",
+                Side.SELL,
+                OrderType.MARKET,
+                TimeInForce.IMMEDIATE_OR_CANCEL,
+                50,
+                0,
+                null);
+
+        ArtioSessionSender.populateNewOrder(encoder, n);
+        final NewOrderSingleDecoder decoded = roundTrip(encoder, new NewOrderSingleDecoder());
+
+        assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-1");
+        assertThat(decoded.symbolAsString()).isEqualTo("MSFT");
+        assertThat(decoded.side()).isEqualTo(Side.SELL.wireValue());
+        assertThat(decoded.ordType()).isEqualTo(OrderType.MARKET.wireValue());
+        // Market orders do not carry a price; the decoder reports the
+        // field as absent.
+        assertThat(decoded.hasPrice()).isFalse();
+    }
+
+    @Test
+    void shouldEncodeOrderCancelRequest() {
+        final OrderCancelRequestEncoder encoder = new OrderCancelRequestEncoder();
+        final FixOutboundMessage.OrderCancel c = new FixOutboundMessage.OrderCancel(
+                new ClOrdId("AGENT01-99"),
+                new ClOrdId("AGENT01-42"),
+                "AAPL",
+                Side.BUY,
+                100);
+
+        ArtioSessionSender.populateCancel(encoder, c);
+        final OrderCancelRequestDecoder decoded =
+                roundTrip(encoder, new OrderCancelRequestDecoder());
+
+        assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-99");
+        assertThat(decoded.origClOrdIDAsString()).isEqualTo("AGENT01-42");
+        assertThat(decoded.symbolAsString()).isEqualTo("AAPL");
+        assertThat(decoded.side()).isEqualTo(Side.BUY.wireValue());
+        assertThat(decoded.orderQty().value()).isEqualTo(100L);
+    }
+
+    @Test
+    void shouldEncodeMarketDataRequestWithSubscribeAndTrades() {
+        final MarketDataRequestEncoder encoder = new MarketDataRequestEncoder();
+        final FixOutboundMessage.MarketDataRequest m = new FixOutboundMessage.MarketDataRequest(
+                "AGENT01-MD-1",
+                List.of("AAPL", "MSFT"),
+                10,
+                true,
+                true,
+                FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+
+        ArtioSessionSender.populateMarketDataRequest(encoder, m);
+        final MarketDataRequestDecoder decoded =
+                roundTrip(encoder, new MarketDataRequestDecoder());
+
+        assertThat(decoded.mDReqIDAsString()).isEqualTo("AGENT01-MD-1");
+        assertThat(decoded.subscriptionRequestType()).isEqualTo('1');  // SUBSCRIBE
+        assertThat(decoded.marketDepth()).isEqualTo(10);
+        assertThat(decoded.mDUpdateType()).isEqualTo(1);              // incremental
+
+        // BID + OFFER + TRADE (3 entries because includeTrades=true)
+        assertThat(decoded.noMDEntryTypesGroupCounter()).isEqualTo(3);
+        MarketDataRequestDecoder.MDEntryTypesGroupDecoder typeGroup = decoded.mDEntryTypesGroup();
+        assertThat(typeGroup.mDEntryType()).isEqualTo('0');           // BID
+        typeGroup = typeGroup.next();
+        assertThat(typeGroup.mDEntryType()).isEqualTo('1');           // OFFER
+        typeGroup = typeGroup.next();
+        assertThat(typeGroup.mDEntryType()).isEqualTo('2');           // TRADE
+
+        assertThat(decoded.noRelatedSymGroupCounter()).isEqualTo(2);
+        MarketDataRequestDecoder.RelatedSymGroupDecoder symGroup = decoded.relatedSymGroup();
+        // RelatedSymGroupDecoder implements InstrumentDecoder; symbol() is
+        // accessible directly without a nested instrument() call.
+        assertThat(symGroup.symbolAsString()).isEqualTo("AAPL");
+        symGroup = symGroup.next();
+        assertThat(symGroup.symbolAsString()).isEqualTo("MSFT");
+    }
+
+    @Test
+    void shouldOmitTradesEntryTypeWhenIncludeTradesFalse() {
+        final MarketDataRequestEncoder encoder = new MarketDataRequestEncoder();
+        final FixOutboundMessage.MarketDataRequest m = new FixOutboundMessage.MarketDataRequest(
+                "AGENT01-MD-2",
+                List.of("AAPL"),
+                0,
+                false,
+                false,
+                FixOutboundMessage.SubscriptionType.SNAPSHOT);
+
+        ArtioSessionSender.populateMarketDataRequest(encoder, m);
+        final MarketDataRequestDecoder decoded =
+                roundTrip(encoder, new MarketDataRequestDecoder());
+
+        assertThat(decoded.subscriptionRequestType()).isEqualTo('0');  // SNAPSHOT
+        assertThat(decoded.mDUpdateType()).isEqualTo(0);              // snapshot
+        assertThat(decoded.noMDEntryTypesGroupCounter()).isEqualTo(2);
+    }
+
+    // ---- helpers ---------------------------------------------------------
+
+    /**
+     * Encode {@code encoder} to a fresh buffer, then decode into the
+     * supplied {@code decoder} and return it. The decoder is positioned
+     * over the message body.
+     *
+     * <p>Populates the encoder's header with placeholder values for
+     * SenderCompID / TargetCompID / MsgSeqNum / SendingTime — in
+     * production those are set by {@code Session.prepare}; here we
+     * supply them manually so the encoder's startMessage doesn't
+     * fail.
+     */
+    private static <D> D roundTrip(final uk.co.real_logic.artio.builder.Encoder encoder,
+                                   final D decoder) {
+        populateTestHeader(encoder);
+        final MutableAsciiBuffer buffer = new MutableAsciiBuffer(new byte[BUFFER_BYTES]);
+        final long encodeResult = encoder.encode(buffer, 0);
+        final int length = uk.co.real_logic.artio.builder.Encoder.length(encodeResult);
+        final int offset = uk.co.real_logic.artio.builder.Encoder.offset(encodeResult);
+        try {
+            final var decodeMethod = decoder.getClass().getMethod(
+                    "decode",
+                    uk.co.real_logic.artio.util.AsciiBuffer.class, int.class, int.class);
+            decodeMethod.invoke(decoder, buffer, offset, length);
+        } catch (final ReflectiveOperationException e) {
+            throw new IllegalStateException("decode reflection failed", e);
+        }
+        return decoder;
+    }
+
+    private static void populateTestHeader(final uk.co.real_logic.artio.builder.Encoder encoder) {
+        try {
+            final Object header = encoder.getClass().getMethod("header").invoke(encoder);
+            header.getClass().getMethod("senderCompID", CharSequence.class)
+                    .invoke(header, "TEST-SENDER");
+            header.getClass().getMethod("targetCompID", CharSequence.class)
+                    .invoke(header, "TEST-TARGET");
+            header.getClass().getMethod("msgSeqNum", int.class).invoke(header, 1);
+            header.getClass().getMethod("sendingTime", byte[].class)
+                    .invoke(header,
+                            (Object) "20260524-08:00:00.000".getBytes(
+                                    java.nio.charset.StandardCharsets.US_ASCII));
+        } catch (final ReflectiveOperationException e) {
+            throw new IllegalStateException("header populate reflection failed", e);
+        }
+    }
+}
