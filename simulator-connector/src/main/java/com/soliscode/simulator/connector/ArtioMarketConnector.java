@@ -100,6 +100,17 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
+     * Package-private accessor for the kernel handle used to timestamp
+     * inbound events. Used by {@link ArtioInboundSessionHandler} when
+     * synthesizing the {@code deliveredAt} field of {@link
+     * com.soliscode.simulator.agent.api.ExecutionReportEvent} and {@link
+     * com.soliscode.simulator.agent.api.MarketDataEvent}.
+     */
+    KernelHandle kernelHandle() {
+        return kernel;
+    }
+
+    /**
      * Attach a {@link Reconnector}. Calling this is opt-in; without a
      * reconnector the connector does not retry dropped sessions. Per
      * F-003 R-10. Must be called before {@link #connect()}.

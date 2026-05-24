@@ -1,0 +1,178 @@
+package com.soliscode.simulator.connector;
+
+import java.util.function.LongFunction;
+
+import org.agrona.DirectBuffer;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.ExecType;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.KernelHandle;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
+
+import io.aeron.logbuffer.ControlledFragmentHandler.Action;
+import uk.co.real_logic.artio.library.OnMessageInfo;
+import uk.co.real_logic.artio.library.SessionHandler;
+import uk.co.real_logic.artio.messages.DisconnectReason;
+import uk.co.real_logic.artio.session.Session;
+import uk.co.real_logic.artio.util.MutableAsciiBuffer;
+
+/**
+ * Per-Artio-session inbound dispatch handler. Owned by {@link
+ * ArtioConnectorBootstrap}'s {@code SessionAcquireHandler}; one
+ * instance per acquired {@link Session}.
+ *
+ * <p>Decodes inbound application messages via the generated Artio FIX
+ * 4.4 codec and routes them to the corresponding {@link
+ * ArtioMarketConnector} via a lookup function keyed on {@link
+ * Session#id()}.
+ *
+ * <p>v1 decodes only {@code ExecutionReport} (35=8). Other application
+ * messages are accepted and ignored (CONTINUE returned). Market-data
+ * decoding lands in a follow-on task per F-004 "Out of Scope".
+ *
+ * <p>Threading: callbacks fire on the Artio library poll thread; the
+ * decoder, the buffer, and the value-extraction scratch state are all
+ * owned exclusively by that single thread.
+ */
+final class ArtioInboundSessionHandler implements SessionHandler {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
+
+    private static final long EXECUTION_REPORT_MSG_TYPE = ExecutionReportDecoder.MESSAGE_TYPE;
+
+    private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
+    private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
+    private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
+
+    /**
+     * @param connectorByLongArg lookup of the connector that owns the
+     *        {@link Session} on which a given inbound message arrived,
+     *        keyed on {@code session.id()}. Returns {@code null} for
+     *        unknown sessions, in which case the handler drops the
+     *        message with a logged warning.
+     */
+    ArtioInboundSessionHandler(
+            final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg) {
+        this.connectorByLong = connectorByLongArg;
+    }
+
+    @Override
+    public Action onMessage(final DirectBuffer buffer,
+                            final int offset,
+                            final int length,
+                            final int libraryId,
+                            final Session session,
+                            final int sequenceIndex,
+                            final long messageType,
+                            final long timestampInNs,
+                            final long position,
+                            final OnMessageInfo messageInfo) {
+        if (messageType != EXECUTION_REPORT_MSG_TYPE) {
+            return Action.CONTINUE;
+        }
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector == null) {
+            LOG.warn("Inbound ExecutionReport for unknown session.id={}; dropping", session.id());
+            return Action.CONTINUE;
+        }
+        try {
+            asciiBuffer.wrap(buffer);
+            erDecoder.decode(asciiBuffer, offset, length);
+            final ExecutionReportEvent event = toEvent(erDecoder, connector);
+            connector.onExecutionReport(event);
+        } catch (final RuntimeException e) {
+            LOG.error("Failed to decode/dispatch ExecutionReport on session.id={}: {}",
+                    session.id(), e.toString(), e);
+        }
+        return Action.CONTINUE;
+    }
+
+    @Override
+    public void onTimeout(final int libraryId, final Session session) {
+        LOG.debug("Artio session timeout: libraryId={} session.id={}", libraryId, session.id());
+    }
+
+    @Override
+    public void onSlowStatus(final int libraryId, final Session session,
+                             final boolean hasBecomeSlow) {
+        LOG.debug("Artio session slow-status: libraryId={} session.id={} slow={}",
+                libraryId, session.id(), hasBecomeSlow);
+    }
+
+    @Override
+    public Action onDisconnect(final int libraryId, final Session session,
+                               final DisconnectReason reason) {
+        LOG.info("Artio session disconnect: libraryId={} session.id={} reason={}",
+                libraryId, session.id(), reason);
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector != null) {
+            // Signal disconnect to the connector. The aggregate state
+            // recomputation runs against the SessionSender's
+            // isLoggedOn() — by the time this callback fires, Artio's
+            // Session.isActive() returns false, so the connector's
+            // recomputeAggregateState() will observe the constituent
+            // session as down.
+            connector.onSessionStateChange(roleFor(session), false);
+        }
+        return Action.CONTINUE;
+    }
+
+    @Override
+    public void onSessionStart(final Session session) {
+        LOG.info("Artio session start: id={}", session.id());
+    }
+
+    // ---- decoder → event mapping -----------------------------------------
+
+    private static ExecutionReportEvent toEvent(final ExecutionReportDecoder d,
+                                                final ArtioMarketConnector connector) {
+        // KernelHandle for the deliveredAt timestamp.
+        final KernelHandle kernel = connector.kernelHandle();
+
+        final String clOrdIdStr = extractString(d.clOrdID(), d.clOrdIDLength());
+        final ClOrdId clOrdId = new ClOrdId(clOrdIdStr);
+        final @Nullable ClOrdId origClOrdId = d.hasOrigClOrdID()
+                ? new ClOrdId(extractString(d.origClOrdID(), d.origClOrdIDLength()))
+                : null;
+        final String instrument = extractString(d.symbol(), d.symbolLength());
+        final Side side = Side.fromWire(d.side());
+        final ExecType execType = ExecType.fromWire(d.execType());
+        final long leavesQty = d.leavesQty().value();
+        final long cumQty = d.cumQty().value();
+        final long lastQty = d.hasLastQty() ? d.lastQty().value() : 0L;
+        final long lastPriceTicks = d.hasLastPx() ? d.lastPx().value() : 0L;
+        final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+
+        return new ExecutionReportEvent(
+                kernel.currentTime(),
+                clOrdId,
+                origClOrdId,
+                instrument,
+                side,
+                execType,
+                leavesQty,
+                cumQty,
+                lastQty,
+                lastPriceTicks,
+                text);
+    }
+
+    private static String extractString(final char[] chars, final int length) {
+        return new String(chars, 0, length);
+    }
+
+    private static SessionRole roleFor(final Session session) {
+        // SenderCompID convention from F-003: <agentId>.OE | <agentId>.MD.
+        // Default to ORDER_ENTRY in shared mode where the suffix is absent.
+        final String compId = session.compositeKey().localCompId();
+        if (compId.endsWith(".MD")) {
+            return SessionRole.MARKET_DATA;
+        }
+        return SessionRole.ORDER_ENTRY;
+    }
+}
