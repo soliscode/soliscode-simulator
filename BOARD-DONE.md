@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0016
+
+id: T-0016
+feature: F-003 MarketConnector (continuation)
+component: simulator-agent-api + simulator-connector
+tags: feature, connector, artio, session-2-continuation
+blocked-by: []
+created: 2026-05-22
+updated: 2026-05-24
+
+**F-003 continuation — shared session mode + reconnect-with-backoff**
+
+Acceptance criteria:
+- [x] `SessionMode` enum exists (`SPLIT`, `SHARED`) in `simulator-agent-api`
+- [x] `ArtioMarketConnector` accepts either one `SessionSender` (SHARED) or two (SPLIT) at construction; routing in `submit` / `cancel` / `subscribe` picks the correct sender per mode
+- [x] Shared-mode unit tests cover: aggregate-state derivation from the single session, all outbound message kinds routed to the shared sender, inbound dispatch unchanged
+- [x] `Reconnector` (new class in `simulator-connector`) implements exponential-backoff retry on the F-001 `Scheduler` interface (via a local `ReconnectScheduler` abstraction to avoid pulling kernel dep)
+- [x] `ArtioMarketConnector` integrates `Reconnector`: when an unexpected session drop occurs while in `READY`, the reconnector schedules retry attempts; on max-attempts exhaustion, the connector transitions to `FAILED`
+- [x] Reconnector unit tests cover: initial-backoff scheduling, exponential growth capped at max-backoff, max-attempts terminal, reset on successful reconnect
+- [x] Full `mvn clean install` succeeds; checkstyle 0 violations; ErrorProne + NullAway 0 findings on the opted-in modules; all existing tests still pass
+
+Outcome: `SessionMode.{SPLIT,SHARED}` enum + second `ArtioMarketConnector` constructor accepting one shared `SessionSender`; routing unchanged but both OE/MD refs collapse to the same instance in SHARED mode, with `disconnect()` deduplicating. `ReconnectPolicy` record with overflow-safe `backoffForAttempt`. `Reconnector` schedules attempts via a `ReconnectScheduler` abstraction; cycle armed on `sessionDropped`, reset on `sessionRecovered`, terminal failure callback fired on `maxAttempts` exhaustion. Connector's `transitionTo` notifies reconnector on READY ↔ DEGRADED transitions; graceful disconnect (STOPPING) does not trigger reconnect. 33 connector tests pass (16 split + 6 shared + 7 reconnector unit + 4 reconnect integration). Artio runtime adapter + Topology A embedded-market smoke remain deferred together.
+
 ### T-0015
 
 id: T-0015
