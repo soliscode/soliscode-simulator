@@ -4,6 +4,38 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0019
+
+id: T-0019
+feature: F-004 Topology A embedded-market smoke (tightening)
+component: simulator-integration-test + simulator-agents-core
+tags: smoke, topology-a, matching-engine, follow-up
+blocked-by: []
+created: 2026-05-24
+updated: 2026-05-24
+
+**Tighten the Topology A smoke — exercise the matching engine, not just FIX connectivity**
+
+The T-0018 smoke proved the simulator and the market can talk FIX over loopback TCP, but the market was in pre-open phase so every order returned `ExecutionReport(REJECTED, "Market not open for trading")`. The smoke counted these as success because its assertion was "≥1 ER any type". This task tightens that.
+
+Acceptance criteria:
+- [x] `NoiseAgent` exposes a `receivedTrades()` counter that increments on `ExecType` ∈ {`TRADE`, `PARTIAL_FILL`, `FILL`}; existing `receivedReports()` total counter unchanged
+- [x] `application-topology-a.yml` registers a second firm "Simulator Firm 2" (id 11) with `SIM_AGENT2.OE` in its sessions and `SIM_AGENT2.MD` in the infrastructure-sessions list
+- [x] `TopologyAEmbeddedMarketSmokeTest` calls `MarketStateManager.open()` after the Spring context comes up
+- [x] The test creates a second `MarketConnector` for `SIM_AGENT2` and registers a second `NoiseAgent` with the kernel
+- [x] Both agents trade the same instrument at the same `limitPriceTicks` so their random-side orders cross
+- [x] The test asserts `agent1.receivedTrades() + agent2.receivedTrades() >= 1`
+- [x] The existing "≥1 ER" assertion is preserved
+- [x] Teardown disconnects both connectors and stops both agents, in the right order
+- [x] `mvn -pl simulator-integration-test -am verify` passes locally
+- [x] Full `mvn clean install` passes; 0 Checkstyle / ErrorProne / NullAway regressions on opted-in modules
+
+Outcome: matching engine now exercised end-to-end. Two agents (`SIM_AGENT1` / `SIM_AGENT2` in two different firms, so SMP does not fire across them) open OE+MD session pairs over loopback, submit ~40 random-side LIMIT orders each at the same `AAPL` price, and the market matches across them — both agents receive `ExecType.TRADE` execution reports that round-trip back through `ArtioInboundSessionHandler` into the per-agent mailbox. Smoke wall-clock time ≈ 8 s.
+
+Follow-ups noted but **out of scope for T-0019**:
+- The market occasionally emits `35=8` ERs with `tag-54 Side=0` (not a defined FIX 4.4 wire value), apparently on the SMP-cancellation path; `ArtioInboundSessionHandler` logs and drops these via its catch-all so they do not break the test, but the noise should be chased down on either the market or the simulator side.
+- Polling-thread exception on shutdown when `FixLibrary.close()` races with an in-flight `FixLibrary.poll()`; the catch-all in `pollLoop` handles it, but a clean shutdown sequence would be quieter.
+
 ### T-0018
 
 id: T-0018
