@@ -4,6 +4,35 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0018
+
+id: T-0018
+feature: F-004 Topology A embedded-market smoke
+component: simulator-integration-test + simulator-connector + simulator-agents-core
+tags: feature, smoke, topology-a, integration, artio, end-to-end
+blocked-by: []
+created: 2026-05-24
+updated: 2026-05-24
+
+**Topology A embedded-market smoke — first real FIX round-trip simulator ↔ market**
+
+The first end-to-end integration test where the simulator JVM embeds the sibling market application via Spring (`@ActiveProfiles("topology-a")`), the simulator's Artio initiator opens a real FIX session over loopback TCP to the market's QuickFIX/J order-entry acceptor, a NoiseAgent submits a `NewOrderSingle`, and the matching engine returns an `ExecutionReport` that lands in the agent's mailbox. Validates everything F-003 (T-0015 / T-0016 / T-0017) built. Closes out the structural work the F-003 design.md called out as "structurally complete but not integration-tested."
+
+Acceptance criteria:
+- [x] `docs/design/features/004-topology-a-smoke/{requirements.md, design.md}` exist
+- [x] `ArtioConnectorBootstrap.initiate(...)` no longer throws on null `resultIfPresent()` — async logon polling lands, with logon timeout surfaced as connector `FAILED` via `ArtioMarketConnector.onFailure(...)`
+- [x] `ArtioConnectorBootstrap` owns a polling thread that drives `fixLibrary.poll(fragmentLimit)`; thread shuts down cleanly on `close()`
+- [x] An Artio `SessionHandler` decodes inbound `ExecutionReport` (35=8) into `ExecutionReportEvent` and routes to the correct `ArtioMarketConnector` via a per-bootstrap registry keyed on `session.id()`
+- [x] `NoiseAgent` submits a `NewOrderSingle` via its `MarketConnector` on each wakeup (random buy/sell, configurable size and limit price); `onExecutionReport` counts received fills
+- [x] `simulator-integration-test/pom.xml` depends on `market-app` (test scope), `Awaitility`, the simulator's `simulator-connector`
+- [x] `simulator-integration-test/src/test/resources/application-topology-a.yml` carries a minimal market topology-a fixture with the simulator's `SenderCompID`s in the firms list and the MD CompID in the infrastructure-sessions list
+- [x] `TopologyAEmbeddedMarketSmokeTest` exists in `simulator-integration-test` — starts the embedded market via `SpringApplicationBuilder` with the `topology-a` profile, allocates ports via `new ServerSocket(0)`, boots `ArtioConnectorBootstrap`, registers a `NoiseAgent` with a `MarketConnector`, runs the scheduler for a bounded window, asserts ≥1 `ExecutionReport` was delivered to the agent's mailbox
+- [x] Teardown order: agent STOP → connector logout → market Spring context close → bootstrap close (MediaDriver, FixLibrary, FixEngine)
+- [x] `mvn -pl simulator-integration-test -am verify` passes locally
+- [x] Full `mvn clean install` passes; 0 Checkstyle / ErrorProne / NullAway regressions on previously-opted-in modules (`simulator-agent-api`, `simulator-kernel`, `simulator-connector`); generated-codec sources remain excluded
+
+Outcome: F-004 lands as the first real FIX 4.4 wire-protocol round-trip between the simulator and the sibling market — both running inside the same JVM, talking over loopback TCP. Smoke produces 51 outbound `NewOrderSingle` messages and 51 inbound `ExecutionReport` deliveries (REJECTED — market is in pre-open phase, which is sufficient per the F-004 "any ER type counts" criterion). Structural pieces filled in this session: `ArtioConnectorBootstrap` now owns a polling thread that drives `fixLibrary.poll` until close; `initiate(...)` waits for `Reply<Session>` to complete with a deadline, throws `ArtioInitiationException` on failure; an Artio `SessionAcquireHandler` installs per-session `ArtioInboundSessionHandler` instances that decode `ExecutionReport` (35=8) via the generated FIX 4.4 codec and route to the right `ArtioMarketConnector` via a `Map<Long, ArtioMarketConnector>` keyed on `session.id()`. `NoiseAgent` now submits real orders and counts received reports. Static-analysis gates stayed at zero (no `.errorprone` opt-in for `simulator-integration-test` per scope). Simplify-skill pass before close fixed a route-map memory leak (handler now evicts on disconnect), volatilised `fixLibrary` + `pollThread`, made shutdown deterministic (`interrupt` before `join`), and pulled the `.OE`/`.MD` suffix literals into `SessionRole` constants.
+
 ### T-0017
 
 id: T-0017
