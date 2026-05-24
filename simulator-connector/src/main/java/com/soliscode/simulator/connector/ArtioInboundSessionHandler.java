@@ -1,5 +1,6 @@
 package com.soliscode.simulator.connector;
 
+import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 
 import org.agrona.DirectBuffer;
@@ -46,6 +47,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static final long EXECUTION_REPORT_MSG_TYPE = ExecutionReportDecoder.MESSAGE_TYPE;
 
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
+    private final LongConsumer evictBySessionId;
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
 
@@ -55,10 +57,16 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      *        keyed on {@code session.id()}. Returns {@code null} for
      *        unknown sessions, in which case the handler drops the
      *        message with a logged warning.
+     * @param evictBySessionIdArg called on session disconnect to drop
+     *        the bootstrap's connector reference for that session id;
+     *        prevents unbounded growth of the route map across
+     *        reconnects.
      */
     ArtioInboundSessionHandler(
-            final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg) {
+            final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
+            final LongConsumer evictBySessionIdArg) {
         this.connectorByLong = connectorByLongArg;
+        this.evictBySessionId = evictBySessionIdArg;
     }
 
     @Override
@@ -119,6 +127,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             // session as down.
             connector.onSessionStateChange(roleFor(session), false);
         }
+        // Drop the bootstrap's route entry so the map does not grow
+        // unbounded across reconnects.
+        evictBySessionId.accept(session.id());
         return Action.CONTINUE;
     }
 
@@ -131,7 +142,6 @@ final class ArtioInboundSessionHandler implements SessionHandler {
 
     private static ExecutionReportEvent toEvent(final ExecutionReportDecoder d,
                                                 final ArtioMarketConnector connector) {
-        // KernelHandle for the deliveredAt timestamp.
         final KernelHandle kernel = connector.kernelHandle();
 
         final String clOrdIdStr = extractString(d.clOrdID(), d.clOrdIDLength());
@@ -170,7 +180,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         // SenderCompID convention from F-003: <agentId>.OE | <agentId>.MD.
         // Default to ORDER_ENTRY in shared mode where the suffix is absent.
         final String compId = session.compositeKey().localCompId();
-        if (compId.endsWith(".MD")) {
+        if (compId.endsWith(SessionRole.MD_SUFFIX)) {
             return SessionRole.MARKET_DATA;
         }
         return SessionRole.ORDER_ENTRY;

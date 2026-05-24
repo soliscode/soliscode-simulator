@@ -1,8 +1,9 @@
-# market-config.yml — Topology A embedded-market smoke fixture (F-004).
+# application-topology-a.yml — Topology A embedded-market smoke fixture (F-004).
 #
-# Loaded by TopologyAEmbeddedMarketSmokeTest via
-#   SpringApplicationBuilder.properties("spring.config.location",
-#       "classpath:topology-a/market-config.yml")
+# Loaded automatically by Spring on top of market-app's bundled
+# application.yml when the `topology-a` profile group is active
+# (TopologyAEmbeddedMarketSmokeTest passes profiles("topology-a")
+# to SpringApplicationBuilder).
 #
 # Mirrors market-system-tests/src/test/resources/application-topology-a.yml,
 # trimmed to the surface the smoke exercises and extended with the

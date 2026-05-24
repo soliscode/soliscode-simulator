@@ -9,5 +9,11 @@ package com.soliscode.simulator.connector;
  */
 public enum SessionRole {
     ORDER_ENTRY,
-    MARKET_DATA
+    MARKET_DATA;
+
+    /** {@code SenderCompID} suffix for the order-entry session in split mode. */
+    public static final String OE_SUFFIX = ".OE";
+
+    /** {@code SenderCompID} suffix for the market-data session in split mode. */
+    public static final String MD_SUFFIX = ".MD";
 }

@@ -66,8 +66,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     @Nullable private MediaDriver mediaDriver;
     @Nullable private FixEngine fixEngine;
-    @Nullable private FixLibrary fixLibrary;
-    @Nullable private Thread pollThread;
+    @Nullable private volatile FixLibrary fixLibrary;
+    @Nullable private volatile Thread pollThread;
 
     /** @param configArg bootstrap configuration; never null */
     public ArtioConnectorBootstrap(final BootstrapConfig configArg) {
@@ -92,8 +92,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                                      final SessionEndpoint orderEntry,
                                                      final SessionEndpoint marketData) {
         ensureStarted();
-        final String oeCompId = agentId.value() + ".OE";
-        final String mdCompId = agentId.value() + ".MD";
+        final String oeCompId = agentId.value() + SessionRole.OE_SUFFIX;
+        final String mdCompId = agentId.value() + SessionRole.MD_SUFFIX;
         final Session oeSession = initiate(oeCompId, orderEntry);
         final Session mdSession = initiate(mdCompId, marketData);
         final ArtioMarketConnector connector = new ArtioMarketConnector(
@@ -102,11 +102,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 new ArtioSessionSender(mdSession, mdCompId));
         connectorBySessionId.put(oeSession.id(), connector);
         connectorBySessionId.put(mdSession.id(), connector);
-        // Sessions are already LoggedOn at this point — drive the
-        // connector to READY explicitly. The connect() call moves it
-        // from NEW to CONNECTING; the two onSessionStateChange calls
-        // trigger the aggregate-state recomputation which sees both
-        // constituent sessions as up.
+        // Sessions are already LoggedOn — drive the connector to READY
+        // explicitly since the I/O-thread state callbacks fired before
+        // the connector existed.
         connector.connect();
         connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
         connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
@@ -144,12 +142,16 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         shutdownRequested.set(true);
         final Thread t = pollThread;
         if (t != null) {
+            // Interrupt so LockSupport.parkNanos returns immediately;
+            // the loop then observes shutdownRequested and exits.
+            t.interrupt();
             try {
                 t.join(POLL_JOIN_TIMEOUT_MS);
             } catch (final InterruptedException ie) {
                 Thread.currentThread().interrupt();
             }
         }
+        connectorBySessionId.clear();
         try {
             if (fixLibrary != null) {
                 fixLibrary.close();
@@ -211,7 +213,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 final LibraryConfiguration libCfg = new LibraryConfiguration()
                         .libraryAeronChannels(Collections.singletonList("aeron:ipc"))
                         .sessionAcquireHandler((session, info) ->
-                                new ArtioInboundSessionHandler(connectorBySessionId::get));
+                                new ArtioInboundSessionHandler(
+                                        connectorBySessionId::get,
+                                        id -> connectorBySessionId.remove(id)));
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 fixLibrary = FixLibrary.connect(libCfg);
 
@@ -220,18 +224,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 pollThread = t;
                 t.start();
 
-                // Wait for the FixLibrary to attach to the FixEngine
-                // before returning. Until isConnected() turns true,
-                // `library.initiate(...)` reports
-                // FixGatewayException("Not connected to the Gateway").
-                // The polling thread drives the connection progress.
-                final FixLibrary lib = fixLibrary;
+                // Wait for the FixLibrary to attach to the FixEngine —
+                // until isConnected() turns true, library.initiate(...)
+                // throws FixGatewayException("Not connected to the
+                // Gateway"). The polling thread drives the connection
+                // progress; we just spin until ready or timeout.
+                final FixLibrary lib = Objects.requireNonNull(fixLibrary);
                 final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
-                while (lib != null && !lib.isConnected()
-                        && System.nanoTime() < deadlineNs) {
+                while (!lib.isConnected() && System.nanoTime() < deadlineNs) {
                     LockSupport.parkNanos(POLL_PARK_NANOS);
                 }
-                if (lib == null || !lib.isConnected()) {
+                if (!lib.isConnected()) {
                     throw new IllegalStateException(
                             "FixLibrary did not connect to FixEngine within "
                                     + Duration.ofNanos(config.logonTimeoutNanos));
