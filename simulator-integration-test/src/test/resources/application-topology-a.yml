@@ -106,7 +106,9 @@ market:
       lot-size: 1
       shard: 0
 
-  # Firm-nested session model — the simulator agent's OE session lives here.
+  # Firm-nested session model — the simulator agents' OE sessions live here.
+  # Two firms so T-0019's smoke can cross orders between two agents
+  # without hitting self-match-prevention.
   firms:
     - name: "Simulator Firm"
       id: 10
@@ -115,8 +117,15 @@ market:
           heartbeat-interval: 30
           cancel-on-disconnect: false
           allowed-instruments: "*"
+    - name: "Simulator Firm 2"
+      id: 11
+      sessions:
+        - target-comp-id: SIM_AGENT2.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
 
-  # Infrastructure sessions (no firm affiliation) — MD session, drop-copy.
+  # Infrastructure sessions (no firm affiliation) — MD sessions, drop-copy.
   sessions:
     acceptor-comp-id: MARKET
     heartbeat-policy: SERVER_WINS
@@ -128,6 +137,10 @@ market:
     auth-lockout-seconds: 300
     list:
       - target-comp-id: SIM_AGENT1.MD
+        heartbeat-interval: 30
+        cancel-on-disconnect: false
+        session-type: MARKET_DATA
+      - target-comp-id: SIM_AGENT2.MD
         heartbeat-interval: 30
         cancel-on-disconnect: false
         session-type: MARKET_DATA
