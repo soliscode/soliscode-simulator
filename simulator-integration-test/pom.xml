@@ -14,11 +14,61 @@
     <properties>
         <jacoco.check.skip>true</jacoco.check.skip>
     </properties>
+
+    <build>
+        <plugins>
+            <!--
+                Override the inherited surefire argLine: the embedded
+                market application (Artio engine, Aeron MediaDriver,
+                Spring reflection, QFJ acceptor) requires the broader
+                add-opens set that the market project's own POMs use.
+                The parent simulator argLine is sufficient for Agrona's
+                UnsafeApi alone, but not for Artio's ReceiverEndPoints
+                touching sun.nio.ch.SelectorImpl or Spring's reflective
+                bean introspection.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED @{jacoco.surefireArgLine}</argLine>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
     <dependencies>
+        <!-- Simulator side under test -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-kernel</artifactId><scope>test</scope></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agents-core</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-connector</artifactId><scope>test</scope></dependency>
+
+        <!-- Sibling market application — embedded via Spring in the smoke test (F-004 R-01). -->
+        <dependency>
+            <groupId>com.soliscode</groupId>
+            <artifactId>market-app</artifactId>
+            <version>1.0-SNAPSHOT</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Spring Boot, transitively pulled in by market-app, but pin the
+             one we use to bootstrap the application context in the test. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Test framework -->
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
         <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Logging -->
         <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-simple</artifactId><scope>test</scope></dependency>
     </dependencies>
 </project>

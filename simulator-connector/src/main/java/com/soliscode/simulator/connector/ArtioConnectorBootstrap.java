@@ -190,9 +190,22 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 engineCfg.libraryAeronChannel("aeron:ipc")
                         .aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 engineCfg.logFileDir(
-                        config.engineLogDir != null
-                                ? config.engineLogDir.toString()
-                                : Files.createTempDirectory("simulator-artio-").toString());
+                                config.engineLogDir != null
+                                        ? config.engineLogDir.toString()
+                                        : Files.createTempDirectory("simulator-artio-").toString())
+                        // In-memory store mode — disable inbound/outbound
+                        // message persistence so Artio does not initialise
+                        // an AeronArchive client (which requires extra
+                        // configuration the simulator doesn't carry).
+                        // Same pattern as the market's
+                        // ArtioInfrastructureConfiguration.
+                        .logInboundMessages(false)
+                        .logOutboundMessages(false)
+                        .deleteLogFileDirOnStart(true)
+                        // Bundled FIX 4.4 dictionary lookup — avoids
+                        // "No FIX Dictionary specified" at engine boot.
+                        .lookupDefaultAcceptorfixDictionary(true)
+                        .printStartupWarnings(false);
                 fixEngine = FixEngine.launch(engineCfg);
 
                 final LibraryConfiguration libCfg = new LibraryConfiguration()

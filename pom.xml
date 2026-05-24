@@ -57,6 +57,7 @@
         <networknt.jsonschema.version>1.5.2</networknt.jsonschema.version>
         <commons.math.version>3.6.1</commons.math.version>
         <commons.csv.version>1.11.0</commons.csv.version>
+        <awaitility.version>4.3.0</awaitility.version>
 
         <!-- Build / test tooling versions -->
         <maven.compiler.plugin.version>3.13.0</maven.compiler.plugin.version>
@@ -262,6 +263,12 @@
                 <groupId>org.mockito</groupId>
                 <artifactId>mockito-core</artifactId>
                 <version>${mockito.version}</version>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.awaitility</groupId>
+                <artifactId>awaitility</artifactId>
+                <version>${awaitility.version}</version>
                 <scope>test</scope>
             </dependency>
 
