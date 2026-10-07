@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
@@ -47,6 +48,7 @@ public final class ArtioSessionSender implements SessionSender {
     // Pre-allocated encoders. Reused across calls; reset before each populate.
     private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
     private final OrderCancelRequestEncoder cancelEncoder = new OrderCancelRequestEncoder();
+    private final OrderCancelReplaceRequestEncoder replaceEncoder = new OrderCancelReplaceRequestEncoder();
     private final MarketDataRequestEncoder mdRequestEncoder = new MarketDataRequestEncoder();
 
     public ArtioSessionSender(final Session sessionArg, final String compIdArg) {
@@ -65,6 +67,10 @@ public final class ArtioSessionSender implements SessionSender {
             case FixOutboundMessage.OrderCancel c -> {
                 populateCancel(cancelEncoder, c);
                 yield cancelEncoder;
+            }
+            case FixOutboundMessage.OrderCancelReplaceRequest r -> {
+                populateCancelReplace(replaceEncoder, r);
+                yield replaceEncoder;
             }
             case FixOutboundMessage.MarketDataRequest m -> {
                 populateMarketDataRequest(mdRequestEncoder, m);
@@ -138,6 +144,25 @@ public final class ArtioSessionSender implements SessionSender {
 
         encoder.instrument().symbol(c.instrument());
         encoder.orderQtyData().orderQty(c.quantity(), 0);
+    }
+
+    static void populateCancelReplace(final OrderCancelReplaceRequestEncoder encoder,
+                                      final FixOutboundMessage.OrderCancelReplaceRequest r) {
+        encoder.reset();
+        encoder.clOrdID(r.clOrdId().value())
+                .origClOrdID(r.origClOrdId().value())
+                .side(r.side().wireValue())
+                .ordType(r.type().wireValue())
+                .transactTime(nowFixTimestamp());
+
+        encoder.instrument().symbol(r.instrument());
+        // OrderQty restates the total order quantity, not the remainder.
+        encoder.orderQtyData().orderQty(r.quantity(), 0);
+
+        if (r.type() != OrderType.MARKET) {
+            // Same wire-level integer price convention as populateNewOrder.
+            encoder.price(r.limitPriceTicks(), 0);
+        }
     }
 
     static void populateMarketDataRequest(final MarketDataRequestEncoder encoder,

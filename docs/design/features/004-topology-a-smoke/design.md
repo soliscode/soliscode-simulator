@@ -23,8 +23,9 @@ The fourth piece is the smoke test itself, plus the market-app integration plumb
 - Lifecycle / teardown ordering
 - Market-data subscription and inbound decoding assertion (added in T-0020, see "Market-data smoke")
 
+- Cancel / cancel-replace / cancel-reject smokes (added in T-0021, see "Cancel and replace smokes")
+
 **Out of scope:**
-- Cancel/replace flow (`OrderCancelRequest`, `OrderCancelReplaceRequest`)
 - Multi-agent smoke
 - Reconnect smoke (kill connection mid-flight, assert reconnect)
 - Accelerated time
@@ -294,6 +295,12 @@ final class TopologyAEmbeddedMarketSmokeTest {
 `subscribedAgentsReceiveDecodedMarketData` gives agent 1 a full-refresh subscription and agent 2 an incremental one, runs the same two-agent order flow as the trade smoke, and awaits at least one event on each agent. Because every order is priced at `ORDER_PRICE_TICKS`, the test also asserts that all reported levels and the last trade carry that price — a decoder that misread prices or sides would fail it.
 
 The embedded market must share this build's Spring Boot major version, because `market-app` is booted on the integration-test classpath. The root POM tracks the market's `spring.boot.version`, leaves Micrometer and Jackson to the Boot BOM, and the fixture's `spring.autoconfigure.exclude` entries use the class names of that Boot version.
+
+### Cancel and replace smokes
+
+`ScriptedAmendAgent` (test sources) is a small agent with a fixed script. From `onStart` it rests one LIMIT buy at a price far below the price the noise agents quote. When the `NEW` report for that order arrives in `onExecutionReport` it issues the cancel or replace, so all order traffic runs on the kernel's drain thread as a production agent's would. It records every report and cancel reject for the test thread to read. A third script skips the resting order and cancels an id the market has never seen.
+
+Agent registration moved out of `@BeforeEach`: the setup now stops at two `READY` connectors, and each test registers the agents it needs. The amend smokes register only the scripted agent, on `SIM_AGENT1`'s connector, so the book holds nothing but its order and it cannot match.
 
 ### Fixture YAML shape
 

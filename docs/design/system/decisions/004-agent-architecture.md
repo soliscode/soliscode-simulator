@@ -65,6 +65,7 @@ A concrete agent extends an abstract `Agent` class located in the `simulator-age
 | `onWakeup(WakeupContext)` | When a previously scheduled wakeup fires. The context carries the simulated time and the reason tag the agent supplied when scheduling. | No-op |
 | `onMarketData(MarketDataEvent)` | When market data arrives on a subscribed instrument. | No-op |
 | `onExecutionReport(ExecutionReportEvent)` | When an `ExecutionReport` arrives for one of the agent's orders. | No-op |
+| `onOrderCancelReject(OrderCancelRejectEvent)` | When the market refuses one of the agent's cancel or cancel-replace requests (FIX `OrderCancelReject`). The targeted order keeps working under its previous terms. Must-deliver, like execution reports. Added with F-003 R-12. | No-op |
 | `onSessionState(SessionStateEvent)` | When the connector's aggregate session state changes (`READY` / `DEGRADED` / `RECONNECTING` / `DISCONNECTED`). | No-op |
 | `onMarketEvent(MarketEvent)` | When an exogenous event is delivered for an instrument or instrument set the agent is sensitive to: news, earnings, economic indicators, regime changes, halts. The event carries the instrument scope and a category tag. See "Market events" below and ADR-007 for the full event taxonomy. | No-op |
 | `onControl(ControlEvent)` | When the simulation controller delivers a kernel-level control message (halt, clock advance, configuration reload). Not for semantic exogenous events — those use `onMarketEvent`. See ADR-009. | No-op |

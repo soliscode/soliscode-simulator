@@ -4,6 +4,37 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0021
+
+id: T-0021
+feature: F-003 MarketConnector (cancel / cancel-replace)
+component: simulator-agent-api + simulator-connector + simulator-integration-test + ADR-004
+tags: connector, cancel, cancel-replace, fix
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-07
+
+**Cancel and cancel-replace flow, end to end**
+
+`MarketConnector.cancel(CancelRequest)` and the `OrderCancelRequest` (35=F) encoder exist but have never been exercised against a real market, and there is no way to amend a resting order: `OrderCancelReplaceRequest` (35=G) has no API, no `FixOutboundMessage` variant, and no encoder. F-004 lists both as not exercised.
+
+Acceptance criteria:
+- [x] `MarketConnector` gains a replace operation (new request type in `simulator-agent-api`) that returns the new `ClOrdId`, with the same `ConnectorNotReadyException` behaviour as `submit` / `cancel`
+- [x] `FixOutboundMessage` gains an `OrderCancelReplaceRequest` variant and `ArtioSessionSender` encodes it as 35=G on the OE session
+- [x] Inbound `ExecutionReport`s for cancel and replace outcomes (`CANCELED`, `REPLACED`, pending states as the market emits them) map to `ExecutionReportEvent` with the correct `ExecType` and `OrigClOrdID` correlation
+- [x] Inbound `OrderCancelReject` (35=9) is decoded and surfaced to the agent rather than dropped
+- [x] Unit tests cover 35=G encoding and the cancel / replace / cancel-reject inbound mappings
+- [x] A Topology A smoke rests a non-crossing LIMIT order, cancels it, and asserts the agent receives the cancel confirmation
+- [x] A Topology A smoke rests a non-crossing LIMIT order, replaces its price or quantity, and asserts the agent receives the replace confirmation
+- [x] F-003 and F-004 docs updated to describe the cancel-replace API and remove both flows from "Out of Scope"
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `MarketConnector.replace(ReplaceRequest)` added; it sends a new `FixOutboundMessage.OrderCancelReplaceRequest`, encoded by `ArtioSessionSender` as 35=G (restated `OrderQty`, `Price` omitted for market orders). Inbound `OrderCancelReject` (35=9) is decoded and delivered as a new must-deliver `OrderCancelRejectEvent` through a new `Agent.onOrderCancelReject` handler (ADR-004 handler table updated). `ArtioMarketConnector` tracks in-flight cancel / replace requests so every confirmation and reject names the original order: the market reports a cancel confirmation under the cancel's `ClOrdID` with no `OrigClOrdID`, and reports `CxlRejResponseTo=1` for rejected replaces too, so the connector restores both from what it sent. 17 new unit tests (15 in `ArtioCancelReplaceFlowTest`, 2 encoding); connector suite is 86 tests. Three new Topology A smokes pass against the embedded market — `restingOrderIsCancelled`, `restingOrderQuantityIsReplaced`, `cancelOfUnknownOrderIsRejected` — driven by a test-local `ScriptedAmendAgent`; agent registration in the smoke moved from `@BeforeEach` into each test. Full `mvn clean install` passes with 0 Checkstyle violations and the same 4 tooling warnings as main.
+
+Bug fixed in-task: `ArtioInboundSessionHandler` never reset `ExecutionReportDecoder` between messages, and Artio decoders keep optional-field flags across decode calls. An `OrigClOrdID`, `LastQty`, `LastPx`, or `Text` from one report therefore leaked onto the next report that omitted it — which would have stamped a stale `origClOrdId` on every report following a replace. The decoder is now reset before each decode, with a regression test.
+
+Notes: the market under test emits no `PENDING_CANCEL` / `PENDING_REPLACE` reports, so those mappings are covered by unit tests only. The replace smoke changes quantity, not price. In-flight request entries are not expired if the market never answers.
+
 ### T-0020
 
 id: T-0020

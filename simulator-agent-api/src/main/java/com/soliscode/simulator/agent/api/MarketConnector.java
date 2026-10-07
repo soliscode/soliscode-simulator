@@ -4,7 +4,8 @@ package com.soliscode.simulator.agent.api;
  * The agent's only outbound surface to the market. One connector per
  * agent (F-003 R-01).
  *
- * <p>Outbound calls ({@link #submit}, {@link #cancel}, {@link #subscribe})
+ * <p>Outbound calls ({@link #submit}, {@link #cancel}, {@link #replace},
+ * {@link #subscribe})
  * are synchronous-but-non-blocking — they encode the message and hand
  * off to the underlying transport without waiting for acknowledgement.
  * The agent receives execution reports, market data, and session-state
@@ -52,6 +53,25 @@ public interface MarketConnector {
      *         {@link MarketConnectorState#READY}.
      */
     ClOrdId cancel(CancelRequest request);
+
+    /**
+     * Submit a cancel-replace request amending a working order's
+     * quantity and/or price. Encodes a FIX {@code
+     * OrderCancelReplaceRequest} (35=G) and sends it on the agent's
+     * order-entry session.
+     *
+     * <p>The market answers with an {@link ExecutionReportEvent} of
+     * {@link ExecType#REPLACED} carrying the returned id as its {@code
+     * clOrdId} and the original as its {@code origClOrdId}, or with an
+     * {@link OrderCancelRejectEvent} if it refuses.
+     *
+     * @return the generated {@link ClOrdId} of the replacement, which
+     *         identifies the order once the replace is accepted.
+     * @throws ConnectorNotReadyException if {@link #state()} is not
+     *         {@link MarketConnectorState#READY}, or if the outbound
+     *         buffer is full (back-pressure).
+     */
+    ClOrdId replace(ReplaceRequest request);
 
     /**
      * Subscribe to market data. Encodes a FIX {@code MarketDataRequest}

@@ -65,6 +65,10 @@ A failure in any teardown step is logged but does not mask the original test out
 
 Both smoke agents subscribe to `AAPL` market data from `onStart` on their MD session: one in full-refresh mode (35=W), one in incremental mode (35=X, `MDUpdateType=1`). The fixture enables the market's incremental feed (`market.market-data.incremental.enabled: true`) so the second subscription is accepted. The orders the agents rest and match move the book, and the handler decodes the resulting messages into `MarketDataEvent`s per F-003 R-11. The smoke asserts that each agent receives at least one event for `AAPL` and that every level and trade it reports is at the single price the agents quote.
 
+### R-12 — Cancel and cancel-replace round-trip
+
+Three smokes drive a single scripted agent over the live OE session with no other order flow. The first rests a LIMIT buy below any offer, cancels it once the market acknowledges it, and asserts a `CANCELED` report that names both the cancel request and the original order with nothing left working. The second rests the same order, replaces its quantity, and asserts a `REPLACED` report naming the replacement and the original and carrying the restated quantity. The third cancels an order the market has never seen and asserts the agent receives an `OrderCancelRejectEvent`.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -80,6 +84,10 @@ Both smoke agents subscribe to `AAPL` market data from `onStart` on their MD ses
 | AC-09 | `mvn -pl simulator-integration-test -am verify` succeeds. | Build passes |
 | AC-10 | Full `mvn clean install` succeeds across the reactor with zero Checkstyle / ErrorProne / NullAway regressions on previously-opted-in modules. | Build passes |
 | AC-11 | An agent subscribed in full-refresh mode and an agent subscribed in incremental mode each receive at least one `MarketDataEvent` for `AAPL` from the embedded market. | Test passes (`subscribedAgentsReceiveDecodedMarketData`) |
+
+| AC-12 | A resting LIMIT order is cancelled over the live FIX session and the agent receives the `CANCELED` confirmation correlated to the original order. | Test passes (`restingOrderIsCancelled`) |
+| AC-13 | A resting LIMIT order's quantity is replaced over the live FIX session and the agent receives the `REPLACED` confirmation with the new quantity. | Test passes (`restingOrderQuantityIsReplaced`) |
+| AC-14 | A cancel for an unknown order is rejected by the market and the agent receives the reject. | Test passes (`cancelOfUnknownOrderIsRejected`) |
 
 ## Configuration
 
@@ -100,7 +108,6 @@ Both smoke agents subscribe to `AAPL` market data from `onStart` on their MD ses
 
 ## Out of Scope (v1 smoke)
 
-- **OrderCancelReplace (35=G)**: not exercised. Cancels via `cancel()` are not exercised either.
 - **Drop-copy session (35=8 to DC client)**: out of scope. The fixture configures a DC port purely so the market-app boots cleanly.
 - **Reconnect smoke**: the test does not kill the connection mid-flight and assert on `DEGRADED → READY`. The reconnector path is unit-tested in `ReconnectorTest` (T-0016) and integration coverage is deferred.
 - **Multiple agents**: one agent, one connector, one round-trip. Multi-agent load tests come later in the sizing story.

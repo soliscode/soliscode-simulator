@@ -1,6 +1,7 @@
 package com.soliscode.simulator.connector;
 
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -12,6 +13,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
@@ -20,6 +22,8 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 
@@ -35,11 +39,13 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
  * supplied at construction.
  *
  * <p>Thread model: outbound {@link #submit} / {@link #cancel} / {@link
- * #subscribe} are called from the agent's drain thread. Inbound
- * {@link #onExecutionReport} / {@link #onMarketData} / {@link
+ * #replace} / {@link #subscribe} are called from the agent's drain
+ * thread. Inbound {@link #onExecutionReport} / {@link
+ * #onOrderCancelReject} / {@link #onMarketData} / {@link
  * #onSessionStateChange} are called from the underlying transport's
- * I/O thread. The two paths share only the atomic state reference; no
- * other mutable state is touched concurrently.
+ * I/O thread. The two paths share the atomic state reference and the
+ * concurrent map of in-flight cancel / replace requests; no other
+ * mutable state is touched concurrently.
  */
 public final class ArtioMarketConnector implements MarketConnector {
 
@@ -55,6 +61,14 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final AtomicLong mdReqSequence = new AtomicLong();
     private final AtomicReference<MarketConnectorState> state =
             new AtomicReference<>(MarketConnectorState.NEW);
+    /**
+     * Cancel and replace requests awaiting the market's answer, keyed
+     * on the request's own {@link ClOrdId}. The market does not echo
+     * {@code OrigClOrdID} on a cancel confirmation and always reports
+     * {@code CxlRejResponseTo=1}, so the connector restores both from
+     * here. An entry is removed when the request is resolved.
+     */
+    private final ConcurrentHashMap<ClOrdId, PendingAmend> pendingAmends = new ConcurrentHashMap<>();
 
     @Nullable private Reconnector reconnector;
 
@@ -200,9 +214,24 @@ public final class ArtioMarketConnector implements MarketConnector {
                 request.instrument(),
                 request.side(),
                 request.quantity());
-        if (!orderEntrySession.send(msg)) {
-            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on OE session");
-        }
+        sendAmend(clOrdId, request.origClOrdId(), OrderCancelRejectEvent.ResponseTo.CANCEL, msg);
+        return clOrdId;
+    }
+
+    @Override
+    public ClOrdId replace(final ReplaceRequest request) {
+        ensureReady(null);
+        final ClOrdId clOrdId = nextClOrdId();
+        final FixOutboundMessage.OrderCancelReplaceRequest msg =
+                new FixOutboundMessage.OrderCancelReplaceRequest(
+                        clOrdId,
+                        request.origClOrdId(),
+                        request.instrument(),
+                        request.side(),
+                        request.type(),
+                        request.quantity(),
+                        request.limitPriceTicks());
+        sendAmend(clOrdId, request.origClOrdId(), OrderCancelRejectEvent.ResponseTo.REPLACE, msg);
         return clOrdId;
     }
 
@@ -231,7 +260,38 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     public void onExecutionReport(final ExecutionReportEvent event) {
         Objects.requireNonNull(event, "event");
-        mailbox.enqueue(agentId, event);
+        mailbox.enqueue(agentId, correlate(event));
+    }
+
+    /**
+     * Deliver a cancel / cancel-replace rejection to the agent's
+     * mailbox. Called by the underlying transport adapter when a FIX
+     * {@code OrderCancelReject} (35=9) arrives on the order-entry
+     * session.
+     *
+     * @param clOrdId      {@code ClOrdID} of the rejected request
+     * @param origClOrdId  {@code OrigClOrdID} from the wire, if present
+     * @param responseTo   {@code CxlRejResponseTo} from the wire
+     * @param rejectReason {@code CxlRejReason} from the wire, or {@link
+     *                     OrderCancelRejectEvent#NO_REASON}
+     * @param text         {@code Text} from the wire, if present
+     */
+    public void onOrderCancelReject(final ClOrdId clOrdId,
+                                    final @Nullable ClOrdId origClOrdId,
+                                    final OrderCancelRejectEvent.ResponseTo responseTo,
+                                    final int rejectReason,
+                                    final @Nullable String text) {
+        Objects.requireNonNull(clOrdId, "clOrdId");
+        Objects.requireNonNull(responseTo, "responseTo");
+        // What the connector sent is authoritative over the wire echo.
+        final PendingAmend pending = pendingAmends.remove(clOrdId);
+        mailbox.enqueue(agentId, new OrderCancelRejectEvent(
+                kernel.currentTime(),
+                clOrdId,
+                pending != null ? pending.origClOrdId() : origClOrdId,
+                pending != null ? pending.kind() : responseTo,
+                rejectReason,
+                text));
     }
 
     /**
@@ -257,6 +317,61 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     // ---- Internals ---------------------------------------------------------
+
+    private void sendAmend(final ClOrdId clOrdId,
+                           final ClOrdId origClOrdId,
+                           final OrderCancelRejectEvent.ResponseTo kind,
+                           final FixOutboundMessage msg) {
+        // Registered before the send so the answer cannot outrun it.
+        pendingAmends.put(clOrdId, new PendingAmend(origClOrdId, kind));
+        if (!orderEntrySession.send(msg)) {
+            pendingAmends.remove(clOrdId);
+            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on OE session");
+        }
+    }
+
+    /**
+     * Restore {@code origClOrdId} on a report that answers one of this
+     * connector's cancel / replace requests when the market left it
+     * off, and forget the request once the report resolves it.
+     */
+    private ExecutionReportEvent correlate(final ExecutionReportEvent event) {
+        final PendingAmend pending = pendingAmends.get(event.clOrdId());
+        if (pending == null) {
+            return event;
+        }
+        if (resolvesAmend(event)) {
+            pendingAmends.remove(event.clOrdId());
+        }
+        if (event.origClOrdId() != null) {
+            return event;
+        }
+        return new ExecutionReportEvent(
+                event.deliveredAt(),
+                event.clOrdId(),
+                pending.origClOrdId(),
+                event.instrument(),
+                event.side(),
+                event.execType(),
+                event.leavesQty(),
+                event.cumQty(),
+                event.lastQty(),
+                event.lastPriceTicks(),
+                event.text());
+    }
+
+    private static boolean resolvesAmend(final ExecutionReportEvent event) {
+        final ExecType type = event.execType();
+        return type == ExecType.CANCELED
+                || type == ExecType.REPLACED
+                || type == ExecType.REJECTED
+                || type == ExecType.EXPIRED
+                || type == ExecType.DONE_FOR_DAY
+                || event.leavesQty() == 0L;
+    }
+
+    /** An in-flight cancel or replace request and the order it targets. */
+    private record PendingAmend(ClOrdId origClOrdId, OrderCancelRejectEvent.ResponseTo kind) { }
 
     private ClOrdId nextClOrdId() {
         return new ClOrdId(agentId.value() + "-" + clOrdSequence.incrementAndGet());

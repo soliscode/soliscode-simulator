@@ -8,31 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0021
-
-id: T-0021
-feature: F-003 MarketConnector (cancel / cancel-replace)
-component: simulator-agent-api + simulator-connector + simulator-integration-test
-tags: connector, cancel, cancel-replace, fix
-blocked-by: []
-created: 2026-10-07
-updated: 2026-10-07
-
-**Cancel and cancel-replace flow, end to end**
-
-`MarketConnector.cancel(CancelRequest)` and the `OrderCancelRequest` (35=F) encoder exist but have never been exercised against a real market, and there is no way to amend a resting order: `OrderCancelReplaceRequest` (35=G) has no API, no `FixOutboundMessage` variant, and no encoder. F-004 lists both as not exercised.
-
-Acceptance criteria:
-- [ ] `MarketConnector` gains a replace operation (new request type in `simulator-agent-api`) that returns the new `ClOrdId`, with the same `ConnectorNotReadyException` behaviour as `submit` / `cancel`
-- [ ] `FixOutboundMessage` gains an `OrderCancelReplaceRequest` variant and `ArtioSessionSender` encodes it as 35=G on the OE session
-- [ ] Inbound `ExecutionReport`s for cancel and replace outcomes (`CANCELED`, `REPLACED`, pending states as the market emits them) map to `ExecutionReportEvent` with the correct `ExecType` and `OrigClOrdID` correlation
-- [ ] Inbound `OrderCancelReject` (35=9) is decoded and surfaced to the agent rather than dropped
-- [ ] Unit tests cover 35=G encoding and the cancel / replace / cancel-reject inbound mappings
-- [ ] A Topology A smoke rests a non-crossing LIMIT order, cancels it, and asserts the agent receives the cancel confirmation
-- [ ] A Topology A smoke rests a non-crossing LIMIT order, replaces its price or quantity, and asserts the agent receives the replace confirmation
-- [ ] F-003 and F-004 docs updated to describe the cancel-replace API and remove both flows from "Out of Scope"
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0022
 
 id: T-0022

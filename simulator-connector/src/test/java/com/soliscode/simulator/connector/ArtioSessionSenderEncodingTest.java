@@ -10,9 +10,11 @@ import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestDecoder;
 import com.soliscode.simulator.connector.codec.decoder.NewOrderSingleDecoder;
+import com.soliscode.simulator.connector.codec.decoder.OrderCancelReplaceRequestDecoder;
 import com.soliscode.simulator.connector.codec.decoder.OrderCancelRequestDecoder;
 
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
@@ -105,6 +107,57 @@ final class ArtioSessionSenderEncodingTest {
         assertThat(decoded.symbolAsString()).isEqualTo("AAPL");
         assertThat(decoded.side()).isEqualTo(Side.BUY.wireValue());
         assertThat(decoded.orderQty().value()).isEqualTo(100L);
+    }
+
+    @Test
+    void shouldEncodeOrderCancelReplaceRequest() {
+        final OrderCancelReplaceRequestEncoder encoder = new OrderCancelReplaceRequestEncoder();
+        final FixOutboundMessage.OrderCancelReplaceRequest r =
+                new FixOutboundMessage.OrderCancelReplaceRequest(
+                        new ClOrdId("AGENT01-100"),
+                        new ClOrdId("AGENT01-42"),
+                        "AAPL",
+                        Side.SELL,
+                        OrderType.LIMIT,
+                        250,
+                        19050);
+
+        ArtioSessionSender.populateCancelReplace(encoder, r);
+        final OrderCancelReplaceRequestDecoder decoded =
+                roundTrip(encoder, new OrderCancelReplaceRequestDecoder());
+
+        assertThat(OrderCancelReplaceRequestDecoder.MESSAGE_TYPE_AS_STRING).isEqualTo("G");
+        assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-100");
+        assertThat(decoded.origClOrdIDAsString()).isEqualTo("AGENT01-42");
+        assertThat(decoded.symbolAsString()).isEqualTo("AAPL");
+        assertThat(decoded.side()).isEqualTo(Side.SELL.wireValue());
+        assertThat(decoded.ordType()).isEqualTo(OrderType.LIMIT.wireValue());
+        assertThat(decoded.orderQty().value()).isEqualTo(250L);
+        assertThat(decoded.hasPrice()).isTrue();
+        assertThat(decoded.price().value()).isEqualTo(19050L);
+        assertThat(decoded.price().scale()).isZero();
+    }
+
+    @Test
+    void shouldOmitPriceWhenReplacingMarketOrder() {
+        final OrderCancelReplaceRequestEncoder encoder = new OrderCancelReplaceRequestEncoder();
+        final FixOutboundMessage.OrderCancelReplaceRequest r =
+                new FixOutboundMessage.OrderCancelReplaceRequest(
+                        new ClOrdId("AGENT01-7"),
+                        new ClOrdId("AGENT01-6"),
+                        "MSFT",
+                        Side.BUY,
+                        OrderType.MARKET,
+                        75,
+                        0);
+
+        ArtioSessionSender.populateCancelReplace(encoder, r);
+        final OrderCancelReplaceRequestDecoder decoded =
+                roundTrip(encoder, new OrderCancelReplaceRequestDecoder());
+
+        assertThat(decoded.ordType()).isEqualTo(OrderType.MARKET.wireValue());
+        assertThat(decoded.orderQty().value()).isEqualTo(75L);
+        assertThat(decoded.hasPrice()).isFalse();
     }
 
     @Test
