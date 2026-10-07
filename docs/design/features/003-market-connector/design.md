@@ -81,9 +81,23 @@ public record Order(
 
 The connector implements Artio's `SessionHandler` interface. On each callback:
 
-1. Decode the message via the corresponding Artio decoder (`ExecutionReportDecoder`, `MarketDataIncrementalRefreshDecoder`, etc.).
+1. Decode the message: `ExecutionReport` via the generated Artio `ExecutionReportDecoder`, market data via `InboundMarketDataDecoder` (below).
 2. Construct the corresponding `Event` (`ExecutionReportEvent`, `MarketDataEvent`) — these are records, allocation-tracked but unavoidable for the inbound payload.
 3. Enqueue via `kernel.enqueue(agentId, event)` — the kernel's mailbox is the only path into the agent.
+
+#### Market-data decoding
+
+`ArtioInboundSessionHandler` routes 35=W and 35=X to an `InboundMarketDataDecoder`. There is one handler, and so one decoder, per acquired Artio session; all of its state is confined to the library poll thread.
+
+The decoder does not use the generated `MarketDataSnapshotFullRefreshDecoder` / `MarketDataIncrementalRefreshDecoder`. The market's `fix.4.4.standard` dialect puts `Symbol` (55) at message level in 35=X, where stock FIX 4.4 has it inside each entry, and the generated decoder skips a message-level 55 as an unknown field — the instrument cannot be recovered from it. The decoder instead scans the raw tag=value bytes and reads only the tags it models (55, 268, 269, 270, 271, 279), which also makes it indifferent to the dialect's extra `RptSeq` (83) and its status rows.
+
+Decoding runs in three passes so that a bad message cannot corrupt the book:
+
+1. **Scan** the message into reusable primitive scratch arrays (one slot per MD entry). An entry opens at `MDUpdateAction` (279), or at `MDEntryType` (269) when the current entry already has a type — this covers 35=W entries, 35=X book entries, and trade prints.
+2. **Validate** the whole message: a symbol is present and unique, `NoMDEntries` (268) matches the entries found, and every bid / offer / trade entry has the price, size, and action it needs.
+3. **Apply** to the instrument's book — replace on 35=W, delta on 35=X — and build the event from the result.
+
+Each book side is a pair of parallel `long[]` arrays kept best-first, so steady-state decoding allocates only the returned `MarketDataEvent` and its level lists. Instruments are matched on their ASCII bytes, so a `String` is created only the first time a symbol is seen on a session.
 
 Session-state callbacks (`onSessionConnected`, `onSessionDisconnected`, `onSessionLogon`, etc.) update the connector's aggregate `state` (an `AtomicReference<MarketConnectorState>`) and enqueue a `SessionStateEvent`.
 
@@ -171,6 +185,8 @@ sequenceDiagram
 |-----------|----------|-----------|
 | `submit` called when state != READY | Throws `ConnectorNotReadyException` | Agent code observes the failure synchronously; no implicit buffering. |
 | `Session.trySend` returns false | Throws `ConnectorNotReadyException(state, "outbound backpressure")` | Distinct sub-cause; agent may retry on next wakeup. |
+| Inbound market-data decode fails | Log at WARN, drop the message without applying any of it; the book may lag until the next 35=W | Validation completes before the book is touched, so a bad message cannot leave a half-applied delta. |
+| `MarketDataRequestReject` (35=Y) received | Log at WARN with the `MDReqID`, reason, and text | The agent has no handler for subscription rejects in v1. |
 | Inbound decode fails (malformed FIX from market) | Log at ERROR with the offending message, drop, increment `connector.decode.errors` counter | A malformed market message is unrecoverable at the connector layer — the session would normally already have rejected at the FIX layer. |
 | Logon timeout | Transitions to `FAILED`; emits `SessionStateEvent(FAILED)`; further `submit` calls throw | The agent's controller observes the failure via `onSessionState` and can decide whether to terminate the agent or the scenario. |
 | `RejectLogon` from the market | Same as logon timeout — transition to `FAILED` with the reject reason in the event payload | Same rationale. |

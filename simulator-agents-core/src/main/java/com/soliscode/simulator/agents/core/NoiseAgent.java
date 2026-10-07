@@ -3,7 +3,9 @@ package com.soliscode.simulator.agents.core;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,6 +16,8 @@ import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.Side;
@@ -27,6 +31,10 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  * each wakeup, submits a random-direction limit order on the configured
  * instrument via its {@link MarketConnector}. Counts the
  * {@link ExecutionReportEvent}s the connector delivers back.
+ *
+ * <p>Optionally subscribes to market data from {@code onStart} and
+ * counts the {@link MarketDataEvent}s delivered; the events do not
+ * influence its orders.
  *
  * <p>v1 behaviour is intentionally light — random {@link Side}, fixed
  * {@link OrderType#LIMIT} at a constant price, fixed quantity. Used by
@@ -44,12 +52,31 @@ public final class NoiseAgent extends Agent {
     private final String instrument;
     private final long quantity;
     private final long limitPriceTicks;
+    @Nullable private final MarketDataSubscriptionRequest subscription;
 
     private final AtomicLong wakeupCount = new AtomicLong();
     private final AtomicLong submittedOrders = new AtomicLong();
     private final AtomicLong receivedReports = new AtomicLong();
     private final AtomicLong receivedTrades = new AtomicLong();
     private final AtomicLong submitFailures = new AtomicLong();
+    private final AtomicLong receivedMarketData = new AtomicLong();
+    private final AtomicReference<@Nullable MarketDataEvent> lastMarketData = new AtomicReference<>();
+
+    /**
+     * Construct a noise agent that does not subscribe to market data.
+     * Parameters are as for the nine-argument constructor.
+     */
+    public NoiseAgent(final AgentId idArg,
+                      final MarketConnector connectorArg,
+                      final Random rngArg,
+                      final double arrivalRateHzArg,
+                      final long stopAfterWakeupsArg,
+                      final String instrumentArg,
+                      final long quantityArg,
+                      final long limitPriceTicksArg) {
+        this(idArg, connectorArg, rngArg, arrivalRateHzArg, stopAfterWakeupsArg,
+                instrumentArg, quantityArg, limitPriceTicksArg, null);
+    }
 
     /**
      * Construct a noise agent.
@@ -72,6 +99,9 @@ public final class NoiseAgent extends Agent {
      * @param quantityArg        order quantity in shares; must be
      *                           {@code > 0}
      * @param limitPriceTicksArg limit price in wire-level integer ticks
+     * @param subscriptionArg    market-data subscription to issue from
+     *                           {@code onStart}, or {@code null} to
+     *                           trade without market data
      */
     public NoiseAgent(final AgentId idArg,
                       final MarketConnector connectorArg,
@@ -80,7 +110,8 @@ public final class NoiseAgent extends Agent {
                       final long stopAfterWakeupsArg,
                       final String instrumentArg,
                       final long quantityArg,
-                      final long limitPriceTicksArg) {
+                      final long limitPriceTicksArg,
+                      final @Nullable MarketDataSubscriptionRequest subscriptionArg) {
         super(idArg);
         this.connector = Objects.requireNonNull(connectorArg, "connector");
         this.rng = Objects.requireNonNull(rngArg, "rng");
@@ -97,6 +128,7 @@ public final class NoiseAgent extends Agent {
         this.instrument = Objects.requireNonNull(instrumentArg, "instrument");
         this.quantity = quantityArg;
         this.limitPriceTicks = limitPriceTicksArg;
+        this.subscription = subscriptionArg;
     }
 
     /** Total wakeups dispatched to this agent. */
@@ -134,8 +166,27 @@ public final class NoiseAgent extends Agent {
         return submitFailures.get();
     }
 
+    /** Total {@link MarketDataEvent}s delivered to the agent's mailbox. */
+    public long receivedMarketData() {
+        return receivedMarketData.get();
+    }
+
+    /** The most recent {@link MarketDataEvent} delivered, or {@code null} if none yet. */
+    public @Nullable MarketDataEvent lastMarketData() {
+        return lastMarketData.get();
+    }
+
     @Override
     public void onStart(final StartContext ctx) {
+        final MarketDataSubscriptionRequest request = subscription;
+        if (request != null) {
+            try {
+                connector.subscribe(request);
+            } catch (final ConnectorNotReadyException e) {
+                LOG.warn("Agent {} could not subscribe to market data ({}); continuing without it",
+                        id(), e.getMessage());
+            }
+        }
         scheduleNext();
     }
 
@@ -174,6 +225,12 @@ public final class NoiseAgent extends Agent {
         }
         LOG.debug("Agent {} received {} for {} (cumQty={} leavesQty={})",
                 id(), execType, e.clOrdId(), e.cumQty(), e.leavesQty());
+    }
+
+    @Override
+    public void onMarketData(final MarketDataEvent e) {
+        receivedMarketData.incrementAndGet();
+        lastMarketData.set(e);
     }
 
     private void scheduleNext() {

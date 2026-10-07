@@ -12,8 +12,12 @@ import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.KernelHandle;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
+import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.library.OnMessageInfo;
@@ -27,28 +31,37 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * ArtioConnectorBootstrap}'s {@code SessionAcquireHandler}; one
  * instance per acquired {@link Session}.
  *
- * <p>Decodes inbound application messages via the generated Artio FIX
- * 4.4 codec and routes them to the corresponding {@link
- * ArtioMarketConnector} via a lookup function keyed on {@link
- * Session#id()}.
+ * <p>Decodes inbound application messages and routes them to the
+ * corresponding {@link ArtioMarketConnector} via a lookup function
+ * keyed on {@link Session#id()}.
  *
- * <p>v1 decodes only {@code ExecutionReport} (35=8). Other application
- * messages are accepted and ignored (CONTINUE returned). Market-data
- * decoding lands in a follow-on task per F-004 "Out of Scope".
+ * <p>Decodes {@code ExecutionReport} (35=8) via the generated Artio FIX
+ * 4.4 codec, and {@code MarketDataSnapshotFullRefresh} (35=W) / {@code
+ * MarketDataIncrementalRefresh} (35=X) via {@link
+ * InboundMarketDataDecoder}, which also holds this session's
+ * per-instrument books. A {@code MarketDataRequestReject} (35=Y) is
+ * logged. Other application messages are accepted and ignored
+ * (CONTINUE returned). A message that fails to decode is logged and
+ * dropped; it never propagates out of the poll thread.
  *
  * <p>Threading: callbacks fire on the Artio library poll thread; the
- * decoder, the buffer, and the value-extraction scratch state are all
- * owned exclusively by that single thread.
+ * decoders, the buffer, the books, and the value-extraction scratch
+ * state are all owned exclusively by that single thread.
  */
 final class ArtioInboundSessionHandler implements SessionHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
 
     private static final long EXECUTION_REPORT_MSG_TYPE = ExecutionReportDecoder.MESSAGE_TYPE;
+    private static final long MD_SNAPSHOT_MSG_TYPE = MarketDataSnapshotFullRefreshDecoder.MESSAGE_TYPE;
+    private static final long MD_INCREMENTAL_MSG_TYPE = MarketDataIncrementalRefreshDecoder.MESSAGE_TYPE;
+    private static final long MD_REQUEST_REJECT_MSG_TYPE = MarketDataRequestRejectDecoder.MESSAGE_TYPE;
 
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
     private final LongConsumer evictBySessionId;
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
+    private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
+    private final InboundMarketDataDecoder mdDecoder = new InboundMarketDataDecoder();
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
 
     /**
@@ -80,13 +93,24 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                             final long timestampInNs,
                             final long position,
                             final OnMessageInfo messageInfo) {
-        if (messageType != EXECUTION_REPORT_MSG_TYPE) {
-            return Action.CONTINUE;
+        if (messageType == EXECUTION_REPORT_MSG_TYPE) {
+            onExecutionReport(buffer, offset, length, session);
+        } else if (messageType == MD_SNAPSHOT_MSG_TYPE) {
+            onMarketData(buffer, offset, length, session, true);
+        } else if (messageType == MD_INCREMENTAL_MSG_TYPE) {
+            onMarketData(buffer, offset, length, session, false);
+        } else if (messageType == MD_REQUEST_REJECT_MSG_TYPE) {
+            onMarketDataRequestReject(buffer, offset, length, session);
         }
+        return Action.CONTINUE;
+    }
+
+    private void onExecutionReport(final DirectBuffer buffer, final int offset,
+                                   final int length, final Session session) {
         final ArtioMarketConnector connector = connectorByLong.apply(session.id());
         if (connector == null) {
             LOG.warn("Inbound ExecutionReport for unknown session.id={}; dropping", session.id());
-            return Action.CONTINUE;
+            return;
         }
         try {
             asciiBuffer.wrap(buffer);
@@ -97,7 +121,44 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             LOG.error("Failed to decode/dispatch ExecutionReport on session.id={}: {}",
                     session.id(), e.toString(), e);
         }
-        return Action.CONTINUE;
+    }
+
+    private void onMarketData(final DirectBuffer buffer, final int offset, final int length,
+                              final Session session, final boolean snapshot) {
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector == null) {
+            LOG.warn("Inbound market data for unknown session.id={}; dropping", session.id());
+            return;
+        }
+        try {
+            final MarketDataEvent event = mdDecoder.decode(
+                    buffer, offset, length, snapshot, connector.kernelHandle().currentTime());
+            connector.onMarketData(event);
+        } catch (final RuntimeException e) {
+            // The book for this instrument may now lag the market until
+            // the next 35=W replaces it.
+            LOG.warn("Dropping undecodable {} on session.id={}: {}",
+                    snapshot ? "MarketDataSnapshotFullRefresh" : "MarketDataIncrementalRefresh",
+                    session.id(), e.toString());
+        }
+    }
+
+    private void onMarketDataRequestReject(final DirectBuffer buffer, final int offset,
+                                           final int length, final Session session) {
+        try {
+            asciiBuffer.wrap(buffer);
+            mdRejectDecoder.decode(asciiBuffer, offset, length);
+            LOG.warn("MarketDataRequest {} rejected on session.id={}: reason={} text={}",
+                    extractString(mdRejectDecoder.mDReqID(), mdRejectDecoder.mDReqIDLength()),
+                    session.id(),
+                    mdRejectDecoder.hasMDReqRejReason()
+                            ? String.valueOf(mdRejectDecoder.mDReqRejReason()) : "n/a",
+                    mdRejectDecoder.hasText()
+                            ? extractString(mdRejectDecoder.text(), mdRejectDecoder.textLength()) : "n/a");
+        } catch (final RuntimeException e) {
+            LOG.warn("Failed to decode MarketDataRequestReject on session.id={}: {}",
+                    session.id(), e.toString());
+        }
     }
 
     @Override

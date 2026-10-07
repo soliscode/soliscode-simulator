@@ -44,7 +44,7 @@ The bootstrap owns a single per-JVM polling thread that drives `fixLibrary.poll(
 
 The bootstrap installs an Artio `SessionHandler` on every session it initiates. The handler decodes inbound `ExecutionReport` (35=8) messages via the generated Artio FIX 4.4 codec into an `ExecutionReportEvent` and routes the event to the correct `ArtioMarketConnector` via a per-bootstrap registry keyed on `session.id()` (the long ID Artio assigns). The connector then enqueues the event into the agent's mailbox via `MailboxSink.enqueue`, exactly as the unit-test path already simulates.
 
-Inbound messages for unknown session IDs are dropped with a logged warning (defensive — should not happen during normal operation). Non-`ExecutionReport` inbound messages on the OE session are ignored for v1; market-data decoding lands later (see Out of Scope).
+Inbound messages for unknown session IDs are dropped with a logged warning (defensive — should not happen during normal operation). Other inbound messages on the OE session are ignored for v1. Market data arriving on the MD session is decoded per R-11.
 
 ### R-09 — NoiseAgent submits orders
 
@@ -61,6 +61,10 @@ The smoke runs for a wall-clock window bounded by `Awaitility`, polling the agen
 
 A failure in any teardown step is logged but does not mask the original test outcome.
 
+### R-11 — Subscribed agents receive decoded market data
+
+Both smoke agents subscribe to `AAPL` market data from `onStart` on their MD session: one in full-refresh mode (35=W), one in incremental mode (35=X, `MDUpdateType=1`). The fixture enables the market's incremental feed (`market.market-data.incremental.enabled: true`) so the second subscription is accepted. The orders the agents rest and match move the book, and the handler decodes the resulting messages into `MarketDataEvent`s per F-003 R-11. The smoke asserts that each agent receives at least one event for `AAPL` and that every level and trade it reports is at the single price the agents quote.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -75,6 +79,7 @@ A failure in any teardown step is logged but does not mask the original test out
 | AC-08 | Teardown runs in the order specified by R-10 without hanging. | Test passes |
 | AC-09 | `mvn -pl simulator-integration-test -am verify` succeeds. | Build passes |
 | AC-10 | Full `mvn clean install` succeeds across the reactor with zero Checkstyle / ErrorProne / NullAway regressions on previously-opted-in modules. | Build passes |
+| AC-11 | An agent subscribed in full-refresh mode and an agent subscribed in incremental mode each receive at least one `MarketDataEvent` for `AAPL` from the embedded market. | Test passes (`subscribedAgentsReceiveDecodedMarketData`) |
 
 ## Configuration
 
@@ -95,7 +100,6 @@ A failure in any teardown step is logged but does not mask the original test out
 
 ## Out of Scope (v1 smoke)
 
-- **Market-data inbound decoding**: the smoke does not assert on `MarketDataIncrementalRefresh` or `MarketDataSnapshotFullRefresh`. The agent does not call `subscribe()`. Decoding inbound MD into `MarketDataEvent` is a follow-on task.
 - **OrderCancelReplace (35=G)**: not exercised. Cancels via `cancel()` are not exercised either.
 - **Drop-copy session (35=8 to DC client)**: out of scope. The fixture configures a DC port purely so the market-app boots cleanly.
 - **Reconnect smoke**: the test does not kill the connection mid-flight and assert on `DEGRADED → READY`. The reconnector path is unit-tested in `ReconnectorTest` (T-0016) and integration coverage is deferred.

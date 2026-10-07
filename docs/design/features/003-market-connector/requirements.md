@@ -66,6 +66,16 @@ Every inbound FIX message that affects the agent (`ExecutionReport`, `MarketData
 
 The connector supports automatic reconnection on unexpected disconnect, gated by `simulator.connector.reconnect.enabled` (default `true`). When enabled and a session drops, Artio attempts reconnect with an exponential backoff starting at `simulator.connector.reconnect.initial-backoff` (default `1s`) up to `simulator.connector.reconnect.max-backoff` (default `30s`). During reconnect the aggregate state is `DEGRADED`. After `simulator.connector.reconnect.max-attempts` (default `0` = unlimited) failed attempts, the connector transitions to `FAILED`.
 
+### R-11 — Inbound market data is delivered as book snapshots
+
+The connector decodes `MarketDataSnapshotFullRefresh` (35=W) and `MarketDataIncrementalRefresh` (35=X) and delivers one `MarketDataEvent` per inbound message on the best-effort lane. The connector keeps one book per instrument per session: a 35=W replaces the book, a 35=X is applied to it as a delta (`MDUpdateAction` new / change / delete). Every event carries the full post-update book, best level first on each side, plus the most recent trade print seen for that instrument on the session (`0 / 0` until one arrives). An agent therefore reads the same event shape whichever update mode it subscribed with.
+
+The decoder reads the market's `fix.4.4.standard` dialect, which differs from stock FIX 4.4: `Symbol` (55) sits at message level in 35=X, `RptSeq` (83) is present in both messages, trade prints are 35=X entries of `MDEntryType=2` with no `MDUpdateAction`, and a 35=W may end with a status row (`MDEntryType=f`). `Symbol` is accepted at message level or inside the entries. Entry types other than bid, offer, and trade are ignored.
+
+`priceTicks` follows the outbound convention of R-07: it is the wire-level integer price. A wire price with a non-zero fractional part cannot be represented and makes the message malformed.
+
+A malformed market-data message is logged at WARN and dropped without being applied, so it never leaves a half-updated book. The book may then lag the market until the next 35=W replaces it. A `MarketDataRequestReject` (35=Y) is logged at WARN and is not surfaced to the agent.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -75,11 +85,14 @@ The connector supports automatic reconnection on unexpected disconnect, gated by
 | AC-03 | Calling `submit(Order)` when the connector is `READY` succeeds and returns a non-null `ClOrdId`. | Unit |
 | AC-04 | Calling `submit(Order)` when the connector is `NEW`, `CONNECTING`, `DEGRADED`, `STOPPING`, `STOPPED`, or `FAILED` throws `ConnectorNotReadyException`. | Unit |
 | AC-05 | An inbound `ExecutionReport` from the market is delivered to the agent's mailbox as an `ExecutionReportEvent` with the correct `ClOrdId`. | Unit (mocked Artio inbound handler) |
-| AC-06 | An inbound `MarketDataIncrementalRefresh` is delivered as a `MarketDataEvent` carrying the affected instrument. | Unit (mocked Artio inbound handler) |
+| AC-06 | An inbound `MarketDataIncrementalRefresh` is delivered as a `MarketDataEvent` carrying the affected instrument. | Unit (`ArtioInboundSessionHandlerMarketDataTest`) |
 | AC-07 | A session-level disconnect signal transitions the connector to `DEGRADED` and emits a `SessionStateEvent(DEGRADED)`. | Unit |
 | AC-08 | Re-logon after a `DEGRADED` transition restores `READY` and emits a `SessionStateEvent(READY)`. | Unit |
 | AC-09 | `disconnect()` triggers `STOPPING`, awaits logout acks, and transitions to `STOPPED`. | Unit |
 | AC-10 | In split mode, the connector owns exactly two `Session` references (one for OE, one for MD). | Unit |
+| AC-11 | An inbound `MarketDataSnapshotFullRefresh` is delivered as a `MarketDataEvent` carrying every bid and ask level, including empty sides and multi-level depth. | Unit (`InboundMarketDataDecoderTest`) |
+| AC-12 | Incremental add / change / delete entries and trade prints update the per-instrument book, and each resulting event carries the full post-update book. | Unit (`InboundMarketDataDecoderTest`) |
+| AC-13 | A malformed market-data message is dropped, leaves the book unchanged, and does not stop later messages from decoding. | Unit |
 
 ## Configuration
 
@@ -100,6 +113,8 @@ The connector supports automatic reconnection on unexpected disconnect, gated by
 - **Connector loses a session mid-`submit`** — the submit is attempted; if Artio reports the session as not currently `LOGGED_ON`, the connector throws `ConnectorNotReadyException` and the agent sees the failure. The order is not buffered for later send.
 - **Inbound message for a session that has dropped** — late-arriving messages on a disconnected session are dropped with a logged warning. Artio's session-store mechanism handles sequence-number recovery on reconnect.
 - **Heartbeat-watchdog timeout while connector is `READY`** — Artio detects the missed heartbeat and disconnects the session. The connector receives the session-down callback and transitions to `DEGRADED`. Reconnect logic (if enabled) kicks in.
+- **Incremental received before any snapshot** — the delta is applied to an empty book; the next 35=W corrects it.
+- **Market-data session reconnects** — book state belongs to the Artio session, so a re-established session starts from empty books and is repopulated by the market's initial snapshot.
 - **`disconnect()` called twice** — second call is a no-op once the connector is `STOPPING` or `STOPPED`.
 - **`connect()` called twice in a row** — second call returns immediately (idempotent) if the connector is already `CONNECTING` or `READY`.
 
