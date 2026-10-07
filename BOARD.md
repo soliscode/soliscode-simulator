@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0025
+Next task ID: T-0026
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -78,6 +78,43 @@ Acceptance criteria:
 - [ ] A test starts and closes the bootstrap repeatedly (at least 20 iterations) and asserts no exception is logged from the poll thread
 - [ ] `TopologyAEmbeddedMarketSmokeTest` teardown produces no poll-thread exception logs
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+### T-0025
+
+id: T-0025
+feature: F-003 Artio market connector
+component: simulator-connector
+tags: connector, artio, order-entry, exception, investigation
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-07
+
+**`IndexOutOfBoundsException` inside `Session.trySend` when an agent submits an order**
+
+Seen once on 2026-10-07 in `TopologyAEmbeddedMarketSmokeTest` (`mvn -pl simulator-integration-test -am verify`, against market `master` at the T-0215 tip). The smoke still passed: `AgentKernel` logged `Agent SIM_AGENT2 threw handling WakeupEvent; continuing` and carried on, so the order was silently never sent.
+
+```
+java.lang.IndexOutOfBoundsException: Range [268, 268 + 2) out of bounds for length 268
+  at org.agrona.concurrent.UnsafeBuffer.ensureCapacity(UnsafeBuffer.java:825)
+  at org.agrona.AbstractMutableDirectBuffer.putShort(AbstractMutableDirectBuffer.java:393)
+  at uk.co.real_logic.artio.messages.FixMessageEncoder.putMetaData(FixMessageEncoder.java:692)
+  at uk.co.real_logic.artio.protocol.GatewayPublication.saveMessage(GatewayPublication.java:356)
+  at uk.co.real_logic.artio.session.Session.trySend(Session.java:795)
+  at com.soliscode.simulator.connector.ArtioSessionSender.send(ArtioSessionSender.java:80)
+  at com.soliscode.simulator.connector.ArtioMarketConnector.submit(ArtioMarketConnector.java:201)
+  at com.soliscode.simulator.agents.core.NoiseAgent.onWakeup(NoiseAgent.java:203)
+  at com.soliscode.simulator.kernel.AgentKernel.drain(AgentKernel.java:241)   [ForkJoinPool worker]
+```
+
+The failure is in Artio's publication claim, while writing the outbound frame, on the agent's drain thread (a `ForkJoinPool` worker). Root cause not established. One hypothesis to check first, unverified: an Artio `Session` and its library's publication are single-threaded, owned by the thread that polls the `FixLibrary`; a `trySend` from the agent's drain thread racing that poll thread (or another agent's send through a shared library) could corrupt the claim. The path is outbound order entry; it does not involve market-data decoding.
+
+Acceptance criteria:
+- [ ] Root cause identified and written up in the task outcome, including which threads touch the Artio `Session` / `FixLibrary` and whether shared-library mode is involved
+- [ ] A test reproduces the exception deterministically, or, if it cannot be made deterministic, a stress test that hit it before the fix runs clean after it
+- [ ] The defect is fixed; `Session.trySend` is only ever called in a way Artio's threading contract allows
+- [ ] A failed submit is never silent: the agent learns the order was not sent (exception or rejected-submit result), and the kernel's catch-all does not hide a lost order
+- [ ] If the defect is in Artio or the market's shared artifacts, it is reported there with the reproduction, and the report is linked in the task outcome
+- [ ] `mvn -pl simulator-integration-test -am verify` passes with no `threw handling` ERROR line in the smoke log, and 0 new Checkstyle / ErrorProne / NullAway findings
 
 ## In Progress
 
