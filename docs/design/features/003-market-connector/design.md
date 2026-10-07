@@ -9,8 +9,8 @@ The `MarketConnector` is a per-agent facade over an Artio `Session` (or pair of 
 **In scope:**
 - The `MarketConnector` interface and the `ArtioMarketConnector` implementation
 - The connector's aggregate state machine and `MarketConnectorState` enum
-- Outbound `NewOrderSingle`, `OrderCancelRequest`, `MarketDataRequest` encoders
-- Inbound `ExecutionReport`, `MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh` decoders → kernel enqueue
+- Outbound `NewOrderSingle`, `OrderCancelRequest`, `OrderCancelReplaceRequest`, `MarketDataRequest` encoders
+- Inbound `ExecutionReport`, `OrderCancelReject`, `MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh` decoders → kernel enqueue
 - Session lifecycle (logon, logout, disconnect, reconnect-with-backoff)
 - Split-session mode (default, only mode in v1)
 
@@ -36,7 +36,7 @@ The `MarketConnector` is a per-agent facade over an Artio `Session` (or pair of 
 
 ### Module layout
 
-- `simulator-agent-api`: `MarketConnector` interface, `MarketConnectorState` enum, `Order` / `Side` / `OrderType` / `TimeInForce` / `CancelRequest` / `MarketDataSubscriptionRequest` records, `ClOrdId`, `ConnectorNotReadyException`. No Artio dependency — agent code stays Artio-clean.
+- `simulator-agent-api`: `MarketConnector` interface, `MarketConnectorState` enum, `Order` / `Side` / `OrderType` / `TimeInForce` / `CancelRequest` / `ReplaceRequest` / `MarketDataSubscriptionRequest` records, `OrderCancelRejectEvent`, `ClOrdId`, `ConnectorNotReadyException`. No Artio dependency — agent code stays Artio-clean.
 - `simulator-connector`: `ArtioMarketConnector` implementation, the per-JVM `FixLibrary` setup, session handlers that translate Artio callbacks into kernel enqueues. Depends on `artio-core` + `artio-codecs`.
 
 ### Outbound path
@@ -84,6 +84,14 @@ The connector implements Artio's `SessionHandler` interface. On each callback:
 1. Decode the message: `ExecutionReport` via the generated Artio `ExecutionReportDecoder`, market data via `InboundMarketDataDecoder` (below).
 2. Construct the corresponding `Event` (`ExecutionReportEvent`, `MarketDataEvent`) — these are records, allocation-tracked but unavoidable for the inbound payload.
 3. Enqueue via `kernel.enqueue(agentId, event)` — the kernel's mailbox is the only path into the agent.
+
+#### Cancel and replace correlation
+
+`cancel` and `replace` share one send path. Before handing the message to the `SessionSender`, the connector records the request in `pendingAmends`, a `ConcurrentHashMap` from the request's own `ClOrdId` to the original order's id and the request kind. Recording before the send means the market's answer cannot arrive ahead of the entry. If the send is refused the entry is removed and `ConnectorNotReadyException` is thrown.
+
+On the inbound side `onExecutionReport` looks the report's `clOrdId` up in that map. A hit fills in a missing `origClOrdId`, and the entry is dropped if the report resolves the request. `onOrderCancelReject` removes the entry and prefers its contents over the wire's `OrigClOrdID` and `CxlRejResponseTo`. The map is the only state besides the connector's atomics that the agent's drain thread and the Artio poll thread share.
+
+`OrderCancelReject` is decoded with the generated `OrderCancelRejectDecoder`. The handler resets `ExecutionReportDecoder` and `OrderCancelRejectDecoder` before every decode: Artio decoders keep optional-field flags across calls, so without the reset an `OrigClOrdID`, `LastQty`, or `Text` from one report would appear on the next report that omits it.
 
 #### Market-data decoding
 
@@ -191,6 +199,7 @@ sequenceDiagram
 | Logon timeout | Transitions to `FAILED`; emits `SessionStateEvent(FAILED)`; further `submit` calls throw | The agent's controller observes the failure via `onSessionState` and can decide whether to terminate the agent or the scenario. |
 | `RejectLogon` from the market | Same as logon timeout — transition to `FAILED` with the reject reason in the event payload | Same rationale. |
 | Reconnect attempts exhausted | Transition to `FAILED` | Bounded retry policy from configuration. |
+| Market rejects a cancel or replace | Deliver `OrderCancelRejectEvent` on the must-deliver lane | The order is still working; the agent must know its request did not take effect. |
 | Inbound message for unknown `ClOrdId` | Forwarded to the agent as `ExecutionReportEvent` regardless | The agent owns its `ClOrdId` accounting; the connector doesn't second-guess. |
 
 ## Open Questions

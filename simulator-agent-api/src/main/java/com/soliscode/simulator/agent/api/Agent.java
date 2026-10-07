@@ -61,6 +61,8 @@ public abstract class Agent {
 
     public void onExecutionReport(final ExecutionReportEvent e) { }
 
+    public void onOrderCancelReject(final OrderCancelRejectEvent e) { }
+
     public void onSessionState(final SessionStateEvent e) { }
 
     public void onMarketEvent(final MarketEvent e) { }
@@ -93,6 +95,7 @@ public abstract class Agent {
             case WakeupEvent w -> onWakeup(WakeupContext.fromEvent(kernel(), w));
             case MarketDataEvent m -> onMarketData(m);
             case ExecutionReportEvent r -> onExecutionReport(r);
+            case OrderCancelRejectEvent cr -> onOrderCancelReject(cr);
             case SessionStateEvent s -> onSessionState(s);
             case MarketEvent me -> onMarketEvent(me);
             case PrivateSignal ps -> onPrivateSignal(ps);

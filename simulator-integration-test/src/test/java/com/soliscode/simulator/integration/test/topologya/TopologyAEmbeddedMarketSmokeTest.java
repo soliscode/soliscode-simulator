@@ -3,7 +3,9 @@ package com.soliscode.simulator.integration.test.topologya;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -21,10 +23,14 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import com.soliscode.market.app.MarketApplication;
 import com.soliscode.market.session.MarketStateManager;
+import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ExecType;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agents.core.NoiseAgent;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
@@ -53,6 +59,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * incremental mode (35=X). The orders the agents rest and match move
  * the book, so each agent must see decoded {@link MarketDataEvent}s.
  *
+ * <p>The cancel / cancel-replace smokes (T-0021) instead drive a single
+ * {@link ScriptedAmendAgent} that rests a LIMIT buy well below any
+ * offer, then cancels or replaces it, and assert on the market's
+ * confirmation. A third rejects a cancel for an order the market has
+ * never seen.
+ *
  * <p>Teardown order (per F-004 R-10): agents {@code requestStop} →
  * connectors {@code disconnect} → market context close → bootstrap
  * close (FixLibrary, FixEngine, MediaDriver).
@@ -71,6 +83,10 @@ final class TopologyAEmbeddedMarketSmokeTest {
     /// random-side orders cross.
     private static final long ORDER_PRICE_TICKS = 100L;
     private static final int MD_DEPTH = 5;
+    /// Far below ORDER_PRICE_TICKS, and nothing else quotes in the amend
+    /// smokes, so a buy at this price rests instead of matching.
+    private static final long RESTING_PRICE_TICKS = 50L;
+    private static final long REPLACEMENT_QTY = 150L;
 
     @Nullable private ConfigurableApplicationContext marketContext;
     @Nullable private ArtioConnectorBootstrap bootstrap;
@@ -81,6 +97,7 @@ final class TopologyAEmbeddedMarketSmokeTest {
     @Nullable private ArtioMarketConnector connector2;
     @Nullable private NoiseAgent agent1;
     @Nullable private NoiseAgent agent2;
+    private final List<Agent> registered = new ArrayList<>();
 
     @BeforeEach
     void startMarketAndConnector() {
@@ -125,7 +142,10 @@ final class TopologyAEmbeddedMarketSmokeTest {
 
         connector1 = openConnector(bootstrap, kernel, AGENT1_ID, oePort, mdPort);
         connector2 = openConnector(bootstrap, kernel, AGENT2_ID, oePort, mdPort);
+    }
 
+    /** Registers the two crossing, market-data-subscribed noise agents. */
+    private void registerNoiseAgents() {
         agent1 = new NoiseAgent(
                 new AgentId(AGENT1_ID), connector1,
                 new Random(42L),
@@ -142,12 +162,13 @@ final class TopologyAEmbeddedMarketSmokeTest {
                 INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS,
                 new MarketDataSubscriptionRequest(
                         List.of(INSTRUMENT), MD_DEPTH, /* includeTrades */ true, /* incremental */ true));
-        kernel.register(agent1);
-        kernel.register(agent2);
+        register(agent1);
+        register(agent2);
     }
 
     @Test
     void crossingAgentsProduceAtLeastOneTrade() {
+        registerNoiseAgents();
         // Drive simulated time forward — the scheduler dispatches each
         // wakeup synchronously. 2 s × 20 Hz × 2 agents → ~80 outbound
         // orders; random sides on the same instrument+price produce
@@ -182,6 +203,7 @@ final class TopologyAEmbeddedMarketSmokeTest {
 
     @Test
     void subscribedAgentsReceiveDecodedMarketData() {
+        registerNoiseAgents();
         scheduler.runUntil(2_000_000_000L);
 
         final NoiseAgent a1 = agent1;
@@ -214,14 +236,56 @@ final class TopologyAEmbeddedMarketSmokeTest {
         assertThat(event.lastTradePriceTicks()).isIn(0L, ORDER_PRICE_TICKS);
     }
 
+    @Test
+    void restingOrderIsCancelled() {
+        final ScriptedAmendAgent agent = registerAmendAgent(ScriptedAmendAgent.Script.CANCEL);
+
+        final ExecutionReportEvent cancelled = awaitReport(agent, ExecType.CANCELED);
+
+        assertThat(cancelled.clOrdId()).as("cancel request id").isEqualTo(agent.amendId());
+        assertThat(cancelled.origClOrdId()).as("cancelled order id").isEqualTo(agent.restingId());
+        assertThat(cancelled.instrument()).isEqualTo(INSTRUMENT);
+        assertThat(cancelled.leavesQty()).isZero();
+        assertThat(cancelled.cumQty()).isZero();
+        assertThat(agent.cancelRejects()).isEmpty();
+    }
+
+    @Test
+    void restingOrderQuantityIsReplaced() {
+        final ScriptedAmendAgent agent = registerAmendAgent(ScriptedAmendAgent.Script.REPLACE_QUANTITY);
+
+        final ExecutionReportEvent replaced = awaitReport(agent, ExecType.REPLACED);
+
+        assertThat(replaced.clOrdId()).as("replacement order id").isEqualTo(agent.amendId());
+        assertThat(replaced.origClOrdId()).as("replaced order id").isEqualTo(agent.restingId());
+        assertThat(replaced.instrument()).isEqualTo(INSTRUMENT);
+        assertThat(replaced.leavesQty()).as("restated quantity").isEqualTo(REPLACEMENT_QTY);
+        assertThat(replaced.cumQty()).isZero();
+        assertThat(agent.cancelRejects()).isEmpty();
+    }
+
+    @Test
+    void cancelOfUnknownOrderIsRejected() {
+        final ScriptedAmendAgent agent = registerAmendAgent(ScriptedAmendAgent.Script.CANCEL_UNKNOWN_ORDER);
+
+        Awaitility.await("cancel reject delivered")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> !agent.cancelRejects().isEmpty());
+
+        final OrderCancelRejectEvent reject = agent.cancelRejects().get(0);
+        assertThat(reject.clOrdId()).as("rejected request id").isEqualTo(agent.amendId());
+        assertThat(reject.origClOrdId()).isEqualTo(ScriptedAmendAgent.UNKNOWN_ORDER);
+        assertThat(reject.responseTo()).isEqualTo(OrderCancelRejectEvent.ResponseTo.CANCEL);
+        assertThat(reject.text()).isNotBlank();
+        assertThat(agent.reports()).isEmpty();
+    }
+
     @AfterEach
     void teardown() {
         // Per F-004 R-10: agents → connectors → market context → bootstrap.
-        if (agent1 != null && kernel != null) {
-            stopAgent(agent1.id());
-        }
-        if (agent2 != null && kernel != null) {
-            stopAgent(agent2.id());
+        for (final Agent agent : registered) {
+            stopAgent(agent.id());
         }
         disconnectQuietly(connector1);
         disconnectQuietly(connector2);
@@ -245,6 +309,32 @@ final class TopologyAEmbeddedMarketSmokeTest {
     }
 
     // ---- helpers ---------------------------------------------------------
+
+    private void register(final Agent agent) {
+        kernel.register(agent);
+        registered.add(agent);
+    }
+
+    private ScriptedAmendAgent registerAmendAgent(final ScriptedAmendAgent.Script script) {
+        final ScriptedAmendAgent agent = new ScriptedAmendAgent(
+                new AgentId(AGENT1_ID), connector1, script,
+                INSTRUMENT, ORDER_QTY, REPLACEMENT_QTY, RESTING_PRICE_TICKS);
+        register(agent);
+        return agent;
+    }
+
+    private static ExecutionReportEvent awaitReport(final ScriptedAmendAgent agent, final ExecType type) {
+        Awaitility.await(type + " report delivered")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> firstReport(agent, type).isPresent());
+        return firstReport(agent, type).orElseThrow();
+    }
+
+    private static Optional<ExecutionReportEvent> firstReport(final ScriptedAmendAgent agent,
+                                                              final ExecType type) {
+        return agent.reports().stream().filter(r -> r.execType() == type).findFirst();
+    }
 
     private static ArtioMarketConnector openConnector(final ArtioConnectorBootstrap b,
                                                       final AgentKernel kernelArg,

@@ -13,11 +13,13 @@ import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
+import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.library.OnMessageInfo;
@@ -35,8 +37,9 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * corresponding {@link ArtioMarketConnector} via a lookup function
  * keyed on {@link Session#id()}.
  *
- * <p>Decodes {@code ExecutionReport} (35=8) via the generated Artio FIX
- * 4.4 codec, and {@code MarketDataSnapshotFullRefresh} (35=W) / {@code
+ * <p>Decodes {@code ExecutionReport} (35=8) and {@code
+ * OrderCancelReject} (35=9) via the generated Artio FIX 4.4 codec, and
+ * {@code MarketDataSnapshotFullRefresh} (35=W) / {@code
  * MarketDataIncrementalRefresh} (35=X) via {@link
  * InboundMarketDataDecoder}, which also holds this session's
  * per-instrument books. A {@code MarketDataRequestReject} (35=Y) is
@@ -53,6 +56,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
 
     private static final long EXECUTION_REPORT_MSG_TYPE = ExecutionReportDecoder.MESSAGE_TYPE;
+    private static final long ORDER_CANCEL_REJECT_MSG_TYPE = OrderCancelRejectDecoder.MESSAGE_TYPE;
     private static final long MD_SNAPSHOT_MSG_TYPE = MarketDataSnapshotFullRefreshDecoder.MESSAGE_TYPE;
     private static final long MD_INCREMENTAL_MSG_TYPE = MarketDataIncrementalRefreshDecoder.MESSAGE_TYPE;
     private static final long MD_REQUEST_REJECT_MSG_TYPE = MarketDataRequestRejectDecoder.MESSAGE_TYPE;
@@ -60,6 +64,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
     private final LongConsumer evictBySessionId;
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
+    private final OrderCancelRejectDecoder cancelRejectDecoder = new OrderCancelRejectDecoder();
     private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
     private final InboundMarketDataDecoder mdDecoder = new InboundMarketDataDecoder();
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
@@ -95,6 +100,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                             final OnMessageInfo messageInfo) {
         if (messageType == EXECUTION_REPORT_MSG_TYPE) {
             onExecutionReport(buffer, offset, length, session);
+        } else if (messageType == ORDER_CANCEL_REJECT_MSG_TYPE) {
+            onOrderCancelReject(buffer, offset, length, session);
         } else if (messageType == MD_SNAPSHOT_MSG_TYPE) {
             onMarketData(buffer, offset, length, session, true);
         } else if (messageType == MD_INCREMENTAL_MSG_TYPE) {
@@ -114,11 +121,40 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         }
         try {
             asciiBuffer.wrap(buffer);
+            // Artio decoders keep optional-field flags across decode calls
+            // unless reset, so a stale OrigClOrdID / LastQty / Text would leak
+            // from the previous report.
+            erDecoder.reset();
             erDecoder.decode(asciiBuffer, offset, length);
             final ExecutionReportEvent event = toEvent(erDecoder, connector);
             connector.onExecutionReport(event);
         } catch (final RuntimeException e) {
             LOG.error("Failed to decode/dispatch ExecutionReport on session.id={}: {}",
+                    session.id(), e.toString(), e);
+        }
+    }
+
+    private void onOrderCancelReject(final DirectBuffer buffer, final int offset,
+                                     final int length, final Session session) {
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector == null) {
+            LOG.warn("Inbound OrderCancelReject for unknown session.id={}; dropping", session.id());
+            return;
+        }
+        try {
+            asciiBuffer.wrap(buffer);
+            final OrderCancelRejectDecoder d = cancelRejectDecoder;
+            d.reset();
+            d.decode(asciiBuffer, offset, length);
+            final int origLength = d.origClOrdIDLength();
+            connector.onOrderCancelReject(
+                    new ClOrdId(extractString(d.clOrdID(), d.clOrdIDLength())),
+                    origLength > 0 ? new ClOrdId(extractString(d.origClOrdID(), origLength)) : null,
+                    OrderCancelRejectEvent.ResponseTo.fromWire(d.cxlRejResponseTo()),
+                    d.hasCxlRejReason() ? d.cxlRejReason() : OrderCancelRejectEvent.NO_REASON,
+                    d.hasText() ? extractString(d.text(), d.textLength()) : null);
+        } catch (final RuntimeException e) {
+            LOG.error("Failed to decode/dispatch OrderCancelReject on session.id={}: {}",
                     session.id(), e.toString(), e);
         }
     }

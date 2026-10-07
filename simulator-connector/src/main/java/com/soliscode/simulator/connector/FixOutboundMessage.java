@@ -15,12 +15,13 @@ import com.soliscode.simulator.agent.api.TimeInForce;
  * one variant per FIX message type the connector emits.
  *
  * <p>v1 covers {@code NewOrderSingle} (35=D), {@code OrderCancelRequest}
- * (35=F), and {@code MarketDataRequest} (35=V). {@code
- * OrderCancelReplaceRequest} (35=G) is deferred.
+ * (35=F), {@code OrderCancelReplaceRequest} (35=G), and {@code
+ * MarketDataRequest} (35=V).
  */
 public sealed interface FixOutboundMessage
         permits FixOutboundMessage.NewOrder,
                 FixOutboundMessage.OrderCancel,
+                FixOutboundMessage.OrderCancelReplaceRequest,
                 FixOutboundMessage.MarketDataRequest {
 
     record NewOrder(
@@ -40,6 +41,20 @@ public sealed interface FixOutboundMessage
             String instrument,
             Side side,
             long quantity
+    ) implements FixOutboundMessage { }
+
+    /**
+     * Restates a working order. {@code quantity} is the new total order
+     * quantity; {@code limitPriceTicks} is ignored for market orders.
+     */
+    record OrderCancelReplaceRequest(
+            ClOrdId clOrdId,
+            ClOrdId origClOrdId,
+            String instrument,
+            Side side,
+            OrderType type,
+            long quantity,
+            long limitPriceTicks
     ) implements FixOutboundMessage { }
 
     record MarketDataRequest(

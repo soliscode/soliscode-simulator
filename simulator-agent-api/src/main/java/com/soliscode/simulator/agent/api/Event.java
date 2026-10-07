@@ -3,14 +3,14 @@ package com.soliscode.simulator.agent.api;
 /**
  * Base type for everything an {@link Agent} can be invoked with.
  *
- * <p>Sealed permits the eight concrete event types listed in ADRs 004
- * and 006. The kernel's per-agent dispatcher pattern-matches over this
+ * <p>Sealed permits the concrete event types listed in ADRs 004 and
+ * 006, plus {@link OrderCancelRejectEvent}. The kernel's per-agent dispatcher pattern-matches over this
  * type and routes to the appropriate handler; Java 25's sealed type
  * exhaustiveness makes the dispatcher compile-time complete.
  */
 public sealed interface Event
         permits WakeupEvent, MarketDataEvent, ExecutionReportEvent,
-                SessionStateEvent, MarketEvent, PrivateSignal,
+                OrderCancelRejectEvent, SessionStateEvent, MarketEvent, PrivateSignal,
                 ControlEvent, StopEvent {
 
     /** Simulated nanosecond timestamp at which this event was enqueued. */
@@ -18,7 +18,7 @@ public sealed interface Event
 
     /**
      * Whether this event is in the must-deliver lane of the mailbox. Per
-     * ADR-004 R-04: ExecutionReport, SessionState, Control, MarketEvent,
+     * ADR-004 R-04: ExecutionReport, OrderCancelReject, SessionState, Control, MarketEvent,
      * PrivateSignal, and Stop are must-deliver; MarketData and Wakeup
      * are best-effort.
      */

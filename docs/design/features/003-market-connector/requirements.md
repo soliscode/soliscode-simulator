@@ -50,7 +50,9 @@ The connector does not implement heartbeat logic itself. Artio's `Session.Heartb
 
 `submit(Order)`: encodes a FIX `NewOrderSingle` (35=D) from the `Order` record fields and sends it on the agent's OE session. Returns a `ClOrdId` that the agent can correlate with later `ExecutionReport`s. Throws `ConnectorNotReadyException` if the connector state is not `READY`.
 
-`cancel(CancelRequest)`: encodes a FIX `OrderCancelRequest` (35=F) and sends it on the OE session. Throws `ConnectorNotReadyException` if state is not `READY`.
+`cancel(CancelRequest)`: encodes a FIX `OrderCancelRequest` (35=F) and sends it on the OE session. Returns the `ClOrdId` of the cancel request. Throws `ConnectorNotReadyException` if state is not `READY`.
+
+`replace(ReplaceRequest)`: encodes a FIX `OrderCancelReplaceRequest` (35=G) and sends it on the OE session. The request restates the order: `quantity` is the new total order quantity and `limitPriceTicks` the new limit price. Instrument and side must match the original order. Returns the `ClOrdId` of the replacement, which identifies the order once the market accepts the replace. Throws `ConnectorNotReadyException` if state is not `READY` or the outbound buffer is full.
 
 `subscribe(MarketDataSubscriptionRequest)`: encodes a FIX `MarketDataRequest` (35=V) and sends it on the MD session. Per ADR-003 the agent's `MarketDataSubscription` (ADR-008) is materialised into one such request per subscribed instrument at scenario start; this method is also callable mid-run for dynamic subscription changes (post-v1).
 
@@ -76,6 +78,14 @@ The decoder reads the market's `fix.4.4.standard` dialect, which differs from st
 
 A malformed market-data message is logged at WARN and dropped without being applied, so it never leaves a half-updated book. The book may then lag the market until the next 35=W replaces it. A `MarketDataRequestReject` (35=Y) is logged at WARN and is not surfaced to the agent.
 
+### R-12 — Cancel and replace outcomes are correlated to the original order
+
+The market answers a cancel or replace with an `ExecutionReport` (`CANCELED`, `REPLACED`, or a pending state) or with an `OrderCancelReject` (35=9). Both are delivered on the must-deliver lane: the report as an `ExecutionReportEvent`, the reject as an `OrderCancelRejectEvent` dispatched to `Agent.onOrderCancelReject`.
+
+In every such event `clOrdId` is the id the connector returned from `cancel` / `replace`, and `origClOrdId` is the order the request targeted. The connector guarantees this even where the market does not: the market reports a cancel confirmation under the cancel's `ClOrdID` with no `OrigClOrdID`, and reports `CxlRejResponseTo=1` for rejected replaces as well as cancels. The connector therefore remembers each in-flight cancel / replace request and restores `origClOrdId` and the request kind from what it sent. A request is forgotten once it is resolved — by a `CANCELED`, `REPLACED`, `REJECTED`, `EXPIRED`, or `DONE_FOR_DAY` report, a report with no leaves quantity, or a cancel reject — so later reports for a replaced order carry no `origClOrdId`.
+
+A cancel reject for a request the connector does not track is still delivered, with the wire values as received.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -93,6 +103,11 @@ A malformed market-data message is logged at WARN and dropped without being appl
 | AC-11 | An inbound `MarketDataSnapshotFullRefresh` is delivered as a `MarketDataEvent` carrying every bid and ask level, including empty sides and multi-level depth. | Unit (`InboundMarketDataDecoderTest`) |
 | AC-12 | Incremental add / change / delete entries and trade prints update the per-instrument book, and each resulting event carries the full post-update book. | Unit (`InboundMarketDataDecoderTest`) |
 | AC-13 | A malformed market-data message is dropped, leaves the book unchanged, and does not stop later messages from decoding. | Unit |
+
+| AC-14 | `replace(ReplaceRequest)` when `READY` sends one `OrderCancelReplaceRequest` on the OE session and returns a new `ClOrdId`; in any other state, or under back-pressure, it throws `ConnectorNotReadyException`. | Unit (`ArtioCancelReplaceFlowTest`) |
+| AC-15 | A 35=G is encoded with `ClOrdID`, `OrigClOrdID`, symbol, side, `OrdType`, the restated `OrderQty`, and `Price` (omitted for market orders). | Unit (`ArtioSessionSenderEncodingTest`) |
+| AC-16 | Cancel and replace confirmations, including pending states, are delivered as `ExecutionReportEvent`s with the request's `ClOrdId` and the original order's `origClOrdId`, whether or not the market echoed `OrigClOrdID`. | Unit (`ArtioCancelReplaceFlowTest`) |
+| AC-17 | An inbound `OrderCancelReject` is delivered as an `OrderCancelRejectEvent` identifying the request, the targeted order, and whether a cancel or a replace was rejected. | Unit (`ArtioCancelReplaceFlowTest`) |
 
 ## Configuration
 
@@ -115,6 +130,8 @@ A malformed market-data message is logged at WARN and dropped without being appl
 - **Heartbeat-watchdog timeout while connector is `READY`** — Artio detects the missed heartbeat and disconnects the session. The connector receives the session-down callback and transitions to `DEGRADED`. Reconnect logic (if enabled) kicks in.
 - **Incremental received before any snapshot** — the delta is applied to an empty book; the next 35=W corrects it.
 - **Market-data session reconnects** — book state belongs to the Artio session, so a re-established session starts from empty books and is repopulated by the market's initial snapshot.
+- **Market never answers a cancel / replace** — the request stays in the connector's in-flight table for the life of the connector. v1 does not expire entries.
+- **Order fills while a cancel is in flight** — the market rejects the cancel ("Order already terminal") and the agent receives an `OrderCancelRejectEvent`. A fill reported under the cancel's `ClOrdID` before then carries the original order's id as `origClOrdId`.
 - **`disconnect()` called twice** — second call is a no-op once the connector is `STOPPING` or `STOPPED`.
 - **`connect()` called twice in a row** — second call returns immediately (idempotent) if the connector is already `CONNECTING` or `READY`.
 
