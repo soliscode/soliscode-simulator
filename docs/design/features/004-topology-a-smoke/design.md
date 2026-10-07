@@ -21,9 +21,9 @@ The fourth piece is the smoke test itself, plus the market-app integration plumb
 - `simulator-integration-test` — Maven dependency on `market-app`; topology-a YAML fixture; `TopologyAEmbeddedMarketSmokeTest`
 - Free-port allocator helper for the test
 - Lifecycle / teardown ordering
+- Market-data subscription and inbound decoding assertion (added in T-0020, see "Market-data smoke")
 
 **Out of scope:**
-- Market-data inbound decoding (`MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh`)
 - Cancel/replace flow (`OrderCancelRequest`, `OrderCancelReplaceRequest`)
 - Multi-agent smoke
 - Reconnect smoke (kill connection mid-flight, assert reconnect)
@@ -287,6 +287,14 @@ final class TopologyAEmbeddedMarketSmokeTest {
 }
 ```
 
+### Market-data smoke
+
+`NoiseAgent` takes an optional `MarketDataSubscriptionRequest`. When one is supplied it calls `connector.subscribe(...)` from `onStart` and counts the `MarketDataEvent`s delivered to `onMarketData`, exposing `receivedMarketData()` and `lastMarketData()`. The events do not influence its orders.
+
+`subscribedAgentsReceiveDecodedMarketData` gives agent 1 a full-refresh subscription and agent 2 an incremental one, runs the same two-agent order flow as the trade smoke, and awaits at least one event on each agent. Because every order is priced at `ORDER_PRICE_TICKS`, the test also asserts that all reported levels and the last trade carry that price — a decoder that misread prices or sides would fail it.
+
+The embedded market must share this build's Spring Boot major version, because `market-app` is booted on the integration-test classpath. The root POM tracks the market's `spring.boot.version`, leaves Micrometer and Jackson to the Boot BOM, and the fixture's `spring.autoconfigure.exclude` entries use the class names of that Boot version.
+
 ### Fixture YAML shape
 
 `simulator-integration-test/src/test/resources/topology-a/market-config.yml` is a minimal copy of the market's own `application-topology-a.yml` with:
@@ -295,6 +303,7 @@ final class TopologyAEmbeddedMarketSmokeTest {
 - `market.sessions.list[]` adding `target-comp-id: SIM_AGENT1.MD` of session-type `MARKET_DATA`
 - The standard topology-a defaults (in-memory store, persistence off, metrics off, ports set to `0` then overridden by Spring properties)
 - One AAPL instrument
+- `market.market-data.incremental.enabled: true`, so an `MDUpdateType=1` subscription is accepted
 
 The market's own existing topology-a defaults are sourced via `spring.config.import` to keep the fixture minimal.
 

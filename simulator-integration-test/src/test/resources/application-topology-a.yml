@@ -47,6 +47,12 @@ market:
     port: 0
     depth: 5
     io-threads: 1
+    # Incremental feed (35=X) — SIM_AGENT2 subscribes with MDUpdateType=1.
+    incremental:
+      enabled: true
+      max-delta-entries: 32
+      delta-buffer-size: 0
+      relay-delta-queue-capacity: 64
   order-entry:
     port: 0
   lease:
@@ -153,8 +159,8 @@ market:
 spring:
   autoconfigure:
     exclude:
-      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
-      - org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
   main:
     allow-bean-definition-overriding: false
   config:

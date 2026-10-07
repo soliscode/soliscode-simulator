@@ -38,7 +38,7 @@
              dependency-management table (../market/docs/tech-design/reference/
              dependency-management.md). Artio + Aeron + Agrona must be bumped
              together; mismatched versions cause silent data corruption. -->
-        <spring.boot.version>3.5.13</spring.boot.version>
+        <spring.boot.version>4.1.1</spring.boot.version>
         <jctools.version>4.0.5</jctools.version>
         <sbe.version>1.37.1</sbe.version>
         <agrona.version>2.4.0</agrona.version>
@@ -51,9 +51,6 @@
         <junit.version>5.11.0</junit.version>
         <assertj.version>3.26.3</assertj.version>
         <mockito.version>5.13.0</mockito.version>
-        <micrometer.version>1.13.4</micrometer.version>
-        <jackson.version>2.17.2</jackson.version>
-        <jackson.dataformat.yaml.version>2.17.2</jackson.dataformat.yaml.version>
         <networknt.jsonschema.version>1.5.2</networknt.jsonschema.version>
         <commons.math.version>3.6.1</commons.math.version>
         <commons.csv.version>1.11.0</commons.csv.version>
@@ -201,29 +198,9 @@
                 <version>${artio.version}</version>
             </dependency>
 
-            <!-- Micrometer — instrumentation (ADR-010). -->
-            <dependency>
-                <groupId>io.micrometer</groupId>
-                <artifactId>micrometer-core</artifactId>
-                <version>${micrometer.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>io.micrometer</groupId>
-                <artifactId>micrometer-registry-prometheus</artifactId>
-                <version>${micrometer.version}</version>
-            </dependency>
-
-            <!-- Jackson — YAML + JSON parsing for scenario / deployment configuration (ADR-009). -->
-            <dependency>
-                <groupId>com.fasterxml.jackson.core</groupId>
-                <artifactId>jackson-databind</artifactId>
-                <version>${jackson.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>com.fasterxml.jackson.dataformat</groupId>
-                <artifactId>jackson-dataformat-yaml</artifactId>
-                <version>${jackson.dataformat.yaml.version}</version>
-            </dependency>
+            <!-- Micrometer (ADR-010) and Jackson (ADR-009) versions are managed by
+                 the Spring Boot BOM, as in the market project. Pinning them here
+                 overrides the BOM and breaks Boot's own auto-configuration. -->
 
             <!-- networknt — JSON Schema validation of scenario / deployment configs (ADR-009). -->
             <dependency>

@@ -4,6 +4,37 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0020
+
+id: T-0020
+feature: F-003 MarketConnector (inbound market data)
+component: simulator-connector + simulator-agents-core + simulator-integration-test + root POM
+tags: connector, market-data, fix, decoding
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-07
+
+**Decode inbound market data into `MarketDataEvent`**
+
+The connector encodes and sends `MarketDataRequest` (35=V), but `ArtioInboundSessionHandler` decodes only `ExecutionReport` (35=8) and silently ignores everything else, so an agent that calls `subscribe()` never receives an `onMarketData` callback. F-004 requirements list this as "a follow-on task"; the F-003 requirements already call for inbound MD messages to be converted into events.
+
+Acceptance criteria:
+- [x] `ArtioInboundSessionHandler` decodes `MarketDataSnapshotFullRefresh` (35=W) on the MD session into a `MarketDataEvent` (instrument, bid levels, ask levels, last trade when present)
+- [x] `ArtioInboundSessionHandler` decodes `MarketDataIncrementalRefresh` (35=X) on the MD session into a `MarketDataEvent`, per the "one event per inbound message" v1 schema documented on `MarketDataEvent`
+- [x] Decoded events are enqueued through `MailboxSink` on the best-effort lane (`isMustDeliver() == false`)
+- [x] Decoders and scratch state are reused across messages — no per-message allocation beyond the event itself, matching the existing ExecutionReport path
+- [x] A malformed or undecodable MD message is logged and dropped without killing the polling thread
+- [x] Unit tests cover 35=W and 35=X decoding, including empty-side books and multi-level depth
+- [x] `TopologyAEmbeddedMarketSmokeTest` (or a sibling smoke) has an agent call `subscribe()` and asserts it receives at least one `MarketDataEvent` from the embedded market
+- [x] F-003 and F-004 docs updated: MD inbound decoding removed from "Out of Scope" and described in the design
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `ArtioInboundSessionHandler` now routes 35=W and 35=X to a new `InboundMarketDataDecoder`, which keeps one book per instrument per Artio session and emits one `MarketDataEvent` per inbound message carrying the full post-update book plus the latest trade print. The decoder scans raw tag=value bytes instead of using the generated Artio decoders: the market's `fix.4.4.standard` dialect puts `Symbol` (55) at message level in 35=X, which the stock FIX 4.4 decoder skips as an unknown field. Messages are validated in full before the book is touched, so a malformed message is logged at WARN and dropped with the book unchanged. `MarketDataRequestReject` (35=Y) is now logged rather than silently ignored. `NoiseAgent` gained an optional subscription plus `receivedMarketData()` / `lastMarketData()`. New smoke `subscribedAgentsReceiveDecodedMarketData` subscribes one agent in full-refresh mode and one in incremental mode; against the embedded market both 35=W and 35=X were observed decoding (a diagnostic run saw 169 snapshots and 86 incrementals, none dropped). 31 new unit tests (26 decoder, 5 handler); connector suite is 69 tests. Full `mvn clean install` passes with 0 Checkstyle violations and the same 4 tooling warnings as main.
+
+Regression fixed in-task: the existing Topology A smoke no longer booted on main. The market project moved to Spring Boot 4.1.1 (its `market-app` SNAPSHOT was reinstalled 2026-10-01) while this build pinned 3.5.13, so the embedded market failed at context startup. Fix: root POM `spring.boot.version` 3.5.13 → 4.1.1; the explicit Micrometer and Jackson pins were removed so the Boot BOM manages them (as the market does); the fixture's `spring.autoconfigure.exclude` entries were renamed to the Boot 4 class names; and the fixture enables `market.market-data.incremental` so the incremental subscription is accepted.
+
+Known limits, by design: `priceTicks` is the wire-level integer price, matching the outbound convention, so a market-data price with a non-zero fraction is rejected as malformed. After a dropped 35=X the book can lag until the next 35=W.
+
 ### T-0019
 
 id: T-0019

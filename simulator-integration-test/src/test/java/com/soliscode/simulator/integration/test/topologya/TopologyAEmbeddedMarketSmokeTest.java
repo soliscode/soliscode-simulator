@@ -3,6 +3,7 @@ package com.soliscode.simulator.integration.test.topologya;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,8 @@ import com.soliscode.market.app.MarketApplication;
 import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agents.core.NoiseAgent;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
@@ -45,6 +48,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * matching engine accepts orders instead of returning
  * {@code REJECTED("Market not open for trading")}.
  *
+ * <p>Both agents also subscribe to {@code AAPL} market data on their MD
+ * session (T-0020): agent 1 in full-refresh mode (35=W), agent 2 in
+ * incremental mode (35=X). The orders the agents rest and match move
+ * the book, so each agent must see decoded {@link MarketDataEvent}s.
+ *
  * <p>Teardown order (per F-004 R-10): agents {@code requestStop} →
  * connectors {@code disconnect} → market context close → bootstrap
  * close (FixLibrary, FixEngine, MediaDriver).
@@ -62,6 +70,7 @@ final class TopologyAEmbeddedMarketSmokeTest {
     /// is a raw integer price. Both agents use the same price so their
     /// random-side orders cross.
     private static final long ORDER_PRICE_TICKS = 100L;
+    private static final int MD_DEPTH = 5;
 
     @Nullable private ConfigurableApplicationContext marketContext;
     @Nullable private ArtioConnectorBootstrap bootstrap;
@@ -122,13 +131,17 @@ final class TopologyAEmbeddedMarketSmokeTest {
                 new Random(42L),
                 /* arrivalRateHz */ 20.0,
                 /* stopAfterWakeups */ 50L,
-                INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS);
+                INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS,
+                new MarketDataSubscriptionRequest(
+                        List.of(INSTRUMENT), MD_DEPTH, /* includeTrades */ true, /* incremental */ false));
         agent2 = new NoiseAgent(
                 new AgentId(AGENT2_ID), connector2,
                 new Random(99L),
                 20.0,
                 50L,
-                INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS);
+                INSTRUMENT, ORDER_QTY, ORDER_PRICE_TICKS,
+                new MarketDataSubscriptionRequest(
+                        List.of(INSTRUMENT), MD_DEPTH, /* includeTrades */ true, /* incremental */ true));
         kernel.register(agent1);
         kernel.register(agent2);
     }
@@ -165,6 +178,40 @@ final class TopologyAEmbeddedMarketSmokeTest {
                 .as("total execution reports").isPositive();
         assertThat(a1.receivedTrades() + a2.receivedTrades())
                 .as("cross-agent trades").isPositive();
+    }
+
+    @Test
+    void subscribedAgentsReceiveDecodedMarketData() {
+        scheduler.runUntil(2_000_000_000L);
+
+        final NoiseAgent a1 = agent1;
+        final NoiseAgent a2 = agent2;
+        assertThat(a1).as("agent1 registered").isNotNull();
+        assertThat(a2).as("agent2 registered").isNotNull();
+
+        Awaitility.await("full-refresh subscriber received market data")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(() -> a1.receivedMarketData() >= 1L);
+        Awaitility.await("incremental subscriber received market data")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(() -> a2.receivedMarketData() >= 1L);
+
+        assertMarketDataForInstrument(a1.lastMarketData());
+        assertMarketDataForInstrument(a2.lastMarketData());
+        LOG.info("Topology A smoke: market data events agent1={} agent2={}",
+                a1.receivedMarketData(), a2.receivedMarketData());
+    }
+
+    private static void assertMarketDataForInstrument(final @Nullable MarketDataEvent event) {
+        assertThat(event).as("last market data event").isNotNull();
+        assertThat(event.instrument()).isEqualTo(INSTRUMENT);
+        // Every order in this test is priced at ORDER_PRICE_TICKS, so any
+        // level or trade the market reports must carry that price.
+        assertThat(event.bids()).allSatisfy(l -> assertThat(l.priceTicks()).isEqualTo(ORDER_PRICE_TICKS));
+        assertThat(event.asks()).allSatisfy(l -> assertThat(l.priceTicks()).isEqualTo(ORDER_PRICE_TICKS));
+        assertThat(event.lastTradePriceTicks()).isIn(0L, ORDER_PRICE_TICKS);
     }
 
     @AfterEach
