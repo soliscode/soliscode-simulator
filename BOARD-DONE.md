@@ -4,6 +4,33 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0026
+
+id: T-0026
+feature: F-003 MarketConnector (remove market workarounds)
+component: simulator-connector + simulator-agent-api + simulator-integration-test
+tags: connector, cleanup, fix, market-conformance
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Remove connector workarounds made unnecessary by the market's FIX 4.4 conformance fixes**
+
+T-0020 and T-0021 worked around three places where the market's FIX output departed from FIX 4.4. The market has since fixed them (market T-0214 cancel replies, T-0215 market-data layout, T-0216 delivery contract, T-0217 reject reasons) and deployed new jars. The workarounds are now dead weight: the connector keeps a table of in-flight cancel / replace requests only to restore fields the market now sends, and it parses market data with a hand-written byte scanner only because the stock decoder could not read the old layout.
+
+Acceptance criteria:
+- [x] `ArtioMarketConnector` no longer tracks in-flight cancel / replace requests; `origClOrdId` on execution reports and `origClOrdId` / `responseTo` on cancel rejects come from the wire
+- [x] Market-data decoding uses the generated Artio FIX 4.4 decoders (`MarketDataSnapshotFullRefreshDecoder`, `MarketDataIncrementalRefreshDecoder`); the hand-written tag scanner is removed
+- [x] Market-data behaviour is preserved: one book per instrument per session, full post-update book and last trade on every event, a malformed message is logged and dropped with the book unchanged, fractional prices rejected
+- [x] Unit tests use messages shaped as the fixed market emits them (cancel confirmation carrying `OrigClOrdID`, replace reject carrying `CxlRejResponseTo=2`, 35=X with the instrument inside each entry)
+- [x] The Topology A smokes pass against the new market jars, and prove the market now supplies the fields: the cancel smoke's `origClOrdId` assertion holds without connector help, and a new smoke asserts a rejected replace is reported as a replace
+- [x] F-003 and F-004 docs updated to describe the connector without the workarounds
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: both workarounds are gone. (1) `ArtioMarketConnector` no longer keeps the `pendingAmends` table of in-flight cancel / replace requests; execution reports and cancel rejects are passed through with the market's own `OrigClOrdID` and `CxlRejResponseTo`. This also removes the T-0021 limitation that entries were never expired. (2) `InboundMarketDataDecoder` no longer scans raw tag=value bytes; it reads the generated `MarketDataSnapshotFullRefreshDecoder` / `MarketDataIncrementalRefreshDecoder` and keeps only the per-instrument books, the validate-before-apply rule, and the whole-number price check. Unit tests now use the market's fixed layouts (35=X with the instrument inside each entry and 279 on every entry including trade prints, trade as the last entry of a 35=W, `OrigClOrdID` on cancel confirmations, `CxlRejResponseTo=2` on replace rejects). Connector suite is 88 tests. New smoke `replaceOfUnknownOrderIsRejectedAsAReplace`; `cancelOfUnknownOrderIsRejected` now also asserts `CxlRejReason=1`. All six Topology A smokes pass against the market jars installed 2026-10-08, with no market-data message dropped. Full `mvn clean install` passes with 0 Checkstyle violations and the same 4 tooling warnings as main.
+
+Notes: nothing needed removing for the market's delivery-contract and reject-reason fixes (market T-0216 / T-0217); the simulator had no workaround for either. The generated decoder is more lenient than the scanner in one respect: entries beyond the count `NoMDEntries` declares are not seen, where the scanner rejected the mismatch. The connector now requires a market at or after market T-0214 / T-0215; against an older market, cancel confirmations would arrive without `origClOrdId` and 35=X would be dropped for lack of an instrument. The intermittent `Session.trySend` exception tracked by T-0025 appeared once during the final full build; it is on the unchanged order-submit path and is recorded on that task.
+
 ### T-0021
 
 id: T-0021

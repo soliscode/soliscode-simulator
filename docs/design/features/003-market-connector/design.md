@@ -85,11 +85,9 @@ The connector implements Artio's `SessionHandler` interface. On each callback:
 2. Construct the corresponding `Event` (`ExecutionReportEvent`, `MarketDataEvent`) — these are records, allocation-tracked but unavoidable for the inbound payload.
 3. Enqueue via `kernel.enqueue(agentId, event)` — the kernel's mailbox is the only path into the agent.
 
-#### Cancel and replace correlation
+#### Cancel, replace, and cancel-reject mapping
 
-`cancel` and `replace` share one send path. Before handing the message to the `SessionSender`, the connector records the request in `pendingAmends`, a `ConcurrentHashMap` from the request's own `ClOrdId` to the original order's id and the request kind. Recording before the send means the market's answer cannot arrive ahead of the entry. If the send is refused the entry is removed and `ConnectorNotReadyException` is thrown.
-
-On the inbound side `onExecutionReport` looks the report's `clOrdId` up in that map. A hit fills in a missing `origClOrdId`, and the entry is dropped if the report resolves the request. `onOrderCancelReject` removes the entry and prefers its contents over the wire's `OrigClOrdID` and `CxlRejResponseTo`. The map is the only state besides the connector's atomics that the agent's drain thread and the Artio poll thread share.
+`cancel` and `replace` share the order-entry send path with `submit`: build the `FixOutboundMessage`, hand it to the `SessionSender`, throw `ConnectorNotReadyException` if it is refused. The connector keeps no record of the requests it has sent. The market's replies identify the request (`ClOrdID`), the order it targeted (`OrigClOrdID`), and for a reject the kind of request (`CxlRejResponseTo`), and the connector maps those fields straight into `ExecutionReportEvent` and `OrderCancelRejectEvent`.
 
 `OrderCancelReject` is decoded with the generated `OrderCancelRejectDecoder`. The handler resets `ExecutionReportDecoder` and `OrderCancelRejectDecoder` before every decode: Artio decoders keep optional-field flags across calls, so without the reset an `OrigClOrdID`, `LastQty`, or `Text` from one report would appear on the next report that omits it.
 
@@ -97,15 +95,15 @@ On the inbound side `onExecutionReport` looks the report's `clOrdId` up in that 
 
 `ArtioInboundSessionHandler` routes 35=W and 35=X to an `InboundMarketDataDecoder`. There is one handler, and so one decoder, per acquired Artio session; all of its state is confined to the library poll thread.
 
-The decoder does not use the generated `MarketDataSnapshotFullRefreshDecoder` / `MarketDataIncrementalRefreshDecoder`. The market's `fix.4.4.standard` dialect puts `Symbol` (55) at message level in 35=X, where stock FIX 4.4 has it inside each entry, and the generated decoder skips a message-level 55 as an unknown field — the instrument cannot be recovered from it. The decoder instead scans the raw tag=value bytes and reads only the tags it models (55, 268, 269, 270, 271, 279), which also makes it indifferent to the dialect's extra `RptSeq` (83) and its status rows.
+The decoder wraps the generated `MarketDataSnapshotFullRefreshDecoder` and `MarketDataIncrementalRefreshDecoder` and adds the per-instrument books. Decoding runs in three passes so that a bad message cannot corrupt the book:
 
-Decoding runs in three passes so that a bad message cannot corrupt the book:
-
-1. **Scan** the message into reusable primitive scratch arrays (one slot per MD entry). An entry opens at `MDUpdateAction` (279), or at `MDEntryType` (269) when the current entry already has a type — this covers 35=W entries, 35=X book entries, and trade prints.
-2. **Validate** the whole message: a symbol is present and unique, `NoMDEntries` (268) matches the entries found, and every bid / offer / trade entry has the price, size, and action it needs.
+1. **Read** the Artio decoder (reset first, for the same reason as above) into reusable primitive scratch arrays, one slot per MD entry, walking exactly the number of entries `NoMDEntries` (268) declares. Prices and sizes are converted from `DecimalFloat` to whole numbers here.
+2. **Validate** the whole message: an instrument is named and is the same wherever it appears, and every bid / offer / trade entry has the type, price, size, and action it needs.
 3. **Apply** to the instrument's book — replace on 35=W, delta on 35=X — and build the event from the result.
 
-Each book side is a pair of parallel `long[]` arrays kept best-first, so steady-state decoding allocates only the returned `MarketDataEvent` and its level lists. Instruments are matched on their ASCII bytes, so a `String` is created only the first time a symbol is seen on a session.
+Each book side is a pair of parallel `long[]` arrays kept best-first, so steady-state decoding allocates only the returned `MarketDataEvent` and its level lists. Instruments are matched on their characters, so a `String` is created only the first time a symbol is seen on a session.
+
+The generated decoder is lenient where a hand-written parser could be strict: an entry beyond the count `NoMDEntries` declares is not seen at all. A message that declares more entries than it carries is rejected.
 
 Session-state callbacks (`onSessionConnected`, `onSessionDisconnected`, `onSessionLogon`, etc.) update the connector's aggregate `state` (an `AtomicReference<MarketConnectorState>`) and enqueue a `SessionStateEvent`.
 

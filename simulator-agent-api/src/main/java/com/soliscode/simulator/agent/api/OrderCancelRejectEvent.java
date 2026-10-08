@@ -16,8 +16,7 @@ import org.jspecify.annotations.Nullable;
  * @param clOrdId      the {@link ClOrdId} the connector returned from
  *                     the rejected {@code cancel} / {@code replace} call
  * @param origClOrdId  the order the request targeted; null only if the
- *                     market omitted it and the connector no longer
- *                     tracks the request
+ *                     market omitted it
  * @param responseTo   which kind of request was rejected
  * @param rejectReason FIX {@code CxlRejReason} (tag 102), or {@link
  *                     #NO_REASON} if the market sent none

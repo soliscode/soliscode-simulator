@@ -38,9 +38,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@code OrderCancelReject} (35=9) — into agent events.
  *
  * <p>Inbound messages are raw FIX with {@code |} standing in for SOH,
- * shaped as the market emits them: a cancel confirmation carries the
- * cancel's own {@code ClOrdID} and no {@code OrigClOrdID}, and a cancel
- * reject always reports {@code CxlRejResponseTo=1}.
+ * shaped as the market emits them: a confirmation carries the request's
+ * {@code ClOrdID} with the original order's id in {@code OrigClOrdID},
+ * and a cancel reject reports the kind of request in {@code
+ * CxlRejResponseTo}. The connector passes these through as received.
  */
 final class ArtioCancelReplaceFlowTest {
 
@@ -125,13 +126,12 @@ final class ArtioCancelReplaceFlowTest {
     // ---- inbound: cancel ---------------------------------------------------
 
     @Test
-    void shouldMapCancelConfirmationAndRestoreOrigClOrdId() {
+    void shouldMapCancelConfirmation() {
         bringConnectorToReady();
         final ClOrdId cancelId = connector.cancel(new CancelRequest(ORIGINAL, "AAPL", Side.BUY, 100));
 
-        // The market reports the cancel under the cancel's ClOrdID with no tag 41.
         deliverExecutionReport("37=5001|17=E1|150=4|39=4|11=" + cancelId.value()
-                + "|55=AAPL|54=1|38=100|151=0|14=0|6=0|");
+                + "|41=" + ORIGINAL.value() + "|55=AAPL|54=1|38=100|151=0|14=0|6=0|");
 
         final ExecutionReportEvent report = onlyExecutionReport();
         assertThat(report.execType()).isEqualTo(ExecType.CANCELED);
@@ -151,14 +151,13 @@ final class ArtioCancelReplaceFlowTest {
         deliverExecutionReport("37=5001|17=E1|150=6|39=6|11=" + cancelId.value()
                 + "|41=" + ORIGINAL.value() + "|55=AAPL|54=2|151=100|14=0|6=0|");
         deliverExecutionReport("37=5001|17=E2|150=4|39=4|11=" + cancelId.value()
-                + "|55=AAPL|54=2|151=0|14=0|6=0|");
+                + "|41=" + ORIGINAL.value() + "|55=AAPL|54=2|151=0|14=0|6=0|");
 
         final List<ExecutionReportEvent> reports = executionReports();
         assertThat(reports).hasSize(2);
         assertThat(reports.get(0).execType()).isEqualTo(ExecType.PENDING_CANCEL);
         assertThat(reports.get(0).origClOrdId()).isEqualTo(ORIGINAL);
         assertThat(reports.get(1).execType()).isEqualTo(ExecType.CANCELED);
-        // The pending report must not consume the correlation entry.
         assertThat(reports.get(1).origClOrdId()).isEqualTo(ORIGINAL);
     }
 
@@ -187,9 +186,9 @@ final class ArtioCancelReplaceFlowTest {
                 new ReplaceRequest(ORIGINAL, "AAPL", Side.BUY, OrderType.LIMIT, 250, 19050));
 
         deliverExecutionReport("37=5001|17=E1|150=E|39=E|11=" + replaceId.value()
-                + "|55=AAPL|54=1|151=100|14=0|6=0|");
+                + "|41=" + ORIGINAL.value() + "|55=AAPL|54=1|151=100|14=0|6=0|");
         deliverExecutionReport("37=5001|17=E2|150=5|39=5|11=" + replaceId.value()
-                + "|55=AAPL|54=1|151=250|14=0|6=0|");
+                + "|41=" + ORIGINAL.value() + "|55=AAPL|54=1|151=250|14=0|6=0|");
 
         final List<ExecutionReportEvent> reports = executionReports();
         assertThat(reports).extracting(ExecutionReportEvent::execType)
@@ -199,15 +198,15 @@ final class ArtioCancelReplaceFlowTest {
     }
 
     @Test
-    void shouldNotStampOrigClOrdIdOnReportsAfterReplaceIsResolved() {
+    void shouldNotCarryOrigClOrdIdOntoLaterReportsForReplacedOrder() {
         bringConnectorToReady();
         final ClOrdId replaceId = connector.replace(
                 new ReplaceRequest(ORIGINAL, "AAPL", Side.BUY, OrderType.LIMIT, 250, 19050));
 
         deliverExecutionReport("37=5001|17=E1|150=5|39=5|11=" + replaceId.value()
                 + "|41=" + ORIGINAL.value() + "|55=AAPL|54=1|151=250|14=0|6=0|");
-        // A later fill of the replaced order: same ClOrdID, no tag 41. Neither the
-        // resolved correlation entry nor the previous message's tag 41 may leak in.
+        // A later fill of the replaced order: same ClOrdID, no tag 41. The previous
+        // message's tag 41 must not leak in.
         deliverExecutionReport("37=5001|17=E2|150=F|39=1|11=" + replaceId.value()
                 + "|55=AAPL|54=1|151=150|14=100|6=19050|32=100|31=19050|");
 
@@ -257,23 +256,23 @@ final class ArtioCancelReplaceFlowTest {
     }
 
     @Test
-    void shouldReportReplaceRejectAsResponseToReplaceDespiteWireValue() {
+    void shouldSurfaceReplaceRejectAsResponseToReplace() {
         bringConnectorToReady();
         final ClOrdId replaceId = connector.replace(
                 new ReplaceRequest(ORIGINAL, "AAPL", Side.BUY, OrderType.LIMIT, 250, 19050));
 
-        // The market reports CxlRejResponseTo=1 for a rejected replace too.
-        deliverCancelReject("37=NONE|11=" + replaceId.value() + "|41=" + ORIGINAL.value()
-                + "|39=8|434=1|102=99|58=Order is pending replace|");
+        deliverCancelReject("37=5001|11=" + replaceId.value() + "|41=" + ORIGINAL.value()
+                + "|39=0|434=2|102=3|58=Order is pending replace|");
 
         final OrderCancelRejectEvent reject = onlyCancelReject();
         assertThat(reject.clOrdId()).isEqualTo(replaceId);
         assertThat(reject.origClOrdId()).isEqualTo(ORIGINAL);
         assertThat(reject.responseTo()).isEqualTo(ResponseTo.REPLACE);
+        assertThat(reject.rejectReason()).isEqualTo(3);
     }
 
     @Test
-    void shouldSurfaceCancelRejectForRequestTheConnectorDoesNotTrack() {
+    void shouldSurfaceCancelRejectWithoutReason() {
         bringConnectorToReady();
 
         deliverCancelReject("37=NONE|11=OTHER-9|41=OTHER-8|39=8|434=2|58=Unknown OrigClOrdID: OTHER-8|");
@@ -283,20 +282,6 @@ final class ArtioCancelReplaceFlowTest {
         assertThat(reject.origClOrdId()).isEqualTo(new ClOrdId("OTHER-8"));
         assertThat(reject.responseTo()).isEqualTo(ResponseTo.REPLACE);
         assertThat(reject.rejectReason()).isEqualTo(OrderCancelRejectEvent.NO_REASON);
-    }
-
-    @Test
-    void shouldForgetRequestOnceRejected() {
-        bringConnectorToReady();
-        final ClOrdId cancelId = connector.cancel(new CancelRequest(ORIGINAL, "AAPL", Side.BUY, 100));
-        deliverCancelReject("37=NONE|11=" + cancelId.value() + "|41=" + ORIGINAL.value()
-                + "|39=8|434=1|102=99|58=Order is pending replace|");
-
-        // A stray report reusing the rejected request's ClOrdID gets no correlation.
-        deliverExecutionReport("37=5001|17=E1|150=F|39=1|11=" + cancelId.value()
-                + "|55=AAPL|54=1|151=50|14=50|6=100|32=50|31=100|");
-
-        assertThat(onlyExecutionReport().origClOrdId()).isNull();
     }
 
     @Test

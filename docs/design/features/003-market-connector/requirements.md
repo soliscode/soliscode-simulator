@@ -72,7 +72,7 @@ The connector supports automatic reconnection on unexpected disconnect, gated by
 
 The connector decodes `MarketDataSnapshotFullRefresh` (35=W) and `MarketDataIncrementalRefresh` (35=X) and delivers one `MarketDataEvent` per inbound message on the best-effort lane. The connector keeps one book per instrument per session: a 35=W replaces the book, a 35=X is applied to it as a delta (`MDUpdateAction` new / change / delete). Every event carries the full post-update book, best level first on each side, plus the most recent trade print seen for that instrument on the session (`0 / 0` until one arrives). An agent therefore reads the same event shape whichever update mode it subscribed with.
 
-The decoder reads the market's `fix.4.4.standard` dialect, which differs from stock FIX 4.4: `Symbol` (55) sits at message level in 35=X, `RptSeq` (83) is present in both messages, trade prints are 35=X entries of `MDEntryType=2` with no `MDUpdateAction`, and a 35=W may end with a status row (`MDEntryType=f`). `Symbol` is accepted at message level or inside the entries. Entry types other than bid, offer, and trade are ignored.
+The messages are read with the generated FIX 4.4 decoders. A 35=W names its instrument once at message level; a 35=X names it inside its entries, and all entries of one message must name the same instrument. The market's one extension, a message-level `RptSeq` (83), is ignored. A trade arrives as an entry of `MDEntryType=2`: a 35=X trade print for an incremental subscriber, the last entry of each 35=W for a full-refresh subscriber. Entry types other than bid, offer, and trade are ignored.
 
 `priceTicks` follows the outbound convention of R-07: it is the wire-level integer price. A wire price with a non-zero fractional part cannot be represented and makes the message malformed.
 
@@ -82,9 +82,7 @@ A malformed market-data message is logged at WARN and dropped without being appl
 
 The market answers a cancel or replace with an `ExecutionReport` (`CANCELED`, `REPLACED`, or a pending state) or with an `OrderCancelReject` (35=9). Both are delivered on the must-deliver lane: the report as an `ExecutionReportEvent`, the reject as an `OrderCancelRejectEvent` dispatched to `Agent.onOrderCancelReject`.
 
-In every such event `clOrdId` is the id the connector returned from `cancel` / `replace`, and `origClOrdId` is the order the request targeted. The connector guarantees this even where the market does not: the market reports a cancel confirmation under the cancel's `ClOrdID` with no `OrigClOrdID`, and reports `CxlRejResponseTo=1` for rejected replaces as well as cancels. The connector therefore remembers each in-flight cancel / replace request and restores `origClOrdId` and the request kind from what it sent. A request is forgotten once it is resolved — by a `CANCELED`, `REPLACED`, `REJECTED`, `EXPIRED`, or `DONE_FOR_DAY` report, a report with no leaves quantity, or a cancel reject — so later reports for a replaced order carry no `origClOrdId`.
-
-A cancel reject for a request the connector does not track is still delivered, with the wire values as received.
+In every such event `clOrdId` is the id the connector returned from `cancel` / `replace`, and `origClOrdId` is the order the request targeted. Both come from the market's `ClOrdID` and `OrigClOrdID`, and a reject's request kind from its `CxlRejResponseTo`; the connector passes them through and keeps no record of its own requests. `rejectReason` is the market's `CxlRejReason`. Reports for a replaced order after the `REPLACED` confirmation carry no `origClOrdId`.
 
 ## Acceptance Criteria
 
@@ -106,7 +104,7 @@ A cancel reject for a request the connector does not track is still delivered, w
 
 | AC-14 | `replace(ReplaceRequest)` when `READY` sends one `OrderCancelReplaceRequest` on the OE session and returns a new `ClOrdId`; in any other state, or under back-pressure, it throws `ConnectorNotReadyException`. | Unit (`ArtioCancelReplaceFlowTest`) |
 | AC-15 | A 35=G is encoded with `ClOrdID`, `OrigClOrdID`, symbol, side, `OrdType`, the restated `OrderQty`, and `Price` (omitted for market orders). | Unit (`ArtioSessionSenderEncodingTest`) |
-| AC-16 | Cancel and replace confirmations, including pending states, are delivered as `ExecutionReportEvent`s with the request's `ClOrdId` and the original order's `origClOrdId`, whether or not the market echoed `OrigClOrdID`. | Unit (`ArtioCancelReplaceFlowTest`) |
+| AC-16 | Cancel and replace confirmations, including pending states, are delivered as `ExecutionReportEvent`s with the request's `ClOrdId` and the original order's `origClOrdId`, as carried on the wire. | Unit (`ArtioCancelReplaceFlowTest`) |
 | AC-17 | An inbound `OrderCancelReject` is delivered as an `OrderCancelRejectEvent` identifying the request, the targeted order, and whether a cancel or a replace was rejected. | Unit (`ArtioCancelReplaceFlowTest`) |
 
 ## Configuration
@@ -130,8 +128,7 @@ A cancel reject for a request the connector does not track is still delivered, w
 - **Heartbeat-watchdog timeout while connector is `READY`** — Artio detects the missed heartbeat and disconnects the session. The connector receives the session-down callback and transitions to `DEGRADED`. Reconnect logic (if enabled) kicks in.
 - **Incremental received before any snapshot** — the delta is applied to an empty book; the next 35=W corrects it.
 - **Market-data session reconnects** — book state belongs to the Artio session, so a re-established session starts from empty books and is repopulated by the market's initial snapshot.
-- **Market never answers a cancel / replace** — the request stays in the connector's in-flight table for the life of the connector. v1 does not expire entries.
-- **Order fills while a cancel is in flight** — the market rejects the cancel ("Order already terminal") and the agent receives an `OrderCancelRejectEvent`. A fill reported under the cancel's `ClOrdID` before then carries the original order's id as `origClOrdId`.
+- **Order fills while a cancel is in flight** — the market rejects the cancel and the agent receives an `OrderCancelRejectEvent`.
 - **`disconnect()` called twice** — second call is a no-op once the connector is `STOPPING` or `STOPPED`.
 - **`connect()` called twice in a row** — second call returns immediately (idempotent) if the connector is already `CONNECTING` or `READY`.
 

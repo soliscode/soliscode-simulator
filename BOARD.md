@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0026
+Next task ID: T-0027
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -105,6 +105,8 @@ java.lang.IndexOutOfBoundsException: Range [268, 268 + 2) out of bounds for leng
   at com.soliscode.simulator.agents.core.NoiseAgent.onWakeup(NoiseAgent.java:203)
   at com.soliscode.simulator.kernel.AgentKernel.drain(AgentKernel.java:241)   [ForkJoinPool worker]
 ```
+
+Seen again on 2026-10-08 during T-0026's full `mvn clean install` (market jars installed 08:50 that day), once in six smoke tests: same exception and frames, `Agent SIM_AGENT1 threw handling WakeupEvent`, but logged from thread `main` — the scheduler thread dispatching the wakeup synchronously — not a `ForkJoinPool` worker.
 
 The failure is in Artio's publication claim, while writing the outbound frame, on the agent's drain thread (a `ForkJoinPool` worker). Root cause not established. One hypothesis to check first, unverified: an Artio `Session` and its library's publication are single-threaded, owned by the thread that polls the `FixLibrary`; a `trySend` from the agent's drain thread racing that poll thread (or another agent's send through a shared library) could corrupt the claim. The path is outbound order entry; it does not involve market-data decoding.
 
