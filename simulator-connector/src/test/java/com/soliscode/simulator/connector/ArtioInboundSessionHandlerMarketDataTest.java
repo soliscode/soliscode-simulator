@@ -75,7 +75,7 @@ final class ArtioInboundSessionHandlerMarketDataTest {
         deliver(mdSession, "W", MarketDataSnapshotFullRefreshDecoder.MESSAGE_TYPE,
                 "55=AAPL|268=1|269=0|270=100|271=300|");
         deliver(mdSession, "X", MarketDataIncrementalRefreshDecoder.MESSAGE_TYPE,
-                "262=AGENT01-MD-1|83=2|55=AAPL|268=1|279=0|269=1|270=101|271=200|");
+                "262=AGENT01-MD-1|83=2|268=1|279=0|269=1|55=AAPL|270=101|271=200|");
 
         final List<MarketDataEvent> events = marketDataEvents();
         assertThat(events).hasSize(2);

@@ -62,8 +62,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>The cancel / cancel-replace smokes (T-0021) instead drive a single
  * {@link ScriptedAmendAgent} that rests a LIMIT buy well below any
  * offer, then cancels or replaces it, and assert on the market's
- * confirmation. A third rejects a cancel for an order the market has
- * never seen.
+ * confirmation. Two more have the market reject a cancel and a replace
+ * for an order it has never seen.
  *
  * <p>Teardown order (per F-004 R-10): agents {@code requestStop} →
  * connectors {@code disconnect} → market context close → bootstrap
@@ -87,6 +87,8 @@ final class TopologyAEmbeddedMarketSmokeTest {
     /// smokes, so a buy at this price rests instead of matching.
     private static final long RESTING_PRICE_TICKS = 50L;
     private static final long REPLACEMENT_QTY = 150L;
+    /// FIX 4.4 `CxlRejReason (102) = 1`, unknown order.
+    private static final int CXL_REJ_UNKNOWN_ORDER = 1;
 
     @Nullable private ConfigurableApplicationContext marketContext;
     @Nullable private ArtioConnectorBootstrap bootstrap;
@@ -268,16 +270,28 @@ final class TopologyAEmbeddedMarketSmokeTest {
     void cancelOfUnknownOrderIsRejected() {
         final ScriptedAmendAgent agent = registerAmendAgent(ScriptedAmendAgent.Script.CANCEL_UNKNOWN_ORDER);
 
-        Awaitility.await("cancel reject delivered")
-                .atMost(15, TimeUnit.SECONDS)
-                .pollInterval(50, TimeUnit.MILLISECONDS)
-                .until(() -> !agent.cancelRejects().isEmpty());
+        final OrderCancelRejectEvent reject = awaitCancelReject(agent);
 
-        final OrderCancelRejectEvent reject = agent.cancelRejects().get(0);
         assertThat(reject.clOrdId()).as("rejected request id").isEqualTo(agent.amendId());
         assertThat(reject.origClOrdId()).isEqualTo(ScriptedAmendAgent.UNKNOWN_ORDER);
         assertThat(reject.responseTo()).isEqualTo(OrderCancelRejectEvent.ResponseTo.CANCEL);
+        assertThat(reject.rejectReason()).as("CxlRejReason: unknown order").isEqualTo(CXL_REJ_UNKNOWN_ORDER);
         assertThat(reject.text()).isNotBlank();
+        assertThat(agent.reports()).isEmpty();
+    }
+
+    @Test
+    void replaceOfUnknownOrderIsRejectedAsAReplace() {
+        final ScriptedAmendAgent agent = registerAmendAgent(ScriptedAmendAgent.Script.REPLACE_UNKNOWN_ORDER);
+
+        final OrderCancelRejectEvent reject = awaitCancelReject(agent);
+
+        // The connector reports what the market sent: the request kind comes
+        // from CxlRejResponseTo on the wire, not from connector bookkeeping.
+        assertThat(reject.clOrdId()).as("rejected request id").isEqualTo(agent.amendId());
+        assertThat(reject.origClOrdId()).isEqualTo(ScriptedAmendAgent.UNKNOWN_ORDER);
+        assertThat(reject.responseTo()).isEqualTo(OrderCancelRejectEvent.ResponseTo.REPLACE);
+        assertThat(reject.rejectReason()).as("CxlRejReason: unknown order").isEqualTo(CXL_REJ_UNKNOWN_ORDER);
         assertThat(agent.reports()).isEmpty();
     }
 
@@ -329,6 +343,14 @@ final class TopologyAEmbeddedMarketSmokeTest {
                 .pollInterval(50, TimeUnit.MILLISECONDS)
                 .until(() -> firstReport(agent, type).isPresent());
         return firstReport(agent, type).orElseThrow();
+    }
+
+    private static OrderCancelRejectEvent awaitCancelReject(final ScriptedAmendAgent agent) {
+        Awaitility.await("cancel reject delivered")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> !agent.cancelRejects().isEmpty());
+        return agent.cancelRejects().get(0);
     }
 
     private static Optional<ExecutionReportEvent> firstReport(final ScriptedAmendAgent agent,

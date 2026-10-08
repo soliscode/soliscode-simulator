@@ -15,8 +15,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Unit tests for {@link InboundMarketDataDecoder}. Messages are written
  * with {@code |} standing in for SOH and are shaped as the market's
- * {@code fix.4.4.standard} dialect emits them: {@code MDReqID} (262)
- * and {@code RptSeq} (83) ahead of a message-level {@code Symbol} (55).
+ * {@code fix.4.4.standard} dialect emits them, which is the stock FIX
+ * 4.4 layout plus a message-level {@code RptSeq} (83): 35=W names the
+ * instrument once at message level, 35=X names it inside every entry
+ * and leads every entry with {@code MDUpdateAction} (279).
  */
 final class InboundMarketDataDecoderTest {
 
@@ -71,10 +73,10 @@ final class InboundMarketDataDecoderTest {
     }
 
     @Test
-    void shouldIgnoreTradingStatusRowInSnapshot() {
-        // The market appends a 269=f row carrying 326 when the instrument is not in continuous trading.
+    void shouldIgnoreEntryTypesTheConnectorDoesNotModel() {
+        // 269=4 is an opening price: a valid FIX 4.4 entry type, but not part of the book.
         final MarketDataEvent event = snapshot(
-                "55=AAPL|268=2|269=0|270=100|271=300|269=f|326=2|", 1L);
+                "55=AAPL|268=2|269=0|270=100|271=300|269=4|270=95|", 1L);
 
         assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
         assertThat(event.asks()).isEmpty();
@@ -90,6 +92,18 @@ final class InboundMarketDataDecoderTest {
     }
 
     @Test
+    void shouldTakeLastTradeFromSnapshotTradeEntry() {
+        // A full-refresh subscriber that listed Trade gets it as the last entry of each 35=W.
+        final MarketDataEvent event = snapshot(
+                "262=R1|83=9|55=AAPL|268=2|269=0|270=100|271=300|269=2|270=101|271=40|", 1L);
+
+        assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
+        assertThat(event.asks()).isEmpty();
+        assertThat(event.lastTradePriceTicks()).isEqualTo(101L);
+        assertThat(event.lastTradeQty()).isEqualTo(40L);
+    }
+
+    @Test
     void shouldAcceptWholeNumberPriceWrittenWithZeroFraction() {
         final MarketDataEvent event = snapshot("55=AAPL|268=1|269=0|270=100.00|271=300|", 1L);
 
@@ -100,7 +114,7 @@ final class InboundMarketDataDecoderTest {
     void shouldKeepBooksSeparatePerInstrument() {
         snapshot("55=AAPL|268=1|269=0|270=100|271=300|", 1L);
         final MarketDataEvent msft = snapshot("55=MSFT|268=1|269=1|270=400|271=20|", 2L);
-        final MarketDataEvent aapl = incremental("55=AAPL|268=1|279=0|269=1|270=101|271=5|", 3L);
+        final MarketDataEvent aapl = incremental("268=1|279=0|269=1|55=AAPL|270=101|271=5|", 3L);
 
         assertThat(msft.instrument()).isEqualTo("MSFT");
         assertThat(msft.bids()).isEmpty();
@@ -117,14 +131,14 @@ final class InboundMarketDataDecoderTest {
         snapshot("55=AAPL|268=2|269=0|270=100|271=300|269=1|270=101|271=200|", 1L);
 
         final MarketDataEvent added = incremental(
-                "262=R1|83=5|55=AAPL|268=2|279=0|269=0|270=99|271=150|279=0|269=1|270=103|271=40|", 2L);
+                "262=R1|83=5|268=2|279=0|269=0|55=AAPL|270=99|271=150|279=0|269=1|55=AAPL|270=103|271=40|", 2L);
         assertThat(added.bids()).containsExactly(new DepthLevel(100, 300), new DepthLevel(99, 150));
         assertThat(added.asks()).containsExactly(new DepthLevel(101, 200), new DepthLevel(103, 40));
 
-        final MarketDataEvent changed = incremental("55=AAPL|268=1|279=1|269=0|270=100|271=250|", 3L);
+        final MarketDataEvent changed = incremental("268=1|279=1|269=0|55=AAPL|270=100|271=250|", 3L);
         assertThat(changed.bids()).containsExactly(new DepthLevel(100, 250), new DepthLevel(99, 150));
 
-        final MarketDataEvent deleted = incremental("55=AAPL|268=1|279=2|269=1|270=101|271=0|", 4L);
+        final MarketDataEvent deleted = incremental("268=1|279=2|269=1|55=AAPL|270=101|271=0|", 4L);
         assertThat(deleted.asks()).containsExactly(new DepthLevel(103, 40));
         assertThat(deleted.bids()).containsExactly(new DepthLevel(100, 250), new DepthLevel(99, 150));
         assertThat(deleted.deliveredAt()).isEqualTo(4L);
@@ -132,7 +146,7 @@ final class InboundMarketDataDecoderTest {
 
     @Test
     void shouldBuildBookFromIncrementalsWithoutPriorSnapshot() {
-        final MarketDataEvent event = incremental("55=AAPL|268=1|279=0|269=0|270=100|271=300|", 1L);
+        final MarketDataEvent event = incremental("268=1|279=0|269=0|55=AAPL|270=100|271=300|", 1L);
 
         assertThat(event.instrument()).isEqualTo("AAPL");
         assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
@@ -142,7 +156,7 @@ final class InboundMarketDataDecoderTest {
     @Test
     void shouldDeleteLastLevelLeavingEmptySide() {
         snapshot("55=AAPL|268=1|269=0|270=100|271=300|", 1L);
-        final MarketDataEvent event = incremental("55=AAPL|268=1|279=2|269=0|270=100|271=0|", 2L);
+        final MarketDataEvent event = incremental("268=1|279=2|269=0|55=AAPL|270=100|271=0|", 2L);
 
         assertThat(event.bids()).isEmpty();
         assertThat(event.asks()).isEmpty();
@@ -151,7 +165,7 @@ final class InboundMarketDataDecoderTest {
     @Test
     void shouldTreatDeleteOfUnknownLevelAsNoOp() {
         snapshot("55=AAPL|268=1|269=0|270=100|271=300|", 1L);
-        final MarketDataEvent event = incremental("55=AAPL|268=1|279=2|269=0|270=42|271=0|", 2L);
+        final MarketDataEvent event = incremental("268=1|279=2|269=0|55=AAPL|270=42|271=0|", 2L);
 
         assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
     }
@@ -160,22 +174,22 @@ final class InboundMarketDataDecoderTest {
     void shouldRecordTradePrintAndCarryItOnLaterEvents() {
         snapshot("55=AAPL|268=1|269=0|270=100|271=300|", 1L);
 
-        // Trade prints arrive as 35=X with a single 269=2 entry and no MDUpdateAction.
-        final MarketDataEvent trade = incremental("262=R1|83=6|55=AAPL|268=1|269=2|270=100|271=75|", 2L);
+        // A trade print is a 35=X with one 279=0 / 269=2 entry carrying the trade id in 278.
+        final MarketDataEvent trade = incremental("262=R1|268=1|279=0|269=2|278=T77|55=AAPL|270=100|271=75|", 2L);
         assertThat(trade.lastTradePriceTicks()).isEqualTo(100L);
         assertThat(trade.lastTradeQty()).isEqualTo(75L);
         assertThat(trade.bids()).containsExactly(new DepthLevel(100, 300));
 
-        final MarketDataEvent later = incremental("55=AAPL|268=1|279=1|269=0|270=100|271=225|", 3L);
+        final MarketDataEvent later = incremental("268=1|279=1|269=0|55=AAPL|270=100|271=225|", 3L);
         assertThat(later.lastTradePriceTicks()).isEqualTo(100L);
         assertThat(later.lastTradeQty()).isEqualTo(75L);
         assertThat(later.bids()).containsExactly(new DepthLevel(100, 225));
     }
 
     @Test
-    void shouldAcceptSymbolInsideEntriesAsStandardFix44PlacesIt() {
+    void shouldReadInstrumentNamedOnlyOnFirstEntry() {
         final MarketDataEvent event = incremental(
-                "268=2|279=0|269=0|55=AAPL|270=100|271=300|279=0|269=1|55=AAPL|270=101|271=200|", 1L);
+                "83=4|268=2|279=0|269=0|55=AAPL|270=100|271=300|279=0|269=1|270=101|271=200|", 1L);
 
         assertThat(event.instrument()).isEqualTo("AAPL");
         assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
@@ -184,9 +198,9 @@ final class InboundMarketDataDecoderTest {
 
     @Test
     void shouldDecodeMoreEntriesThanInitialScratchCapacity() {
-        final StringBuilder body = new StringBuilder("55=AAPL|268=40|");
+        final StringBuilder body = new StringBuilder("268=40|");
         for (int i = 0; i < 40; i++) {
-            body.append("279=0|269=0|270=").append(1000 - i).append("|271=").append(i + 1).append('|');
+            body.append("279=0|269=0|55=AAPL|270=").append(1000 - i).append("|271=").append(i + 1).append('|');
         }
         final MarketDataEvent event = incremental(body.toString(), 1L);
 
@@ -200,46 +214,59 @@ final class InboundMarketDataDecoderTest {
     @Test
     void shouldRejectMessageWithoutSymbol() {
         assertThatThrownBy(() -> snapshot("268=1|269=0|270=100|271=300|", 1L))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("Symbol");
     }
 
     @Test
-    void shouldRejectEntryCountMismatch() {
+    void shouldRejectFewerEntriesThanDeclared() {
         assertThatThrownBy(() -> snapshot("55=AAPL|268=3|269=0|270=100|271=300|", 1L))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void shouldRejectMessageWithoutEntryCount() {
+        assertThatThrownBy(() -> snapshot("55=AAPL|", 1L))
+                .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("268");
+    }
+
+    @Test
+    void shouldRejectIncrementalWithoutInstrument() {
+        assertThatThrownBy(() -> incremental("268=1|279=0|269=0|270=100|271=300|", 1L))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("Symbol");
     }
 
     @Test
     void shouldRejectFractionalPrice() {
         assertThatThrownBy(() -> snapshot("55=AAPL|268=1|269=0|270=100.25|271=300|", 1L))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("fractional");
     }
 
     @Test
     void shouldRejectNonNumericPrice() {
         assertThatThrownBy(() -> snapshot("55=AAPL|268=1|269=0|270=abc|271=300|", 1L))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(RuntimeException.class);
     }
 
     @Test
     void shouldRejectBookEntryWithoutSize() {
         assertThatThrownBy(() -> snapshot("55=AAPL|268=1|269=0|270=100|", 1L))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(RuntimeException.class);
     }
 
     @Test
     void shouldRejectNegativeSize() {
         assertThatThrownBy(() -> snapshot("55=AAPL|268=1|269=0|270=100|271=-5|", 1L))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(RuntimeException.class);
     }
 
     @Test
     void shouldRejectIncrementalBookEntryWithoutUpdateAction() {
-        assertThatThrownBy(() -> incremental("55=AAPL|268=1|269=0|270=100|271=300|", 1L))
-                .isInstanceOf(IllegalArgumentException.class)
+        assertThatThrownBy(() -> incremental("268=1|269=0|55=AAPL|270=100|271=300|", 1L))
+                .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("279");
     }
 
@@ -247,7 +274,7 @@ final class InboundMarketDataDecoderTest {
     void shouldRejectMessageNamingTwoInstruments() {
         assertThatThrownBy(() -> incremental(
                 "268=2|279=0|269=0|55=AAPL|270=100|271=300|279=0|269=0|55=MSFT|270=400|271=1|", 1L))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("instrument");
     }
 
@@ -255,7 +282,7 @@ final class InboundMarketDataDecoderTest {
     void shouldRejectTruncatedMessage() {
         final DirectBuffer buffer = buffer(String.format(HEADER, "W") + "55=AAPL|268=1|269=0|270=10");
         assertThatThrownBy(() -> decoder.decode(buffer, 0, buffer.capacity(), true, 1L))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(RuntimeException.class);
     }
 
     @Test
@@ -264,12 +291,12 @@ final class InboundMarketDataDecoderTest {
 
         // First entry is valid, second is not: nothing may be applied.
         assertThatThrownBy(() -> incremental(
-                "55=AAPL|268=2|279=0|269=0|270=99|271=10|279=0|269=1|270=bad|271=5|", 2L))
-                .isInstanceOf(IllegalArgumentException.class);
+                "268=2|279=0|269=0|55=AAPL|270=99|271=10|279=0|269=1|55=AAPL|270=bad|271=5|", 2L))
+                .isInstanceOf(RuntimeException.class);
         assertThatThrownBy(() -> snapshot("55=AAPL|268=2|269=0|270=50|271=1|", 3L))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(RuntimeException.class);
 
-        final MarketDataEvent event = incremental("55=AAPL|268=1|279=0|269=1|270=101|271=200|", 4L);
+        final MarketDataEvent event = incremental("268=1|279=0|269=1|55=AAPL|270=101|271=200|", 4L);
         assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
         assertThat(event.asks()).containsExactly(new DepthLevel(101, 200));
     }

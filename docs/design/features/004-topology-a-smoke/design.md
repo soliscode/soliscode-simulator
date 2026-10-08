@@ -298,7 +298,7 @@ The embedded market must share this build's Spring Boot major version, because `
 
 ### Cancel and replace smokes
 
-`ScriptedAmendAgent` (test sources) is a small agent with a fixed script. From `onStart` it rests one LIMIT buy at a price far below the price the noise agents quote. When the `NEW` report for that order arrives in `onExecutionReport` it issues the cancel or replace, so all order traffic runs on the kernel's drain thread as a production agent's would. It records every report and cancel reject for the test thread to read. A third script skips the resting order and cancels an id the market has never seen.
+`ScriptedAmendAgent` (test sources) is a small agent with a fixed script. From `onStart` it rests one LIMIT buy at a price far below the price the noise agents quote. When the `NEW` report for that order arrives in `onExecutionReport` it issues the cancel or replace, so all order traffic runs on the kernel's drain thread as a production agent's would. It records every report and cancel reject for the test thread to read. Two further scripts skip the resting order and cancel or replace an id the market has never seen.
 
 Agent registration moved out of `@BeforeEach`: the setup now stops at two `READY` connectors, and each test registers the agents it needs. The amend smokes register only the scripted agent, on `SIM_AGENT1`'s connector, so the book holds nothing but its order and it cannot match.
 

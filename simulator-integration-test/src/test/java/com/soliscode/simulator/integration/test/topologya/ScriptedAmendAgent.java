@@ -40,7 +40,9 @@ final class ScriptedAmendAgent extends Agent {
         /** Replace the resting order's quantity. */
         REPLACE_QUANTITY,
         /** Rest nothing; cancel an order the market has never seen. */
-        CANCEL_UNKNOWN_ORDER
+        CANCEL_UNKNOWN_ORDER,
+        /** Rest nothing; replace an order the market has never seen. */
+        REPLACE_UNKNOWN_ORDER
     }
 
     static final ClOrdId UNKNOWN_ORDER = new ClOrdId("NO-SUCH-ORDER");
@@ -95,6 +97,11 @@ final class ScriptedAmendAgent extends Agent {
     public void onStart(final StartContext ctx) {
         if (script == Script.CANCEL_UNKNOWN_ORDER) {
             amendId = connector.cancel(new CancelRequest(UNKNOWN_ORDER, instrument, Side.BUY, quantity));
+            return;
+        }
+        if (script == Script.REPLACE_UNKNOWN_ORDER) {
+            amendId = connector.replace(new ReplaceRequest(
+                    UNKNOWN_ORDER, instrument, Side.BUY, OrderType.LIMIT, replacementQuantity, limitPriceTicks));
             return;
         }
         restingId = connector.submit(new Order(

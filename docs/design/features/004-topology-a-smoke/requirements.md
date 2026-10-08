@@ -67,7 +67,7 @@ Both smoke agents subscribe to `AAPL` market data from `onStart` on their MD ses
 
 ### R-12 — Cancel and cancel-replace round-trip
 
-Three smokes drive a single scripted agent over the live OE session with no other order flow. The first rests a LIMIT buy below any offer, cancels it once the market acknowledges it, and asserts a `CANCELED` report that names both the cancel request and the original order with nothing left working. The second rests the same order, replaces its quantity, and asserts a `REPLACED` report naming the replacement and the original and carrying the restated quantity. The third cancels an order the market has never seen and asserts the agent receives an `OrderCancelRejectEvent`.
+Four smokes drive a single scripted agent over the live OE session with no other order flow. The first rests a LIMIT buy below any offer, cancels it once the market acknowledges it, and asserts a `CANCELED` report that names both the cancel request and the original order with nothing left working. The second rests the same order, replaces its quantity, and asserts a `REPLACED` report naming the replacement and the original and carrying the restated quantity. The third and fourth cancel and replace an order the market has never seen, and assert the agent receives an `OrderCancelRejectEvent` whose request kind (cancel or replace) and reject reason (unknown order) are the ones the market sent.
 
 ## Acceptance Criteria
 
@@ -88,6 +88,7 @@ Three smokes drive a single scripted agent over the live OE session with no othe
 | AC-12 | A resting LIMIT order is cancelled over the live FIX session and the agent receives the `CANCELED` confirmation correlated to the original order. | Test passes (`restingOrderIsCancelled`) |
 | AC-13 | A resting LIMIT order's quantity is replaced over the live FIX session and the agent receives the `REPLACED` confirmation with the new quantity. | Test passes (`restingOrderQuantityIsReplaced`) |
 | AC-14 | A cancel for an unknown order is rejected by the market and the agent receives the reject. | Test passes (`cancelOfUnknownOrderIsRejected`) |
+| AC-15 | A replace for an unknown order is rejected by the market and the agent receives it as a rejected replace. | Test passes (`replaceOfUnknownOrderIsRejectedAsAReplace`) |
 
 ## Configuration
 
