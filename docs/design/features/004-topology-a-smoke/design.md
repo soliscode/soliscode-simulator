@@ -364,7 +364,8 @@ sequenceDiagram
 | `Session.trySend` returns negative (back-pressure / not LoggedOn), or throws | `ArtioSessionSender.send` returns false or throws; either way the connector throws `ConnectorNotReadyException`; `NoiseAgent.onWakeup` counts the failure and re-schedules. The agent may still hit the `≥1 ER` criterion on a later wakeup. |
 | Inbound `ExecutionReport` for an unknown `session.id()` | `ArtioInboundSessionHandler` logs at WARN and drops. |
 | Teardown order inverted (bootstrap closed before market context) | Documented constraint; the smoke teardown enforces the right order via sequential `@AfterEach` statements. |
-| Polling thread throws | The thread logs and exits; `close()` joins normally. The bootstrap is one-shot per test, so a poll-thread crash effectively fails subsequent FIX traffic — Awaitility will time out on `READY`. |
+| Polling thread cannot stop within the join timeout | `close()` logs a WARN naming the condition, closes the engine and media driver, and hands the library close to the poll thread. A poll thread that was waiting for the library lock re-checks the shutdown flag once it gets the lock and exits without polling. |
+| Polling thread throws | The thread logs at ERROR, records the exception (`pollFailure()`), and exits; `close()` joins normally. An orderly shutdown never takes this path. The bootstrap is one-shot per test, so a poll-thread crash effectively fails subsequent FIX traffic — Awaitility will time out on `READY`. |
 
 ## Open Questions
 

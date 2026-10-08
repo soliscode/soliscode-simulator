@@ -59,6 +59,12 @@ import uk.co.real_logic.artio.session.Session;
  * therefore holds {@code libraryLock}: the poll loop takes it around
  * each {@code poll}, and each {@link ArtioSessionSender} is handed the
  * same lock. See T-0025.
+ *
+ * <p>Shutdown: {@link #close} raises a flag and wakes the poll thread,
+ * which leaves its loop between two polls. Only once that thread has
+ * terminated is the library closed, so no poll can run on a closed
+ * library. The thread is never interrupted: an interrupt landing
+ * inside {@code poll} would surface as a poll failure. See T-0024.
  */
 public final class ArtioConnectorBootstrap implements AutoCloseable {
 
@@ -71,6 +77,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
+    private final AtomicBoolean libraryClosed = new AtomicBoolean();
+    /** Set when {@link #close} gave up waiting; the poll thread then closes the library as it exits. */
+    private volatile boolean libraryCloseDelegated;
     private final Map<Long, ArtioMarketConnector> connectorBySessionId =
             new ConcurrentHashMap<>();
     /**
@@ -81,11 +90,15 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * themselves send.
      */
     private final ReentrantLock libraryLock = new ReentrantLock(true);
+    /** Guards start against close; held for the whole of either. */
+    private final Object lifecycleMonitor = new Object();
 
     @Nullable private MediaDriver mediaDriver;
     @Nullable private FixEngine fixEngine;
     @Nullable private volatile FixLibrary fixLibrary;
     @Nullable private volatile Thread pollThread;
+    /** The exception that ended the poll loop, if one did. */
+    @Nullable private volatile Throwable pollFailure;
 
     /** @param configArg bootstrap configuration; never null */
     public ArtioConnectorBootstrap(final BootstrapConfig configArg) {
@@ -151,54 +164,125 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         return connector;
     }
 
+    /**
+     * Stop the poll thread, then close the FixLibrary, FixEngine, and
+     * MediaDriver. Idempotent, and safe to call on a bootstrap that
+     * was never started or whose start failed part-way.
+     *
+     * <p>If the poll thread does not stop within the join timeout, this
+     * method does not close the library — closing it under a thread
+     * that may still poll is the race this ordering exists to prevent.
+     * The poll thread closes it instead, as its last act once it does
+     * leave the loop. The engine and driver are closed regardless so
+     * their resources are released.
+     */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
         LOG.info("Shutting down ArtioConnectorBootstrap");
-        shutdownRequested.set(true);
-        final Thread t = pollThread;
-        if (t != null) {
-            // Interrupt so LockSupport.parkNanos returns immediately;
-            // the loop then observes shutdownRequested and exits.
-            t.interrupt();
-            try {
-                t.join(POLL_JOIN_TIMEOUT_MS);
-            } catch (final InterruptedException ie) {
-                Thread.currentThread().interrupt();
+        // Taken so a close cannot interleave with a start in progress.
+        synchronized (lifecycleMonitor) {
+            shutdownRequested.set(true);
+            final boolean pollThreadStopped = stopPollThread();
+            connectorBySessionId.clear();
+            if (pollThreadStopped) {
+                closeLibrary();
             }
+            closeQuietly("FixEngine", fixEngine);
+            closeQuietly("MediaDriver", mediaDriver);
         }
-        connectorBySessionId.clear();
+    }
+
+    /**
+     * Wake the poll thread and wait for it to leave its loop.
+     *
+     * @return {@code true} if there is no poll thread or it has
+     *         terminated; {@code false} if it is still running
+     */
+    private boolean stopPollThread() {
+        final Thread t = pollThread;
+        if (t == null) {
+            return true;
+        }
+        // Cut the idle park short; the loop then sees shutdownRequested.
+        LockSupport.unpark(t);
+        try {
+            t.join(POLL_JOIN_TIMEOUT_MS);
+        } catch (final InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        if (!t.isAlive()) {
+            return true;
+        }
+        LOG.warn("Artio poll thread did not terminate within {} ms of the shutdown request; "
+                + "it will close the FixLibrary when it exits. Closing the engine and media driver now",
+                POLL_JOIN_TIMEOUT_MS);
+        libraryCloseDelegated = true;
+        // If it exited between the check and the handoff, it never saw the flag.
+        return !t.isAlive();
+    }
+
+    /** Close the library at most once, whichever thread gets here first. */
+    private void closeLibrary() {
+        if (!libraryClosed.compareAndSet(false, true)) {
+            return;
+        }
         libraryLock.lock();
         try {
-            if (fixLibrary != null) {
-                fixLibrary.close();
-            }
-        } catch (final Throwable th) {
-            LOG.warn("FixLibrary close threw", th);
+            closeQuietly("FixLibrary", fixLibrary);
         } finally {
             libraryLock.unlock();
         }
-        try {
-            if (fixEngine != null) {
-                fixEngine.close();
-            }
-        } catch (final Throwable th) {
-            LOG.warn("FixEngine close threw", th);
+    }
+
+    private static void closeQuietly(final String what, final @Nullable AutoCloseable resource) {
+        if (resource == null) {
+            return;
         }
         try {
-            if (mediaDriver != null) {
-                mediaDriver.close();
-            }
-        } catch (final Throwable th) {
-            LOG.warn("MediaDriver close threw", th);
+            resource.close();
+        } catch (final Exception e) {
+            LOG.warn("{} close threw", what, e);
         }
+    }
+
+    /** Whether the poll thread has been started and has not yet terminated. */
+    boolean isPollThreadAlive() {
+        final Thread t = pollThread;
+        return t != null && t.isAlive();
+    }
+
+    /** The exception that ended the poll loop, or {@code null} if none has. */
+    @Nullable Throwable pollFailure() {
+        return pollFailure;
+    }
+
+    /** The lock serialising all use of the FixLibrary; exposed for tests. */
+    ReentrantLock libraryLock() {
+        return libraryLock;
     }
 
     // ---- Internals --------------------------------------------------------
 
-    private void ensureStarted() {
+    /**
+     * Start the Artio runtime if it is not already running. Called on
+     * first use by the connector factories.
+     *
+     * @throws IllegalStateException if the bootstrap has been closed,
+     *         or the runtime fails to start
+     */
+    void ensureStarted() {
+        synchronized (lifecycleMonitor) {
+            if (closed.get()) {
+                throw new IllegalStateException("ArtioConnectorBootstrap is closed");
+            }
+            startIfNeeded();
+        }
+    }
+
+    private void startIfNeeded() {
         if (started.compareAndSet(false, true)) {
             try {
                 final Path aeronDir = Files.createTempDirectory("simulator-aeron-");
@@ -277,13 +361,25 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 }
             }
         } catch (final Throwable t) {
+            // Never reached by an orderly shutdown, which ends the loop
+            // through shutdownRequested; this is a real failure.
+            pollFailure = t;
             LOG.error("Artio polling thread exiting due to exception", t);
+        } finally {
+            if (libraryCloseDelegated) {
+                closeLibrary();
+            }
         }
     }
 
     private int poll(final FixLibrary lib) {
         libraryLock.lock();
         try {
+            // Re-checked under the lock: a thread that was waiting for it
+            // while shutdown began must not poll once it gets in.
+            if (shutdownRequested.get()) {
+                return 0;
+            }
             return lib.poll(config.pollFragmentLimit);
         } finally {
             libraryLock.unlock();

@@ -40,6 +40,8 @@ The simulator agents log in with `SenderCompID` values derived from the agent ID
 
 The bootstrap owns a single per-JVM polling thread that drives `fixLibrary.poll(fragmentLimit)` in a hot loop until the bootstrap is closed. The thread is started lazily on first `ensureStarted()` and joined cleanly during `close()`. No agent code, no test code, and no scheduler thread polls the FixLibrary directly.
 
+Shutdown is ordered so that no `poll` can run on a closed library. `close()` raises a flag and wakes the thread from its idle park; the loop leaves between two polls and the thread terminates; only then does `close()` close the `FixLibrary`, followed by the `FixEngine` and the `MediaDriver`. The thread is never interrupted, because an interrupt landing inside `poll` would surface as a poll failure. If the thread has not terminated within the join timeout (2 s), `close()` logs that at WARN as its own condition, closes the engine and driver, and leaves the library to the poll thread, which closes it as its last act and never polls again. `close()` is idempotent, is safe on a bootstrap that was never started, and cannot interleave with a start in progress; a closed bootstrap refuses to start.
+
 ### R-08 — Inbound dispatch decodes ExecutionReport
 
 The bootstrap installs an Artio `SessionHandler` on every session it initiates. The handler decodes inbound `ExecutionReport` (35=8) messages via the generated Artio FIX 4.4 codec into an `ExecutionReportEvent` and routes the event to the correct `ArtioMarketConnector` via a per-bootstrap registry keyed on `session.id()` (the long ID Artio assigns). The connector then enqueues the event into the agent's mailbox via `MailboxSink.enqueue`, exactly as the unit-test path already simulates.

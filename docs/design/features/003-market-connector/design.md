@@ -163,6 +163,8 @@ Artio supports only one thread at a time on a library and its sessions, and all 
 
 The lock is fair so that a sender waits for at most the poll in progress; with an unfair lock a poll loop that releases and immediately re-takes it can starve senders. It is reentrant because `poll` runs inbound handlers, and a handler may send. Inbound handlers only enqueue into the agent's mailbox, which never blocks, so there is no second lock to order against.
 
+Shutdown follows the same rule: `close()` signals the poll loop, waits for the thread to terminate, and only then closes the library under the lock (F-004 R-07). `ArtioConnectorBootstrapLifecycleTest` starts and closes the real Artio runtime repeatedly and asserts the poll thread never fails.
+
 `ArtioSessionSenderLockingTest` checks that each session call is made with the lock held, and fails the build if any class other than `ArtioSessionSender` and `ArtioConnectorBootstrap` calls `trySend` or `FixLibrary.poll`. `ConcurrentSendStressTest` (integration) drives two submitting threads against the poll thread through real sessions.
 
 Connector state:

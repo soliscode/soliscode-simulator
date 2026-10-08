@@ -16,6 +16,7 @@
         <dependency><groupId>org.agrona</groupId><artifactId>agrona</artifactId></dependency>
         <dependency><groupId>uk.co.real-logic</groupId><artifactId>artio-core</artifactId></dependency>
         <dependency><groupId>uk.co.real-logic</groupId><artifactId>artio-codecs</artifactId></dependency>
+        <dependency><groupId>uk.co.real-logic</groupId><artifactId>artio-session-codecs</artifactId></dependency>
         <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
         <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
@@ -99,6 +100,18 @@
                 <artifactId>maven-checkstyle-plugin</artifactId>
                 <configuration>
                     <excludes>**/generated-sources/**,**/codec/**</excludes>
+                </configuration>
+            </plugin>
+            <!--
+                The lifecycle tests start a real FixEngine, whose
+                ReceiverEndPoints reaches into sun.nio.ch.SelectorImpl.
+                Same argLine as the parent, plus that one add-opens.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED @{jacoco.surefireArgLine}</argLine>
                 </configuration>
             </plugin>
         </plugins>
