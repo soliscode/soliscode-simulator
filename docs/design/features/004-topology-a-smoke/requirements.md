@@ -71,6 +71,10 @@ Both smoke agents subscribe to `AAPL` market data from `onStart` on their MD ses
 
 Four smokes drive a single scripted agent over the live OE session with no other order flow. The first rests a LIMIT buy below any offer, cancels it once the market acknowledges it, and asserts a `CANCELED` report that names both the cancel request and the original order with nothing left working. The second rests the same order, replaces its quantity, and asserts a `REPLACED` report naming the replacement and the original and carrying the restated quantity. The third and fourth cancel and replace an order the market has never seen, and assert the agent receives an `OrderCancelRejectEvent` whose request kind (cancel or replace) and reject reason (unknown order) are the ones the market sent.
 
+### R-13 — Reconnect round-trip
+
+A smoke has the market log out and disconnect an agent's live order-entry session mid-run, without stopping the agent. The connector must report `DEGRADED` to the agent, refuse a submit made in that window with `ConnectorNotReadyException`, re-establish the session by itself no sooner than its policy's initial backoff, return to `READY`, and then carry an order that the market acknowledges. The other agent's connector must stay `READY` throughout.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -92,6 +96,8 @@ Four smokes drive a single scripted agent over the live OE session with no other
 | AC-14 | A cancel for an unknown order is rejected by the market and the agent receives the reject. | Test passes (`cancelOfUnknownOrderIsRejected`) |
 | AC-15 | A replace for an unknown order is rejected by the market and the agent receives it as a rejected replace. | Test passes (`replaceOfUnknownOrderIsRejectedAsAReplace`) |
 
+| AC-16 | After the market drops a live OE session, the connector goes `DEGRADED`, refuses submits, reconnects under its `ReconnectPolicy`, returns to `READY`, and the agent's next order is acknowledged. | Test passes (`ReconnectSmokeTest`) |
+
 ## Configuration
 
 | Parameter | Default | Description |
@@ -112,7 +118,6 @@ Four smokes drive a single scripted agent over the live OE session with no other
 ## Out of Scope (v1 smoke)
 
 - **Drop-copy session (35=8 to DC client)**: out of scope. The fixture configures a DC port purely so the market-app boots cleanly.
-- **Reconnect smoke**: the test does not kill the connection mid-flight and assert on `DEGRADED → READY`. The reconnector path is unit-tested in `ReconnectorTest` (T-0016) and integration coverage is deferred.
 - **Multiple agents**: one agent, one connector, one round-trip. Multi-agent load tests come later in the sizing story.
 - **Accelerated time**: the smoke uses wall-clock time. Heartbeats are real-time. Accelerated-mode integration is a separate, larger story.
 - **TLS**: out of scope (per F-003).

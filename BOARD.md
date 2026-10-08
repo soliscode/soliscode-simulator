@@ -8,30 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0022
-
-id: T-0022
-feature: F-004 Topology A embedded-market smoke (reconnect)
-component: simulator-integration-test + simulator-connector
-tags: smoke, topology-a, reconnect, connector
-blocked-by: []
-created: 2026-10-07
-updated: 2026-10-07
-
-**Reconnect integration smoke — `READY → DEGRADED → READY` against the embedded market**
-
-The reconnect path (`Reconnector`, `ReconnectPolicy`, `ReconnectScheduler`) is covered only by `ReconnectorTest` and `ArtioMarketConnectorReconnectTest` with stub senders. F-004 defers integration coverage. Nothing proves a real Artio session drop is detected, backed off, and re-established.
-
-Acceptance criteria:
-- [ ] A Topology A integration test brings a connector to `READY`, then forcibly drops its FIX session mid-run (market-side disconnect or equivalent) without stopping the agent
-- [ ] The test asserts the connector transitions to `DEGRADED` and the agent observes the session-state change
-- [ ] The test asserts the connector returns to `READY` within the configured `ReconnectPolicy` backoff budget
-- [ ] After reconnect, the agent submits an order and receives an `ExecutionReport` for it, proving the re-established session is usable
-- [ ] `submit` during the `DEGRADED` window fails with `ConnectorNotReadyException` (asserted in the test)
-- [ ] Any defect the smoke exposes in the reconnect path is fixed as part of this task
-- [ ] F-004 docs updated: reconnect smoke removed from "Out of Scope" and described in the design
-- [ ] `mvn -pl simulator-integration-test -am verify` passes repeatedly (no flakiness across 5 consecutive local runs) with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0023
 
 id: T-0023

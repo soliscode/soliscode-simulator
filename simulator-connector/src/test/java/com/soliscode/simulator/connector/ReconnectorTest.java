@@ -149,4 +149,27 @@ final class ReconnectorTest {
         scheduler.fireNext();
         assertThat(attempts.get()).isEqualTo(attemptsBefore + 1);
     }
+
+    @Test
+    void shouldIgnoreStaleTaskFromAnEarlierCycle() {
+        final int[] fired = new int[1];
+        final Reconnector r = new Reconnector(scheduler, ReconnectPolicy.defaults(),
+                () -> fired[0]++, () -> { });
+
+        // First cycle is recovered before its task fires; a second cycle starts.
+        r.sessionDropped();
+        r.sessionRecovered();
+        r.sessionDropped();
+        assertThat(scheduler.pendingCount()).isEqualTo(2);
+
+        // The first cycle's task is stale and must not count as an attempt
+        // or schedule a follow-up; the second cycle's task is the live one.
+        scheduler.fireNext();
+        assertThat(fired[0]).isZero();
+        assertThat(scheduler.pendingCount()).isEqualTo(1);
+
+        scheduler.fireNext();
+        assertThat(fired[0]).isEqualTo(1);
+        assertThat(r.attemptsTaken()).isEqualTo(1);
+    }
 }
