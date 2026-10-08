@@ -1,0 +1,192 @@
+package com.soliscode.simulator.integration.test.topologya;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+
+import org.awaitility.Awaitility;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import com.soliscode.market.app.MarketApplication;
+import com.soliscode.market.session.MarketStateManager;
+import com.soliscode.simulator.agent.api.Agent;
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
+import com.soliscode.simulator.connector.ArtioMarketConnector;
+import com.soliscode.simulator.kernel.AgentKernel;
+import com.soliscode.simulator.kernel.DefaultScheduler;
+
+/**
+ * Topology A test fixture: the sibling market booted inside this JVM,
+ * opened for trading, plus the simulator's Artio runtime, agent kernel,
+ * and one {@code READY} split-mode connector for each of the two
+ * simulator agents the fixture YAML registers.
+ *
+ * <p>Tests register the agents they need through {@link #register}.
+ * {@link #close} tears down in the order F-004 R-10 requires: agents
+ * {@code requestStop} → connectors {@code disconnect} → market context
+ * close → bootstrap close (FixLibrary, FixEngine, MediaDriver).
+ */
+final class TopologyAFixture implements AutoCloseable {
+
+    static final String AGENT1_ID = "SIM_AGENT1";
+    static final String AGENT2_ID = "SIM_AGENT2";
+    static final String INSTRUMENT = "AAPL";
+
+    private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
+    private static final String MARKET_COMP_ID = "MARKET";
+    private static final String LOOPBACK = "127.0.0.1";
+
+    private final ConfigurableApplicationContext marketContext;
+    private final ArtioConnectorBootstrap bootstrap;
+    private final DefaultScheduler scheduler;
+    private final ForkJoinPool fjp;
+    private final AgentKernel kernel;
+    private final ArtioMarketConnector connector1;
+    private final ArtioMarketConnector connector2;
+    private final List<Agent> registered = new ArrayList<>();
+
+    private TopologyAFixture(final ConfigurableApplicationContext marketContextArg,
+                             final ArtioConnectorBootstrap bootstrapArg,
+                             final int oePort,
+                             final int mdPort) {
+        this.marketContext = marketContextArg;
+        this.bootstrap = bootstrapArg;
+        this.scheduler = new DefaultScheduler();
+        this.fjp = new ForkJoinPool(2);
+        this.kernel = new AgentKernel(scheduler, fjp);
+        this.connector1 = openConnector(AGENT1_ID, oePort, mdPort);
+        this.connector2 = openConnector(AGENT2_ID, oePort, mdPort);
+    }
+
+    /**
+     * Boot the market on free ports, open it, and bring both connectors
+     * to {@code READY}.
+     *
+     * @param extraMarketArgs additional Spring command-line arguments
+     *                        for the market, e.g. logging levels
+     */
+    static TopologyAFixture start(final String... extraMarketArgs) {
+        final int oePort = FreePort.allocate();
+        final int mdPort = FreePort.allocate();
+        final int dcPort = FreePort.allocate();
+        LOG.info("Topology A fixture: OE port={} MD port={} DC port={}", oePort, mdPort, dcPort);
+
+        // application-topology-a.yml lives at the root of this module's
+        // test classpath; Spring loads it automatically on top of the
+        // market-app jar's own application.yml when the topology-a
+        // profile group is active. Port overrides go in via command-
+        // line args because profile-YAML properties outrank
+        // SpringApplicationBuilder.properties(Map) (DefaultProperties).
+        final ConfigurableApplicationContext market = new SpringApplicationBuilder(MarketApplication.class)
+                .profiles("topology-a")
+                .web(WebApplicationType.NONE)
+                .run(marketArgs(oePort, mdPort, dcPort, extraMarketArgs));
+
+        // Open the market so submitted orders book / match instead of
+        // rejecting with "Market not open for trading".
+        market.getBean(MarketStateManager.class).open();
+
+        awaitPort("market OE port bind", oePort);
+        awaitPort("market MD port bind", mdPort);
+
+        final ArtioConnectorBootstrap bootstrap =
+                new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults());
+        try {
+            return new TopologyAFixture(market, bootstrap, oePort, mdPort);
+        } catch (final RuntimeException e) {
+            closeQuietly("bootstrap", bootstrap::close);
+            closeQuietly("market context", market::close);
+            throw e;
+        }
+    }
+
+    private static String[] marketArgs(final int oePort, final int mdPort, final int dcPort,
+                                       final String... extra) {
+        final List<String> args = new ArrayList<>(List.of(
+                "--spring.main.banner-mode=off",
+                "--market.order-entry.port=" + oePort,
+                "--market.market-data.port=" + mdPort,
+                "--market.drop-copy.port=" + dcPort));
+        args.addAll(List.of(extra));
+        return args.toArray(String[]::new);
+    }
+
+    DefaultScheduler scheduler() {
+        return scheduler;
+    }
+
+    ArtioMarketConnector connector1() {
+        return connector1;
+    }
+
+    ArtioMarketConnector connector2() {
+        return connector2;
+    }
+
+    /** Register an agent with the kernel; it is stopped again by {@link #close}. */
+    void register(final Agent agent) {
+        kernel.register(agent);
+        registered.add(agent);
+    }
+
+    @Override
+    public void close() {
+        for (final Agent agent : registered) {
+            closeQuietly("requestStop " + agent.id(), () -> kernel.requestStop(agent.id(), "test-end"));
+        }
+        closeQuietly("connector1 disconnect", connector1::disconnect);
+        closeQuietly("connector2 disconnect", connector2::disconnect);
+        closeQuietly("market context", marketContext::close);
+        closeQuietly("bootstrap", bootstrap::close);
+        fjp.shutdownNow();
+    }
+
+    private ArtioMarketConnector openConnector(final String agentId, final int oePort, final int mdPort) {
+        // AgentKernel implements both KernelHandle (for inbound timestamps)
+        // and MailboxSink (for enqueueing inbound events into the agent's
+        // mailbox), so it's passed twice.
+        final ArtioMarketConnector c = bootstrap.createSplitConnector(
+                new AgentId(agentId), kernel, kernel,
+                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
+                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID));
+        Awaitility.await("connector READY for " + agentId)
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> c.state() == MarketConnectorState.READY);
+        return c;
+    }
+
+    private static void awaitPort(final String alias, final int port) {
+        Awaitility.await(alias)
+                .atMost(20, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(() -> portIsOpen(port));
+    }
+
+    private static boolean portIsOpen(final int port) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(LOOPBACK, port), 200);
+            return true;
+        } catch (final IOException ignored) {
+            return false;
+        }
+    }
+
+    private static void closeQuietly(final String what, final Runnable action) {
+        try {
+            action.run();
+        } catch (final RuntimeException e) {
+            LOG.warn("{} threw during teardown", what, e);
+        }
+    }
+}

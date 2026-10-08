@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -45,10 +46,19 @@ import uk.co.real_logic.artio.session.Session;
  * to completion with a configurable logon timeout, returning a fully
  * wired {@link ArtioMarketConnector} in the {@code READY} state on
  * success or throwing {@link ArtioInitiationException} on logon
- * failure / timeout. Inbound application messages (currently {@code
- * ExecutionReport} only — see F-004 R-08) are routed back to the
- * correct connector via {@link ArtioInboundSessionHandler}, which the
- * bootstrap installs as the library's {@code SessionAcquireHandler}.
+ * failure / timeout. Inbound application messages are routed back to
+ * the correct connector via {@link ArtioInboundSessionHandler}, which
+ * the bootstrap installs as the library's {@code SessionAcquireHandler}.
+ *
+ * <p>Threading: a {@link FixLibrary} and its {@link Session}s are not
+ * thread-safe, and all of a library's sessions share one outbound
+ * publication with the session traffic Artio itself sends from inside
+ * {@code poll}. Three kinds of thread need the library here: the poll
+ * thread, the thread creating connectors, and the agents' drain
+ * threads sending orders. Every use of the library or a session
+ * therefore holds {@code libraryLock}: the poll loop takes it around
+ * each {@code poll}, and each {@link ArtioSessionSender} is handed the
+ * same lock. See T-0025.
  */
 public final class ArtioConnectorBootstrap implements AutoCloseable {
 
@@ -63,6 +73,14 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
     private final Map<Long, ArtioMarketConnector> connectorBySessionId =
             new ConcurrentHashMap<>();
+    /**
+     * Serialises all use of the FixLibrary and its sessions. Fair, so a
+     * sender waits for at most the poll in progress instead of racing a
+     * poll loop that releases and immediately re-takes the lock.
+     * Reentrant, because {@code poll} runs inbound handlers that may
+     * themselves send.
+     */
+    private final ReentrantLock libraryLock = new ReentrantLock(true);
 
     @Nullable private MediaDriver mediaDriver;
     @Nullable private FixEngine fixEngine;
@@ -98,8 +116,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         final Session mdSession = initiate(mdCompId, marketData);
         final ArtioMarketConnector connector = new ArtioMarketConnector(
                 agentId, kernel, mailbox,
-                new ArtioSessionSender(oeSession, oeCompId),
-                new ArtioSessionSender(mdSession, mdCompId));
+                new ArtioSessionSender(oeSession, oeCompId, libraryLock),
+                new ArtioSessionSender(mdSession, mdCompId, libraryLock));
         connectorBySessionId.put(oeSession.id(), connector);
         connectorBySessionId.put(mdSession.id(), connector);
         // Sessions are already LoggedOn — drive the connector to READY
@@ -125,7 +143,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         final Session session = initiate(agentId.value(), shared);
         final ArtioMarketConnector connector = new ArtioMarketConnector(
                 agentId, kernel, mailbox,
-                new ArtioSessionSender(session, agentId.value()));
+                new ArtioSessionSender(session, agentId.value(), libraryLock));
         connectorBySessionId.put(session.id(), connector);
         connector.connect();
         connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
@@ -152,12 +170,15 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             }
         }
         connectorBySessionId.clear();
+        libraryLock.lock();
         try {
             if (fixLibrary != null) {
                 fixLibrary.close();
             }
         } catch (final Throwable th) {
             LOG.warn("FixLibrary close threw", th);
+        } finally {
+            libraryLock.unlock();
         }
         try {
             if (fixEngine != null) {
@@ -231,10 +252,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 // progress; we just spin until ready or timeout.
                 final FixLibrary lib = Objects.requireNonNull(fixLibrary);
                 final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
-                while (!lib.isConnected() && System.nanoTime() < deadlineNs) {
+                while (!isConnected(lib) && System.nanoTime() < deadlineNs) {
                     LockSupport.parkNanos(POLL_PARK_NANOS);
                 }
-                if (!lib.isConnected()) {
+                if (!isConnected(lib)) {
                     throw new IllegalStateException(
                             "FixLibrary did not connect to FixEngine within "
                                     + Duration.ofNanos(config.logonTimeoutNanos));
@@ -250,13 +271,50 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         try {
             while (!shutdownRequested.get()) {
                 final FixLibrary lib = fixLibrary;
-                final int fragments = lib == null ? 0 : lib.poll(config.pollFragmentLimit);
+                final int fragments = lib == null ? 0 : poll(lib);
                 if (fragments == 0) {
                     LockSupport.parkNanos(config.idleParkNanos);
                 }
             }
         } catch (final Throwable t) {
             LOG.error("Artio polling thread exiting due to exception", t);
+        }
+    }
+
+    private int poll(final FixLibrary lib) {
+        libraryLock.lock();
+        try {
+            return lib.poll(config.pollFragmentLimit);
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
+    private boolean isConnected(final FixLibrary lib) {
+        libraryLock.lock();
+        try {
+            return lib.isConnected();
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
+    private Reply<Session> initiate(final FixLibrary lib, final SessionConfiguration cfg) {
+        libraryLock.lock();
+        try {
+            return lib.initiate(cfg);
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
+    /** The reply is completed by the poll thread; read it under the same lock. */
+    private boolean isExecuting(final Reply<Session> reply) {
+        libraryLock.lock();
+        try {
+            return reply.isExecuting();
+        } finally {
+            libraryLock.unlock();
         }
     }
 
@@ -270,10 +328,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 .senderCompId(senderCompId)
                 .targetCompId(endpoint.targetCompId())
                 .build();
-        final Reply<Session> reply = lib.initiate(cfg);
+        final Reply<Session> reply = initiate(lib, cfg);
 
         final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
-        while (reply.isExecuting() && System.nanoTime() < deadlineNs) {
+        while (isExecuting(reply) && System.nanoTime() < deadlineNs) {
             LockSupport.parkNanos(POLL_PARK_NANOS);
         }
 

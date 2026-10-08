@@ -24,10 +24,10 @@ The `MarketConnector` is a per-agent facade over an Artio `Session` (or pair of 
 | Question | Answer | Rationale |
 |----------|--------|-----------|
 | One connector per agent or one shared connector per process? | One per agent | Each agent's session credentials, instrument set, and per-session state are different. Sharing a connector across agents would require demultiplexing logic at the connector layer that duplicates Artio's existing per-Session abstraction. |
-| Sync or async submit? | Sync API, internally non-blocking | Agents submit from the kernel's drain thread and expect to keep processing. Artio's `Session.trySend(...)` is non-blocking, so the sync API is genuinely sync — encode the message into a pre-allocated buffer, call `trySend`, return the `ClOrdId`. No queue, no callback. |
+| Sync or async submit? | Sync API, internally non-blocking | Agents submit from the kernel's drain thread and expect to keep processing. Artio's `Session.trySend(...)` is non-blocking, so the sync API is genuinely sync — encode the message into a pre-allocated buffer, call `trySend` under the library lock (see "Thread model"), return the `ClOrdId`. No queue, no callback. |
 | Where do `ClOrdId`s come from? | Per-connector `AtomicLong` counter, formatted as `<agentId>-<sequence>` | Agent code does not need to manage IDs. The connector hands one back from each `submit` call. Format makes test failure diagnosis easy. |
 | How does the connector know which agent to enqueue inbound events to? | Each connector knows its own `AgentId`; inbound events from its sessions go to its agent | The Artio `SessionHandler` callbacks happen on Artio's I/O thread; we close over the connector's `AgentId` + `AgentKernel` reference and enqueue from there. |
-| What about thread safety between agent's `submit` and Artio's inbound `onMessage`? | Artio's `Session.trySend` is documented as safe to call concurrently with inbound dispatch; both paths use distinct internal data structures | This is the foundation of Artio's design: sessions are pure data, the NIO thread reads, the calling thread writes, no shared mutable state on the hot path. |
+| What about thread safety between agent's `submit` and Artio's inbound `onMessage`? | None is provided by Artio, so the connector serialises: one fair, reentrant lock per `FixLibrary`, held around every `poll` and every session call | An Artio `FixLibrary` and its `Session`s are single-threaded. Every session of a library publishes through that library's one outbound publication and its shared message encoder, and so do the heartbeats, test requests, and resends Artio sends from inside `poll`. The original design assumed `trySend` and inbound dispatch used disjoint state; they do not, and unserialised sends corrupted the encoder (T-0025). A lock is used and not a dedicated writer thread because Artio assigns FIX sequence numbers inside `trySend(Encoder)`, and because a lock keeps `submit` synchronous so the agent learns of back-pressure at once. The sibling market project reached the same design for the same reason. |
 | How are sessions registered with the single per-JVM FixLibrary? | The kernel-managed `MarketConnectorRegistry` creates each session as the agent registers; the `FixLibrary` is lazily started on first registration | Single-flight `FixLibrary` boot. `FixLibrary` accepts new sessions at any time after start, so we don't need to know agent count up front. |
 | What is the `MarketConnectorState` aggregate function? | All sessions `LOGGED_ON` → `READY`; any session not `LOGGED_ON` → `DEGRADED`; explicit `disconnect()` → `STOPPING` → `STOPPED`; reconnect attempts exhausted → `FAILED` | Mirrors the agent's lifecycle state observation pattern from ADR-004. |
 | Are inbound events delivered with simulated-time arrival or wall-clock arrival? | Simulated time at the moment the connector enqueues into the mailbox | The kernel's `Scheduler.currentTime()` is the canonical time source; the connector reads it at enqueue time so the event's `deliveredAt` matches the simulator's notion of "when did this arrive at the process". |
@@ -150,17 +150,25 @@ Reconnect (when enabled and a session drops unexpectedly):
 
 ### Thread model
 
-Two threads touch the connector:
-- **Agent drain thread** (kernel FJP worker holding the per-agent guard): calls `submit`, `cancel`, `subscribe`, reads `state()`.
-- **Artio NIO thread**: invokes inbound `SessionHandler` callbacks.
+Three kinds of thread use the Artio library:
+- **Agent drain thread** (a kernel FJP worker, or the scheduler thread for a synchronously dispatched wakeup, holding the per-agent guard): calls `submit`, `cancel`, `replace`, `subscribe`, reads `state()`.
+- **Artio poll thread** (`simulator-artio-poll`): runs `FixLibrary.poll`, which invokes the inbound `SessionHandler` callbacks and sends Artio's own session traffic.
+- **Connector-creating thread**: calls `FixLibrary.initiate` and waits for logon.
 
-Internal state:
-- `state`: `AtomicReference<MarketConnectorState>` — read by both threads.
+Artio supports only one thread at a time on a library and its sessions, and all of a library's sessions share one outbound publication. `ArtioConnectorBootstrap` therefore owns a single `libraryLock` — a fair `ReentrantLock` — and every use of the library or a session holds it:
+
+- the poll loop takes it around each `poll`;
+- `ArtioSessionSender` takes it around `trySend`, `isActive`, and `requestDisconnect`, and encodes inside it, so its pre-allocated encoders are covered too;
+- `initiate`, the wait on its reply, `isConnected`, and `FixLibrary.close` take it.
+
+The lock is fair so that a sender waits for at most the poll in progress; with an unfair lock a poll loop that releases and immediately re-takes it can starve senders. It is reentrant because `poll` runs inbound handlers, and a handler may send. Inbound handlers only enqueue into the agent's mailbox, which never blocks, so there is no second lock to order against.
+
+`ArtioSessionSenderLockingTest` checks that each session call is made with the lock held, and fails the build if any class other than `ArtioSessionSender` and `ArtioConnectorBootstrap` calls `trySend` or `FixLibrary.poll`. `ConcurrentSendStressTest` (integration) drives two submitting threads against the poll thread through real sessions.
+
+Connector state:
+- `state`: `AtomicReference<MarketConnectorState>` — read by both the drain and poll threads.
 - `clOrdSequence`: `AtomicLong` — incremented by the drain thread only.
-- `orderEntrySession` / `marketDataSession`: references set once at `connect()`, never reassigned. Read by both threads (the drain thread calls `trySend`; the NIO thread invokes handlers on the session).
-- `orderEntryEncoder` / `marketDataEncoder`: Artio mutable encoders, used only by the drain thread.
-
-No shared mutable state between threads beyond the atomics above. Submit / cancel / subscribe are reentrant-safe with respect to inbound callbacks.
+- `orderEntrySession` / `marketDataSession`: `SessionSender` references set at construction, never reassigned.
 
 ## Data Flow
 
@@ -191,6 +199,7 @@ sequenceDiagram
 |-----------|----------|-----------|
 | `submit` called when state != READY | Throws `ConnectorNotReadyException` | Agent code observes the failure synchronously; no implicit buffering. |
 | `Session.trySend` returns false | Throws `ConnectorNotReadyException(state, "outbound backpressure")` | Distinct sub-cause; agent may retry on next wakeup. |
+| `Session.trySend` throws | Logged at ERROR; rethrown as `ConnectorNotReadyException(state, "transport failure ...")` with the original as its cause | The message was not sent. The agent gets the one failure the `MarketConnector` contract documents, so its normal handling applies and a lost order cannot pass as an unrelated handler crash. |
 | Inbound market-data decode fails | Log at WARN, drop the message without applying any of it; the book may lag until the next 35=W | Validation completes before the book is touched, so a bad message cannot leave a half-applied delta. |
 | `MarketDataRequestReject` (35=Y) received | Log at WARN with the `MDReqID`, reason, and text | The agent has no handler for subscription rejects in v1. |
 | Inbound decode fails (malformed FIX from market) | Log at ERROR with the offending message, drop, increment `connector.decode.errors` counter | A malformed market message is unrecoverable at the connector layer — the session would normally already have rejected at the FIX layer. |

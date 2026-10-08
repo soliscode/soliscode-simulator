@@ -233,9 +233,7 @@ public final class ArtioMarketConnector implements MarketConnector {
                 request.includeTrades(),
                 request.incremental(),
                 FixOutboundMessage.SubscriptionType.SUBSCRIBE);
-        if (!marketDataSession.send(msg)) {
-            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on MD session");
-        }
+        send(marketDataSession, msg, "MD");
     }
 
     // ---- Inbound dispatch (called from transport I/O thread) ---------------
@@ -299,8 +297,28 @@ public final class ArtioMarketConnector implements MarketConnector {
     // ---- Internals ---------------------------------------------------------
 
     private void sendOrderEntry(final FixOutboundMessage msg) {
-        if (!orderEntrySession.send(msg)) {
-            throw new ConnectorNotReadyException(currentState(), "outbound backpressure on OE session");
+        send(orderEntrySession, msg, "OE");
+    }
+
+    /**
+     * Send, or throw. A message the transport did not take is never
+     * silently lost: back-pressure and transport failures both surface
+     * as {@link ConnectorNotReadyException}, the failure the {@link
+     * MarketConnector} contract tells agents to expect.
+     */
+    private void send(final SessionSender session, final FixOutboundMessage msg, final String sessionName) {
+        final boolean accepted;
+        try {
+            accepted = session.send(msg);
+        } catch (final RuntimeException e) {
+            LOG.error("Connector for agent {}: {} not sent, transport failure on {} session",
+                    agentId, msg.getClass().getSimpleName(), sessionName, e);
+            throw new ConnectorNotReadyException(
+                    currentState(), "transport failure on " + sessionName + " session: " + e, e);
+        }
+        if (!accepted) {
+            throw new ConnectorNotReadyException(
+                    currentState(), "outbound backpressure on " + sessionName + " session");
         }
     }
 

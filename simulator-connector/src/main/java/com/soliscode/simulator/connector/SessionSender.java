@@ -7,18 +7,19 @@ package com.soliscode.simulator.connector;
  * specific session technology (real Artio {@code Session} in
  * production, capture-only stubs in tests).
  *
- * <p>Methods are thread-safe with respect to concurrent calls from the
- * agent's drain thread and the underlying transport's I/O thread —
- * matching the Artio session contract (sessions are pure data; the
- * {@code trySend} write path and the inbound dispatch read path use
- * disjoint internal state).
+ * <p>Implementations must be safe to call from the agent's drain
+ * thread while the underlying transport's I/O thread is running. The
+ * transport itself need not be thread-safe — an Artio {@code Session}
+ * is not — so an implementation over such a transport serialises its
+ * calls against the I/O thread.
  */
 public interface SessionSender {
 
     /**
      * Attempt to send the message on this session. Returns {@code true}
      * if accepted; {@code false} if the outbound buffer cannot accept
-     * the message (back-pressure).
+     * the message (back-pressure). Throws if the transport fails; the
+     * message was not sent.
      */
     boolean send(FixOutboundMessage message);
 

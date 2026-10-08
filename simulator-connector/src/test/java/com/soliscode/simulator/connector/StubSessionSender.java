@@ -3,6 +3,8 @@ package com.soliscode.simulator.connector;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Capture-only {@link SessionSender} used by connector unit tests.
  * Records every {@link FixOutboundMessage} sent; toggleable
@@ -14,6 +16,7 @@ final class StubSessionSender implements SessionSender {
     private final List<FixOutboundMessage> sent = new ArrayList<>();
     private boolean loggedOn;
     private boolean accepts = true;
+    @Nullable private RuntimeException sendFailure;
     private int disconnectRequests;
 
     StubSessionSender(final String compIdArg) {
@@ -22,6 +25,10 @@ final class StubSessionSender implements SessionSender {
 
     @Override
     public boolean send(final FixOutboundMessage message) {
+        final RuntimeException failure = sendFailure;
+        if (failure != null) {
+            throw failure;
+        }
         if (!accepts) {
             return false;
         }
@@ -47,6 +54,11 @@ final class StubSessionSender implements SessionSender {
 
     void setLoggedOn(final boolean loggedOnArg) {
         this.loggedOn = loggedOnArg;
+    }
+
+    /** Make every subsequent {@link #send} throw, as a failing transport would. */
+    void setSendFailure(final RuntimeException failure) {
+        this.sendFailure = failure;
     }
 
     void setAccepts(final boolean acceptsArg) {
