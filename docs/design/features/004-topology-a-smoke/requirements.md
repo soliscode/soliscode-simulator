@@ -79,7 +79,7 @@ A second smoke has the market drop an agent's market-data session after the agen
 
 ### R-14 — Self-match round-trip, and no undecodable messages
 
-A smoke has one agent rest a LIMIT buy and then submit a LIMIT sell at the same price and size, with both orders on one account registered with the market. The market's self-match prevention (`CANCEL_BOTH`, keyed on account) must cancel both. The smoke asserts the agent receives a `CANCELED` report for each order with the right id, instrument, and side, and that neither order is reported as traded.
+A smoke has one agent rest a LIMIT buy and then submit a LIMIT sell at the same price and size, with both orders on one account registered with the market. The market's self-match prevention (`CANCEL_BOTH`, keyed on account) must cancel both. The smoke asserts the agent receives a `CANCELED` report for each order with the right id, instrument, and side and with nothing left working, and that neither order is reported as traded.
 
 Every Topology A smoke ends by asserting `ArtioConnectorBootstrap.inboundDecodeFailures()` is zero: nothing the market sent during the test was dropped because the simulator could not decode it.
 

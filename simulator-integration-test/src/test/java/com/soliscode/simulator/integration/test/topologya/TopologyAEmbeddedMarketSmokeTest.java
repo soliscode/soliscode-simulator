@@ -259,11 +259,13 @@ final class TopologyAEmbeddedMarketSmokeTest {
         assertThat(buyCancelled.instrument()).isEqualTo(INSTRUMENT);
         assertThat(buyCancelled.side()).as("resting order side").isEqualTo(Side.BUY);
         assertThat(buyCancelled.cumQty()).isZero();
+        assertThat(buyCancelled.leavesQty()).as("nothing left working on the cancelled resting order").isZero();
 
         final ExecutionReportEvent sellCancelled = cancelReportFor(agent, agent.crossingSellId()).orElseThrow();
         assertThat(sellCancelled.instrument()).isEqualTo(INSTRUMENT);
         assertThat(sellCancelled.side()).as("crossing order side").isEqualTo(Side.SELL);
         assertThat(sellCancelled.cumQty()).isZero();
+        assertThat(sellCancelled.leavesQty()).as("nothing left working on the cancelled crossing order").isZero();
 
         // CANCEL_BOTH: the orders must not have traded with each other.
         assertThat(agent.reports())
@@ -271,8 +273,6 @@ final class TopologyAEmbeddedMarketSmokeTest {
                 .noneMatch(r -> r.execType() == ExecType.TRADE
                         || r.execType() == ExecType.FILL
                         || r.execType() == ExecType.PARTIAL_FILL);
-        // LeavesQty is deliberately not asserted: the market reports the
-        // cancelled quantity there for the resting order (see F-004 design).
     }
 
     @AfterEach

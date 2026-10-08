@@ -4,6 +4,28 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0030
+
+id: T-0030
+feature: F-004 Topology A embedded-market smoke (self-match)
+component: simulator-integration-test
+tags: smoke, topology-a, self-match, market-conformance
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Assert zero leaves on self-match cancels now that the market reports it**
+
+T-0023's smoke `selfMatchIsCancelledOnBothSides` deliberately does not assert `LeavesQty`, because the market then reported the cancelled quantity there for the resting order (100 on a 100-lot order) where FIX 4.4 expects zero. The market has since fixed that (market T-0227, "cancelled, rejected and expired orders report zero leaves"), and the fix is in the jars the simulator builds against. The smoke should now hold the market to it, and the note explaining the gap should go.
+
+Acceptance criteria:
+- [x] `selfMatchIsCancelledOnBothSides` asserts `leavesQty == 0` on the `CANCELED` report of both the resting order and the crossing order
+- [x] The comment in the smoke and the paragraph in the F-004 design that explain why `LeavesQty` is not asserted are removed or rewritten
+- [x] If the assertion fails against the current market jars, the finding is reported to the market project with the reproduction and the task does not close until it passes
+- [x] `mvn -pl simulator-integration-test -am verify` passes with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `selfMatchIsCancelledOnBothSides` now asserts `leavesQty == 0` on the `CANCELED` report of both the resting buy and the crossing sell, and it passes against the market jars installed 2026-10-08 13:52, which include market T-0227. The comment in the smoke and the paragraph in the F-004 design that explained the earlier gap are replaced. Nothing needed reporting to the market. `mvn -pl simulator-integration-test -am verify` passes with 0 Checkstyle violations and no ErrorProne or NullAway findings.
+
 ### T-0028
 
 id: T-0028

@@ -326,7 +326,7 @@ The market decides two orders are a self-match by comparing their accounts, and 
 
 With `self-match-prevention: CANCEL_BOTH` the market answers with a `CANCELED` report for each order and no fill. The test asserts both reports' ids, instruments, and sides, and that no report of type `TRADE`, `FILL`, or `PARTIAL_FILL` arrived.
 
-It does not assert `LeavesQty`. The market reports `LeavesQty=0` on the cancelled aggressor but `LeavesQty=<cancelled quantity>` on the cancelled resting order, where FIX 4.4 expects zero for a cancelled order. That is a market-side inconsistency, reported to the market project; the simulator passes the value through unchanged.
+Both reports must also carry `LeavesQty=0`: a cancelled order has nothing left working. The market once reported the cancelled quantity there for the resting order; it fixed that after this smoke exposed it, and the smoke now holds it to the fix.
 
 `ArtioConnectorBootstrap.inboundDecodeFailures()` counts every inbound message dropped as undecodable, across all sessions. The smoke class asserts it is zero in teardown, so every smoke, not only this one, fails if the market sends something the simulator cannot read.
 
