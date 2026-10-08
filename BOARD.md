@@ -8,31 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0029
-
-id: T-0029
-feature: F-003 MarketConnector (market data)
-component: simulator-connector + simulator-integration-test
-tags: connector, market-data, subscription, race
-blocked-by: []
-created: 2026-10-08
-updated: 2026-10-08
-
-**A first-time market-data subscription must not be silently lost**
-
-The market answers a client's Logon before its market-data library has acquired the session, and drops anything the client sends in between without a reject (documented on the market's `MdArtioSessions`). T-0028 guards the re-subscribe after a reconnect against this: the connector waits for market data on each restored instrument and re-sends until it arrives. A first-time `subscribe` has no such guard. An agent that subscribes from `onStart` the instant its connector reports `READY` can have its `MarketDataRequest` dropped, and then receives no market data for the whole run with nothing to tell it so. The smokes have not hit this, most likely only because the fixture opens a second connector before any agent starts, which gives the market time to acquire the first session.
-
-Acceptance criteria:
-- [ ] A subscription sent through `MarketConnector.subscribe` is tracked until market data arrives for each of its instruments
-- [ ] If none has arrived for an instrument within a configured time, the connector re-sends that subscription under a new `MDReqID`, up to a configured number of times
-- [ ] If the retries run out, the failure is logged at ERROR and surfaced to the agent — it is not left believing it is subscribed
-- [ ] A subscription that is confirmed is never re-sent by this mechanism, and the retry timing follows the clock the reconnect backoff uses
-- [ ] The first-time path and T-0028's restore path share one implementation of "sent but not yet confirmed"
-- [ ] Unit tests cover: confirmed at once, confirmed after a retry, retries exhausted, several instruments confirmed separately, and a session drop while a first-time subscription is unconfirmed
-- [ ] A test reproduces the loss against the embedded market — a subscribe sent before the market has acquired the session — and shows the agent still receives market data
-- [ ] F-003 docs updated to describe the guarantee for first-time subscriptions
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0031
 
 id: T-0031

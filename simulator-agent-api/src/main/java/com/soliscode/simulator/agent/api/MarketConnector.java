@@ -77,6 +77,13 @@ public interface MarketConnector {
      * Subscribe to market data. Encodes a FIX {@code MarketDataRequest}
      * (35=V) and sends it on the agent's market-data session.
      *
+     * <p>Returning normally means the request was sent, not that the
+     * subscription is in effect. The connector keeps the subscription
+     * alive from then on: it re-sends the request if no market data
+     * arrives, and restores it after a reconnect. If it cannot be
+     * established, the agent receives a {@link
+     * MarketDataSubscriptionFailedEvent}.
+     *
      * @throws ConnectorNotReadyException if {@link #state()} is not
      *         {@link MarketConnectorState#READY}.
      */

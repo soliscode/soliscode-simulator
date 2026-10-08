@@ -70,7 +70,7 @@ The connector supports automatic reconnection on unexpected disconnect, gated by
 
 Reconnecting restores the session and the market-data subscriptions that were on it. The connector remembers every subscription it has sent. When the session carrying market data is re-established it sends them again, each under a new `MDReqID`, so an agent that subscribed once keeps receiving market data without doing anything. Subscriptions are re-sent only when that session actually dropped: a reconnect of the order-entry session alone sends none, and in shared-session mode a reconnect re-sends them once.
 
-A re-sent subscription is not assumed to have worked. The market can lose a request that arrives straight after logon, before it has finished taking over the new session. So the connector stays `DEGRADED` until market data has arrived for every instrument it re-subscribed to, and only then reports `READY`. While it waits, each further reconnect attempt re-sends the subscriptions still unconfirmed; if the attempts run out, the connector fails. If a subscription cannot be sent at all, the connector drops the market-data session again so that the same cycle re-establishes it and retries. Orders resting at the market are not restored or re-sent; they are subject to the market's own cancel-on-disconnect rules.
+A re-sent subscription is not assumed to have worked; it is pending like any other subscription (R-14). The connector stays `DEGRADED` until market data has arrived for every instrument it re-subscribed to, or until a restored subscription is reported to the agent as failed, and only then reports `READY`. If a subscription cannot be sent at all, the connector drops the market-data session again so that the reconnect cycle re-establishes it and retries. The reconnect cycle itself concerns sessions only: it ends once every session is logged on again, and starts afresh if one drops while subscriptions are still unconfirmed. Orders resting at the market are not restored or re-sent; they are subject to the market's own cancel-on-disconnect rules.
 
 ### R-11 — Inbound market data is delivered as book snapshots
 
@@ -93,6 +93,16 @@ In every such event `clOrdId` is the id the connector returned from `cancel` / `
 Every outbound call (`submit`, `cancel`, `replace`, `subscribe`) either hands the message to the session or throws `ConnectorNotReadyException`. That covers a connector that is not `READY`, back-pressure, and a failure inside the transport; in the last case the exception carries the transport's exception as its cause and the failure is logged at ERROR. No path drops a message silently.
 
 The connector never uses an Artio `FixLibrary` or `Session` from two threads at once. All sessions of a library, and Artio's own session traffic sent during `poll`, publish through one outbound publication that is not thread-safe, so every poll and every session call is serialised on one lock per library.
+
+### R-14 — A subscription is in effect only when market data confirms it
+
+`subscribe` returning means the request was sent. It does not mean the market acted on it: the market answers a client's Logon before its market-data component has acquired the session, and drops without a reject whatever the client sends in between. The connector therefore holds every subscription as pending until market data has arrived for each of its instruments.
+
+While a subscription is pending, the connector waits `simulator.connector.subscription.confirm-timeout` (default `2s`) after each request and, if an instrument is still silent, sends the request again under a new `MDReqID`, up to `simulator.connector.subscription.max-requests` requests in all (default `3`). The timing runs on the same clock as reconnect backoff. A confirmed subscription is never re-sent by this mechanism.
+
+A subscription is abandoned when the market rejects it (`MarketDataRequestReject`, 35=Y) or the requests run out. The connector then logs at ERROR, forgets the subscription, and delivers a `MarketDataSubscriptionFailedEvent` on the must-deliver lane, dispatched to `Agent.onMarketDataSubscriptionFailed`, carrying the original request and the reason. An agent is never left believing it is subscribed when it is not.
+
+A first-time subscription that is pending does not affect the connector's state: the agent can trade while it waits. A subscription restored after a reconnect holds the connector `DEGRADED` until it is confirmed or fails (R-10). Both are the same pending subscription inside the connector.
 
 ## Acceptance Criteria
 
@@ -123,7 +133,11 @@ The connector never uses an Artio `FixLibrary` or `Session` from two threads at 
 | AC-21 | A live order-entry session dropped by the market is re-established by the connector within its reconnect policy, and carries orders again. | Integration (`ReconnectSmokeTest`) |
 | AC-22 | A reconnect task left over from an earlier, already-recovered drop does not count as an attempt in a later one. | Unit (`ReconnectorTest`) |
 | AC-23 | After the market-data session is re-established, every active subscription is re-sent under a new `MDReqID`, and the connector reports `READY` only once market data has arrived for every re-subscribed instrument; none is re-sent when only the order-entry session dropped; in shared mode they are re-sent once. | Unit (`ArtioMarketConnectorResubscribeTest`) |
-| AC-24 | A subscription with no market data yet is re-sent on the next reconnect attempt; one that cannot be sent at all leaves the connector `DEGRADED` and drops the market-data session so reconnect retries. | Unit (`ArtioMarketConnectorResubscribeTest`) |
+| AC-24 | A restored subscription that cannot be sent at all leaves the connector `DEGRADED` and drops the market-data session so reconnect retries; one that is never confirmed is reported to the agent as failed, after which the connector reports `READY`. | Unit (`ArtioMarketConnectorResubscribeTest`) |
+
+| AC-25 | A first-time subscription with no market data is re-sent under a new `MDReqID` after the confirmation timeout, and never once confirmed; each instrument of a multi-instrument subscription is confirmed separately. | Unit (`ArtioMarketConnectorResubscribeTest`) |
+| AC-26 | A subscription the market rejects, or that is still unconfirmed after the allowed requests, produces a `MarketDataSubscriptionFailedEvent` and is not sent or restored again. | Unit (`ArtioMarketConnectorResubscribeTest`) |
+| AC-27 | A subscription sent before the market has acquired the session still takes effect. | Integration (`FirstSubscribeSmokeTest`) |
 
 ## Configuration
 
@@ -137,6 +151,8 @@ The connector never uses an Artio `FixLibrary` or `Session` from two threads at 
 | `simulator.connector.reconnect.initial-backoff` | duration | `1s` | First backoff between reconnect attempts. |
 | `simulator.connector.reconnect.max-backoff` | duration | `30s` | Cap on exponential backoff. |
 | `simulator.connector.reconnect.max-attempts` | int ≥ 0 | `0` | `0` means unlimited; any positive value sets a hard cap before `FAILED`. |
+| `simulator.connector.subscription.confirm-timeout` | duration | `2s` | How long to wait for market data after a subscription request before sending it again. |
+| `simulator.connector.subscription.max-requests` | int ≥ 1 | `3` | Requests per subscription, the first included, before it is reported as failed. |
 
 ## Edge Cases
 

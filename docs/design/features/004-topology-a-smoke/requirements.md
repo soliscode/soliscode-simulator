@@ -111,6 +111,8 @@ Every Topology A smoke ends by asserting `ArtioConnectorBootstrap.inboundDecodeF
 
 | AC-19 | After an agent's market-data session drops and is re-established, a later book change reaches the agent through the subscription it made before the drop. | Test passes (`marketDataSubscriptionIsRestoredAfterMarketDataSessionDrops`) |
 
+| AC-20 | An agent that subscribes before the market has acquired its market-data session still receives market data. | Test passes (`FirstSubscribeSmokeTest`) |
+
 ## Configuration
 
 | Parameter | Default | Description |

@@ -10,6 +10,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionFailedEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 
@@ -19,20 +20,26 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Tests that {@link ArtioMarketConnector} restores market-data
  * subscriptions when the session carrying them is re-established
- * (F-003 R-10, T-0028), and only then; and that it reports {@code
- * READY} again only once market data has arrived on each of them.
+ * (F-003 R-10, T-0028), and only then; that it reports {@code READY}
+ * again only once market data has arrived on each of them; and that
+ * every subscription, first-time or restored, is re-sent on a timer
+ * until confirmed and reported to the agent if it never is (F-003 R-14,
+ * T-0029).
  */
 final class ArtioMarketConnectorResubscribeTest {
 
     private static final AgentId AGENT = new AgentId("AGENT01");
     private static final MarketDataSubscriptionRequest AAPL =
             new MarketDataSubscriptionRequest(List.of("AAPL"), 5, true, false);
+    private static final long CONFIRM_TIMEOUT_NANOS = 1_000L;
+    private static final int MAX_SENDS = 3;
     private static final MarketDataSubscriptionRequest MSFT =
             new MarketDataSubscriptionRequest(List.of("MSFT"), 10, false, true);
 
     private StubSessionSender oe;
     private StubSessionSender md;
     private CapturingMailboxSink mailbox;
+    private DeterministicScheduler timer;
     private ArtioMarketConnector connector;
 
     @BeforeEach
@@ -40,7 +47,9 @@ final class ArtioMarketConnectorResubscribeTest {
         oe = new StubSessionSender("AGENT01.OE");
         md = new StubSessionSender("AGENT01.MD");
         mailbox = new CapturingMailboxSink();
+        timer = new DeterministicScheduler();
         connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), mailbox, oe, md);
+        connector.setSubscriptionConfirmation(timer, new SubscriptionConfirmPolicy(CONFIRM_TIMEOUT_NANOS, MAX_SENDS));
         connector.connect();
         oe.setLoggedOn(true);
         md.setLoggedOn(true);
@@ -108,20 +117,22 @@ final class ArtioMarketConnectorResubscribeTest {
     }
 
     @Test
-    void shouldResendOnlyUnconfirmedSubscriptionsOnRetry() {
+    void shouldResendOnlyUnconfirmedRestoredSubscriptionWhenItsTimeoutPasses() {
         connector.subscribe(AAPL);
         connector.subscribe(MSFT);
         drop(md, SessionRole.MARKET_DATA);
         recover(md, SessionRole.MARKET_DATA);
         marketData("AAPL");
 
-        // The market lost the MSFT request; the next reconnect attempt sends it again.
-        connector.retryUnconfirmedSubscriptions();
+        // The market lost the MSFT request. Every outstanding check fires:
+        // those for the dead session and for AAPL do nothing.
+        fireOutstandingChecks();
 
         final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
         assertThat(sent).hasSize(5);
         assertThat(sent.get(4).instruments()).containsExactly("MSFT");
         assertThat(sent).extracting(FixOutboundMessage.MarketDataRequest::mdReqId).doesNotHaveDuplicates();
+        assertThat(connector.subscriptionResends()).isEqualTo(1L);
         assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
 
         marketData("MSFT");
@@ -129,18 +140,19 @@ final class ArtioMarketConnectorResubscribeTest {
     }
 
     @Test
-    void shouldNotResendOnRetryWhenNothingIsUnconfirmed() {
+    void shouldNotResendConfirmedSubscriptions() {
         connector.subscribe(AAPL);
-
-        connector.retryUnconfirmedSubscriptions();
+        marketData("AAPL");
+        fireOutstandingChecks();
         assertThat(marketDataRequests(md)).hasSize(1);
 
         drop(md, SessionRole.MARKET_DATA);
         recover(md, SessionRole.MARKET_DATA);
         marketData("AAPL");
-        connector.retryUnconfirmedSubscriptions();
+        fireOutstandingChecks();
 
         assertThat(marketDataRequests(md)).hasSize(2);
+        assertThat(connector.subscriptionResends()).isZero();
     }
 
     @Test
@@ -149,9 +161,9 @@ final class ArtioMarketConnectorResubscribeTest {
         drop(md, SessionRole.MARKET_DATA);
         recover(md, SessionRole.MARKET_DATA);
 
-        // Dropped again while still waiting: nothing to retry on a dead session...
+        // Dropped again while still waiting: nothing is sent on a dead session...
         drop(md, SessionRole.MARKET_DATA);
-        connector.retryUnconfirmedSubscriptions();
+        fireOutstandingChecks();
         assertThat(marketDataRequests(md)).hasSize(2);
 
         // ...and the next re-establishment sends the subscription afresh.
@@ -159,6 +171,47 @@ final class ArtioMarketConnectorResubscribeTest {
         assertThat(marketDataRequests(md)).hasSize(3);
         marketData("AAPL");
         assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldReportFailureAndBecomeReadyWhenRestoredSubscriptionIsNeverConfirmed() {
+        connector.subscribe(AAPL);
+        marketData("AAPL");
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+
+        for (int i = 0; i < MAX_SENDS; i++) {
+            fireOutstandingChecks();
+        }
+
+        assertThat(marketDataRequests(md)).as("original plus the allowed restore requests").hasSize(1 + MAX_SENDS);
+        final MarketDataSubscriptionFailedEvent failed = onlyFailure();
+        assertThat(failed.request()).isEqualTo(AAPL);
+        assertThat(failed.reason()).isEqualTo(MarketDataSubscriptionFailedEvent.Reason.NO_MARKET_DATA);
+        // The agent has been told; the connector no longer waits on it.
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldEndReconnectCycleOnceSessionsAreUpAndRestartItOnAnotherDrop() {
+        final DeterministicScheduler reconnectTimer = new DeterministicScheduler();
+        final Reconnector reconnector = new Reconnector(
+                reconnectTimer, ReconnectPolicy.defaults(), () -> { }, () -> { });
+        connector.setReconnector(reconnector);
+        connector.subscribe(AAPL);
+
+        drop(md, SessionRole.MARKET_DATA);
+        assertThat(reconnector.isActive()).isTrue();
+
+        // Sessions are back, so there is nothing left to reconnect, although
+        // the connector is still waiting for the restored subscription.
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        assertThat(reconnector.isActive()).isFalse();
+
+        // A drop during that wait must start a new cycle.
+        drop(md, SessionRole.MARKET_DATA);
+        assertThat(reconnector.isActive()).isTrue();
     }
 
     @Test
@@ -330,7 +383,156 @@ final class ArtioMarketConnectorResubscribeTest {
         assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
     }
 
+    // ---- first-time subscriptions ------------------------------------------
+
+    @Test
+    void shouldNotResendFirstTimeSubscriptionConfirmedAtOnce() {
+        connector.subscribe(AAPL);
+        marketData("AAPL");
+
+        fireOutstandingChecks();
+
+        assertThat(marketDataRequests(md)).hasSize(1);
+        assertThat(connector.subscriptionResends()).isZero();
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldResendFirstTimeSubscriptionWhenNoMarketDataArrives() {
+        connector.subscribe(AAPL);
+        assertThat(timer.pendingDelays()).containsExactly(CONFIRM_TIMEOUT_NANOS);
+
+        fireOutstandingChecks();
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).hasSize(2);
+        assertThat(sent.get(1).instruments()).containsExactly("AAPL");
+        assertThat(sent.get(1).mdReqId()).isNotEqualTo(sent.get(0).mdReqId());
+        assertThat(connector.subscriptionResends()).isEqualTo(1L);
+        // Unlike a restore, an unconfirmed first-time subscription does not stop trading.
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+
+        marketData("AAPL");
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("confirmed after the retry").hasSize(2);
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldReportFailureWhenFirstTimeSubscriptionIsNeverConfirmed() {
+        connector.subscribe(AAPL);
+
+        for (int i = 0; i < MAX_SENDS; i++) {
+            fireOutstandingChecks();
+        }
+
+        assertThat(marketDataRequests(md)).hasSize(MAX_SENDS);
+        final MarketDataSubscriptionFailedEvent failed = onlyFailure();
+        assertThat(failed.request()).isEqualTo(AAPL);
+        assertThat(failed.reason()).isEqualTo(MarketDataSubscriptionFailedEvent.Reason.NO_MARKET_DATA);
+        assertThat(failed.isMustDeliver()).isTrue();
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+
+        // A failed subscription is forgotten: not re-sent later, not restored after a reconnect.
+        fireOutstandingChecks();
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(marketDataRequests(md)).hasSize(MAX_SENDS);
+    }
+
+    @Test
+    void shouldConfirmEachInstrumentOfOneSubscriptionSeparately() {
+        final MarketDataSubscriptionRequest both =
+                new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false);
+        connector.subscribe(both);
+
+        marketData("AAPL");
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("MSFT still silent, so the request is sent again").hasSize(2);
+
+        marketData("MSFT");
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).hasSize(2);
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldFailSubscriptionTheMarketRejects() {
+        connector.subscribe(AAPL);
+        final String mdReqId = marketDataRequests(md).get(0).mdReqId();
+
+        connector.onMarketDataRequestReject(mdReqId, "Unknown symbol: AAPL");
+
+        final MarketDataSubscriptionFailedEvent failed = onlyFailure();
+        assertThat(failed.request()).isEqualTo(AAPL);
+        assertThat(failed.reason()).isEqualTo(MarketDataSubscriptionFailedEvent.Reason.REJECTED);
+        assertThat(failed.text()).isEqualTo("Unknown symbol: AAPL");
+
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("a rejected subscription is not retried").hasSize(1);
+    }
+
+    @Test
+    void shouldIgnoreRejectForRequestItIsNotWaitingOn() {
+        connector.subscribe(AAPL);
+        marketData("AAPL");
+
+        connector.onMarketDataRequestReject("SOMEONE-ELSE-1", "n/a");
+        connector.onMarketDataRequestReject(marketDataRequests(md).get(0).mdReqId(), "late");
+
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldRestoreFirstTimeSubscriptionThatWasUnconfirmedWhenSessionDropped() {
+        connector.subscribe(AAPL);
+
+        drop(md, SessionRole.MARKET_DATA);
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("nothing sent while the session is down").hasSize(1);
+
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(marketDataRequests(md)).hasSize(2);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        marketData("AAPL");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldDropMarketDataSessionWhenTimedResendIsRefused() {
+        connector.subscribe(AAPL);
+        md.setAccepts(false);
+
+        fireOutstandingChecks();
+
+        assertThat(md.disconnectRequests()).isEqualTo(1);
+        assertThat(failures()).as("the reconnect cycle retries; nothing has failed for good").isEmpty();
+    }
+
     // ---- helpers -----------------------------------------------------------
+
+    /** Fire every confirmation check scheduled so far, but not the ones those checks schedule. */
+    private void fireOutstandingChecks() {
+        final int outstanding = timer.pendingCount();
+        for (int i = 0; i < outstanding; i++) {
+            timer.fireNext();
+        }
+    }
+
+    private List<MarketDataSubscriptionFailedEvent> failures() {
+        return mailbox.entries().stream()
+                .map(CapturingMailboxSink.Enqueued::event)
+                .filter(MarketDataSubscriptionFailedEvent.class::isInstance)
+                .map(MarketDataSubscriptionFailedEvent.class::cast)
+                .toList();
+    }
+
+    private MarketDataSubscriptionFailedEvent onlyFailure() {
+        final List<MarketDataSubscriptionFailedEvent> failures = failures();
+        assertThat(failures).hasSize(1);
+        return failures.get(0);
+    }
 
     private void drop(final StubSessionSender session, final SessionRole role) {
         session.setLoggedOn(false);

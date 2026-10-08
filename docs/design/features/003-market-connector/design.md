@@ -172,19 +172,30 @@ Connector state:
 - `clOrdSequence`: `AtomicLong` — incremented by the drain thread only.
 - `orderEntrySession` / `marketDataSession`: `SessionSender` references set at construction, never reassigned.
 
+### Pending subscriptions
+
+A `PendingSubscription` is a request that has been sent and not yet confirmed: the original `MarketDataSubscriptionRequest`, the set of its instruments still silent, how many times it has been sent, the `MDReqID` of the latest send, and whether it is a restore. `subscribe` creates one before sending, so market data arriving at once is not missed; `restoreSubscriptions` creates one per remembered subscription.
+
+- **Confirm.** `onMarketData` removes the event's instrument from every pending subscription. One with nothing left silent is dropped from the pending list. The check is skipped when nothing is pending, which is the steady state.
+- **Retry.** Each send schedules a check after the confirmation timeout on the scheduler supplied through `setSubscriptionConfirmation`. The check does nothing if the subscription has been confirmed, has been sent again since, or the session is down. Otherwise it sends the request again, or fails the subscription if the allowed requests are used up.
+- **Reject.** `ArtioInboundSessionHandler` passes a 35=Y to `onMarketDataRequestReject`, which fails the pending subscription whose latest `MDReqID` it names.
+- **Fail.** The subscription is removed from the pending list and from `activeSubscriptions`, a `MarketDataSubscriptionFailedEvent` is enqueued, and the aggregate state is recomputed, since a failed restore no longer holds the connector back.
+
+If a re-send is refused or throws, the session itself is suspect: the connector asks for it to be disconnected, and the reconnect cycle re-establishes it and restores every subscription.
+
 ### Reconnect
 
 `Reconnector` holds the backoff logic and knows nothing about Artio: it is told when a session drops and when it recovers, and between the two it asks a `ReconnectScheduler` to run its attempt callback after each backoff. `ArtioConnectorBootstrap` supplies the three Artio-specific pieces when it builds a connector:
 
-- **The scheduler** is a single daemon thread, `simulator-artio-reconnect`, on wall-clock time.
+- **The scheduler** is a single daemon thread, `simulator-artio-timer`, on wall-clock time. Subscription-confirmation checks run on it too.
 - **The attempt** walks the connector's session links (role, sender, CompID, endpoint). For each link whose session is not logged on it calls `FixLibrary.initiate` again, waits for the logon, points the link's `ArtioSessionSender` at the new `Session` (`rebind`), restores the session-id route for inbound dispatch, and reports the session up. A logon that fails or times out throws, which `Reconnector` counts as a failed attempt.
 - **The failure callback** moves the connector to `FAILED`.
 
 The trigger is the existing state machine: Artio's `onDisconnect` callback reports the session down, the aggregate state goes `READY → DEGRADED`, and that transition starts the reconnector. Reporting the session up returns the state to `READY`, which stops it. Reconnect work obeys the library lock like every other use of Artio, and is abandoned once shutdown has been requested.
 
-**Restoring subscriptions.** `ArtioMarketConnector` appends each `MarketDataSubscriptionRequest` to `activeSubscriptions` once it has been sent. `onSessionStateChange` sets a flag when a session that carries market data goes down — the market-data session in split mode, the one session in shared mode. When a session is next reported up and the market-data session is logged on, the connector re-sends every remembered subscription on that session, each with a fresh `MDReqID`, and adds its instruments to `instrumentsAwaitingMarketData`. The aggregate state is `READY` only when both sessions are logged on and that set is empty, so after a restore the connector stays `DEGRADED`. `onMarketData` removes the event's instrument from the set; when the last one goes, it recomputes the state, which announces `READY` just ahead of the event that confirmed it.
+**Restoring subscriptions.** `ArtioMarketConnector` keeps every subscription that is in effect or being established in `activeSubscriptions`. `onSessionStateChange` sets a flag when a session that carries market data goes down — the market-data session in split mode, the one session in shared mode — and discards whatever was pending on it. When a session is next reported up and the market-data session is logged on, the connector sends every remembered subscription again as a pending subscription marked `restored` (see "Pending subscriptions"). The aggregate state is `READY` only when both sessions are logged on and no restored subscription is pending, so the `READY` event reaches the agent only once its market data is back.
 
-Waiting for market data instead of trusting the send closes a race seen against the real market: a `MarketDataRequest` sent the instant the logon completes can arrive before the market's market-data component has acquired the new session, and is then lost without a reject. Because the connector is not yet `READY`, the reconnect cycle is still running; each later attempt starts by calling `retryUnconfirmedSubscriptions`, which re-sends the subscriptions whose instruments are still in the set. If a re-send is refused or throws, the connector asks for the market-data session to be disconnected, and the next attempt re-initiates it and starts over.
+The reconnector is told about sessions, not states: `sessionRecovered` when every session is logged on, `sessionDropped` on the `READY → DEGRADED` transition or on a drop while already `DEGRADED`. A connector waiting for a restored subscription is `DEGRADED` with nothing left to reconnect, and should not be using up reconnect attempts.
 
 Each scheduled attempt carries the number of the drop-and-recover cycle it belongs to, so a task left over from a cycle that has already recovered does nothing if it fires during a later one.
 
@@ -224,6 +235,7 @@ sequenceDiagram
 | Logon timeout | Transitions to `FAILED`; emits `SessionStateEvent(FAILED)`; further `submit` calls throw | The agent's controller observes the failure via `onSessionState` and can decide whether to terminate the agent or the scenario. |
 | `RejectLogon` from the market | Same as logon timeout — transition to `FAILED` with the reject reason in the event payload | Same rationale. |
 | Reconnect attempts exhausted | Transition to `FAILED` | Bounded retry policy from configuration. |
+| A subscription gets no market data, or the market rejects it | Re-send up to the configured number of requests; then, or at once on a reject, log at ERROR, forget the subscription, and deliver `MarketDataSubscriptionFailedEvent` on the must-deliver lane | A request sent just after logon can be lost by the market with no reject, so silence is the only signal. The agent must learn that it is not subscribed. |
 | Market rejects a cancel or replace | Deliver `OrderCancelRejectEvent` on the must-deliver lane | The order is still working; the agent must know its request did not take effect. |
 | Inbound message for unknown `ClOrdId` | Forwarded to the agent as `ExecutionReportEvent` regardless | The agent owns its `ClOrdId` accounting; the connector doesn't second-guess. |
 
