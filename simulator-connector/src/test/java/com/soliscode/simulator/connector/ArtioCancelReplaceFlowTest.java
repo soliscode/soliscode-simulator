@@ -1,7 +1,10 @@
 package com.soliscode.simulator.connector;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,6 +58,7 @@ final class ArtioCancelReplaceFlowTest {
     private StubSessionSender md;
     private CapturingMailboxSink mailbox;
     private ArtioMarketConnector connector;
+    private final AtomicInteger decodeFailures = new AtomicInteger();
     private ArtioInboundSessionHandler handler;
     private Session oeSession;
 
@@ -66,7 +70,8 @@ final class ArtioCancelReplaceFlowTest {
         connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), mailbox, oe, md);
         handler = new ArtioInboundSessionHandler(
                 id -> id == OE_SESSION_ID ? connector : null,
-                id -> { });
+                id -> { },
+                decodeFailures::incrementAndGet);
         oeSession = Mockito.mock(Session.class);
         Mockito.when(oeSession.id()).thenReturn(OE_SESSION_ID);
     }
@@ -231,6 +236,56 @@ final class ArtioCancelReplaceFlowTest {
         assertThat(second.lastQty()).isZero();
         assertThat(second.lastPriceTicks()).isZero();
         assertThat(second.text()).isNull();
+    }
+
+    // ---- inbound: undecodable reports --------------------------------------
+
+    @Test
+    void shouldDropCountAndLogRawMessageWhenExecutionReportCannotBeDecoded() {
+        bringConnectorToReady();
+        final PrintStream originalErr = System.err;
+        final ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            // Tag 54 = 0 is not a FIX 4.4 Side.
+            deliverExecutionReport("37=5001|17=E1|150=4|39=4|11=AGENT01-7|55=AAPL|54=0|151=0|14=0|6=0|");
+        } finally {
+            System.setErr(originalErr);
+        }
+
+        assertThat(executionReports()).as("undecodable report dropped").isEmpty();
+        assertThat(decodeFailures.get()).isEqualTo(1);
+        // The whole message is in the log line, SOH shown as '|'.
+        assertThat(captured.toString(StandardCharsets.UTF_8))
+                .contains("Failed to decode/dispatch ExecutionReport")
+                .contains("raw=[8=FIX.4.4|9=000|35=8|")
+                .contains("|11=AGENT01-7|55=AAPL|54=0|151=0|14=0|6=0|10=000|]");
+
+        // The handler keeps working.
+        deliverExecutionReport("37=5002|17=E2|150=0|39=0|11=AGENT01-8|55=AAPL|54=1|151=100|14=0|6=0|");
+        assertThat(onlyExecutionReport().clOrdId()).isEqualTo(new ClOrdId("AGENT01-8"));
+        assertThat(decodeFailures.get()).isEqualTo(1);
+    }
+
+    @Test
+    void shouldCountCancelRejectThatCannotBeDecoded() {
+        bringConnectorToReady();
+
+        // CxlRejResponseTo = 9 is not a FIX 4.4 value.
+        deliverCancelReject("37=NONE|11=AGENT01-7|41=AGENT01-6|39=8|434=9|");
+
+        assertThat(mailbox.countOf(OrderCancelRejectEvent.class)).isZero();
+        assertThat(decodeFailures.get()).isEqualTo(1);
+    }
+
+    @Test
+    void shouldNotCountReportsThatDecode() {
+        bringConnectorToReady();
+
+        deliverExecutionReport("37=5001|17=E1|150=0|39=0|11=AGENT01-7|55=AAPL|54=1|151=100|14=0|6=0|");
+        deliverCancelReject("37=NONE|11=AGENT01-9|41=AGENT01-7|39=8|434=1|");
+
+        assertThat(decodeFailures.get()).isZero();
     }
 
     // ---- inbound: cancel reject --------------------------------------------

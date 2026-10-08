@@ -45,7 +45,10 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * per-instrument books. A {@code MarketDataRequestReject} (35=Y) is
  * logged. Other application messages are accepted and ignored
  * (CONTINUE returned). A message that fails to decode is logged and
- * dropped; it never propagates out of the poll thread.
+ * dropped; it never propagates out of the poll thread. Every such drop
+ * is reported to the decode-failure callback, and an order-entry
+ * message that fails to decode is logged with its raw FIX text, so the
+ * failure can be diagnosed from the log line alone.
  *
  * <p>Threading: callbacks fire on the Artio library poll thread; the
  * decoders, the buffer, the books, and the value-extraction scratch
@@ -55,6 +58,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
 
+    private static final char SOH = '\u0001';
+    private static final int BYTE_MASK = 0xFF;
     private static final long EXECUTION_REPORT_MSG_TYPE = ExecutionReportDecoder.MESSAGE_TYPE;
     private static final long ORDER_CANCEL_REJECT_MSG_TYPE = OrderCancelRejectDecoder.MESSAGE_TYPE;
     private static final long MD_SNAPSHOT_MSG_TYPE = MarketDataSnapshotFullRefreshDecoder.MESSAGE_TYPE;
@@ -63,6 +68,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
 
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
     private final LongConsumer evictBySessionId;
+    private final Runnable onDecodeFailure;
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
     private final OrderCancelRejectDecoder cancelRejectDecoder = new OrderCancelRejectDecoder();
     private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
@@ -79,12 +85,16 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      *        the bootstrap's connector reference for that session id;
      *        prevents unbounded growth of the route map across
      *        reconnects.
+     * @param onDecodeFailureArg called once for every inbound message
+     *        that is dropped because it could not be decoded
      */
     ArtioInboundSessionHandler(
             final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
-            final LongConsumer evictBySessionIdArg) {
+            final LongConsumer evictBySessionIdArg,
+            final Runnable onDecodeFailureArg) {
         this.connectorByLong = connectorByLongArg;
         this.evictBySessionId = evictBySessionIdArg;
+        this.onDecodeFailure = onDecodeFailureArg;
     }
 
     @Override
@@ -129,8 +139,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             final ExecutionReportEvent event = toEvent(erDecoder, connector);
             connector.onExecutionReport(event);
         } catch (final RuntimeException e) {
-            LOG.error("Failed to decode/dispatch ExecutionReport on session.id={}: {}",
-                    session.id(), e.toString(), e);
+            onDecodeFailure.run();
+            LOG.error("Failed to decode/dispatch ExecutionReport on session.id={}: {} raw=[{}]",
+                    session.id(), e.toString(), rawMessage(buffer, offset, length), e);
         }
     }
 
@@ -154,8 +165,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                     d.hasCxlRejReason() ? d.cxlRejReason() : OrderCancelRejectEvent.NO_REASON,
                     d.hasText() ? extractString(d.text(), d.textLength()) : null);
         } catch (final RuntimeException e) {
-            LOG.error("Failed to decode/dispatch OrderCancelReject on session.id={}: {}",
-                    session.id(), e.toString(), e);
+            onDecodeFailure.run();
+            LOG.error("Failed to decode/dispatch OrderCancelReject on session.id={}: {} raw=[{}]",
+                    session.id(), e.toString(), rawMessage(buffer, offset, length), e);
         }
     }
 
@@ -173,6 +185,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         } catch (final RuntimeException e) {
             // The book for this instrument may now lag the market until
             // the next 35=W replaces it.
+            onDecodeFailure.run();
             LOG.warn("Dropping undecodable {} on session.id={}: {}",
                     snapshot ? "MarketDataSnapshotFullRefresh" : "MarketDataIncrementalRefresh",
                     session.id(), e.toString());
@@ -192,6 +205,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                     mdRejectDecoder.hasText()
                             ? extractString(mdRejectDecoder.text(), mdRejectDecoder.textLength()) : "n/a");
         } catch (final RuntimeException e) {
+            onDecodeFailure.run();
             LOG.warn("Failed to decode MarketDataRequestReject on session.id={}: {}",
                     session.id(), e.toString());
         }
@@ -267,6 +281,19 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 lastQty,
                 lastPriceTicks,
                 text);
+    }
+
+    /**
+     * The message as it arrived, with SOH shown as {@code |}. Built only
+     * on the failure path.
+     */
+    private static String rawMessage(final DirectBuffer buffer, final int offset, final int length) {
+        final StringBuilder raw = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            final char c = (char) (buffer.getByte(offset + i) & BYTE_MASK);
+            raw.append(c == SOH ? '|' : c);
+        }
+        return raw.toString();
     }
 
     private static String extractString(final char[] chars, final int length) {

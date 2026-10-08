@@ -15,6 +15,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -94,6 +95,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
     private final AtomicBoolean libraryClosed = new AtomicBoolean();
+    private final LongAdder inboundDecodeFailures = new LongAdder();
     /** Set when {@link #close} gave up waiting; the poll thread then closes the library as it exits. */
     private volatile boolean libraryCloseDelegated;
     private final Map<Long, ArtioMarketConnector> connectorBySessionId =
@@ -184,6 +186,15 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
         connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
         return connector;
+    }
+
+    /**
+     * Number of inbound messages, across all sessions, that were dropped
+     * because they could not be decoded. A healthy run keeps this at
+     * zero; each drop is also logged.
+     */
+    public long inboundDecodeFailures() {
+        return inboundDecodeFailures.sum();
     }
 
     /**
@@ -348,7 +359,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                         .sessionAcquireHandler((session, info) ->
                                 new ArtioInboundSessionHandler(
                                         connectorBySessionId::get,
-                                        id -> connectorBySessionId.remove(id)));
+                                        id -> connectorBySessionId.remove(id),
+                                        inboundDecodeFailures::increment));
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 fixLibrary = FixLibrary.connect(libCfg);
 

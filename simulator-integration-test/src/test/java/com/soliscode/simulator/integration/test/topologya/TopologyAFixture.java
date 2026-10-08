@@ -15,6 +15,9 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import com.soliscode.market.api.MembershipService;
+import com.soliscode.market.api.NewAccountRequest;
+import com.soliscode.market.api.Principal;
 import com.soliscode.market.app.MarketApplication;
 import com.soliscode.market.session.ArtioMarketAcceptor;
 import com.soliscode.market.session.MarketStateManager;
@@ -42,6 +45,8 @@ final class TopologyAFixture implements AutoCloseable {
     static final String AGENT1_ID = "SIM_AGENT1";
     static final String AGENT2_ID = "SIM_AGENT2";
     static final String INSTRUMENT = "AAPL";
+    /** Id of the firm that owns {@code SIM_AGENT1}'s order-entry session in the fixture YAML. */
+    static final int AGENT1_FIRM_ID = 10;
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
     private static final String MARKET_COMP_ID = "MARKET";
@@ -152,6 +157,26 @@ final class TopologyAFixture implements AutoCloseable {
     boolean dropSessionFromMarket(final String clientCompId) {
         return marketContext.getBean(ArtioMarketAcceptor.class)
                 .disconnectSession(MARKET_COMP_ID, clientCompId, "simulator reconnect smoke");
+    }
+
+    /**
+     * Register a trading account with the market under one of the
+     * fixture's firms. Orders that carry the account's name in FIX
+     * {@code Account} (tag 1) are then attributed to it.
+     *
+     * @param accountId market-wide account id, positive
+     * @param firmId    id of the owning firm, as in the fixture YAML
+     * @param name      the name agents put on their orders
+     */
+    void createAccount(final int accountId, final int firmId, final String name) {
+        marketContext.getBean(MembershipService.class)
+                .createAccount(NewAccountRequest.of(accountId, firmId, name), Principal.SYSTEM, "simulator smoke")
+                .join();
+    }
+
+    /** Inbound messages the simulator dropped because it could not decode them. */
+    long inboundDecodeFailures() {
+        return bootstrap.inboundDecodeFailures();
     }
 
     /** Register an agent with the kernel; it is stopped again by {@link #close}. */
