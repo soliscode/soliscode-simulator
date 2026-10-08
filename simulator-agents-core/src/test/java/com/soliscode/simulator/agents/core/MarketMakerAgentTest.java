@@ -1,0 +1,232 @@
+package com.soliscode.simulator.agents.core;
+
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import com.soliscode.simulator.agent.api.AgentDriver;
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.StartContext;
+import com.soliscode.simulator.agent.api.WakeupContext;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Unit tests for {@link MarketMakerAgent}'s quoting logic, with no
+ * market: the agent is fed market data and execution reports directly
+ * and its orders are read off a {@link FakeConnector}.
+ */
+final class MarketMakerAgentTest {
+
+    private static final long REFERENCE = 100L;
+    private static final long HALF_SPREAD = 2L;
+    private static final long QUOTE_SIZE = 100L;
+    private static final long MAX_POSITION = 300L;
+    private static final long REQUOTE_INTERVAL = 1_000_000L;
+
+    private FakeConnector connector;
+    private FakeKernel kernel;
+    private MarketMakerAgent maker;
+
+    @BeforeEach
+    void setUp() {
+        connector = new FakeConnector();
+        kernel = new FakeKernel();
+        // One tick of skew per 100 shares, capped at 5 ticks.
+        maker = new MarketMakerAgent(new AgentId("MM"), connector, List.of(Events.AAPL),
+                new MarketMakerAgent.Parameters(REFERENCE, HALF_SPREAD, QUOTE_SIZE, 100L, 1L, 5L,
+                        MAX_POSITION, REQUOTE_INTERVAL, 5));
+        AgentDriver.wireKernel(maker, kernel);
+    }
+
+    @Test
+    void shouldSubscribeAndQuoteAroundReferencePriceOnStart() {
+        maker.onStart(new StartContext(kernel));
+
+        assertThat(connector.subscriptions()).hasSize(1);
+        assertThat(connector.subscriptions().get(0).instruments()).containsExactly(Events.AAPL);
+        final List<Order> orders = connector.orders();
+        assertThat(orders).hasSize(2);
+        assertThat(orders.get(0).side()).isEqualTo(Side.BUY);
+        assertThat(orders.get(0).limitPriceTicks()).isEqualTo(REFERENCE - HALF_SPREAD);
+        assertThat(orders.get(0).quantity()).isEqualTo(QUOTE_SIZE);
+        assertThat(orders.get(1).side()).isEqualTo(Side.SELL);
+        assertThat(orders.get(1).limitPriceTicks()).isEqualTo(REFERENCE + HALF_SPREAD);
+        assertThat(maker.bidQuote(0)).isNotNull();
+        assertThat(maker.askQuote(0)).isNotNull();
+        assertThat(kernel.wakeupDelays()).containsExactly(REQUOTE_INTERVAL);
+    }
+
+    @Test
+    void shouldNotChaseItsOwnQuotes() {
+        maker.onStart(new StartContext(kernel));
+        connector.clear();
+
+        // The book shows only the maker's own two quotes.
+        maker.onMarketData(Events.book(new long[] {98, QUOTE_SIZE}, new long[] {102, QUOTE_SIZE}));
+
+        assertThat(maker.fairValue(0)).as("own quotes are not the market").isEqualTo(REFERENCE);
+        assertThat(connector.sent()).as("nothing to change").isEmpty();
+    }
+
+    @Test
+    void shouldMoveQuotesWhenTheMarketMoves() {
+        maker.onStart(new StartContext(kernel));
+        connector.clear();
+
+        // Someone else is quoting 108 / 112, outside the maker's own 98 / 102.
+        maker.onMarketData(Events.book(
+                new long[] {108, 500, 98, QUOTE_SIZE}, new long[] {102, QUOTE_SIZE, 112, 500}));
+
+        assertThat(maker.fairValue(0)).isEqualTo(110L);
+        final List<ReplaceRequest> replaces = connector.replaces();
+        assertThat(replaces).hasSize(2);
+        assertThat(replaces.get(0).side()).isEqualTo(Side.BUY);
+        assertThat(replaces.get(0).limitPriceTicks()).isEqualTo(108L);
+        assertThat(replaces.get(0).quantity()).isEqualTo(QUOTE_SIZE);
+        assertThat(replaces.get(1).side()).isEqualTo(Side.SELL);
+        assertThat(replaces.get(1).limitPriceTicks()).isEqualTo(112L);
+    }
+
+    @Test
+    void shouldUseLastTradeWhenNoOneElseIsQuoting() {
+        maker.onStart(new StartContext(kernel));
+        connector.clear();
+
+        maker.onMarketData(Events.bookWithTrade(
+                new long[] {98, QUOTE_SIZE}, new long[] {102, QUOTE_SIZE}, 105, 10));
+
+        assertThat(maker.fairValue(0)).isEqualTo(105L);
+        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(103L, 107L);
+    }
+
+    @Test
+    void shouldWaitForPendingReplaceBeforeSendingAnother() {
+        maker.onStart(new StartContext(kernel));
+        final ClOrdId bidId = connector.sent().get(0).id();
+        final ClOrdId askId = connector.sent().get(1).id();
+        maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {}, 105, 10));
+        final ClOrdId bidReplace = connector.sent().get(2).id();
+        final ClOrdId askReplace = connector.sent().get(3).id();
+        connector.clear();
+
+        // The market moves again before the first replaces are answered.
+        maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {}, 110, 10));
+        assertThat(connector.sent()).as("replaces still in flight").isEmpty();
+
+        maker.onExecutionReport(Events.replaced(bidReplace, bidId, Side.BUY, QUOTE_SIZE));
+        maker.onExecutionReport(Events.replaced(askReplace, askId, Side.SELL, QUOTE_SIZE));
+        maker.onWakeup(new WakeupContext(kernel, 1L, "requote"));
+
+        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(108L, 112L);
+        assertThat(connector.replaces().get(0).origClOrdId()).as("replaces the replaced order").isEqualTo(bidReplace);
+    }
+
+    @Test
+    void shouldSkewQuotesDownWhenLongAndRestoreTheFilledSide() {
+        maker.onStart(new StartContext(kernel));
+        final ClOrdId bidId = connector.sent().get(0).id();
+        connector.clear();
+
+        // The bid is hit for its full size: the maker is long 100.
+        maker.onExecutionReport(Events.fill(bidId, Side.BUY, QUOTE_SIZE, 98, QUOTE_SIZE, 0));
+
+        assertThat(maker.position(0)).isEqualTo(QUOTE_SIZE);
+        // No trade in market data yet, so fair is still the reference; one tick of skew for 100 long.
+        final List<Order> orders = connector.orders();
+        assertThat(orders).as("a new bid replaces the filled one").hasSize(1);
+        assertThat(orders.get(0).side()).isEqualTo(Side.BUY);
+        assertThat(orders.get(0).limitPriceTicks()).isEqualTo(REFERENCE - HALF_SPREAD - 1L);
+        assertThat(connector.replaces()).hasSize(1);
+        assertThat(connector.replaces().get(0).side()).isEqualTo(Side.SELL);
+        assertThat(connector.replaces().get(0).limitPriceTicks()).isEqualTo(REFERENCE + HALF_SPREAD - 1L);
+    }
+
+    @Test
+    void shouldSkewQuotesUpWhenShort() {
+        maker.onStart(new StartContext(kernel));
+        final ClOrdId askId = connector.sent().get(1).id();
+        connector.clear();
+
+        maker.onExecutionReport(Events.fill(askId, Side.SELL, QUOTE_SIZE, 102, QUOTE_SIZE, 0));
+
+        assertThat(maker.position(0)).isEqualTo(-QUOTE_SIZE);
+        assertThat(connector.replaces().get(0).side()).isEqualTo(Side.BUY);
+        assertThat(connector.replaces().get(0).limitPriceTicks()).isEqualTo(REFERENCE - HALF_SPREAD + 1L);
+        assertThat(connector.orders().get(0).side()).isEqualTo(Side.SELL);
+        assertThat(connector.orders().get(0).limitPriceTicks()).isEqualTo(REFERENCE + HALF_SPREAD + 1L);
+    }
+
+    @Test
+    void shouldRestoreQuoteSizeAfterPartialFill() {
+        maker.onStart(new StartContext(kernel));
+        final ClOrdId askId = connector.sent().get(1).id();
+        connector.clear();
+
+        maker.onExecutionReport(Events.fill(askId, Side.SELL, 40, 102, 40, 60));
+
+        // Short 40 is less than a skew lot: prices stay, the ask is topped back up to full size.
+        assertThat(connector.orders()).isEmpty();
+        assertThat(connector.replaces()).hasSize(1);
+        final ReplaceRequest topUp = connector.replaces().get(0);
+        assertThat(topUp.side()).isEqualTo(Side.SELL);
+        assertThat(topUp.limitPriceTicks()).isEqualTo(REFERENCE + HALF_SPREAD);
+        assertThat(topUp.quantity()).as("filled 40 plus 100 working").isEqualTo(140L);
+    }
+
+    @Test
+    void shouldWithdrawBidAtPositionLimit() {
+        maker.onStart(new StartContext(kernel));
+        long cum = 0L;
+        for (int i = 0; i < 3; i++) {
+            final OpenOrder bid = maker.bidQuote(0);
+            assertThat(bid).isNotNull();
+            cum = bid.cumQty() + QUOTE_SIZE;
+            maker.onExecutionReport(Events.fill(bid.clOrdId(), Side.BUY, QUOTE_SIZE, 98, cum, 0));
+        }
+
+        assertThat(maker.position(0)).isEqualTo(MAX_POSITION);
+        assertThat(maker.bidQuote(0)).as("no bid at the long limit").isNull();
+        assertThat(maker.askQuote(0)).isNotNull();
+    }
+
+    @Test
+    void shouldStayInsideOtherQuotesInsteadOfCrossingThem() {
+        maker.onStart(new StartContext(kernel));
+        connector.clear();
+
+        // Last trade far above an ask someone else is still showing at 101.
+        maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {101, 500}, 110, 10));
+
+        assertThat(connector.replaces().get(0).side()).isEqualTo(Side.BUY);
+        assertThat(connector.replaces().get(0).limitPriceTicks()).as("one tick inside the other ask").isEqualTo(100L);
+    }
+
+    @Test
+    void shouldNotQuoteWhileConnectorIsNotReady() {
+        connector.setState(MarketConnectorState.DEGRADED);
+
+        maker.onWakeup(new WakeupContext(kernel, 1L, "requote"));
+
+        assertThat(connector.sent()).isEmpty();
+        assertThat(maker.sendFailures()).as("it does not even try").isZero();
+        assertThat(kernel.wakeupDelays()).as("but it keeps its requote timer running").hasSize(1);
+    }
+
+    @Test
+    void shouldRequoteWhenConnectorBecomesReady() {
+        connector.setState(MarketConnectorState.DEGRADED);
+        maker.onWakeup(new WakeupContext(kernel, 1L, "requote"));
+
+        connector.setState(MarketConnectorState.READY);
+        maker.onSessionState(Events.state(MarketConnectorState.READY));
+
+        assertThat(connector.orders()).hasSize(2);
+    }
+}

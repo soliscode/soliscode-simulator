@@ -338,6 +338,14 @@ Both reports must also carry `LeavesQty=0`: a cancelled order has nothing left w
 
 `ArtioConnectorBootstrap.inboundDecodeFailures()` counts every inbound message dropped as undecodable, across all sessions. The smoke class asserts it is zero in teardown, so every smoke, not only this one, fails if the market sends something the simulator cannot read.
 
+### Agent behaviours smoke and fixture additions
+
+`AgentBehavioursSmokeTest` belongs to F-005 and is described there; it needed three additions to the fixture, which any Topology A test can use:
+
+- **A third agent.** The YAML registers `SIM_AGENT3` in a third firm, and `TopologyAFixture.connector3()` opens its connector on first use.
+- **An independent fill ledger.** `FillLedger` sits between the connectors and the kernel's mailboxes and totals each agent's fills from the raw reports, so a test can check an agent's own position against a figure the agent did not compute.
+- **Paced running.** `TopologyAFixture.runPaced` advances simulated time in small steps and waits the same wall-clock time after each. The scheduler alone runs as fast as it can, which is fine for an agent that only sends, but an agent that reacts to the market would fire every wakeup before one report came back.
+
 ### Fixture YAML shape
 
 `simulator-integration-test/src/test/resources/topology-a/market-config.yml` is a minimal copy of the market's own `application-topology-a.yml` with:
@@ -347,6 +355,7 @@ Both reports must also carry `LeavesQty=0`: a cancelled order has nothing left w
 - The standard topology-a defaults (in-memory store, persistence off, metrics off, ports set to `0` then overridden by Spring properties)
 - One AAPL instrument
 - `market.market-data.incremental.enabled: true`, so an `MDUpdateType=1` subscription is accepted
+- Three agents, `SIM_AGENT1` to `SIM_AGENT3`, each with an order-entry session in its own firm and a market-data session
 
 The market's own existing topology-a defaults are sourced via `spring.config.import` to keep the fixture minimal.
 

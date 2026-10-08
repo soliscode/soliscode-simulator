@@ -1,0 +1,139 @@
+# Feature 005 — Agent behaviours: Design
+
+## Summary
+
+`simulator-agents-core` gains the base of ADR-005's agent hierarchy and its first working kinds. `TradingAgent` tracks an agent's orders, position, P&L, and market view from the events the connector delivers. Two thin behavioural bases sit on it: `LiquidityTakerAgent` (arrival process, marketable orders) and `LiquidityProviderAgent` (two-sided quote management). `MarketMakerAgent` and `MomentumAgent` are the first kinds that decide anything; `NoiseAgent` moves onto the new base with its behaviour unchanged.
+
+## Scope
+
+**In scope (this slice):**
+- `TradingAgent`, with `OrderTracker`, `PositionBook`, and the `OpenOrder` view
+- `LiquidityTakerAgent`, `LiquidityProviderAgent`
+- `MarketMakerAgent`, `MomentumAgent`
+- `NoiseAgent` re-based, plus a market-order form
+- Unit tests with a fake connector and kernel; a Topology A smoke with three agents
+
+**Out of scope:** see requirements.md. In short: the value, informed, and news kinds, the execution algos, zero-intelligence and mean-reversion, scenario configuration, metrics, and recovery of fills lost during a disconnect.
+
+## Derivation Notes
+
+| Question | Decision | Why |
+|----------|----------|-----|
+| Where does trading state live? | In `TradingAgent` only, per ADR-005. The behavioural bases add helpers; `LiquidityProviderAgent` keeps the two quote references it manages and nothing else. | ADR-005 chose a shallow tree with one stateful base to avoid a fat base class accreting everything. |
+| How does a subclass react to events? | `TradingAgent` implements `onExecutionReport`, `onOrderCancelReject`, `onMarketData`, and `onSessionState` as `final`, and calls hooks once its own state is updated: `onFill`, `onOrderClosed`, `onReconnected`, and `afterExecutionReport` / `afterOrderCancelReject` / `afterMarketData` / `afterSessionState`. | A subclass that overrode the raw handler could forget to call `super` and silently stop tracking. Final handlers make the tracking impossible to skip. |
+| How is a fill's size determined? | From the increase in cumulative quantity. | A market may send a report twice after a reconnect. The cumulative figure makes that harmless. |
+| How is allocation avoided? | Orders are pooled entries in Agrona open-addressing maps and a dense array; positions, costs, and book levels are primitive arrays indexed by instrument. | ADR-002. `HashMap` allocates a node per entry; Agrona's `Object2ObjectHashMap` does not. |
+| What does the agent do after a reconnect? | Cancels everything and reads the answers. | The connector has no order-status query. A cancel is the one request whose answer says whether the order still exists. A market maker requotes anyway. |
+| How does the market maker find fair value? | From the book with its own quotes removed. | A maker that marks to a mid containing its own skewed quotes moves its quotes, which moves the mid, and so on without end. |
+| How is the momentum signal computed? | Two running sums over one ring buffer per instrument, compared by cross-multiplying. | No division, no per-sample allocation, and exact. |
+| Do agents send an `Account`? | No. | The market keys self-match prevention on account. No agent here can cross itself: the maker's bid is always below its ask, and takers leave nothing resting. |
+
+## Implementation Approach
+
+### Class structure
+
+```
+Agent (simulator-agent-api)
+└── TradingAgent                 orders, position and P&L, market view
+    ├── LiquidityProviderAgent   quote(), externalBestBid/Ask(), inventorySkewTicks()
+    │   └── MarketMakerAgent
+    └── LiquidityTakerAgent      scheduleNextArrival(), take()
+        ├── NoiseAgent
+        └── MomentumAgent
+```
+
+`OrderTracker` and `PositionBook` are package-private parts of `TradingAgent`. `OpenOrder` is the public read-only view of a tracked order.
+
+### Order tracking
+
+`OrderTracker` holds each working order as a `TrackedOrder`, findable three ways:
+
+- `byId` — the order's current `ClOrdId`;
+- the `OrigClOrdID` a cancel or replace confirmation carries, looked up in `byId`;
+- `byPendingRequest` — the id of a cancel or replace sent and not yet answered.
+
+The third exists because the market can report a fill under the id of a request it is still processing. Finding the order that way applies the fill and nothing more; whether the request succeeded is learned only from its own answer.
+
+A `TrackedOrder` returns to a pool when its order closes, and the working orders are also held in a dense array for iteration by index. An `OpenOrder` view is therefore live while the order works and must not be kept after `onOrderClosed`.
+
+An order is "not to be touched" (`hasPendingRequest()`) while a request is in flight, and also once a cancel reject has said it is already finished but the report that finished it has not arrived. That second case is real: the market's reject and its fill report come from different components, and in the smoke the reject often arrives first.
+
+### Position and P&L
+
+`PositionBook` keeps, per instrument, the signed position, the cost of the open position, realised P&L, and total bought and sold. A reducing fill releases cost in proportion; a fill that closes the position releases exactly what is left, so the integer division in a partial close cannot leave a residue across a round trip. Unrealised P&L takes the mark doubled — bid plus ask — so that a half-tick mid needs no fraction.
+
+### Market view
+
+`TradingAgent` copies each market-data event's levels into per-instrument arrays, up to ten per side, and keeps the last trade. The book includes the agent's own orders; `LiquidityProviderAgent.externalBestBid/Ask` skip a level that is entirely the agent's own quote.
+
+### Quote management
+
+`LiquidityProviderAgent.quote(instrument, bidPrice, bidSize, askPrice, askSize)` compares each side's target with the working quote:
+
+| Working quote | Target | Action |
+|---------------|--------|--------|
+| none | a size | new limit order |
+| present, same price and size | — | nothing |
+| present, different price or working size | a size | replace, restating total quantity as filled plus target |
+| present | size zero | cancel |
+| present, request in flight | anything | nothing; the caller tries again when the market has answered |
+
+A quote that has filled completely counts as "none" at once, before its close is processed, so the fill handler can post its replacement.
+
+### Market maker
+
+On each trigger, for one instrument: fair value from the external book, else last trade, else the reference price; skew from position; bid and ask at fair value minus and plus the half spread, less the skew; each clamped to stay one tick inside any external quote on the other side; ask kept above bid; a side sized zero when the position limit forbids adding to it. Triggers are market data, fills, a periodic wakeup, and the connector becoming `READY`.
+
+### Momentum
+
+Each arrival samples the doubled mark of each instrument into a ring buffer of the long window's length. Two running sums give the short and long averages. The sample leaving the short window is the one taken `shortWindow` arrivals ago, read from the same ring. The signal is the sign of `shortSum * longWindow - longSum * shortWindow`.
+
+### Reconnect
+
+`onSessionState` notes `DEGRADED` and, on the next `READY`, calls `onReconnected`. The default clears any request that was in flight — it will never be answered — and cancels every working order, marking each as being reconciled. For a reconciled order a "too late" reject means the order finished while the session was down, and closes it; outside reconciliation the same reject means a report is on its way.
+
+## Data Flow
+
+```mermaid
+sequenceDiagram
+    participant M as Market
+    participant C as MarketConnector
+    participant K as Kernel mailbox
+    participant T as TradingAgent
+    participant S as Concrete kind
+
+    S->>T: submit / cancel / replace
+    T->>C: request
+    C->>M: FIX
+    M-->>C: ExecutionReport or OrderCancelReject
+    C->>K: enqueue event
+    K->>T: onExecutionReport (final)
+    T->>T: update order, position
+    T->>S: onFill, onOrderClosed, afterExecutionReport
+    M-->>C: market data
+    C->>K: enqueue event
+    K->>T: onMarketData (final)
+    T->>T: update market view
+    T->>S: afterMarketData
+```
+
+## Error Handling
+
+| Condition | Behavior | Rationale |
+|-----------|----------|-----------|
+| Connector refuses an order, cancel, or replace | The helper returns `null` or `false` and counts a send failure; nothing is tracked | The strategy decides whether to try again; a refused order must not appear to be working. |
+| Fill report repeats one already counted | Ignored; counted as a duplicate | Cumulative quantity did not advance. |
+| Fill for an order not tracked | Applied to the position; counted as an untracked fill | The position must reflect what the market did, and the count flags that something is off. |
+| Report other than a fill for an order not tracked | Ignored; counted as an untracked report | Expected when a replace confirmation trails the fill that finished the order. |
+| Cancel reject: unknown order | Order dropped; counted as gone at market | The market has no such order and no report is coming. |
+| Cancel reject: too late, in normal running | Order kept, untouchable, until its final report | The fill or cancel report is in flight from another market component. |
+| Cancel reject: too late, after a reconnect | Order dropped; counted as gone at market | Its final report was sent while the session was down. |
+| Market data for an instrument the agent does not trade | Market view unchanged; the hook still runs | An agent may subscribe more widely than it trades. |
+
+## Open Questions
+
+- **Fills lost during a disconnect.** The agent's position is wrong by whatever filled while it was away and was not replayed. Closing this needs an order-status or position query in the connector, or reliance on FIX resend with persistent sequence numbers.
+- **A final report that never arrives.** An order waiting for its final report after a "too late" reject waits indefinitely if that report is lost. A timeout, or the reconnect reconciliation, would release it.
+- **Reading agent state from other threads.** The query methods read plain fields. A reporter running alongside the agents will need the state published safely; ADR-010 should say how.
+- **One arrival process per agent.** ADR-005 describes an arrival process per instrument. One per agent is simpler and equivalent for single-instrument agents; a many-instrument taker may want them independent.
+- **Market-maker quote churn.** The maker replaces a quote on every change of target. A tolerance band or a minimum quote life would cut message traffic.
