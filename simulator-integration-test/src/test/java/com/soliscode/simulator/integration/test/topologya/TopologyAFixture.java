@@ -209,15 +209,22 @@ final class TopologyAFixture implements AutoCloseable {
      * came back; pacing gives the market time to answer between them.
      *
      * @param durationNanos simulated time to cover, from the scheduler's current time
-     * @param stepNanos     simulated time per step, and wall-clock time waited after each
+     * @param stepNanos     simulated time per step; each step ends no earlier
+     *                      on the wall clock than it does in simulated time
      */
     void runPaced(final long durationNanos, final long stepNanos) {
-        final long end = scheduler.currentTime() + durationNanos;
-        long t = scheduler.currentTime();
-        while (t < end) {
-            t = Math.min(end, t + stepNanos);
-            scheduler.runUntil(t);
-            LockSupport.parkNanos(stepNanos);
+        final long simulatedStart = scheduler.currentTime();
+        final long wallStart = System.nanoTime();
+        long elapsed = 0L;
+        while (elapsed < durationNanos) {
+            elapsed = Math.min(durationNanos, elapsed + stepNanos);
+            scheduler.runUntil(simulatedStart + elapsed);
+            // Wait until the wall clock has covered the same span. If the step's
+            // own work took longer than the step, there is nothing left to wait.
+            final long ahead = wallStart + elapsed - System.nanoTime();
+            if (ahead > 0L) {
+                LockSupport.parkNanos(ahead);
+            }
         }
     }
 

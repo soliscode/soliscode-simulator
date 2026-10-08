@@ -217,6 +217,38 @@ final class TradingAgentTest {
     }
 
     @Test
+    void shouldCountOrderAsStrandedWhenItsFinalReportNeverComes() {
+        final OpenOrder order = agent.buy(100, 50);
+        agent.replaceOrder(order, 150, 52);
+        agent.onOrderCancelReject(Events.cancelReject(connector.last().id(), order.clOrdId(), TOO_LATE));
+
+        assertThat(agent.isStranded(order)).as("the report may simply be on its way").isFalse();
+        assertThat(agent.strandedOrderCount()).isZero();
+
+        agent.clock().advanceSeconds(2.0);
+
+        assertThat(agent.isStranded(order)).isTrue();
+        assertThat(agent.strandedOrderCount()).isEqualTo(1);
+        assertThat(agent.openOrderCount()).as("still tracked").isEqualTo(1);
+
+        // If the market does finish it after all, that is counted as usual.
+        agent.onExecutionReport(Events.fill(order.clOrdId(), Side.BUY, 100, 50, 100, 0));
+        assertThat(agent.position(0)).isEqualTo(100L);
+        assertThat(agent.openOrderCount()).isZero();
+        assertThat(agent.strandedOrderCount()).isZero();
+    }
+
+    @Test
+    void shouldNotCountAnOrdinaryWorkingOrderAsStranded() {
+        final OpenOrder order = agent.buy(100, 50);
+        agent.cancelOrder(order);
+
+        agent.clock().advanceSeconds(60.0);
+
+        assertThat(agent.isStranded(order)).as("a request in flight is not the market saying it is finished").isFalse();
+    }
+
+    @Test
     void shouldApplyFillReportedUnderPendingCancelId() {
         final OpenOrder order = agent.buy(100, 50);
         agent.cancelOrder(order);

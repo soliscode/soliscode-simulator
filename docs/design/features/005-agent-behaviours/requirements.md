@@ -49,6 +49,8 @@ The market sends execution reports and cancel rejects from different internal co
 - on a cancel reject saying the order is already finished ("too late"), keeps the order and waits for the fill or cancel report that finished it, sending it nothing more in the meantime;
 - on a cancel reject saying the order is unknown, drops the order.
 
+An order that has waited two simulated seconds for a final report that does not come is **stranded**. The market will accept no cancel or replace for it, so the agent cannot steer it. It stays tracked, so that a fill or cancel that does arrive later is counted, but strategies stop treating it as theirs to manage: a liquidity provider gives up a stranded quote and posts a fresh one.
+
 ### R-07 — After a reconnect the agent finds out which orders survived
 
 Reports sent while a session was down may be lost. When the connector returns to `READY` after `DEGRADED`, the agent cancels every working order. Each cancel is answered: a confirmation closes an order that was still working, and a reject closes one the market had already finished. Fills that were lost with the session are not recovered (see Out of Scope).
@@ -63,7 +65,7 @@ Applying an execution report, a cancel reject, or a market-data update to `Tradi
 
 ### R-10 — Liquidity providers share two-sided quote management
 
-`LiquidityProviderAgent` keeps one bid and one ask per instrument and moves them to a target with the fewest messages: a new order where there is none, a replace where price or size changed, a cancel where a side is withdrawn. It offers a view of the market with the agent's own quotes removed, and an inventory-skew calculation.
+`LiquidityProviderAgent` keeps one bid and one ask per instrument and moves them to a target with the fewest messages: a new order where there is none, a replace where price or size changed, a cancel where a side is withdrawn. It offers a view of the market with the agent's own orders removed — all of them, including any that are stranded — and an inventory-skew calculation.
 
 ### R-11 — `MarketMakerAgent`
 
@@ -98,6 +100,7 @@ On each arrival, samples the market price of each instrument into a short and a 
 | AC-09 | The momentum agent does not trade before its long window fills, buys on a rising price, sells on a falling one, does nothing on a flat one, and respects its position limit. | Unit (`MomentumAgentTest`) |
 | AC-10 | A market maker, a momentum agent, and a noise agent trade on the embedded market: a two-sided book forms, trades occur, each agent's tracked position equals the fills the market reported to it, and the three positions net to zero. | Integration (`AgentBehavioursSmokeTest`) |
 | AC-11 | The existing Topology A smokes pass unchanged with `NoiseAgent` on the new base. | Integration (`TopologyAEmbeddedMarketSmokeTest`) |
+| AC-12 | An order whose final report never arrives becomes stranded after two simulated seconds, stays tracked, and is still closed by a late report; a market maker replaces a stranded quote and does not mistake it for another participant's. | Unit (`TradingAgentTest`, `MarketMakerAgentTest`) |
 
 ## Configuration
 
@@ -129,7 +132,8 @@ Agents are constructed in code in this slice. Each kind takes its parameters as 
 ## Out of Scope (this slice)
 
 - **Recovering fills lost during a disconnect** — would need an order-status or position query the connector does not have. After a reconnect the agent knows which orders exist, not what filled while it was away.
-- **`ValueAgent`, `InformedAgent`** — need the fundamental-value process and private signals of ADR-006.
+- **`ValueAgent`** — delivered with the fundamental-value process in [F-006](../006-fundamental-value/requirements.md).
+- **`InformedAgent`** — needs advance delivery of market events (ADR-007).
 - **`NewsTraderAgent`** — needs the market events of ADR-007.
 - **`ExecutionAlgoAgent`, `TwapAgent`, `VwapAgent`, `PovAgent`, `IcebergAgent`** — the execution-algo family is its own slice.
 - **`ZeroIntelligenceAgent`, `MeanReversionAgent`** — further liquidity takers; a later slice.

@@ -65,6 +65,12 @@ public abstract class TradingAgent extends Agent {
     /** Book levels kept per side for each instrument. */
     protected static final int MAX_DEPTH = 10;
 
+    /**
+     * How long, in simulated time, an order may wait for the report
+     * that finished it before it counts as stranded.
+     */
+    protected static final long FINAL_REPORT_PATIENCE_NANOS = 2_000_000_000L;
+
     private static final Logger LOG = LoggerFactory.getLogger(TradingAgent.class);
 
     /** FIX 4.4 {@code CxlRejReason}: too late to cancel — the order is already finished. */
@@ -206,6 +212,47 @@ public abstract class TradingAgent extends Agent {
             }
         }
         return total;
+    }
+
+    /** Quantity the agent has working at one price on one side of one instrument, across all its orders. */
+    public final long workingQuantityAt(final int instrument, final Side side, final long priceTicks) {
+        final boolean buy = PositionBook.isBuy(side);
+        long total = 0L;
+        for (int i = 0; i < orders.openCount(); i++) {
+            final TrackedOrder order = orders.openAt(i);
+            if (order.instrumentIndex() == instrument && order.priceTicks() == priceTicks
+                    && PositionBook.isBuy(order.side()) == buy) {
+                total += order.leavesQty();
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Whether a working order is stranded: the market has refused a
+     * request for it as too late, saying it is finished, yet no report
+     * finishing it has arrived within {@link
+     * #FINAL_REPORT_PATIENCE_NANOS}. The market will accept no cancel
+     * or replace for such an order, so the agent cannot manage it. It
+     * stays tracked — if it does fill or cancel later, that is counted
+     * — but a strategy should stop treating it as its own to steer.
+     */
+    public final boolean isStranded(final OpenOrder order) {
+        final TrackedOrder tracked = orders.findById(order.clOrdId());
+        return tracked != null && tracked == order
+                && tracked.isStranded(kernel().currentTime(), FINAL_REPORT_PATIENCE_NANOS);
+    }
+
+    /** Number of working orders that are {@linkplain #isStranded stranded}. */
+    public final int strandedOrderCount() {
+        final long now = kernel().currentTime();
+        int stranded = 0;
+        for (int i = 0; i < orders.openCount(); i++) {
+            if (orders.openAt(i).isStranded(now, FINAL_REPORT_PATIENCE_NANOS)) {
+                stranded++;
+            }
+        }
+        return stranded;
     }
 
     // ---- market view -------------------------------------------------------
@@ -524,7 +571,10 @@ public abstract class TradingAgent extends Agent {
                 // The order finished just as the request went out. The fill or
                 // cancel that finished it comes from another part of the market
                 // and can arrive after this reject; it will close the order.
-                order.markAwaitingFinalReport();
+                LOG.info("Agent {}: request {} for order {} refused as too late ({}); awaiting the order's "
+                        + "final report, leaves={} cum={}", id(), e.clOrdId(), order.clOrdId(), e.text(),
+                        order.leavesQty(), order.cumQty());
+                order.markAwaitingFinalReport(kernel().currentTime());
             }
         }
         afterOrderCancelReject(e);

@@ -58,13 +58,15 @@ A `TrackedOrder` returns to a pool when its order closes, and the working orders
 
 An order is "not to be touched" (`hasPendingRequest()`) while a request is in flight, and also once a cancel reject has said it is already finished but the report that finished it has not arrived. That second case is real: the market's reject and its fill report come from different components, and in the smoke the reject often arrives first.
 
+The wait is bounded. `TradingAgent.isStranded(order)` is true once an order has awaited its final report for `FINAL_REPORT_PATIENCE_NANOS`, two simulated seconds. This too is real: the F-006 smoke met a market defect in which the market refuses every request for an order as "already terminal" while the order is still resting in its book, so no final report ever comes. A stranded order stays in the tracker. `LiquidityProviderAgent` treats a stranded quote as no quote, and posts a new one beside it.
+
 ### Position and P&L
 
 `PositionBook` keeps, per instrument, the signed position, the cost of the open position, realised P&L, and total bought and sold. A reducing fill releases cost in proportion; a fill that closes the position releases exactly what is left, so the integer division in a partial close cannot leave a residue across a round trip. Unrealised P&L takes the mark doubled — bid plus ask — so that a half-tick mid needs no fraction.
 
 ### Market view
 
-`TradingAgent` copies each market-data event's levels into per-instrument arrays, up to ten per side, and keeps the last trade. The book includes the agent's own orders; `LiquidityProviderAgent.externalBestBid/Ask` skip a level that is entirely the agent's own quote.
+`TradingAgent` copies each market-data event's levels into per-instrument arrays, up to ten per side, and keeps the last trade. The book includes the agent's own orders; `LiquidityProviderAgent.externalBestBid/Ask` skip a level whose size is no more than what the agent itself has working at that price, found with `TradingAgent.workingQuantityAt`. That counts every order of the agent's, not only the two quotes it manages: a stranded quote left in the book is still the agent's own, and a maker that took it for someone else's would chase it.
 
 ### Quote management
 
@@ -133,7 +135,8 @@ sequenceDiagram
 ## Open Questions
 
 - **Fills lost during a disconnect.** The agent's position is wrong by whatever filled while it was away and was not replayed. Closing this needs an order-status or position query in the connector, or reliance on FIX resend with persistent sequence numbers.
-- **A final report that never arrives.** An order waiting for its final report after a "too late" reject waits indefinitely if that report is lost. A timeout, or the reconnect reconciliation, would release it.
+- **Stranded orders accumulate.** An order the market will neither finish nor let the agent cancel stays in the book at its old price for the rest of the run, and may fill there. Nothing removes it short of the market being fixed.
+- **`workingQuantityAt` scans every working order.** Fine for an agent with a handful of orders; a maker quoting hundreds of instruments will want its orders indexed by instrument.
 - **Reading agent state from other threads.** The query methods read plain fields. A reporter running alongside the agents will need the state published safely; ADR-010 should say how.
 - **One arrival process per agent.** ADR-005 describes an arrival process per instrument. One per agent is simpler and equivalent for single-instrument agents; a many-instrument taker may want them independent.
 - **Market-maker quote churn.** The maker replaces a quote on every change of target. A tolerance band or a minimum quote life would cut message traffic.

@@ -121,14 +121,8 @@ public class MomentumAgent extends LiquidityTakerAgent {
         }
         final Side side = direction > 0 ? Side.BUY : Side.SELL;
         final long size = parameters.orderSize();
-        // Count orders already sent that have not reported yet: several
-        // arrivals can pass before the first fill comes back.
-        final long position = position(instrument);
-        final long projected = position + direction * (workingQuantity(instrument, side) + size);
-        // Allowed if it ends within the limit, or at least no further out than now.
-        final boolean withinLimit = Math.abs(projected) <= parameters.maxPosition()
-                || Math.abs(projected) < Math.abs(position);
-        if (withinLimit && take(instrument, side, size) != null) {
+        if (withinPositionLimit(instrument, side, size, parameters.maxPosition())
+                && take(instrument, side, size) != null) {
             ordersSent++;
         }
     }

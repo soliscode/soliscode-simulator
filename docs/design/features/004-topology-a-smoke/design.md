@@ -344,7 +344,7 @@ Both reports must also carry `LeavesQty=0`: a cancelled order has nothing left w
 
 - **A third agent.** The YAML registers `SIM_AGENT3` in a third firm, and `TopologyAFixture.connector3()` opens its connector on first use.
 - **An independent fill ledger.** `FillLedger` sits between the connectors and the kernel's mailboxes and totals each agent's fills from the raw reports, so a test can check an agent's own position against a figure the agent did not compute.
-- **Paced running.** `TopologyAFixture.runPaced` advances simulated time in small steps and waits the same wall-clock time after each. The scheduler alone runs as fast as it can, which is fine for an agent that only sends, but an agent that reacts to the market would fire every wakeup before one report came back.
+- **Paced running.** `TopologyAFixture.runPaced` advances simulated time in small steps and holds each step until the wall clock has covered the same span. The scheduler alone runs as fast as it can, which is fine for an agent that only sends, but an agent that reacts to the market would fire every wakeup before one report came back.
 
 ### Fixture YAML shape
 
