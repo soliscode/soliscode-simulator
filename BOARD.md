@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0027
+Next task ID: T-0029
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -8,29 +8,52 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0023
+### T-0027
 
-id: T-0023
-feature: F-004 Topology A embedded-market smoke (follow-up)
-component: simulator-connector + market (external)
-tags: connector, execution-report, fix, investigation, follow-up
+id: T-0027
+feature: F-002 Agent kernel (static-analysis cleanup)
+component: simulator-kernel
+tags: kernel, errorprone, cleanup
 blocked-by: []
-created: 2026-10-07
-updated: 2026-10-07
+created: 2026-10-08
+updated: 2026-10-08
 
-**Chase down `ExecutionReport`s arriving with `Side=0`**
+**Clear the ErrorProne `MissingOverride` finding on `AgentKernel.enqueue`**
 
-Noted at T-0019 close: the market occasionally emits 35=8 with tag 54 `Side=0`, which is not a defined FIX 4.4 value, apparently on the self-match-prevention cancellation path. `Side.fromWire` throws, and the catch-all in `ArtioInboundSessionHandler` logs at ERROR and drops the report, so the agent never learns that order's outcome.
+Every build of `simulator-kernel` reports one ErrorProne finding: `AgentKernel.enqueue(AgentId, Event)` implements `MailboxSink.enqueue` without `@Override` (`AgentKernel.java:146`). It predates T-0020 and is a warning, not a failure, under the module's current ErrorProne mode. It is the only ErrorProne finding left in the modules opted in (`simulator-agent-api`, `simulator-kernel`, `simulator-connector`), and it is easy to overlook: the finding is printed without a `[WARNING]` prefix, so a warning count that matches on that prefix misses it.
 
 Acceptance criteria:
-- [ ] Root cause identified and written up in the task outcome: which market code path emits `Side=0`, and under what conditions
-- [ ] A test reproduces the condition deterministically (two same-firm agents crossing, or whichever trigger the investigation finds)
-- [ ] If the defect is market-side, it is reported to the market project with the reproduction, and the report is linked in the task outcome
-- [ ] The simulator no longer loses the report: the agent receives an `ExecutionReportEvent` for the affected order, with the side recovered from the connector's own record of the order when the wire value is invalid
-- [ ] The invalid-side case is logged once at WARN with the `ClOrdID`, not as an ERROR-level decode failure
-- [ ] Unit test covers an inbound 35=8 with `Side=0`
-- [ ] `TopologyAEmbeddedMarketSmokeTest` runs with no ERROR-level decode logs
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
+- [ ] `AgentKernel.enqueue` carries `@Override`; no behaviour change
+- [ ] Any other `MailboxSink` / `KernelHandle` method on `AgentKernel` missing `@Override` is annotated in the same change
+- [ ] A clean `mvn -Djacoco.check.skip=true -DskipTests install` prints no `errorprone.info` finding in any module
+- [ ] `mvn clean install` passes with 0 Checkstyle violations and no new NullAway findings
+
+### T-0028
+
+id: T-0028
+feature: F-003 MarketConnector (reconnect)
+component: simulator-connector + simulator-integration-test
+tags: connector, reconnect, market-data, subscription
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Restore market-data subscriptions after a market-data session reconnects**
+
+T-0022 made the connector re-establish a dropped session, but only the session. A `MarketDataRequest` sent before the drop is gone on the market side, and the connector does not send it again, so an agent that subscribed in `onStart` silently stops receiving market data after its market-data session reconnects. The agent sees `DEGRADED` then `READY` and has no way to tell that its subscriptions were lost. F-003 R-10 documents this as a limit; this task removes it.
+
+T-0022's smoke also drops only the order-entry session. A dropped market-data session takes the same reconnect path but has never been exercised end to end.
+
+Acceptance criteria:
+- [ ] The connector remembers each active market-data subscription it has sent
+- [ ] When the market-data session is re-established after a drop, the connector re-sends those subscriptions before the agent is told the connector is `READY`, each under a new `MDReqID`
+- [ ] Subscriptions are re-sent only for a market-data session that actually dropped; a reconnect of the order-entry session alone sends no `MarketDataRequest`
+- [ ] In shared-session mode, where one session carries both, a reconnect re-sends the subscriptions once
+- [ ] If re-sending a subscription fails, the failure is logged and surfaced — the agent is not left believing it is subscribed
+- [ ] Unit tests cover re-subscription on a market-data drop, no re-subscription on an order-entry drop, and shared mode
+- [ ] A Topology A smoke subscribes an agent, has the market drop its market-data session, and asserts the agent receives `MarketDataEvent`s again after the reconnect without re-subscribing itself
+- [ ] F-003 R-10 and the F-004 reconnect section updated; the "subscriptions are not re-issued" limit removed
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ## In Progress
 

@@ -15,11 +15,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agents.core.NoiseAgent;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,8 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>Two {@link NoiseAgent}s ({@code SIM_AGENT1}, {@code SIM_AGENT2})
  * each open an OE+MD FIX session pair against the embedded market and
  * submit random-direction LIMIT orders at the same {@code AAPL} price.
- * Random sides plus two firms (so self-match-prevention does not fire)
- * means cross-agent fills are practically guaranteed. The market state
+ * Random sides at one price mean fills are practically guaranteed. The
+ * market's self-match prevention does not interfere: it keys on the
+ * order's account, and these orders carry none. The market state
  * is explicitly opened by {@link TopologyAFixture#start()} so the
  * matching engine accepts orders instead of returning
  * {@code REJECTED("Market not open for trading")}.
@@ -49,6 +52,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * offer, then cancels or replaces it, and assert on the market's
  * confirmation. Two more have the market reject a cancel and a replace
  * for an order it has never seen.
+ *
+ * <p>The self-match smoke (T-0023) has one agent cross its own resting
+ * order with both orders on one account, and asserts the market cancels
+ * both and neither trades. Every smoke also ends by asserting that no
+ * inbound message failed to decode.
  *
  * <p>Market, Artio runtime, kernel, and connectors come from {@link
  * TopologyAFixture}, which also owns the F-004 R-10 teardown order.
@@ -68,6 +76,8 @@ final class TopologyAEmbeddedMarketSmokeTest {
     /// smokes, so a buy at this price rests instead of matching.
     private static final long RESTING_PRICE_TICKS = 50L;
     private static final long REPLACEMENT_QTY = 150L;
+    private static final String SELF_MATCH_ACCOUNT = "SIM_ACCT1";
+    private static final int SELF_MATCH_ACCOUNT_ID = 7001;
     /// FIX 4.4 `CxlRejReason (102) = 1`, unknown order.
     private static final int CXL_REJ_UNKNOWN_ORDER = 1;
 
@@ -229,10 +239,53 @@ final class TopologyAEmbeddedMarketSmokeTest {
         assertThat(agent.reports()).isEmpty();
     }
 
+    @Test
+    void selfMatchIsCancelledOnBothSides() {
+        // The market keys self-match prevention on the order's account, so the
+        // two orders must carry one the market knows.
+        fixture().createAccount(SELF_MATCH_ACCOUNT_ID, TopologyAFixture.AGENT1_FIRM_ID, SELF_MATCH_ACCOUNT);
+        final SelfMatchAgent agent = new SelfMatchAgent(
+                new AgentId(TopologyAFixture.AGENT1_ID), fixture().connector1(),
+                INSTRUMENT, ORDER_QTY, RESTING_PRICE_TICKS, SELF_MATCH_ACCOUNT);
+        fixture().register(agent);
+
+        Awaitility.await("both self-matched orders cancelled")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> cancelReportFor(agent, agent.restingBuyId()).isPresent()
+                        && cancelReportFor(agent, agent.crossingSellId()).isPresent());
+
+        final ExecutionReportEvent buyCancelled = cancelReportFor(agent, agent.restingBuyId()).orElseThrow();
+        assertThat(buyCancelled.instrument()).isEqualTo(INSTRUMENT);
+        assertThat(buyCancelled.side()).as("resting order side").isEqualTo(Side.BUY);
+        assertThat(buyCancelled.cumQty()).isZero();
+
+        final ExecutionReportEvent sellCancelled = cancelReportFor(agent, agent.crossingSellId()).orElseThrow();
+        assertThat(sellCancelled.instrument()).isEqualTo(INSTRUMENT);
+        assertThat(sellCancelled.side()).as("crossing order side").isEqualTo(Side.SELL);
+        assertThat(sellCancelled.cumQty()).isZero();
+
+        // CANCEL_BOTH: the orders must not have traded with each other.
+        assertThat(agent.reports())
+                .as("no fill of a self-matched order")
+                .noneMatch(r -> r.execType() == ExecType.TRADE
+                        || r.execType() == ExecType.FILL
+                        || r.execType() == ExecType.PARTIAL_FILL);
+        // LeavesQty is deliberately not asserted: the market reports the
+        // cancelled quantity there for the resting order (see F-004 design).
+    }
+
     @AfterEach
     void teardown() {
-        if (fixture != null) {
-            fixture.close();
+        final TopologyAFixture f = fixture;
+        if (f == null) {
+            return;
+        }
+        try {
+            // Holds for every smoke: nothing the market sent was dropped as undecodable.
+            assertThat(f.inboundDecodeFailures()).as("inbound messages that failed to decode").isZero();
+        } finally {
+            f.close();
         }
     }
 
@@ -264,6 +317,16 @@ final class TopologyAEmbeddedMarketSmokeTest {
                 .pollInterval(50, TimeUnit.MILLISECONDS)
                 .until(() -> !agent.cancelRejects().isEmpty());
         return agent.cancelRejects().get(0);
+    }
+
+    private static Optional<ExecutionReportEvent> cancelReportFor(final SelfMatchAgent agent,
+                                                                  final @Nullable ClOrdId id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return agent.reports().stream()
+                .filter(r -> r.execType() == ExecType.CANCELED && r.clOrdId().equals(id))
+                .findFirst();
     }
 
     private static Optional<ExecutionReportEvent> firstReport(final ScriptedAmendAgent agent,

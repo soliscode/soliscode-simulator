@@ -2,6 +2,7 @@ package com.soliscode.simulator.connector;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +37,7 @@ final class ArtioInboundSessionHandlerMarketDataTest {
 
     private CapturingMailboxSink mailbox;
     private FakeKernelHandle kernel;
+    private final AtomicInteger decodeFailures = new AtomicInteger();
     private ArtioInboundSessionHandler handler;
     private Session mdSession;
 
@@ -48,7 +50,8 @@ final class ArtioInboundSessionHandlerMarketDataTest {
                 new StubSessionSender("AGENT01.OE"), new StubSessionSender("AGENT01.MD"));
         handler = new ArtioInboundSessionHandler(
                 id -> id == MD_SESSION_ID ? connector : null,
-                id -> { });
+                id -> { },
+                decodeFailures::incrementAndGet);
         mdSession = sessionWithId(MD_SESSION_ID);
     }
 
@@ -91,6 +94,7 @@ final class ArtioInboundSessionHandlerMarketDataTest {
 
         assertThat(malformed).isEqualTo(Action.CONTINUE);
         assertThat(marketDataEvents()).isEmpty();
+        assertThat(decodeFailures.get()).isEqualTo(1);
 
         deliver(mdSession, "W", MarketDataSnapshotFullRefreshDecoder.MESSAGE_TYPE,
                 "55=AAPL|268=1|269=0|270=100|271=300|");

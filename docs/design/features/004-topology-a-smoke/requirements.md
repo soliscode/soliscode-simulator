@@ -75,6 +75,12 @@ Four smokes drive a single scripted agent over the live OE session with no other
 
 A smoke has the market log out and disconnect an agent's live order-entry session mid-run, without stopping the agent. The connector must report `DEGRADED` to the agent, refuse a submit made in that window with `ConnectorNotReadyException`, re-establish the session by itself no sooner than its policy's initial backoff, return to `READY`, and then carry an order that the market acknowledges. The other agent's connector must stay `READY` throughout.
 
+### R-14 — Self-match round-trip, and no undecodable messages
+
+A smoke has one agent rest a LIMIT buy and then submit a LIMIT sell at the same price and size, with both orders on one account registered with the market. The market's self-match prevention (`CANCEL_BOTH`, keyed on account) must cancel both. The smoke asserts the agent receives a `CANCELED` report for each order with the right id, instrument, and side, and that neither order is reported as traded.
+
+Every Topology A smoke ends by asserting `ArtioConnectorBootstrap.inboundDecodeFailures()` is zero: nothing the market sent during the test was dropped because the simulator could not decode it.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -97,6 +103,9 @@ A smoke has the market log out and disconnect an agent's live order-entry sessio
 | AC-15 | A replace for an unknown order is rejected by the market and the agent receives it as a rejected replace. | Test passes (`replaceOfUnknownOrderIsRejectedAsAReplace`) |
 
 | AC-16 | After the market drops a live OE session, the connector goes `DEGRADED`, refuses submits, reconnects under its `ReconnectPolicy`, returns to `READY`, and the agent's next order is acknowledged. | Test passes (`ReconnectSmokeTest`) |
+
+| AC-17 | An agent that crosses its own resting order, both on one account, receives a `CANCELED` report for each order and no trade. | Test passes (`selfMatchIsCancelledOnBothSides`) |
+| AC-18 | No inbound message fails to decode during any smoke. | Test passes (asserted in teardown) |
 
 ## Configuration
 

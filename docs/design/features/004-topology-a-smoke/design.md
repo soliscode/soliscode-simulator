@@ -24,6 +24,7 @@ The fourth piece is the smoke test itself, plus the market-app integration plumb
 - Market-data subscription and inbound decoding assertion (added in T-0020, see "Market-data smoke")
 - Cancel / cancel-replace / cancel-reject smokes (added in T-0021, see "Cancel and replace smokes")
 - Reconnect smoke (added in T-0022, see "Reconnect smoke")
+- Self-match smoke and the decode-failure assertion (added in T-0023, see "Self-match smoke")
 
 **Out of scope:**
 - Multi-agent smoke
@@ -312,6 +313,16 @@ Agent registration moved out of `@BeforeEach`: the setup now stops at two `READY
 `ReconnectSmokeTest` starts the fixture with a short reconnect policy (500 ms initial backoff, 2 s cap, 5 attempts) and registers a `ReconnectProbeAgent` on agent 1's connector. The drop comes from the market: `TopologyAFixture.dropSessionFromMarket` calls the market's `ArtioMarketAcceptor.disconnectSession`, which logs the client out and closes the connection, as a venue would.
 
 The probe agent does its work in `onSessionState`, on the kernel's drain thread. On `DEGRADED` it tries to submit and records the `ConnectorNotReadyException`; on the `READY` that follows it submits a resting LIMIT buy and records the id. The test then asserts, in order: the agent was told `DEGRADED`; the submit in that window was refused with the connector observed `DEGRADED`; the connector is `READY` again within the first attempt's budget and not before the initial backoff; the post-reconnect order is acknowledged with a `NEW` report; and agent 2's connector never left `READY`.
+
+### Self-match smoke
+
+The market decides two orders are a self-match by comparing their accounts, and treats an order with no account as never matching itself. The simulator's other smokes send no `Account` (tag 1), so they never reach the self-match path — including the two-agent trade smoke, whatever firms its agents belong to. To reach it, `selfMatchIsCancelledOnBothSides` first registers an account under agent 1's firm (`TopologyAFixture.createAccount`, through the market's `MembershipService`), and `SelfMatchAgent` puts that account on both of its orders: a resting LIMIT buy from `onStart`, then, when that is acknowledged, a LIMIT sell at the same price and size.
+
+With `self-match-prevention: CANCEL_BOTH` the market answers with a `CANCELED` report for each order and no fill. The test asserts both reports' ids, instruments, and sides, and that no report of type `TRADE`, `FILL`, or `PARTIAL_FILL` arrived.
+
+It does not assert `LeavesQty`. The market reports `LeavesQty=0` on the cancelled aggressor but `LeavesQty=<cancelled quantity>` on the cancelled resting order, where FIX 4.4 expects zero for a cancelled order. That is a market-side inconsistency, reported to the market project; the simulator passes the value through unchanged.
+
+`ArtioConnectorBootstrap.inboundDecodeFailures()` counts every inbound message dropped as undecodable, across all sessions. The smoke class asserts it is zero in teardown, so every smoke, not only this one, fails if the market sends something the simulator cannot read.
 
 ### Fixture YAML shape
 

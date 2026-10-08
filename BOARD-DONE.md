@@ -4,6 +4,47 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0023
+
+id: T-0023
+feature: F-004 Topology A embedded-market smoke (follow-up)
+component: simulator-connector + simulator-integration-test
+tags: connector, execution-report, self-match, smoke, diagnostics, follow-up
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-08
+
+**Prove the self-match cancel path decodes cleanly, and make a decode failure diagnosable**
+
+Rescoped 2026-10-08. As first filed, this task assumed the market emits 35=8 with tag 54 `Side=0` on its self-match-prevention cancel path (noted at T-0019 close, 2026-05-24) and asked for the market code path, a reproduction, and a report to the market project. That cannot be met:
+
+- The market project reviewed its code and found no path that writes `54=0`: its report builder always writes `1` or `2`, and its reject path echoes the request's side or defaults to Buy.
+- The sighting predates the market's current order entry, which replaced QuickFIX/J on 2026-06-04.
+- It has not recurred: none of the 33 build logs from 2026-10-07 and 2026-10-08 that include the Topology A smoke contains an execution-report decode failure.
+- The original log line was not kept, so a literal `54=0` cannot be told from a report with no tag 54, which the decoder of the time would also have rejected.
+
+What is still unknown is whether the suspected path is exercised at all. The fixture runs self-match prevention as `CANCEL_BOTH`, but no test makes an agent cross its own order on purpose, and the market does not log those cancels. And if a report ever does fail to decode, the handler logs the exception but not the message, so the failure cannot be diagnosed after the fact.
+
+Acceptance criteria:
+- [x] A Topology A smoke has one agent rest a LIMIT order and then submit an opposite-side order that crosses it, so the market's self-match prevention cancels both
+- [x] The smoke asserts the agent receives a `CANCELED` execution report for each of the two orders, each with the correct `ClOrdId`, instrument, and side, and that no trade is reported
+- [x] The smoke asserts no execution report failed to decode during the run (a counter or equivalent on the inbound handler, not a log scrape)
+- [x] When an execution report or cancel reject fails to decode, the handler logs the raw FIX message (SOH shown as `|`) with the exception, in one ERROR line
+- [x] A unit test covers that log path: an undecodable 35=8 is dropped, counted, and does not stop later reports from decoding
+- [x] If the smoke exposes a defect on either side, it is fixed here (simulator) or reported to the market project with the reproduction (market), and the task does not close until the smoke passes
+- [x] F-004 docs updated to describe the self-match smoke
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Dropped from the original list: identifying a market code path for `Side=0`; reproducing `Side=0`; and recovering an invalid side from the connector's own record of the order, which would mean rebuilding the per-order tracking removed in T-0026 for a condition nobody can produce.
+
+Outcome: the suspected path was not just unconfirmed, it had never been exercised. The market keys self-match prevention on the order's account and treats an order with no account as never matching itself (`ClobMatchingEngine.isSmpBlocked`, key fixed to `ACCOUNT` in the market's `MatchingConfiguration`). No simulator order has ever carried `Account` (tag 1), so no smoke since T-0019 reached self-match prevention. A first version of the new smoke, without an account, showed this directly: the agent's two orders traded with each other.
+
+The smoke `selfMatchIsCancelledOnBothSides` now registers an account under agent 1's firm (`TopologyAFixture.createAccount`, via the market's `MembershipService`) and a `SelfMatchAgent` puts it on a resting LIMIT buy and a crossing LIMIT sell. The market cancels both. The agent receives a `CANCELED` report for each with the correct id, instrument, and side, and no trade. Both decode cleanly. With this, the path T-0019 suspected is tested and clean on the current market, and no path is known that produces `Side=0`.
+
+Diagnosability: `ArtioInboundSessionHandler` logs one ERROR line with the exception and the raw FIX message (SOH as `|`) when an execution report or cancel reject fails to decode, and reports every dropped inbound message to a callback. `ArtioConnectorBootstrap.inboundDecodeFailures()` exposes the count. `TopologyAEmbeddedMarketSmokeTest` asserts it is zero in teardown, so all seven smokes fail if the market sends anything undecodable. Unit tests: an undecodable 35=8 is dropped, counted, logged with its raw text, and does not stop later reports; an undecodable 35=9 is counted; decodable messages are not. Connector suite is 107 tests, integration suite 9. Full `mvn clean install` passes with 0 Checkstyle violations and no new ErrorProne or NullAway findings (the one remaining finding is T-0027's).
+
+Market-side finding, per the sixth criterion: on a self-match cancel the market reports `LeavesQty=0` for the cancelled aggressor but `LeavesQty=<cancelled quantity>` for the cancelled resting order (observed: 100 on a 100-lot order with nothing filled). FIX 4.4 expects `LeavesQty=0` when `OrdStatus=Canceled`, and the market's own requested-cancel path does send 0. Cause, from reading market source: `ClobMatchingEngine.emitCancelledEvent(orderId, leavesQty)` is called with the cancelled quantity (`resting.quantity()` at the two self-match sites, `command.quantity()` or `remaining` at several aggressor-cancel sites) where the requested-cancel path passes 0. Reproduction: `selfMatchIsCancelledOnBothSides`. This does not break the simulator, which passes the value through, so the smoke does not assert `LeavesQty`. The report was written up and handed to the user to file with the market project; the simulator cannot file there itself.
+
 ### T-0022
 
 id: T-0022
