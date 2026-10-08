@@ -115,8 +115,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     @Nullable private FixEngine fixEngine;
     @Nullable private volatile FixLibrary fixLibrary;
     @Nullable private volatile Thread pollThread;
-    /** Runs reconnect attempts; created with the runtime when reconnect is enabled. */
-    @Nullable private ScheduledExecutorService reconnectExecutor;
+    /** Runs reconnect attempts and subscription-confirmation checks, on wall-clock time. */
+    @Nullable private ScheduledExecutorService timerExecutor;
     /** The exception that ended the poll loop, if one did. */
     @Nullable private volatile Throwable pollFailure;
 
@@ -220,7 +220,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             shutdownRequested.set(true);
             // No reconnect attempt may start, or keep waiting on a logon,
             // once the poll thread that would complete it is going away.
-            final ScheduledExecutorService executor = reconnectExecutor;
+            final ScheduledExecutorService executor = timerExecutor;
             if (executor != null) {
                 executor.shutdownNow();
             }
@@ -364,13 +364,11 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 fixLibrary = FixLibrary.connect(libCfg);
 
-                if (config.reconnectPolicy != null) {
-                    reconnectExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
-                        final Thread thread = new Thread(r, "simulator-artio-reconnect");
-                        thread.setDaemon(true);
-                        return thread;
-                    });
-                }
+                timerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                    final Thread thread = new Thread(r, "simulator-artio-timer");
+                    thread.setDaemon(true);
+                    return thread;
+                });
 
                 final Thread t = new Thread(this::pollLoop, "simulator-artio-poll");
                 t.setDaemon(true);
@@ -423,30 +421,31 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     // ---- Reconnect ---------------------------------------------------------
 
     private void attachReconnector(final ArtioMarketConnector connector, final List<SessionLink> links) {
+        connector.setSubscriptionConfirmation(this::scheduleOnTimer, config.subscriptionConfirmPolicy);
         final ReconnectPolicy policy = config.reconnectPolicy;
         if (policy == null) {
             return;
         }
         connector.setReconnector(new Reconnector(
-                this::scheduleReconnect,
+                this::scheduleOnTimer,
                 policy,
                 () -> reconnect(connector, links),
                 () -> connector.onFailure("reconnect attempts exhausted")));
     }
 
-    /** {@link ReconnectScheduler} over the reconnect thread, on wall-clock time. */
-    private void scheduleReconnect(final long delayNanos, final Runnable task) {
-        final ScheduledExecutorService executor = reconnectExecutor;
+    /** {@link ReconnectScheduler} over the timer thread, on wall-clock time. */
+    private void scheduleOnTimer(final long delayNanos, final Runnable task) {
+        final ScheduledExecutorService executor = timerExecutor;
         if (executor == null || shutdownRequested.get()) {
             return;
         }
         try {
-            // The task is Reconnector's attempt, which catches and reports its
-            // own failures and is never cancelled individually, so the future
-            // carries nothing this class needs.
+            // The task is a reconnect attempt or a subscription check; both
+            // catch and report their own failures and are never cancelled
+            // individually, so the future carries nothing this class needs.
             final ScheduledFuture<?> unused = executor.schedule(task, delayNanos, TimeUnit.NANOSECONDS);
         } catch (final RejectedExecutionException e) {
-            LOG.debug("Reconnect attempt not scheduled: bootstrap is shutting down");
+            LOG.debug("Timer task not scheduled: bootstrap is shutting down");
         }
     }
 
@@ -454,16 +453,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * One reconnect attempt: re-establish every session of the connector
      * that is down. Throws if a logon fails, which the {@link Reconnector}
      * treats as a failed attempt and retries after the next backoff.
-     *
-     * <p>The cycle does not end when the sessions are up. The connector
-     * reports {@code READY} only once market data has arrived on every
-     * subscription it restored, so attempts keep firing until then, and
-     * each one re-sends what is still unconfirmed.
      */
     private void reconnect(final ArtioMarketConnector connector, final List<SessionLink> links) {
-        // Left over from an earlier attempt: sessions are up, but a restored
-        // subscription has produced no market data, so it is sent again.
-        connector.retryUnconfirmedSubscriptions();
         for (final SessionLink link : links) {
             if (shutdownRequested.get()) {
                 return;
@@ -583,13 +574,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param reconnectPolicy backoff policy for re-establishing dropped
      *                        sessions, or {@code null} to disable
      *                        automatic reconnect (F-003 R-10)
+     * @param subscriptionConfirmPolicy how long to wait for market data
+     *                        to confirm a subscription and how many
+     *                        times to request it (F-003 R-14)
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
             int pollFragmentLimit,
             long idleParkNanos,
             long logonTimeoutNanos,
-            @Nullable ReconnectPolicy reconnectPolicy) {
+            @Nullable ReconnectPolicy reconnectPolicy,
+            SubscriptionConfirmPolicy subscriptionConfirmPolicy) {
 
         public BootstrapConfig {
             if (engineLogDir != null) {
@@ -607,6 +602,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 throw new IllegalArgumentException(
                         "idleParkNanos must be non-negative, was: " + idleParkNanos);
             }
+            Objects.requireNonNull(subscriptionConfirmPolicy, "subscriptionConfirmPolicy");
             if (logonTimeoutNanos <= 0L) {
                 throw new IllegalArgumentException(
                         "logonTimeoutNanos must be positive, was: " + logonTimeoutNanos);
@@ -620,12 +616,20 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
          * F-004 R-06.
          */
         public static BootstrapConfig defaults() {
-            return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L, ReconnectPolicy.defaults());
+            return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
+                    ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults());
         }
 
         /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
-            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos, policy);
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    policy, subscriptionConfirmPolicy);
+        }
+
+        /** This configuration with a different subscription-confirmation policy. */
+        public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, policy);
         }
     }
 }

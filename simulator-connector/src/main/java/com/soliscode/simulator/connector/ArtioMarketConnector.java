@@ -5,6 +5,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -22,6 +23,7 @@ import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionFailedEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
@@ -49,13 +51,19 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
  * record of active market-data subscriptions; no other mutable state
  * is touched concurrently.
  *
- * <p>Market-data subscriptions live on the market-data session, so
- * they are lost when it drops. The connector remembers every
- * subscription it has sent and sends them again when that session is
- * re-established. It does not report {@code READY} again until market
- * data has arrived for every subscribed instrument: a request sent
- * straight after logon can be lost by the market, so a sent
- * subscription is not yet a restored one (F-003 R-10).
+ * <p>Market-data subscriptions (F-003 R-10, R-14). A subscription that
+ * has been sent is not yet one that is in effect: the market can lose a
+ * request that arrives straight after logon, without a reject. So every
+ * subscription is pending until market data has arrived for each of
+ * its instruments. A pending subscription is sent again when its
+ * confirmation timeout passes, and reported to the agent as failed if
+ * the market rejects it or the allowed requests run out.
+ *
+ * <p>Subscriptions live on the market-data session, so they are lost
+ * when it drops. The connector remembers every one it has sent and
+ * sends them again when that session is re-established; these restored
+ * subscriptions are pending like any other, and the connector does not
+ * report {@code READY} again until they are confirmed.
  */
 public final class ArtioMarketConnector implements MarketConnector {
 
@@ -72,16 +80,17 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final AtomicReference<MarketConnectorState> state =
             new AtomicReference<>(MarketConnectorState.NEW);
 
-    /** Every subscription sent on the market-data session; re-sent if that session is re-established. */
+    /** Every subscription in effect or being established; re-sent if the market-data session is re-established. */
     private final List<MarketDataSubscriptionRequest> activeSubscriptions = new CopyOnWriteArrayList<>();
+    /** Subscriptions that have been sent but not yet confirmed by market data. */
+    private final List<PendingSubscription> pendingSubscriptions = new CopyOnWriteArrayList<>();
     /** Set when the session carrying market data drops; cleared once subscriptions have been re-sent. */
     private volatile boolean marketDataSessionDropped;
-    /**
-     * Instruments whose subscription has been re-sent after a reconnect
-     * but for which no market data has arrived yet. While any remain,
-     * the connector stays {@code DEGRADED}.
-     */
-    private final Set<String> instrumentsAwaitingMarketData = ConcurrentHashMap.newKeySet();
+    private final AtomicLong subscriptionResends = new AtomicLong();
+
+    /** Runs confirmation checks; without one, pending subscriptions are never re-sent on a timer. */
+    @Nullable private ReconnectScheduler confirmationScheduler;
+    private SubscriptionConfirmPolicy confirmPolicy = SubscriptionConfirmPolicy.defaults();
 
     @Nullable private Reconnector reconnector;
 
@@ -144,6 +153,31 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     public void setReconnector(final Reconnector reconnectorArg) {
         this.reconnector = Objects.requireNonNull(reconnectorArg, "reconnector");
+    }
+
+    /**
+     * Enable timed confirmation of market-data subscriptions (F-003
+     * R-14): a subscription with no market data after the policy's
+     * timeout is sent again, and reported as failed after the policy's
+     * number of requests. Must be called before the first {@link
+     * #subscribe}.
+     *
+     * @param schedulerArg runs the checks, on the same clock as
+     *                     reconnect backoff
+     * @param policyArg    timeout and request limit
+     */
+    public void setSubscriptionConfirmation(final ReconnectScheduler schedulerArg,
+                                            final SubscriptionConfirmPolicy policyArg) {
+        this.confirmationScheduler = Objects.requireNonNull(schedulerArg, "scheduler");
+        this.confirmPolicy = Objects.requireNonNull(policyArg, "policy");
+    }
+
+    /**
+     * Number of times a subscription request has been sent again
+     * because no market data confirmed the previous one.
+     */
+    public long subscriptionResends() {
+        return subscriptionResends.get();
     }
 
     // ---- MarketConnector ---------------------------------------------------
@@ -249,8 +283,16 @@ public final class ArtioMarketConnector implements MarketConnector {
     @Override
     public void subscribe(final MarketDataSubscriptionRequest request) {
         ensureReady(null);
-        send(marketDataSession, subscribeMessage(request), "MD");
-        // Remembered only once sent, so a refused subscribe is not replayed later.
+        // Tracked before the send, so market data arriving at once confirms it.
+        final PendingSubscription pending = new PendingSubscription(request, false);
+        pendingSubscriptions.add(pending);
+        try {
+            sendPending(pending);
+        } catch (final ConnectorNotReadyException e) {
+            // Never sent: the caller is told, and nothing is replayed later.
+            pendingSubscriptions.remove(pending);
+            throw e;
+        }
         activeSubscriptions.add(request);
     }
 
@@ -310,15 +352,54 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     public void onMarketData(final MarketDataEvent event) {
         Objects.requireNonNull(event, "event");
-        // If this is the last instrument a restored subscription was waiting
-        // on, the connector is whole again. READY is announced first, so the
-        // agent sees it before the data that confirmed it.
-        if (instrumentsAwaitingMarketData.remove(event.instrument())
-                && instrumentsAwaitingMarketData.isEmpty()) {
+        if (!pendingSubscriptions.isEmpty()) {
+            confirmSubscriptions(event.instrument());
+        }
+        mailbox.enqueue(agentId, event);
+    }
+
+    /**
+     * Market data for an instrument confirms every pending subscription
+     * waiting on it. When the last restored subscription is confirmed
+     * the connector is whole again; {@code READY} is announced before
+     * the caller enqueues the event that confirmed it.
+     */
+    private void confirmSubscriptions(final String instrument) {
+        boolean anyConfirmed = false;
+        boolean restoredConfirmed = false;
+        for (final PendingSubscription pending : pendingSubscriptions) {
+            if (pending.unconfirmed.remove(instrument) && pending.unconfirmed.isEmpty()) {
+                pending.confirmed = true;
+                anyConfirmed = true;
+                restoredConfirmed |= pending.restored;
+            }
+        }
+        if (!anyConfirmed) {
+            return;
+        }
+        pendingSubscriptions.removeIf(PendingSubscription::isConfirmed);
+        if (restoredConfirmed && !awaitingRestoredSubscription()) {
             LOG.info("Connector for agent {}: market data flowing again on every restored subscription", agentId);
             recomputeAggregateState();
         }
-        mailbox.enqueue(agentId, event);
+    }
+
+    /**
+     * Deliver the market's refusal of a subscription. Called by the
+     * underlying transport adapter when a FIX {@code
+     * MarketDataRequestReject} (35=Y) arrives.
+     *
+     * @param mdReqId {@code MDReqID} of the rejected request
+     * @param text    the market's explanation, if it gave one
+     */
+    public void onMarketDataRequestReject(final String mdReqId, final @Nullable String text) {
+        Objects.requireNonNull(mdReqId, "mdReqId");
+        for (final PendingSubscription pending : pendingSubscriptions) {
+            if (mdReqId.equals(pending.lastMdReqId)) {
+                failSubscription(pending, MarketDataSubscriptionFailedEvent.Reason.REJECTED, text);
+                return;
+            }
+        }
     }
 
     /**
@@ -330,14 +411,18 @@ public final class ArtioMarketConnector implements MarketConnector {
         Objects.requireNonNull(role, "role");
         if (!nowLoggedOn) {
             if (carriesMarketData(role)) {
+                // Whatever was pending went down with the session; the
+                // restore after re-logon starts every subscription afresh.
                 marketDataSessionDropped = true;
-                instrumentsAwaitingMarketData.clear();
+                pendingSubscriptions.clear();
             }
         } else if (marketDataSessionDropped && marketDataSession.isLoggedOn()) {
             marketDataSessionDropped = false;
-            resendSubscriptions(activeSubscriptions);
+            restoreSubscriptions();
         }
+        final MarketConnectorState before = currentState();
         recomputeAggregateState();
+        notifyReconnectorOfSessions(before, nowLoggedOn);
     }
 
     /** In shared mode the single session carries market data whatever role it reports. */
@@ -346,58 +431,148 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
-     * Send again every restored subscription that market data has not
-     * yet confirmed. Called by the transport adapter on each reconnect
-     * attempt while the connector is still not {@code READY}; a no-op
-     * when nothing is waiting.
+     * The reconnect cycle is about sessions, not subscriptions: it ends
+     * once every session is logged on again, even though the connector
+     * stays {@code DEGRADED} until restored subscriptions are confirmed,
+     * and it starts again if a session drops during that wait.
      */
-    void retryUnconfirmedSubscriptions() {
-        if (instrumentsAwaitingMarketData.isEmpty() || !marketDataSession.isLoggedOn()) {
+    private void notifyReconnectorOfSessions(final MarketConnectorState before, final boolean nowLoggedOn) {
+        final Reconnector r = reconnector;
+        if (r == null) {
             return;
         }
-        final List<MarketDataSubscriptionRequest> unconfirmed = activeSubscriptions.stream()
-                .filter(r -> r.instruments().stream().anyMatch(instrumentsAwaitingMarketData::contains))
-                .toList();
-        LOG.warn("Connector for agent {}: no market data yet for {} after reconnect; "
-                + "re-sending {} subscription(s)", agentId, instrumentsAwaitingMarketData, unconfirmed.size());
-        resendSubscriptions(unconfirmed);
+        if (nowLoggedOn) {
+            if (orderEntrySession.isLoggedOn() && marketDataSession.isLoggedOn()) {
+                r.sessionRecovered();
+            }
+        } else if (before == MarketConnectorState.DEGRADED) {
+            // READY → DEGRADED is reported by the state transition itself.
+            r.sessionDropped();
+        }
     }
 
-    /**
-     * Send the given subscriptions on the market-data session, each
-     * under a new {@code MDReqID}, and mark their instruments as
-     * awaiting market data. Until data arrives for all of them the
-     * aggregate state stays {@code DEGRADED}, so the agent is not told
-     * {@code READY} while it would silently receive nothing.
-     *
-     * <p>If a subscription cannot be sent at all, the session is
-     * disconnected again; the reconnect cycle then re-establishes it
-     * and tries again, and fails the connector if its attempts run out.
-     */
-    private void resendSubscriptions(final List<MarketDataSubscriptionRequest> requests) {
-        for (final MarketDataSubscriptionRequest request : requests) {
-            // Marked before the send, so data arriving at once is not missed.
-            instrumentsAwaitingMarketData.addAll(request.instruments());
-            boolean sent;
+    /** Send every remembered subscription on the re-established market-data session. */
+    private void restoreSubscriptions() {
+        for (final MarketDataSubscriptionRequest request : activeSubscriptions) {
+            final PendingSubscription pending = new PendingSubscription(request, true);
+            pendingSubscriptions.add(pending);
             try {
-                sent = marketDataSession.send(subscribeMessage(request));
-            } catch (final RuntimeException e) {
-                LOG.error("Connector for agent {}: transport failure re-subscribing to {} after reconnect",
-                        agentId, request.instruments(), e);
-                sent = false;
-            }
-            if (!sent) {
-                LOG.error("Connector for agent {}: could not re-subscribe to {} after reconnect; "
-                        + "dropping the market-data session so reconnect retries",
-                        agentId, request.instruments());
-                marketDataSessionDropped = true;
-                marketDataSession.requestDisconnect();
+                sendPending(pending);
+            } catch (final ConnectorNotReadyException e) {
+                dropMarketDataSessionAfterFailedResend(request);
                 return;
             }
         }
-        if (!requests.isEmpty()) {
+        if (!activeSubscriptions.isEmpty()) {
             LOG.info("Connector for agent {}: re-sent {} market-data subscription(s) after reconnect",
-                    agentId, requests.size());
+                    agentId, activeSubscriptions.size());
+        }
+    }
+
+    /**
+     * Send a pending subscription under a new {@code MDReqID} and
+     * schedule the check that it was confirmed.
+     *
+     * @throws ConnectorNotReadyException if the session did not take the request
+     */
+    private void sendPending(final PendingSubscription pending) {
+        final FixOutboundMessage.MarketDataRequest msg = subscribeMessage(pending.request);
+        pending.lastMdReqId = msg.mdReqId();
+        final int sendNumber = pending.sends.incrementAndGet();
+        send(marketDataSession, msg, "MD");
+        final ReconnectScheduler scheduler = confirmationScheduler;
+        if (scheduler != null) {
+            scheduler.scheduleIn(confirmPolicy.timeoutNanos(), () -> checkConfirmed(pending, sendNumber));
+        }
+    }
+
+    /**
+     * Runs when a request's confirmation timeout passes. If market data
+     * has not confirmed the subscription, send the request again, or
+     * report the subscription as failed once the allowed requests are
+     * used up.
+     */
+    private void checkConfirmed(final PendingSubscription pending, final int sendNumber) {
+        if (!pendingSubscriptions.contains(pending) || pending.sends.get() != sendNumber) {
+            return;
+        }
+        if (!marketDataSession.isLoggedOn()) {
+            // The session is down; its re-establishment starts over.
+            return;
+        }
+        if (sendNumber >= confirmPolicy.maxSends()) {
+            failSubscription(pending, MarketDataSubscriptionFailedEvent.Reason.NO_MARKET_DATA,
+                    "no market data for " + pending.unconfirmed + " after " + sendNumber + " request(s)");
+            return;
+        }
+        LOG.warn("Connector for agent {}: no market data yet for {}; sending the subscription again ({} of {})",
+                agentId, pending.unconfirmed, sendNumber + 1, confirmPolicy.maxSends());
+        subscriptionResends.incrementAndGet();
+        try {
+            sendPending(pending);
+        } catch (final ConnectorNotReadyException e) {
+            dropMarketDataSessionAfterFailedResend(pending.request);
+        }
+    }
+
+    /**
+     * A subscription could not be sent again at all. Disconnect the
+     * market-data session: the reconnect cycle re-establishes it and
+     * restores every subscription, and the connector is not {@code
+     * READY} in the meantime.
+     */
+    private void dropMarketDataSessionAfterFailedResend(final MarketDataSubscriptionRequest request) {
+        LOG.error("Connector for agent {}: could not re-send the subscription to {}; "
+                + "dropping the market-data session so reconnect retries", agentId, request.instruments());
+        marketDataSessionDropped = true;
+        pendingSubscriptions.clear();
+        marketDataSession.requestDisconnect();
+    }
+
+    /** Give up on a subscription and tell the agent. */
+    private void failSubscription(final PendingSubscription pending,
+                                  final MarketDataSubscriptionFailedEvent.Reason reason,
+                                  final @Nullable String text) {
+        if (!pendingSubscriptions.remove(pending)) {
+            return;
+        }
+        activeSubscriptions.remove(pending.request);
+        LOG.error("Connector for agent {}: subscription to {} failed ({}): {}",
+                agentId, pending.request.instruments(), reason, text);
+        mailbox.enqueue(agentId, new MarketDataSubscriptionFailedEvent(
+                kernel.currentTime(), pending.request, reason, text));
+        // A restored subscription that has now failed no longer holds the connector back.
+        recomputeAggregateState();
+    }
+
+    private boolean awaitingRestoredSubscription() {
+        for (final PendingSubscription pending : pendingSubscriptions) {
+            if (pending.restored) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A subscription that has been sent and is waiting for market data on its instruments. */
+    private static final class PendingSubscription {
+
+        private final MarketDataSubscriptionRequest request;
+        /** True if this re-establishes a subscription after a reconnect; such entries hold back {@code READY}. */
+        private final boolean restored;
+        private final Set<String> unconfirmed = ConcurrentHashMap.newKeySet();
+        private final AtomicInteger sends = new AtomicInteger();
+        @Nullable private volatile String lastMdReqId;
+        private volatile boolean confirmed;
+
+        PendingSubscription(final MarketDataSubscriptionRequest requestArg, final boolean restoredArg) {
+            this.request = requestArg;
+            this.restored = restoredArg;
+            this.unconfirmed.addAll(requestArg.instruments());
+        }
+
+        boolean isConfirmed() {
+            return confirmed;
         }
     }
 
@@ -462,7 +637,7 @@ public final class ArtioMarketConnector implements MarketConnector {
             return;
         }
 
-        if (oeUp && mdUp && instrumentsAwaitingMarketData.isEmpty()) {
+        if (oeUp && mdUp && !awaitingRestoredSubscription()) {
             transitionTo(MarketConnectorState.READY);
         } else {
             // A session not LoggedOn, or restored subscriptions with no

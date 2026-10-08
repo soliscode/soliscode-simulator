@@ -3,12 +3,14 @@ package com.soliscode.simulator.integration.test.topologya;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 
 import org.awaitility.Awaitility;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.WebApplicationType;
@@ -58,21 +60,23 @@ final class TopologyAFixture implements AutoCloseable {
     private final DefaultScheduler scheduler;
     private final ForkJoinPool fjp;
     private final AgentKernel kernel;
-    private final ArtioMarketConnector connector1;
-    private final ArtioMarketConnector connector2;
+    private final int oePort;
+    private final int mdPort;
+    @Nullable private ArtioMarketConnector connector1;
+    @Nullable private ArtioMarketConnector connector2;
     private final List<Agent> registered = new ArrayList<>();
 
     private TopologyAFixture(final ConfigurableApplicationContext marketContextArg,
                              final ArtioConnectorBootstrap bootstrapArg,
-                             final int oePort,
-                             final int mdPort) {
+                             final int oePortArg,
+                             final int mdPortArg) {
         this.marketContext = marketContextArg;
         this.bootstrap = bootstrapArg;
         this.scheduler = new DefaultScheduler();
         this.fjp = new ForkJoinPool(2);
         this.kernel = new AgentKernel(scheduler, fjp);
-        this.connector1 = openConnector(AGENT1_ID, oePort, mdPort);
-        this.connector2 = openConnector(AGENT2_ID, oePort, mdPort);
+        this.oePort = oePortArg;
+        this.mdPort = mdPortArg;
     }
 
     /**
@@ -92,6 +96,24 @@ final class TopologyAFixture implements AutoCloseable {
      */
     static TopologyAFixture start(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
                                   final String... extraMarketArgs) {
+        final TopologyAFixture fixture = startWithoutConnectors(bootstrapConfig, extraMarketArgs);
+        try {
+            fixture.connector1();
+            fixture.connector2();
+            return fixture;
+        } catch (final RuntimeException e) {
+            fixture.close();
+            throw e;
+        }
+    }
+
+    /**
+     * Boot and open the market and create the Artio bootstrap, but log
+     * no agent on. A connector is opened the first time it is asked
+     * for, so a test can act in the instant after its logon completes.
+     */
+    static TopologyAFixture startWithoutConnectors(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
+                                                   final String... extraMarketArgs) {
         final int oePort = FreePort.allocate();
         final int mdPort = FreePort.allocate();
         final int dcPort = FreePort.allocate();
@@ -140,12 +162,33 @@ final class TopologyAFixture implements AutoCloseable {
         return scheduler;
     }
 
+    /** Agent 1's connector, opened and brought to {@code READY} on first use. */
     ArtioMarketConnector connector1() {
-        return connector1;
+        ArtioMarketConnector c = connector1;
+        if (c == null) {
+            c = openConnector(AGENT1_ID);
+            connector1 = c;
+        }
+        return c;
     }
 
+    /** Agent 2's connector, opened and brought to {@code READY} on first use. */
     ArtioMarketConnector connector2() {
-        return connector2;
+        ArtioMarketConnector c = connector2;
+        if (c == null) {
+            c = openConnector(AGENT2_ID);
+            connector2 = c;
+        }
+        return c;
+    }
+
+    /**
+     * Whether the market's market-data library has taken over the given
+     * client's session. Until it has, the market drops whatever the
+     * client sends on that session.
+     */
+    boolean marketHasAcquiredMarketDataSession(final String clientCompId) {
+        return marketContext.getBean(MdArtioSessions.class).isAcquired(MARKET_COMP_ID, clientCompId);
     }
 
     /**
@@ -204,14 +247,20 @@ final class TopologyAFixture implements AutoCloseable {
         for (final Agent agent : registered) {
             closeQuietly("requestStop " + agent.id(), () -> kernel.requestStop(agent.id(), "test-end"));
         }
-        closeQuietly("connector1 disconnect", connector1::disconnect);
-        closeQuietly("connector2 disconnect", connector2::disconnect);
+        final ArtioMarketConnector c1 = connector1;
+        if (c1 != null) {
+            closeQuietly("connector1 disconnect", c1::disconnect);
+        }
+        final ArtioMarketConnector c2 = connector2;
+        if (c2 != null) {
+            closeQuietly("connector2 disconnect", c2::disconnect);
+        }
         closeQuietly("market context", marketContext::close);
         closeQuietly("bootstrap", bootstrap::close);
         fjp.shutdownNow();
     }
 
-    private ArtioMarketConnector openConnector(final String agentId, final int oePort, final int mdPort) {
+    private ArtioMarketConnector openConnector(final String agentId) {
         // AgentKernel implements both KernelHandle (for inbound timestamps)
         // and MailboxSink (for enqueueing inbound events into the agent's
         // mailbox), so it's passed twice.
@@ -219,7 +268,11 @@ final class TopologyAFixture implements AutoCloseable {
                 new AgentId(agentId), kernel, kernel,
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID));
+        // createSplitConnector returns once both logons are complete. Checked
+        // at once, with no initial delay: a caller may want to act in the
+        // instant after logon.
         Awaitility.await("connector READY for " + agentId)
+                .pollDelay(Duration.ZERO)
                 .atMost(15, TimeUnit.SECONDS)
                 .pollInterval(50, TimeUnit.MILLISECONDS)
                 .until(() -> c.state() == MarketConnectorState.READY);

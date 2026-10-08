@@ -4,6 +4,39 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0029
+
+id: T-0029
+feature: F-003 MarketConnector (market data)
+component: simulator-connector + simulator-agent-api + simulator-integration-test + ADR-004
+tags: connector, market-data, subscription, race
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**A first-time market-data subscription must not be silently lost**
+
+The market answers a client's Logon before its market-data library has acquired the session, and drops anything the client sends in between without a reject (documented on the market's `MdArtioSessions`). T-0028 guards the re-subscribe after a reconnect against this: the connector waits for market data on each restored instrument and re-sends until it arrives. A first-time `subscribe` has no such guard. An agent that subscribes from `onStart` the instant its connector reports `READY` can have its `MarketDataRequest` dropped, and then receives no market data for the whole run with nothing to tell it so. The smokes have not hit this, most likely only because the fixture opens a second connector before any agent starts, which gives the market time to acquire the first session.
+
+Acceptance criteria:
+- [x] A subscription sent through `MarketConnector.subscribe` is tracked until market data arrives for each of its instruments
+- [x] If none has arrived for an instrument within a configured time, the connector re-sends that subscription under a new `MDReqID`, up to a configured number of times
+- [x] If the retries run out, the failure is logged at ERROR and surfaced to the agent — it is not left believing it is subscribed
+- [x] A subscription that is confirmed is never re-sent by this mechanism, and the retry timing follows the clock the reconnect backoff uses
+- [x] The first-time path and T-0028's restore path share one implementation of "sent but not yet confirmed"
+- [x] Unit tests cover: confirmed at once, confirmed after a retry, retries exhausted, several instruments confirmed separately, and a session drop while a first-time subscription is unconfirmed
+- [x] A test reproduces the loss against the embedded market — a subscribe sent before the market has acquired the session — and shows the agent still receives market data
+- [x] F-003 docs updated to describe the guarantee for first-time subscriptions
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: every subscription, first-time or restored, is now a `PendingSubscription` inside `ArtioMarketConnector` until market data has arrived for each of its instruments. Each send schedules a check after the confirmation timeout; a subscription still silent is sent again under a new `MDReqID`, and after the allowed requests it is abandoned. A subscription the market rejects (35=Y, previously only logged) is abandoned at once. An abandoned subscription is logged at ERROR, forgotten, and reported to the agent with a new must-deliver `MarketDataSubscriptionFailedEvent` through a new `Agent.onMarketDataSubscriptionFailed` handler (ADR-004 table updated). Policy is `SubscriptionConfirmPolicy` on `BootstrapConfig`, default 2 s and 3 requests; checks run on the bootstrap's timer thread, the one reconnect backoff uses (renamed `simulator-artio-timer`).
+
+T-0028's restore path was folded into the same mechanism, replacing its retry-on-reconnect-attempt. A pending first-time subscription leaves the connector `READY`; a pending restored one holds it `DEGRADED` until it is confirmed or fails. The reconnector is now told about sessions and not states, so a connector that is only waiting for market data does not use up reconnect attempts, and a drop during that wait starts a new cycle.
+
+Tests: `ArtioMarketConnectorResubscribeTest` grew to 25 tests, covering confirmed at once, confirmed after a re-send, requests exhausted, instruments confirmed separately, market reject, a session drop while unconfirmed, a refused timed re-send, and the reconnector interplay. `FirstSubscribeSmokeTest` reproduces the loss against the embedded market: the market's market-data library is slowed to one poll every 3 s and an agent subscribes a millisecond or two after logon; the first request leaves no trace in the market's log, and the agent receives market data after the connector re-sends. It passed 6 consecutive runs, each with at least 2 re-sends. Connector suite is 132 tests, integration suite 11. Full `mvn clean install` and both acceptance commands pass with 0 Checkstyle violations and no ErrorProne or NullAway findings.
+
+Notes: the reproduction is probabilistic by construction — the market would have to poll inside a gap of a millisecond or two out of 3 s for the request to survive, about one run in a thousand. A first form with a 500 ms poll failed once in the full build for exactly that reason and was tightened. If market data takes longer than the confirmation timeout to arrive, the connector re-sends a subscription the market had in fact accepted; the market accepted such duplicates in the slowed smoke without complaint. The configuration keys named in F-003 are documented but not bound to any file, since the simulator has no configuration loading yet; the values are set on `BootstrapConfig`.
+
 ### T-0030
 
 id: T-0030

@@ -43,7 +43,8 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * MarketDataIncrementalRefresh} (35=X) via {@link
  * InboundMarketDataDecoder}, which also holds this session's
  * per-instrument books. A {@code MarketDataRequestReject} (35=Y) is
- * logged. Other application messages are accepted and ignored
+ * logged and passed to the connector, which fails the subscription.
+ * Other application messages are accepted and ignored
  * (CONTINUE returned). A message that fails to decode is logged and
  * dropped; it never propagates out of the poll thread. Every such drop
  * is reported to the decode-failure callback, and an order-entry
@@ -194,16 +195,22 @@ final class ArtioInboundSessionHandler implements SessionHandler {
 
     private void onMarketDataRequestReject(final DirectBuffer buffer, final int offset,
                                            final int length, final Session session) {
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
         try {
             asciiBuffer.wrap(buffer);
+            mdRejectDecoder.reset();
             mdRejectDecoder.decode(asciiBuffer, offset, length);
+            final String mdReqId = extractString(mdRejectDecoder.mDReqID(), mdRejectDecoder.mDReqIDLength());
+            final String text = mdRejectDecoder.hasText()
+                    ? extractString(mdRejectDecoder.text(), mdRejectDecoder.textLength()) : null;
             LOG.warn("MarketDataRequest {} rejected on session.id={}: reason={} text={}",
-                    extractString(mdRejectDecoder.mDReqID(), mdRejectDecoder.mDReqIDLength()),
-                    session.id(),
+                    mdReqId, session.id(),
                     mdRejectDecoder.hasMDReqRejReason()
                             ? String.valueOf(mdRejectDecoder.mDReqRejReason()) : "n/a",
-                    mdRejectDecoder.hasText()
-                            ? extractString(mdRejectDecoder.text(), mdRejectDecoder.textLength()) : "n/a");
+                    text != null ? text : "n/a");
+            if (connector != null) {
+                connector.onMarketDataRequestReject(mdReqId, text);
+            }
         } catch (final RuntimeException e) {
             onDecodeFailure.run();
             LOG.warn("Failed to decode MarketDataRequestReject on session.id={}: {}",

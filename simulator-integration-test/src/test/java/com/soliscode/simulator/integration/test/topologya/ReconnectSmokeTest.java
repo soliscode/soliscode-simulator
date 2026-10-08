@@ -54,8 +54,9 @@ final class ReconnectSmokeTest {
     /// Nothing else quotes in this test, so a buy at this price rests.
     private static final long RESTING_PRICE_TICKS = 50L;
     private static final int MD_DEPTH = 5;
-    /// Budget for restoring a subscription: up to three reconnect attempts
-    /// (0.5 s + 1 s + 2 s of backoff) plus room for logons and snapshots.
+    /// Budget for restoring a subscription: the reconnect backoff, a re-send
+    /// after the default 2 s confirmation timeout, and room for logons and
+    /// snapshots.
     private static final long RESTORE_BUDGET_MS = 10_000L;
     private static final String OE_COMP_ID = TopologyAFixture.AGENT1_ID + ".OE";
     private static final String MD_COMP_ID = TopologyAFixture.AGENT1_ID + ".MD";
@@ -164,8 +165,8 @@ final class ReconnectSmokeTest {
         // READY means more than a re-established session here: the connector
         // reports it only once market data has arrived on the restored
         // subscription. The market can lose a request sent straight after
-        // logon, in which case a later reconnect attempt re-sends it, so the
-        // budget covers several attempts.
+        // logon, in which case the connector sends it again after its
+        // confirmation timeout, so the budget covers a re-send.
         Awaitility.await("connector READY again, subscription confirmed")
                 .atMost(RESTORE_BUDGET_MS, TimeUnit.MILLISECONDS)
                 .pollInterval(10, TimeUnit.MILLISECONDS)
