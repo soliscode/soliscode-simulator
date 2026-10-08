@@ -4,6 +4,41 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0024
+
+id: T-0024
+feature: F-004 Topology A embedded-market smoke (follow-up)
+component: simulator-connector + root POM
+tags: connector, shutdown, artio, concurrency, follow-up
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-08
+
+**Clean shutdown of the Artio polling thread**
+
+Noted at T-0019 close: `ArtioConnectorBootstrap.close()` interrupts the poll thread and joins with a timeout, then closes `FixLibrary` regardless. When the join times out, or the interrupt lands mid-`poll()`, `FixLibrary.close()` races with an in-flight `FixLibrary.poll()` and the `pollLoop` catch-all swallows the resulting exception. The shutdown works but is noisy and relies on a catch-all to hide a real race.
+
+Related, 2026-10-08: T-0025 put every `FixLibrary` and session call behind one lock, including the `FixLibrary.close()` in `close()`. A `close()` can therefore no longer overlap a `poll()` already in progress. What remains for this task: if the poll thread has not exited when the join times out, its next `poll()` runs on a closed library, and the catch-all still hides that.
+
+Acceptance criteria:
+- [x] `close()` signals the poll loop to stop and the loop exits on its own between `poll()` calls; `FixLibrary.close()` runs only after the poll thread has terminated
+- [x] If the poll thread fails to terminate within `POLL_JOIN_TIMEOUT_MS`, that is logged at WARN as its own condition rather than surfacing as a poll exception
+- [x] The `pollLoop` catch-all no longer fires during a normal shutdown; it still catches and logs genuine runtime failures
+- [x] `close()` remains idempotent and safe to call before `start` completes
+- [x] A test starts and closes the bootstrap repeatedly (at least 20 iterations) and asserts no exception is logged from the poll thread
+- [x] `TopologyAEmbeddedMarketSmokeTest` teardown produces no poll-thread exception logs
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `ArtioConnectorBootstrap.close()` now raises the shutdown flag, wakes the poll thread with `LockSupport.unpark` (it is no longer interrupted — an interrupt landing inside `poll` was one way a normal shutdown could look like a poll failure), and joins it. The loop leaves between two polls. Only after the thread has terminated does `close()` close the `FixLibrary` (under the library lock), then the `FixEngine` and `MediaDriver`. If the thread has not terminated within `POLL_JOIN_TIMEOUT_MS`, `close()` logs that at WARN as its own condition, closes the engine and driver, and hands the library close to the poll thread, which performs it as its last act; a poll thread that was waiting for the library lock re-checks the shutdown flag once inside and exits without polling. `close()` stays idempotent, works on a never-started bootstrap, cannot interleave with a start in progress (shared lifecycle monitor), and a closed bootstrap refuses to start. The catch-all remains for genuine failures and now records the exception (`pollFailure()`).
+
+One deviation from the first criterion's wording, in the timeout path only: there the library is closed by the poll thread just before it terminates, not after. No poll can follow that close, which is what the criterion protects; the alternative was leaving the library's Aeron client open for good.
+
+Tests: `ArtioConnectorBootstrapLifecycleTest` (6 tests) starts the real MediaDriver, FixEngine, and FixLibrary: 20 start/close iterations, 20 more closing immediately after start, idempotent close, close without start, start refused after close, and a forced join timeout (the test holds the library lock so the poll thread cannot stop in time). In every case the poll thread ends with no recorded failure. Connector suite is 103 tests. Smoke teardown logs no poll-thread exception. Full `mvn clean install` passes with 0 Checkstyle violations and the same 4 tooling warnings as main.
+
+Found while adding those tests, fixed in-task: `simulator-connector` could not start an Artio engine on its own classpath. It was missing `artio-session-codecs`, which holds the default FIX dictionary the engine loads by name; the Topology A smoke only worked because the market's jars brought it in. The dependency is now declared (root `dependencyManagement` and the connector POM). The connector's test JVM also needed `--add-opens java.base/sun.nio.ch=ALL-UNNAMED` for the engine; any standalone launcher of the simulator will need the same flag.
+
+Note: the poll-thread exception this task was filed for was not seen in any build log from 2026-10-07 or 2026-10-08, before or after this change, so the fix is verified by the lifecycle tests and by construction, not by a before/after reproduction.
+
 ### T-0025
 
 id: T-0025

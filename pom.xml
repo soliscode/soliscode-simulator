@@ -197,6 +197,14 @@
                 <artifactId>artio-codecs</artifactId>
                 <version>${artio.version}</version>
             </dependency>
+            <!-- Artio's default FIX dictionary (uk.co.real_logic.artio.FixDictionaryImpl),
+                 which FixEngine and FixLibrary load by name for session-level
+                 messages. Without it the engine cannot start. -->
+            <dependency>
+                <groupId>uk.co.real-logic</groupId>
+                <artifactId>artio-session-codecs</artifactId>
+                <version>${artio.version}</version>
+            </dependency>
 
             <!-- Micrometer (ADR-010) and Jackson (ADR-009) versions are managed by
                  the Spring Boot BOM, as in the market project. Pinning them here

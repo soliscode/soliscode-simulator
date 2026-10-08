@@ -56,31 +56,6 @@ Acceptance criteria:
 - [ ] `TopologyAEmbeddedMarketSmokeTest` runs with no ERROR-level decode logs
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0024
-
-id: T-0024
-feature: F-004 Topology A embedded-market smoke (follow-up)
-component: simulator-connector
-tags: connector, shutdown, artio, concurrency, follow-up
-blocked-by: []
-created: 2026-10-07
-updated: 2026-10-07
-
-**Clean shutdown of the Artio polling thread**
-
-Noted at T-0019 close: `ArtioConnectorBootstrap.close()` interrupts the poll thread and joins with a timeout, then closes `FixLibrary` regardless. When the join times out, or the interrupt lands mid-`poll()`, `FixLibrary.close()` races with an in-flight `FixLibrary.poll()` and the `pollLoop` catch-all swallows the resulting exception. The shutdown works but is noisy and relies on a catch-all to hide a real race.
-
-Related, 2026-10-08: T-0025 put every `FixLibrary` and session call behind one lock, including the `FixLibrary.close()` in `close()`. A `close()` can therefore no longer overlap a `poll()` already in progress. What remains for this task: if the poll thread has not exited when the join times out, its next `poll()` runs on a closed library, and the catch-all still hides that.
-
-Acceptance criteria:
-- [ ] `close()` signals the poll loop to stop and the loop exits on its own between `poll()` calls; `FixLibrary.close()` runs only after the poll thread has terminated
-- [ ] If the poll thread fails to terminate within `POLL_JOIN_TIMEOUT_MS`, that is logged at WARN as its own condition rather than surfacing as a poll exception
-- [ ] The `pollLoop` catch-all no longer fires during a normal shutdown; it still catches and logs genuine runtime failures
-- [ ] `close()` remains idempotent and safe to call before `start` completes
-- [ ] A test starts and closes the bootstrap repeatedly (at least 20 iterations) and asserts no exception is logged from the poll thread
-- [ ] `TopologyAEmbeddedMarketSmokeTest` teardown produces no poll-thread exception logs
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ## In Progress
 
 _(empty)_
