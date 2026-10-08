@@ -6,8 +6,10 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Thrown when an outbound {@link MarketConnector} method is called while
- * the connector is not in {@link MarketConnectorState#READY}, or when an
- * outbound buffer cannot accept the message (back-pressure).
+ * the connector is not in {@link MarketConnectorState#READY}, when an
+ * outbound buffer cannot accept the message (back-pressure), or when the
+ * underlying transport fails while sending. In every case the message
+ * was not sent.
  */
 public final class ConnectorNotReadyException extends RuntimeException {
 
@@ -22,6 +24,16 @@ public final class ConnectorNotReadyException extends RuntimeException {
     public ConnectorNotReadyException(final MarketConnectorState observedStateArg,
                                       final @Nullable String detail) {
         super(buildMessage(observedStateArg, detail));
+        this.observedState = Objects.requireNonNull(observedStateArg, "observedState");
+    }
+
+    /**
+     * The transport failed while sending; {@code cause} is the failure.
+     */
+    public ConnectorNotReadyException(final MarketConnectorState observedStateArg,
+                                      final @Nullable String detail,
+                                      final Throwable cause) {
+        super(buildMessage(observedStateArg, detail), cause);
         this.observedState = Objects.requireNonNull(observedStateArg, "observedState");
     }
 

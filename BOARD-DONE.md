@@ -4,6 +4,55 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0025
+
+id: T-0025
+feature: F-003 Artio market connector
+component: simulator-connector + simulator-agent-api + simulator-integration-test
+tags: connector, artio, order-entry, exception, investigation
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-08
+
+**`IndexOutOfBoundsException` inside `Session.trySend` when an agent submits an order**
+
+Seen once on 2026-10-07 in `TopologyAEmbeddedMarketSmokeTest` (`mvn -pl simulator-integration-test -am verify`, against market `master` at the T-0215 tip). The smoke still passed: `AgentKernel` logged `Agent SIM_AGENT2 threw handling WakeupEvent; continuing` and carried on, so the order was silently never sent.
+
+```
+java.lang.IndexOutOfBoundsException: Range [268, 268 + 2) out of bounds for length 268
+  at org.agrona.concurrent.UnsafeBuffer.ensureCapacity(UnsafeBuffer.java:825)
+  at org.agrona.AbstractMutableDirectBuffer.putShort(AbstractMutableDirectBuffer.java:393)
+  at uk.co.real_logic.artio.messages.FixMessageEncoder.putMetaData(FixMessageEncoder.java:692)
+  at uk.co.real_logic.artio.protocol.GatewayPublication.saveMessage(GatewayPublication.java:356)
+  at uk.co.real_logic.artio.session.Session.trySend(Session.java:795)
+  at com.soliscode.simulator.connector.ArtioSessionSender.send(ArtioSessionSender.java:80)
+  at com.soliscode.simulator.connector.ArtioMarketConnector.submit(ArtioMarketConnector.java:201)
+  at com.soliscode.simulator.agents.core.NoiseAgent.onWakeup(NoiseAgent.java:203)
+  at com.soliscode.simulator.kernel.AgentKernel.drain(AgentKernel.java:241)   [ForkJoinPool worker]
+```
+
+Seen again on 2026-10-08 during T-0026's full `mvn clean install` (market jars installed 08:50 that day), once in six smoke tests: same exception and frames, `Agent SIM_AGENT1 threw handling WakeupEvent`, but logged from thread `main` — the scheduler thread dispatching the wakeup synchronously — not a `ForkJoinPool` worker.
+
+The failure is in Artio's publication claim, while writing the outbound frame, on the agent's drain thread (a `ForkJoinPool` worker). Root cause not established. One hypothesis to check first, unverified: an Artio `Session` and its library's publication are single-threaded, owned by the thread that polls the `FixLibrary`; a `trySend` from the agent's drain thread racing that poll thread (or another agent's send through a shared library) could corrupt the claim. The path is outbound order entry; it does not involve market-data decoding.
+
+Acceptance criteria:
+- [x] Root cause identified and written up in the task outcome, including which threads touch the Artio `Session` / `FixLibrary` and whether shared-library mode is involved
+- [x] A test reproduces the exception deterministically, or, if it cannot be made deterministic, a stress test that hit it before the fix runs clean after it
+- [x] The defect is fixed; `Session.trySend` is only ever called in a way Artio's threading contract allows
+- [x] A failed submit is never silent: the agent learns the order was not sent (exception or rejected-submit result), and the kernel's catch-all does not hide a lost order
+- [x] If the defect is in Artio or the market's shared artifacts, it is reported there with the reproduction, and the report is linked in the task outcome
+- [x] `mvn -pl simulator-integration-test -am verify` passes with no `threw handling` ERROR line in the smoke log, and 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome — root cause: the hypothesis was right. An Artio `FixLibrary` owns one outbound `GatewayPublication` (one shared message encoder over a single-threaded publication), used by every session of the library and by the session traffic Artio sends from inside `FixLibrary.poll` (heartbeats, test requests, resends). The simulator used it from three kinds of thread with no coordination: the `simulator-artio-poll` thread polling, the agents' drain threads calling `Session.trySend` (ForkJoinPool workers, and the scheduler thread for synchronously dispatched wakeups), and the connector-creating thread calling `FixLibrary.initiate`. A send overlapping the poll thread's own send, or another agent's send, corrupted the shared encoder mid-write. Shared-session mode is not required — one library with two sessions is enough, and so is a single agent racing the poll thread. F-003's design had recorded the opposite assumption (that `trySend` and inbound dispatch use disjoint state). The market project documents the same Artio behaviour and the same remedy in its `SessionOutboundWriter`.
+
+Fix: `ArtioConnectorBootstrap` owns one fair, reentrant `libraryLock`. The poll loop holds it around each `poll`; `ArtioSessionSender` holds it around `trySend`, `isActive`, and `requestDisconnect` (and encodes inside it); `initiate`, the wait on its reply, `isConnected`, and `FixLibrary.close` hold it too. Fair, so a sender waits for at most the poll in progress; reentrant, because `poll` runs handlers that may send.
+
+Never silent: a `RuntimeException` from the transport during `submit` / `cancel` / `replace` / `subscribe` is logged at ERROR and rethrown as `ConnectorNotReadyException` carrying the original as cause — the failure the `MarketConnector` contract documents, which `NoiseAgent` already counts as a submit failure. It no longer reaches the kernel's catch-all as an unrelated handler crash.
+
+Tests: `ConcurrentSendStressTest` (integration) runs two threads submitting 20,000 orders each through separate connectors against the live poll thread. It failed before the fix, and fails again with the lock temporarily disabled (both times `IndexOutOfBoundsException` in `Session.trySend`, the second time surfaced as `ConnectorNotReadyException` with that cause); it passes with the fix. Not deterministic, so this is the stress-test form of the reproduction criterion. `ArtioSessionSenderLockingTest` checks each session call is made with the lock held and fails the build if any class other than the lock's two owners calls `trySend` or `FixLibrary.poll`. Connector suite is 97 tests; integration suite is 7. Smoke setup was extracted into `TopologyAFixture`, shared by the smoke and the stress test. Full `mvn clean install` and `mvn -pl simulator-integration-test -am verify` pass with no `threw handling` line, 0 Checkstyle violations, and the same 4 tooling warnings as main.
+
+Not an Artio or market defect: the misuse was the simulator's, so nothing was reported upstream. The account of Artio's internals above (one publication and encoder per library) is taken from the market project's `SessionOutboundWriter` analysis and is consistent with the stack traces and with the stress test's behaviour with and without the lock; Artio's own source was not read for this task. F-003 (design thread model, R-13, AC-18 to AC-20) and F-004 docs updated. Sibling note added to T-0024, whose close-versus-poll race this lock narrows.
+
 ### T-0026
 
 id: T-0026

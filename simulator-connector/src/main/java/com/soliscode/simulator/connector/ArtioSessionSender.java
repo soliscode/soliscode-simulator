@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Objects;
+import java.util.concurrent.locks.Lock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,9 +26,18 @@ import uk.co.real_logic.artio.session.Session;
  *
  * <p>Per F-003. The encoders are pre-allocated mutable flyweights;
  * each {@code send} call resets and re-populates the relevant encoder
- * before calling {@link Session#trySend(Encoder)}. The encoders are
- * accessed only from the agent's drain thread (per {@link SessionSender}'s
- * threading contract), so no synchronisation is required around them.
+ * before calling {@link Session#trySend(Encoder)}.
+ *
+ * <p>Threading: an Artio {@code Session} is not thread-safe, and every
+ * session of a {@code FixLibrary} publishes through the one outbound
+ * publication that library owns — as do the heartbeats and other
+ * session traffic Artio sends from inside {@code FixLibrary.poll}. So
+ * every call this class makes on the session is made holding the
+ * library lock supplied at construction, the same lock {@link
+ * ArtioConnectorBootstrap} holds around each poll. Without it, a send
+ * from an agent's drain thread interleaves with the poll thread, or
+ * with another agent's send, and corrupts the publication's shared
+ * encoder (T-0025). The lock also covers this sender's own encoders.
  *
  * <p>Note on {@code transactTime}: FIX 4.4 expects the UTC timestamp
  * formatted as {@code YYYYMMDD-HH:MM:SS.sss}. v1 takes the value from
@@ -44,6 +54,7 @@ public final class ArtioSessionSender implements SessionSender {
 
     private final Session session;
     private final String compId;
+    private final Lock libraryLock;
 
     // Pre-allocated encoders. Reused across calls; reset before each populate.
     private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
@@ -51,15 +62,43 @@ public final class ArtioSessionSender implements SessionSender {
     private final OrderCancelReplaceRequestEncoder replaceEncoder = new OrderCancelReplaceRequestEncoder();
     private final MarketDataRequestEncoder mdRequestEncoder = new MarketDataRequestEncoder();
 
-    public ArtioSessionSender(final Session sessionArg, final String compIdArg) {
+    /**
+     * @param sessionArg     the Artio session to send on
+     * @param compIdArg      the session's {@code SenderCompID}
+     * @param libraryLockArg the lock serialising all use of the
+     *                       session's {@code FixLibrary}, including its
+     *                       poll; must be reentrant, because the poll
+     *                       invokes handlers that may send
+     */
+    public ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg) {
         this.session = Objects.requireNonNull(sessionArg, "session");
         this.compId = Objects.requireNonNull(compIdArg, "compId");
+        this.libraryLock = Objects.requireNonNull(libraryLockArg, "libraryLock");
     }
 
     @Override
     public boolean send(final FixOutboundMessage message) {
         Objects.requireNonNull(message, "message");
-        final Encoder encoder = switch (message) {
+        final long result;
+        libraryLock.lock();
+        try {
+            result = session.trySend(encode(message));
+        } finally {
+            libraryLock.unlock();
+        }
+        if (result < 0) {
+            // Artio's negative return codes signal back-pressure or session
+            // not-LoggedOn. Treat both as "not accepted" — the caller throws
+            // ConnectorNotReadyException.
+            LOG.debug("Artio Session.trySend returned {} on {} for compId={}",
+                    result, message.getClass().getSimpleName(), compId);
+            return false;
+        }
+        return true;
+    }
+
+    private Encoder encode(final FixOutboundMessage message) {
+        return switch (message) {
             case FixOutboundMessage.NewOrder n -> {
                 populateNewOrder(newOrderEncoder, n);
                 yield newOrderEncoder;
@@ -77,26 +116,26 @@ public final class ArtioSessionSender implements SessionSender {
                 yield mdRequestEncoder;
             }
         };
-        final long result = session.trySend(encoder);
-        if (result < 0) {
-            // Artio's negative return codes signal back-pressure or session
-            // not-LoggedOn. Treat both as "not accepted" — the caller throws
-            // ConnectorNotReadyException.
-            LOG.debug("Artio Session.trySend returned {} on {} for compId={}",
-                    result, message.getClass().getSimpleName(), compId);
-            return false;
-        }
-        return true;
     }
 
     @Override
     public boolean isLoggedOn() {
-        return session.isActive();
+        libraryLock.lock();
+        try {
+            return session.isActive();
+        } finally {
+            libraryLock.unlock();
+        }
     }
 
     @Override
     public void requestDisconnect() {
-        session.requestDisconnect();
+        libraryLock.lock();
+        try {
+            session.requestDisconnect();
+        } finally {
+            libraryLock.unlock();
+        }
     }
 
     @Override

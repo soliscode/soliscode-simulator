@@ -84,6 +84,12 @@ The market answers a cancel or replace with an `ExecutionReport` (`CANCELED`, `R
 
 In every such event `clOrdId` is the id the connector returned from `cancel` / `replace`, and `origClOrdId` is the order the request targeted. Both come from the market's `ClOrdID` and `OrigClOrdID`, and a reject's request kind from its `CxlRejResponseTo`; the connector passes them through and keeps no record of its own requests. `rejectReason` is the market's `CxlRejReason`. Reports for a replaced order after the `REPLACED` confirmation carry no `origClOrdId`.
 
+### R-13 — A message is sent or the agent is told it was not
+
+Every outbound call (`submit`, `cancel`, `replace`, `subscribe`) either hands the message to the session or throws `ConnectorNotReadyException`. That covers a connector that is not `READY`, back-pressure, and a failure inside the transport; in the last case the exception carries the transport's exception as its cause and the failure is logged at ERROR. No path drops a message silently.
+
+The connector never uses an Artio `FixLibrary` or `Session` from two threads at once. All sessions of a library, and Artio's own session traffic sent during `poll`, publish through one outbound publication that is not thread-safe, so every poll and every session call is serialised on one lock per library.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -107,6 +113,10 @@ In every such event `clOrdId` is the id the connector returned from `cancel` / `
 | AC-16 | Cancel and replace confirmations, including pending states, are delivered as `ExecutionReportEvent`s with the request's `ClOrdId` and the original order's `origClOrdId`, as carried on the wire. | Unit (`ArtioCancelReplaceFlowTest`) |
 | AC-17 | An inbound `OrderCancelReject` is delivered as an `OrderCancelRejectEvent` identifying the request, the targeted order, and whether a cancel or a replace was rejected. | Unit (`ArtioCancelReplaceFlowTest`) |
 
+| AC-18 | Every session call (`trySend`, `isActive`, `requestDisconnect`) is made holding the library lock, and no class outside the lock's two owners calls `trySend` or `FixLibrary.poll`. | Unit (`ArtioSessionSenderLockingTest`) |
+| AC-19 | A transport exception during any outbound call reaches the caller as `ConnectorNotReadyException` with the original as cause. | Unit (`ArtioMarketConnectorTest`) |
+| AC-20 | Two threads submitting concurrently through separate connectors, against the running poll thread, complete without any failure other than back-pressure. | Integration (`ConcurrentSendStressTest`) |
+
 ## Configuration
 
 | Parameter | Values | Default | Description |
@@ -122,7 +132,7 @@ In every such event `clOrdId` is the id the connector returned from `cancel` / `
 
 ## Edge Cases
 
-- **`submit()` from inside an inbound handler** — agent handler runs on the kernel's drain thread; `submit` is callable from there. The connector must be thread-safe for outbound calls from the agent's drain thread *and* inbound dispatch from Artio's I/O thread. Outbound + inbound use disjoint Artio APIs; both are safe.
+- **`submit()` from inside an inbound handler** — agent handler runs on the kernel's drain thread; `submit` is callable from there. The connector must be safe for outbound calls from the agent's drain thread while Artio's poll thread is dispatching inbound messages. Artio itself is single-threaded per library, so the connector serialises every library and session call on one lock (see R-13).
 - **Connector loses a session mid-`submit`** — the submit is attempted; if Artio reports the session as not currently `LOGGED_ON`, the connector throws `ConnectorNotReadyException` and the agent sees the failure. The order is not buffered for later send.
 - **Inbound message for a session that has dropped** — late-arriving messages on a disconnected session are dropped with a logged warning. Artio's session-store mechanism handles sequence-number recovery on reconnect.
 - **Heartbeat-watchdog timeout while connector is `READY`** — Artio detects the missed heartbeat and disconnects the session. The connector receives the session-down callback and transitions to `DEGRADED`. Reconnect logic (if enabled) kicks in.

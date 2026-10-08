@@ -192,6 +192,38 @@ final class ArtioMarketConnectorTest {
     }
 
     @Test
+    void shouldSurfaceTransportFailureOnSubmitAsConnectorNotReady() {
+        bringConnectorToReady();
+        final IndexOutOfBoundsException transportFailure = new IndexOutOfBoundsException("corrupt claim");
+        oe.setSendFailure(transportFailure);
+        final Order order = new Order("AAPL", Side.BUY, OrderType.LIMIT, TimeInForce.DAY,
+                100, 19000, null);
+
+        // The agent must see the documented failure, not a transport-specific exception.
+        assertThatThrownBy(() -> connector.submit(order))
+                .isInstanceOf(ConnectorNotReadyException.class)
+                .hasMessageContaining("transport failure on OE session")
+                .hasCause(transportFailure);
+        assertThat(oe.sent()).isEmpty();
+    }
+
+    @Test
+    void shouldSurfaceTransportFailureOnCancelAndSubscribe() {
+        bringConnectorToReady();
+        oe.setSendFailure(new IllegalStateException("oe down"));
+        md.setSendFailure(new IllegalStateException("md down"));
+
+        assertThatThrownBy(() -> connector.cancel(
+                new CancelRequest(new ClOrdId("AGENT01-1"), "AAPL", Side.BUY, 100)))
+                .isInstanceOf(ConnectorNotReadyException.class)
+                .hasMessageContaining("OE session");
+        assertThatThrownBy(() -> connector.subscribe(
+                new MarketDataSubscriptionRequest(List.of("AAPL"), 5, false, false)))
+                .isInstanceOf(ConnectorNotReadyException.class)
+                .hasMessageContaining("MD session");
+    }
+
+    @Test
     void shouldEnqueueExecutionReportToMailbox() {
         bringConnectorToReady();
         final ExecutionReportEvent fill = new ExecutionReportEvent(

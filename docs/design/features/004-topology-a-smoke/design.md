@@ -302,6 +302,12 @@ The embedded market must share this build's Spring Boot major version, because `
 
 Agent registration moved out of `@BeforeEach`: the setup now stops at two `READY` connectors, and each test registers the agents it needs. The amend smokes register only the scripted agent, on `SIM_AGENT1`'s connector, so the book holds nothing but its order and it cannot match.
 
+### Shared fixture and the concurrent-send stress test
+
+`TopologyAFixture` (test sources) holds what every Topology A test needs: the embedded market booted on free ports and opened, the Artio bootstrap, the kernel and scheduler, and one `READY` connector per simulator agent. It also owns the R-10 teardown order. `TopologyAEmbeddedMarketSmokeTest` and `ConcurrentSendStressTest` both start from it.
+
+`ConcurrentSendStressTest` (T-0025) runs two threads, one per connector, each submitting 20,000 one-lot orders on opposite sides at one price as fast as back-pressure allows, while the poll thread runs. It fails on any submit failure other than back-pressure and checks both connectors are still `READY`. Before sends and polls were serialised it failed within seconds with `IndexOutOfBoundsException` from `Session.trySend`. The market rejects part of the flow on its exposure limit; that is irrelevant to the test, which is about the send path.
+
 ### Fixture YAML shape
 
 `simulator-integration-test/src/test/resources/topology-a/market-config.yml` is a minimal copy of the market's own `application-topology-a.yml` with:
@@ -355,7 +361,7 @@ sequenceDiagram
 |-----------|----------|
 | Market context fails to start | `SpringApplicationBuilder.run(...)` throws; test fails fast. |
 | Logon times out | `ArtioConnectorBootstrap.initiate` throws `ArtioInitiationException`; `createSplitConnector` wraps with `connector.onFailure(...)` so the agent observes `FAILED`; the test's `Awaitility` on `READY` fails with a clear timeout message. |
-| `Session.trySend` returns negative (back-pressure / not LoggedOn) | `ArtioSessionSender.send` returns false; connector throws `ConnectorNotReadyException`; `NoiseAgent.onWakeup` swallows and re-schedules. The agent may still hit the `≥1 ER` criterion on a later wakeup. |
+| `Session.trySend` returns negative (back-pressure / not LoggedOn), or throws | `ArtioSessionSender.send` returns false or throws; either way the connector throws `ConnectorNotReadyException`; `NoiseAgent.onWakeup` counts the failure and re-schedules. The agent may still hit the `≥1 ER` criterion on a later wakeup. |
 | Inbound `ExecutionReport` for an unknown `session.id()` | `ArtioInboundSessionHandler` logs at WARN and drops. |
 | Teardown order inverted (bootstrap closed before market context) | Documented constraint; the smoke teardown enforces the right order via sequential `@AfterEach` statements. |
 | Polling thread throws | The thread logs and exits; `close()` joins normally. The bootstrap is one-shot per test, so a poll-thread crash effectively fails subsequent FIX traffic — Awaitility will time out on `READY`. |
