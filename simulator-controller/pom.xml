@@ -10,11 +10,13 @@
     </parent>
     <artifactId>simulator-controller</artifactId>
     <packaging>jar</packaging>
-    <description>Simulation controller process: FundamentalEngine (ADR-006), EventTimeline (ADR-007), AgentRegistry, MarketLauncher (ADR-003 managed mode), scenario report aggregator (ADR-010). Implementation deferred to later sessions.</description>
+    <description>Simulation controller process: FundamentalEngine (ADR-006), EventTimeline (ADR-007), AgentRegistry, MarketLauncher (ADR-003 managed mode), scenario report aggregator (ADR-010). FundamentalEngine is implemented (F-006); the rest is deferred.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-config</artifactId></dependency>
         <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
     </dependencies>
 </project>

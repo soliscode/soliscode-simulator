@@ -25,9 +25,16 @@ final class RecordingTradingAgent extends TradingAgent {
     private int reconnects;
     private boolean recording = true;
 
+    private final FakeKernel clock = new FakeKernel();
+
     RecordingTradingAgent(final MarketConnector connector, final List<String> instruments) {
         super(new AgentId("AGENT"), connector, instruments);
-        AgentDriver.wireKernel(this, new FakeKernel());
+        AgentDriver.wireKernel(this, clock);
+    }
+
+    /** The agent's clock, for tests that need simulated time to pass. */
+    FakeKernel clock() {
+        return clock;
     }
 
     @Nullable OpenOrder buy(final long quantity, final long price) {

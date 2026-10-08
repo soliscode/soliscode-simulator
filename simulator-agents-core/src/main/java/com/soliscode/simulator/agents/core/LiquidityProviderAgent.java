@@ -18,7 +18,9 @@ import com.soliscode.simulator.agent.api.TimeInForce;
  *   <li>two-sided quote management — one bid and one ask order per
  *       instrument, moved to a target price and size with the fewest
  *       messages: a new order when there is none, a replace when the
- *       target changed, a cancel when a side should not be quoted;</li>
+ *       target changed, a cancel when a side should not be quoted; a
+ *       quote the market has stranded is given up and replaced with a
+ *       fresh one;</li>
  *   <li>a view of the market without the agent's own quotes in it;
  *       and</li>
  *   <li>an inventory skew helper.</li>
@@ -39,14 +41,19 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
         this.askQuotes = new OpenOrder[instrumentsArg.size()];
     }
 
-    /** The agent's working bid in the instrument, or {@code null}. */
+    /** The bid the agent is managing in the instrument, or {@code null}. */
     public final @Nullable OpenOrder bidQuote(final int instrument) {
-        return working(bidQuotes[instrument]);
+        return managed(bidQuotes[instrument]);
     }
 
-    /** The agent's working ask in the instrument, or {@code null}. */
+    /** The ask the agent is managing in the instrument, or {@code null}. */
     public final @Nullable OpenOrder askQuote(final int instrument) {
-        return working(askQuotes[instrument]);
+        return managed(askQuotes[instrument]);
+    }
+
+    private @Nullable OpenOrder managed(final @Nullable OpenOrder held) {
+        final OpenOrder order = working(held);
+        return order == null || isStranded(order) ? null : order;
     }
 
     /**
@@ -64,23 +71,27 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
         askQuotes[instrument] = work(instrument, Side.SELL, askQuotes[instrument], askPriceTicks, askQuantity);
     }
 
-    /** Best bid in the market that is not the agent's own quote, or {@link #NO_PRICE}. */
+    /**
+     * Best bid in the market that is not entirely the agent's own, or
+     * {@link #NO_PRICE}. Every order of the agent's counts as its own,
+     * including one it no longer manages because the market stranded it.
+     */
     protected final long externalBestBid(final int instrument) {
-        final OpenOrder own = working(bidQuotes[instrument]);
         for (int level = 0; level < bidLevelCount(instrument); level++) {
-            if (!isOnlyOwn(own, bidPrice(instrument, level), bidSize(instrument, level))) {
-                return bidPrice(instrument, level);
+            final long price = bidPrice(instrument, level);
+            if (bidSize(instrument, level) > workingQuantityAt(instrument, Side.BUY, price)) {
+                return price;
             }
         }
         return NO_PRICE;
     }
 
-    /** Best ask in the market that is not the agent's own quote, or {@link #NO_PRICE}. */
+    /** Best ask in the market that is not entirely the agent's own, or {@link #NO_PRICE}. */
     protected final long externalBestAsk(final int instrument) {
-        final OpenOrder own = working(askQuotes[instrument]);
         for (int level = 0; level < askLevelCount(instrument); level++) {
-            if (!isOnlyOwn(own, askPrice(instrument, level), askSize(instrument, level))) {
-                return askPrice(instrument, level);
+            final long price = askPrice(instrument, level);
+            if (askSize(instrument, level) > workingQuantityAt(instrument, Side.SELL, price)) {
+                return price;
             }
         }
         return NO_PRICE;
@@ -122,7 +133,8 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
                                      final long priceTicks,
                                      final long quantity) {
         // An order that has filled completely is still held until its close is processed.
-        final OpenOrder current = working(held);
+        // A stranded order cannot be steered at all: leave it be and quote afresh.
+        final OpenOrder current = working(held) == null || isStranded(held) ? null : held;
         if (quantity <= 0L || priceTicks == NO_PRICE) {
             if (current != null) {
                 cancel(current);
@@ -142,9 +154,5 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
 
     private static @Nullable OpenOrder working(final @Nullable OpenOrder order) {
         return order != null && order.leavesQty() > 0L ? order : null;
-    }
-
-    private static boolean isOnlyOwn(final @Nullable OpenOrder own, final long levelPrice, final long levelSize) {
-        return own != null && own.priceTicks() == levelPrice && levelSize <= own.leavesQty();
     }
 }

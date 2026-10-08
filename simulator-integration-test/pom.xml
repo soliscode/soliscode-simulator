@@ -41,6 +41,7 @@
         <!-- Simulator side under test -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-kernel</artifactId><scope>test</scope></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agents-core</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-controller</artifactId><scope>test</scope></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-connector</artifactId><scope>test</scope></dependency>
 
         <!-- Sibling market application — embedded via Spring in the smoke test (F-004 R-01). -->

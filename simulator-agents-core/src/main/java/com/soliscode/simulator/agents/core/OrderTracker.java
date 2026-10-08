@@ -165,6 +165,7 @@ final class OrderTracker {
         private boolean reconciling;
         /** Set when the market has said the order is finished but the report that finished it has not arrived. */
         private boolean awaitingFinalReport;
+        private long awaitingFinalReportSince;
 
         @Override
         public ClOrdId clOrdId() {
@@ -218,8 +219,16 @@ final class OrderTracker {
             this.reconciling = true;
         }
 
-        void markAwaitingFinalReport() {
-            this.awaitingFinalReport = true;
+        void markAwaitingFinalReport(final long nowNanos) {
+            if (!awaitingFinalReport) {
+                this.awaitingFinalReport = true;
+                this.awaitingFinalReportSince = nowNanos;
+            }
+        }
+
+        /** Whether the order has been awaiting its final report for at least {@code patienceNanos}. */
+        boolean isStranded(final long nowNanos, final long patienceNanos) {
+            return awaitingFinalReport && nowNanos - awaitingFinalReportSince >= patienceNanos;
         }
 
         void fill(final long newCumQty, final long newLeavesQty) {

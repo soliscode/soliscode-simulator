@@ -15,14 +15,15 @@ import com.soliscode.simulator.agent.api.TimeInForce;
 /**
  * Behavioural base for agents that act at moments of their own
  * choosing and trade against liquidity others have posted (ADR-005).
- * It adds two helpers to {@link TradingAgent} and no required state:
+ * It adds these helpers to {@link TradingAgent} and no required state:
  *
  * <ul>
  *   <li>an arrival process — the agent wakes at exponentially
  *       distributed intervals, a Poisson process at a configured rate;
  *       and</li>
  *   <li>one-sided order construction — an order priced to trade at
- *       once against the best opposite quote.</li>
+ *       once against the best opposite quote; and</li>
+ *   <li>a position-limit check that counts orders still in flight.</li>
  * </ul>
  *
  * <p>One arrival process drives all of an agent's instruments: on each
@@ -64,6 +65,24 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
         final double seconds = -Math.log(1.0 - rng.nextDouble()) / arrivalRateHz;
         final long delayNanos = Math.max(1L, (long) (seconds * NANOS_PER_SECOND));
         kernel().scheduleWakeup(id(), delayNanos, ARRIVAL_TAG);
+    }
+
+    /**
+     * Whether one more order of {@code quantity} on {@code side} keeps
+     * the agent inside a position limit. Orders already sent that have
+     * not reported yet count: several arrivals can pass before the
+     * first fill comes back. An order that leaves the agent no further
+     * out than it is now is always allowed, so a position over the
+     * limit can be worked back.
+     */
+    protected final boolean withinPositionLimit(final int instrument,
+                                                final Side side,
+                                                final long quantity,
+                                                final long maxPosition) {
+        final long direction = PositionBook.isBuy(side) ? 1L : -1L;
+        final long position = position(instrument);
+        final long projected = position + direction * (workingQuantity(instrument, side) + quantity);
+        return Math.abs(projected) <= maxPosition || Math.abs(projected) < Math.abs(position);
     }
 
     /**

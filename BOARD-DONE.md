@@ -4,6 +4,46 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0032
+
+id: T-0032
+feature: F-006 Fundamental value process (first slice)
+component: simulator-controller + simulator-agents-core + simulator-agent-api + simulator-integration-test + docs
+tags: fundamental-value, ornstein-uhlenbeck, private-signal, value-agent, feature-spec
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Fundamental value process, first slice — the process, private observations, and a `ValueAgent`**
+
+The agents so far trade on the market's own prices: a market maker, a momentum trader, noise. Nothing anchors the price to anything, and in the F-005 smoke it simply drifts. ADR-006 gives each instrument a fundamental value — an Ornstein-Uhlenbeck process the controller owns, moved by event-driven jumps — and lets chosen agents see private noisy observations of it. This task builds that process, the observation channel, and the first agent that trades on it.
+
+In scope: the `FundamentalEngine`, delivery of `PrivateSignal` observations in a single process, and `ValueAgent`. Not in scope, because each needs something that does not exist yet: jumps driven by `MarketEvent`s (the event timeline of ADR-007; the engine gets the jump operation, with nothing yet to call it), `InformedAgent` (its edge is advance delivery of those events), delivery to agents in other processes (the control plane of ADR-002 / ADR-008), scenario configuration (ADR-009), and controller-side metrics of the process (ADR-010).
+
+Acceptance criteria:
+- [x] `docs/design/features/006-fundamental-value/requirements.md` and `design.md` exist, covering this slice and naming what later slices add
+- [x] `FundamentalEngine` in `simulator-controller` keeps an independent Ornstein-Uhlenbeck process per instrument, configured with a long-term mean, a mean-reversion rate, a volatility, and a starting value
+- [x] The process advances on simulated time, lazily and exactly: its value at a time is drawn from the closed-form transition over the gap since it was last computed, so the result does not depend on how often it is asked
+- [x] An instrument can be configured with a floor of zero, and a jump can be applied to an instrument's value at the current time, after which the process continues from the new value
+- [x] An agent can be subscribed to an instrument with an observation noise and a rate, and then receives `PrivateSignal`s on the must-deliver lane at that rate in simulated time, each the process value plus Gaussian noise; zero noise gives the value itself
+- [x] Agent code cannot read the process: the only path from the engine to an agent is the `PrivateSignal`
+- [x] `ValueAgent` in `simulator-agents-core` forms an estimate of fundamental value from its observations, and buys when the market offers below its estimate by more than a threshold, sells when the market bids above it by more than the threshold, within a position limit
+- [x] Unit tests cover the process statistically (reversion to the mean, the stationary spread, agreement between one long step and many short ones), jumps, the floor, observation noise and cadence, and `ValueAgent`'s estimate and trading rule, with no market
+- [x] A Topology A smoke starts the market around one price with the fundamental value well away from it, runs value agents against a market maker, and asserts the market price moves to the fundamental value and stays near it, with every agent's position matching the fill ledger and positions netting to zero
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `FundamentalEngine` in `simulator-controller` — the module's first code — keeps an Ornstein-Uhlenbeck process per instrument (`FundamentalParameters`: mean, reversion, volatility, starting value, optional floor at zero). `OrnsteinUhlenbeckProcess` is advanced lazily and drawn from the exact transition over each gap, so there is no step size and no ticking. `applyJump` moves a value at the current time. `subscribe(agent, instrument, noise, rate)` delivers `PrivateSignal`s of the new category `FUNDAMENTAL_OBSERVATION` on a `MailboxSink`, on a schedule kept through the engine's own `SimulationClock` interface, so the controller does not depend on the kernel. Agents cannot reach the engine: the agent modules do not depend on the controller module, and a test keeps it so. `ValueAgent` (`simulator-agents-core`) estimates fundamental value with a Kalman filter using the process's own dynamics, and trades when the best opposite quote is beyond a threshold from its estimate, within a position limit that counts orders in flight; that check moved into `LiquidityTakerAgent` and `MomentumAgent` now shares it. F-006 `requirements.md` and `design.md` written.
+
+Tests: `FundamentalEngineTest` 19 (exact reversion with no volatility; stationary mean and spread over 20,000 samples; one step against two hundred over 20,000 paths; random walk; jumps; floor; observation cadence, noise size, independence between subscribers; configuration errors; the module-dependency guard), all seeded. `ValueAgentTest` 15. Agents module is now 81 tests. Smoke `FundamentalValueSmokeTest`: the market maker opens around 100, the fundamental sits near 130, two value agents with observation noise of 2 and 4 ticks are subscribed at 5 Hz. The market reaches the fundamental within about a second of simulated time and stays within a few ticks of it for the remaining eleven; the test asserts every sample from the seventh second on is within 8 ticks, plus the ledger and net-zero checks. Integration suite is 13 tests. Full `mvn clean install` and both acceptance commands pass with 0 Checkstyle violations and no ErrorProne or NullAway findings.
+
+Found by running the smoke repeatedly, fixed in-task:
+- Market defect (reported to the user for the market project): the market's session layer does not raise its count of an order's remaining quantity when a replace raises the order's total. Once fills exceed the original quantity it believes the order finished and answers every cancel or replace "order already terminal", while the order is still resting in the book. The market maker triggers this by restoring a partly filled quote's size with a replace. In about one run in four a quote stuck this way.
+- Simulator weakness one: an order waiting for a final report that never comes waited for ever, and the maker stopped quoting that side. `TradingAgent` now counts such an order as stranded after two simulated seconds; it stays tracked, and `LiquidityProviderAgent` quotes afresh beside it (F-005 R-06, AC-12).
+- Simulator weakness two: the maker then took its own stranded order for another participant's quote and chased it, sending the price 12 ticks off. `externalBestBid/Ask` now exclude everything the agent has working at a level, through `TradingAgent.workingQuantityAt`.
+- `TopologyAFixture.runPaced` waited a full step after each step's work, so twelve simulated seconds took thirty-seven; it now paces against wall-clock deadlines.
+
+Limits, recorded in F-006: nothing calls `applyJump` yet, since the event timeline (ADR-007) does not exist; observations are delivered in-process only; the engine and the value agents are configured in code, and the agents are simply told the process's true parameters; a stranded order stays in the market's book for the rest of the run; the market maker knows nothing of the fundamental and loses to the value agents in every run.
+
 ### T-0031
 
 id: T-0031

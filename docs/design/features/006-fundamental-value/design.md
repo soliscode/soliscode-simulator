@@ -1,0 +1,118 @@
+# Feature 006 — Fundamental value process: Design
+
+## Summary
+
+`FundamentalEngine`, in `simulator-controller`, keeps an Ornstein-Uhlenbeck process per instrument and delivers private noisy observations of it to subscribed agents as `PrivateSignal`s. `ValueAgent`, in `simulator-agents-core`, turns those observations into an estimate with a Kalman filter and trades the market toward it. A smoke shows the result end to end: a market that opens far from the fundamental value is traded to it and held there.
+
+## Scope
+
+**In scope (this slice):**
+- `FundamentalEngine`, `FundamentalParameters`, `OrnsteinUhlenbeckProcess`, and the `SimulationClock` the engine runs on
+- The `FUNDAMENTAL_OBSERVATION` category of `PrivateSignal`
+- `ValueAgent`
+- Unit tests for both; a Topology A smoke
+
+**Out of scope:** see requirements.md. In short: event-driven jumps beyond the operation itself, `InformedAgent`, cross-process delivery, scenario configuration, and metrics.
+
+## Derivation Notes
+
+| Question | Decision | Why |
+|----------|----------|-----|
+| Step the process, or draw it exactly? | Draw it exactly over each gap. | ADR-006 offers an Euler step and a lazy closed form. The closed form is exact at any gap, so there is no step size to choose and no error to bound, and it is what makes laziness possible. |
+| When is a process computed? | Only when an observation falls due, a jump is applied, or its value is read. | The cost should follow the number of subscribers and their rates, not simulated time (ADR-006). |
+| How does the engine tell the time? | Through a `SimulationClock` interface of its own: the current time, and "call me at". | The controller is a separate process in other topologies and must not depend on `simulator-kernel`. In a single process the kernel's scheduler is adapted to it. |
+| How do observations reach an agent? | The engine enqueues a `PrivateSignal` on a `MailboxSink`. | That is the kernel's existing way in, with the must-deliver lane ADR-006 asks for. In a single process the sink is the kernel. |
+| How is the process kept from agents? | By the module graph. | Agents live in `simulator-agents-core`, which does not depend on `simulator-controller`, so no agent can be handed an engine. A test checks the dependency stays absent. |
+| How does `ValueAgent` estimate? | A Kalman filter with the process's own dynamics. | The process is linear and Gaussian and so is the noise, so the Kalman filter is the best possible estimate and is two lines of arithmetic. ABIDES's value agent does the equivalent Bayesian update. |
+| What does `ValueAgent` trade against? | The best quote on the other side, when it is beyond a threshold from the estimate. | The agent takes liquidity; it trades only when the market is wrong by more than its own uncertainty and costs make worthwhile, and the threshold is that margin. |
+| Where does randomness come from? | One seed source given to the engine; each instrument and each subscription gets its own generator from it. | Instruments and subscribers stay independent, and a seeded run is repeatable, which the statistical tests rely on. ADR-006 does not require reproducibility, but nothing is lost by having it. |
+
+## Implementation Approach
+
+### The process
+
+`OrnsteinUhlenbeckProcess` holds a value and the simulated time it is valid at. `advanceTo(now)` with `d` seconds since then draws the new value from a normal distribution with
+
+- mean `mean + (value − mean) · e^(−k·d)`
+- variance `volatility² · (1 − e^(−2·k·d)) / (2·k)`
+
+where `k` is the reversion rate. With `k = 0` the mean is the current value and the variance is `volatility² · d`: a random walk. If the instrument is floored, a negative result is reflected. A time at or before the one already computed returns the value unchanged.
+
+`jump(now, amount)` advances to `now`, adds the amount, reflects if floored, and leaves the process to continue from there.
+
+### The engine
+
+`FundamentalEngine` maps each instrument to its process and holds the list of subscriptions. `subscribe(agent, instrument, noise, rate)` computes the interval from the rate and schedules the first observation one interval ahead. When an observation falls due the engine advances the instrument's process to that time, adds the subscription's noise, enqueues the `PrivateSignal`, and schedules the next. The signal is stamped with the time it fell due.
+
+`value(instrument)` advances the process to the clock's current time and returns it. It is public because the controller needs it — for reporting, and for tests — and it is unreachable from agent code.
+
+All methods are synchronised: observations are produced on the thread that advances the clock, while configuration and reads may come from another.
+
+### The agent's belief
+
+`ValueAgent` keeps, per instrument, an estimate `m`, a variance `P`, and the time of its last observation. It starts with `m` at the process mean and `P` at the stationary variance `volatility² / (2·k)`.
+
+On an observation `y` at a time `d` seconds after the last:
+
+1. **Predict.** `m ← mean + (m − mean)·e^(−k·d)` and `P ← P·e^(−2·k·d) + volatility²·(1 − e^(−2·k·d)) / (2·k)`.
+2. **Update.** With `R` the observation noise variance and `K = P / (P + R)`: `m ← m + K·(y − m)` and `P ← (1 − K)·P`.
+
+With no noise `K` is 1: the agent believes the observation and its uncertainty is zero until time passes.
+
+The estimate used for trading is the one from the last observation; it is not carried forward to the moment of the trade. At the rates in use the difference is small.
+
+### The agent's trading
+
+On each arrival, for each instrument observed at least once: buy if `bestAsk < m − threshold`, sell if `bestBid > m + threshold`. The order is `LiquidityTakerAgent.take`, immediate-or-cancel at the opposite best. `withinPositionLimit`, moved into `LiquidityTakerAgent` so that `MomentumAgent` and `ValueAgent` share it, counts working orders as well as the position.
+
+### The smoke
+
+`FundamentalValueSmokeTest` builds an engine on the fixture's scheduler and mailbox, gives `AAPL` a fundamental around 130, and starts a market maker whose reference price is 100. Two value agents, with observation noise of 2 and 4 ticks, are subscribed at five observations a second. Simulated time is run paced to the wall clock for twelve seconds, sampling the market mid and the fundamental every half second.
+
+In practice the market reaches the fundamental within about a second and then sits within a few ticks of it. The test asserts that the first sample is well below the fundamental, that every sample from the seventh second on is within eight ticks, and the usual book checks against the `FillLedger`.
+
+Running this smoke repeatedly exposed a market defect and a simulator weakness, both recorded in F-005. In about one run in four, the market stopped accepting replaces for one of the maker's quotes, answering "order already terminal" for an order still resting in its book. The trigger is the maker's own behaviour: after a partial fill it restores its quote's size with a replace that raises the order's total quantity, and the market's session layer does not raise its own count of the order's remaining quantity to match, so once the fills exceed the original quantity it believes the order finished. The simulator now recognises such an order as stranded, has the maker quote afresh past it, and keeps the maker from mistaking its own stranded order for another participant's.
+
+`TopologyAFixture.runPaced` was changed for this smoke to pace against wall-clock deadlines. It used to wait a full step after each step's work, which made twelve simulated seconds take thirty-seven.
+
+## Data Flow
+
+```mermaid
+sequenceDiagram
+    participant CL as SimulationClock
+    participant E as FundamentalEngine
+    participant P as OU process
+    participant K as Kernel mailbox
+    participant V as ValueAgent
+    participant C as MarketConnector
+
+    E->>CL: scheduleAt(next due)
+    CL->>E: observation due
+    E->>P: advanceTo(due)
+    P-->>E: value
+    E->>K: enqueue PrivateSignal(value + noise)
+    E->>CL: scheduleAt(next due)
+    K->>V: onPrivateSignal
+    V->>V: predict, update estimate
+    CL->>V: onWakeup (arrival)
+    V->>V: compare best quotes with estimate
+    V->>C: take(side, size)
+```
+
+## Error Handling
+
+| Condition | Behavior | Rationale |
+|-----------|----------|-----------|
+| Unknown instrument on `value`, `applyJump`, or `subscribe` | `IllegalArgumentException` | A configuration error; better found at once than as a silent absence of observations. |
+| Instrument added twice | `IllegalArgumentException` | Replacing a running process would discard its path. |
+| Negative reversion, volatility, noise, or a non-positive rate; non-finite mean, start, or jump | `IllegalArgumentException` | None has a meaning in the model. |
+| Signal of another category, or for an instrument the agent does not trade | Ignored by `ValueAgent` | `PrivateSignal` is a general channel. |
+| No observation yet | `ValueAgent` does not trade the instrument | Its estimate would be the bare process mean, which every such agent shares. |
+| Connector not ready | `ValueAgent` does not attempt to trade | As the other kinds. |
+
+## Open Questions
+
+- **Who subscribes an agent?** Here the test does. With scenario configuration the controller will, from the agent block's observation parameters.
+- **Should the estimate be carried forward to the time of the trade?** It would matter at low observation rates.
+- **Observation timing under back-pressure.** Observations are stamped with the time due. If the clock runs late they are still produced one by one, in order; nothing is skipped or merged.
+- **A market maker that knows nothing of the fundamental is run over.** In the smoke it ends short several hundred shares and losing. That is the adverse selection the model is meant to produce, but it means a realistic scenario needs a maker that protects itself, or many more uninformed takers.

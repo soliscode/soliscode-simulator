@@ -22,6 +22,10 @@ final class FakeKernel implements KernelHandle {
         wakeupDelays.add(delayNanos);
     }
 
+    void advanceSeconds(final double seconds) {
+        now += Math.round(seconds * 1_000_000_000.0);
+    }
+
     List<Long> wakeupDelays() {
         return List.copyOf(wakeupDelays);
     }

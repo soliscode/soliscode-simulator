@@ -181,6 +181,48 @@ final class MarketMakerAgentTest {
     }
 
     @Test
+    void shouldQuoteAfreshWhenTheMarketStrandsAQuote() {
+        maker.onStart(new StartContext(kernel));
+        final OpenOrder strandedBid = maker.bidQuote(0);
+        assertThat(strandedBid).isNotNull();
+        final ClOrdId strandedId = strandedBid.clOrdId();
+        maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {}, 105, 10));
+        final ClOrdId bidReplace = connector.sent().get(2).id();
+
+        // The market refuses the replace, saying the bid is finished, and never says how.
+        maker.onOrderCancelReject(Events.cancelReject(bidReplace, strandedId, 0));
+        connector.clear();
+        maker.onWakeup(new WakeupContext(kernel, 1L, "requote"));
+        assertThat(connector.orders()).as("within its patience the maker waits for the final report").isEmpty();
+
+        kernel.advanceSeconds(2.0);
+        maker.onWakeup(new WakeupContext(kernel, 1L, "requote"));
+
+        // The stranded bid is left alone and a new one posted in its place.
+        final List<Order> orders = connector.orders();
+        assertThat(orders).hasSize(1);
+        assertThat(orders.get(0).side()).isEqualTo(Side.BUY);
+        assertThat(orders.get(0).limitPriceTicks()).isEqualTo(103L);
+        assertThat(maker.bidQuote(0)).isNotNull();
+        assertThat(maker.bidQuote(0).clOrdId()).isNotEqualTo(strandedId);
+        assertThat(maker.strandedOrderCount()).isEqualTo(1);
+        assertThat(maker.openOrderCount()).as("two managed quotes and the stranded one").isEqualTo(3);
+
+        // The stranded bid is still in the book at 98. It is the maker's own and must not be
+        // mistaken for another participant's quote when working out fair value.
+        connector.clear();
+        maker.onMarketData(Events.bookWithTrade(
+                new long[] {103, QUOTE_SIZE, 98, QUOTE_SIZE}, new long[] {107, QUOTE_SIZE}, 105, 10));
+        assertThat(maker.fairValue(0)).as("fair value still the last trade").isEqualTo(105L);
+        assertThat(connector.sent()).as("nothing to change").isEmpty();
+
+        // A fill of the stranded order, should the market produce one, still reaches the position.
+        maker.onExecutionReport(Events.fill(strandedId, Side.BUY, QUOTE_SIZE, 98, QUOTE_SIZE, 0));
+        assertThat(maker.position(0)).isEqualTo(QUOTE_SIZE);
+        assertThat(maker.strandedOrderCount()).isZero();
+    }
+
+    @Test
     void shouldWithdrawBidAtPositionLimit() {
         maker.onStart(new StartContext(kernel));
         long cum = 0L;
