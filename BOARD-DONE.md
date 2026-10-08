@@ -4,6 +4,28 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0027
+
+id: T-0027
+feature: F-002 Agent kernel (static-analysis cleanup)
+component: simulator-kernel
+tags: kernel, errorprone, cleanup
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Clear the ErrorProne `MissingOverride` finding on `AgentKernel.enqueue`**
+
+Every build of `simulator-kernel` reports one ErrorProne finding: `AgentKernel.enqueue(AgentId, Event)` implements `MailboxSink.enqueue` without `@Override` (`AgentKernel.java:146`). It predates T-0020 and is a warning, not a failure, under the module's current ErrorProne mode. It is the only ErrorProne finding left in the modules opted in (`simulator-agent-api`, `simulator-kernel`, `simulator-connector`), and it is easy to overlook: the finding is printed without a `[WARNING]` prefix, so a warning count that matches on that prefix misses it.
+
+Acceptance criteria:
+- [x] `AgentKernel.enqueue` carries `@Override`; no behaviour change
+- [x] Any other `MailboxSink` / `KernelHandle` method on `AgentKernel` missing `@Override` is annotated in the same change
+- [x] A clean `mvn -Djacoco.check.skip=true -DskipTests install` prints no `errorprone.info` finding in any module
+- [x] `mvn clean install` passes with 0 Checkstyle violations and no new NullAway findings
+
+Outcome: `AgentKernel.enqueue` now carries `@Override`. It was the only one missing: the two `KernelHandle` methods on `AgentKernel` (`currentTime`, `scheduleWakeup`) already had it. A clean `mvn -Djacoco.check.skip=true -DskipTests install` prints no ErrorProne finding in any module, and the full `mvn clean install` passes with 0 Checkstyle violations and no NullAway findings. No behaviour change.
+
 ### T-0023
 
 id: T-0023

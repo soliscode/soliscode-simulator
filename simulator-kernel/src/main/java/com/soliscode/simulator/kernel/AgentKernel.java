@@ -143,6 +143,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
      * task. If a drain is already in progress, the in-flight drain
      * picks up the new event via the post-release re-check.
      */
+    @Override
     public void enqueue(final AgentId target, final Event event) {
         final AgentSlot slot = agents.get(target);
         if (slot == null) {
