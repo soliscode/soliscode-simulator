@@ -5,9 +5,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
@@ -60,6 +66,16 @@ import uk.co.real_logic.artio.session.Session;
  * each {@code poll}, and each {@link ArtioSessionSender} is handed the
  * same lock. See T-0025.
  *
+ * <p>Reconnect (F-003 R-10): unless disabled in {@link BootstrapConfig},
+ * every connector gets a {@link Reconnector}. When a session drops
+ * while its connector is {@code READY}, the reconnector schedules
+ * attempts on the bootstrap's reconnect thread, on wall-clock time,
+ * with the configured backoff. An attempt re-initiates each of the
+ * connector's sessions that is down, points its {@link
+ * ArtioSessionSender} at the new session, restores inbound routing,
+ * and reports the session up, which returns the connector to {@code
+ * READY}. Exhausting the attempts fails the connector.
+ *
  * <p>Shutdown: {@link #close} raises a flag and wakes the poll thread,
  * which leaves its loop between two polls. Only once that thread has
  * terminated is the library closed, so no poll can run on a closed
@@ -97,6 +113,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     @Nullable private FixEngine fixEngine;
     @Nullable private volatile FixLibrary fixLibrary;
     @Nullable private volatile Thread pollThread;
+    /** Runs reconnect attempts; created with the runtime when reconnect is enabled. */
+    @Nullable private ScheduledExecutorService reconnectExecutor;
     /** The exception that ended the poll loop, if one did. */
     @Nullable private volatile Throwable pollFailure;
 
@@ -127,12 +145,15 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         final String mdCompId = agentId.value() + SessionRole.MD_SUFFIX;
         final Session oeSession = initiate(oeCompId, orderEntry);
         final Session mdSession = initiate(mdCompId, marketData);
+        final ArtioSessionSender oeSender = new ArtioSessionSender(oeSession, oeCompId, libraryLock);
+        final ArtioSessionSender mdSender = new ArtioSessionSender(mdSession, mdCompId, libraryLock);
         final ArtioMarketConnector connector = new ArtioMarketConnector(
-                agentId, kernel, mailbox,
-                new ArtioSessionSender(oeSession, oeCompId, libraryLock),
-                new ArtioSessionSender(mdSession, mdCompId, libraryLock));
+                agentId, kernel, mailbox, oeSender, mdSender);
         connectorBySessionId.put(oeSession.id(), connector);
         connectorBySessionId.put(mdSession.id(), connector);
+        attachReconnector(connector, List.of(
+                new SessionLink(SessionRole.ORDER_ENTRY, oeSender, oeCompId, orderEntry),
+                new SessionLink(SessionRole.MARKET_DATA, mdSender, mdCompId, marketData)));
         // Sessions are already LoggedOn — drive the connector to READY
         // explicitly since the I/O-thread state callbacks fired before
         // the connector existed.
@@ -154,10 +175,11 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                                       final SessionEndpoint shared) {
         ensureStarted();
         final Session session = initiate(agentId.value(), shared);
-        final ArtioMarketConnector connector = new ArtioMarketConnector(
-                agentId, kernel, mailbox,
-                new ArtioSessionSender(session, agentId.value(), libraryLock));
+        final ArtioSessionSender sender = new ArtioSessionSender(session, agentId.value(), libraryLock);
+        final ArtioMarketConnector connector = new ArtioMarketConnector(agentId, kernel, mailbox, sender);
         connectorBySessionId.put(session.id(), connector);
+        attachReconnector(connector, List.of(
+                new SessionLink(SessionRole.ORDER_ENTRY, sender, agentId.value(), shared)));
         connector.connect();
         connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
         connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
@@ -185,6 +207,12 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         // Taken so a close cannot interleave with a start in progress.
         synchronized (lifecycleMonitor) {
             shutdownRequested.set(true);
+            // No reconnect attempt may start, or keep waiting on a logon,
+            // once the poll thread that would complete it is going away.
+            final ScheduledExecutorService executor = reconnectExecutor;
+            if (executor != null) {
+                executor.shutdownNow();
+            }
             final boolean pollThreadStopped = stopPollThread();
             connectorBySessionId.clear();
             if (pollThreadStopped) {
@@ -324,6 +352,14 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
                 fixLibrary = FixLibrary.connect(libCfg);
 
+                if (config.reconnectPolicy != null) {
+                    reconnectExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                        final Thread thread = new Thread(r, "simulator-artio-reconnect");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+                }
+
                 final Thread t = new Thread(this::pollLoop, "simulator-artio-poll");
                 t.setDaemon(true);
                 pollThread = t;
@@ -371,6 +407,61 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             }
         }
     }
+
+    // ---- Reconnect ---------------------------------------------------------
+
+    private void attachReconnector(final ArtioMarketConnector connector, final List<SessionLink> links) {
+        final ReconnectPolicy policy = config.reconnectPolicy;
+        if (policy == null) {
+            return;
+        }
+        connector.setReconnector(new Reconnector(
+                this::scheduleReconnect,
+                policy,
+                () -> reconnect(connector, links),
+                () -> connector.onFailure("reconnect attempts exhausted")));
+    }
+
+    /** {@link ReconnectScheduler} over the reconnect thread, on wall-clock time. */
+    private void scheduleReconnect(final long delayNanos, final Runnable task) {
+        final ScheduledExecutorService executor = reconnectExecutor;
+        if (executor == null || shutdownRequested.get()) {
+            return;
+        }
+        try {
+            // The task is Reconnector's attempt, which catches and reports its
+            // own failures and is never cancelled individually, so the future
+            // carries nothing this class needs.
+            final ScheduledFuture<?> unused = executor.schedule(task, delayNanos, TimeUnit.NANOSECONDS);
+        } catch (final RejectedExecutionException e) {
+            LOG.debug("Reconnect attempt not scheduled: bootstrap is shutting down");
+        }
+    }
+
+    /**
+     * One reconnect attempt: re-establish every session of the connector
+     * that is down. Throws if a logon fails, which the {@link Reconnector}
+     * treats as a failed attempt and retries after the next backoff.
+     */
+    private void reconnect(final ArtioMarketConnector connector, final List<SessionLink> links) {
+        for (final SessionLink link : links) {
+            if (shutdownRequested.get()) {
+                return;
+            }
+            if (link.sender().isLoggedOn()) {
+                continue;
+            }
+            LOG.info("Reconnecting session {} for agent {}", link.compId(), connector.agentId());
+            final Session session = initiate(link.compId(), link.endpoint());
+            link.sender().rebind(session);
+            connectorBySessionId.put(session.id(), connector);
+            connector.onSessionStateChange(link.role(), true);
+        }
+    }
+
+    /** One of a connector's sessions, with what is needed to initiate it again. */
+    private record SessionLink(
+            SessionRole role, ArtioSessionSender sender, String compId, SessionEndpoint endpoint) { }
 
     private int poll(final FixLibrary lib) {
         libraryLock.lock();
@@ -427,7 +518,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         final Reply<Session> reply = initiate(lib, cfg);
 
         final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
-        while (isExecuting(reply) && System.nanoTime() < deadlineNs) {
+        while (isExecuting(reply) && System.nanoTime() < deadlineNs && !shutdownRequested.get()) {
             LockSupport.parkNanos(POLL_PARK_NANOS);
         }
 
@@ -467,13 +558,18 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     /**
      * Bootstrap-time configuration. v1 carries the engine log directory,
      * the FixLibrary poll fragment limit, the polling-thread idle-park
-     * duration, and the logon timeout.
+     * duration, the logon timeout, and the reconnect policy.
+     *
+     * @param reconnectPolicy backoff policy for re-establishing dropped
+     *                        sessions, or {@code null} to disable
+     *                        automatic reconnect (F-003 R-10)
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
             int pollFragmentLimit,
             long idleParkNanos,
-            long logonTimeoutNanos) {
+            long logonTimeoutNanos,
+            @Nullable ReconnectPolicy reconnectPolicy) {
 
         public BootstrapConfig {
             if (engineLogDir != null) {
@@ -499,11 +595,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
         /**
          * Default configuration: no log dir override, fragmentLimit=10,
-         * idle-park=1 ms, logon timeout=10 s. Honors F-003 R-05 +
+         * idle-park=1 ms, logon timeout=10 s, reconnect enabled with
+         * {@link ReconnectPolicy#defaults()}. Honors F-003 R-05, R-10 +
          * F-004 R-06.
          */
         public static BootstrapConfig defaults() {
-            return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L);
+            return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L, ReconnectPolicy.defaults());
+        }
+
+        /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
+        public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos, policy);
         }
     }
 }

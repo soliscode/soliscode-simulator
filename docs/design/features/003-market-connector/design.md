@@ -172,6 +172,18 @@ Connector state:
 - `clOrdSequence`: `AtomicLong` — incremented by the drain thread only.
 - `orderEntrySession` / `marketDataSession`: `SessionSender` references set at construction, never reassigned.
 
+### Reconnect
+
+`Reconnector` holds the backoff logic and knows nothing about Artio: it is told when a session drops and when it recovers, and between the two it asks a `ReconnectScheduler` to run its attempt callback after each backoff. `ArtioConnectorBootstrap` supplies the three Artio-specific pieces when it builds a connector:
+
+- **The scheduler** is a single daemon thread, `simulator-artio-reconnect`, on wall-clock time.
+- **The attempt** walks the connector's session links (role, sender, CompID, endpoint). For each link whose session is not logged on it calls `FixLibrary.initiate` again, waits for the logon, points the link's `ArtioSessionSender` at the new `Session` (`rebind`), restores the session-id route for inbound dispatch, and reports the session up. A logon that fails or times out throws, which `Reconnector` counts as a failed attempt.
+- **The failure callback** moves the connector to `FAILED`.
+
+The trigger is the existing state machine: Artio's `onDisconnect` callback reports the session down, the aggregate state goes `READY → DEGRADED`, and that transition starts the reconnector. Reporting the session up returns the state to `READY`, which stops it. Reconnect work obeys the library lock like every other use of Artio, and is abandoned once shutdown has been requested.
+
+Each scheduled attempt carries the number of the drop-and-recover cycle it belongs to, so a task left over from a cycle that has already recovered does nothing if it fires during a later one.
+
 ## Data Flow
 
 ```mermaid

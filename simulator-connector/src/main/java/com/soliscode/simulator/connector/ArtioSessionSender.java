@@ -52,7 +52,8 @@ public final class ArtioSessionSender implements SessionSender {
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioSessionSender.class);
 
-    private final Session session;
+    /** Replaced by {@link #rebind} when the session is re-established after a drop. */
+    private volatile Session session;
     private final String compId;
     private final Lock libraryLock;
 
@@ -95,6 +96,21 @@ public final class ArtioSessionSender implements SessionSender {
             return false;
         }
         return true;
+    }
+
+    /**
+     * Point this sender at the session that replaces a dropped one.
+     * Called by {@link ArtioConnectorBootstrap} after a successful
+     * re-logon.
+     */
+    void rebind(final Session replacement) {
+        Objects.requireNonNull(replacement, "replacement");
+        libraryLock.lock();
+        try {
+            this.session = replacement;
+        } finally {
+            libraryLock.unlock();
+        }
     }
 
     private Encoder encode(final FixOutboundMessage message) {

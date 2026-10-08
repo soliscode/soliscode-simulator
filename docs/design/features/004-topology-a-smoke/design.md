@@ -22,12 +22,11 @@ The fourth piece is the smoke test itself, plus the market-app integration plumb
 - Free-port allocator helper for the test
 - Lifecycle / teardown ordering
 - Market-data subscription and inbound decoding assertion (added in T-0020, see "Market-data smoke")
-
 - Cancel / cancel-replace / cancel-reject smokes (added in T-0021, see "Cancel and replace smokes")
+- Reconnect smoke (added in T-0022, see "Reconnect smoke")
 
 **Out of scope:**
 - Multi-agent smoke
-- Reconnect smoke (kill connection mid-flight, assert reconnect)
 - Accelerated time
 - TLS
 - Drop-copy session decoding
@@ -307,6 +306,12 @@ Agent registration moved out of `@BeforeEach`: the setup now stops at two `READY
 `TopologyAFixture` (test sources) holds what every Topology A test needs: the embedded market booted on free ports and opened, the Artio bootstrap, the kernel and scheduler, and one `READY` connector per simulator agent. It also owns the R-10 teardown order. `TopologyAEmbeddedMarketSmokeTest` and `ConcurrentSendStressTest` both start from it.
 
 `ConcurrentSendStressTest` (T-0025) runs two threads, one per connector, each submitting 20,000 one-lot orders on opposite sides at one price as fast as back-pressure allows, while the poll thread runs. It fails on any submit failure other than back-pressure and checks both connectors are still `READY`. Before sends and polls were serialised it failed within seconds with `IndexOutOfBoundsException` from `Session.trySend`. The market rejects part of the flow on its exposure limit; that is irrelevant to the test, which is about the send path.
+
+### Reconnect smoke
+
+`ReconnectSmokeTest` starts the fixture with a short reconnect policy (500 ms initial backoff, 2 s cap, 5 attempts) and registers a `ReconnectProbeAgent` on agent 1's connector. The drop comes from the market: `TopologyAFixture.dropSessionFromMarket` calls the market's `ArtioMarketAcceptor.disconnectSession`, which logs the client out and closes the connection, as a venue would.
+
+The probe agent does its work in `onSessionState`, on the kernel's drain thread. On `DEGRADED` it tries to submit and records the `ConnectorNotReadyException`; on the `READY` that follows it submits a resting LIMIT buy and records the id. The test then asserts, in order: the agent was told `DEGRADED`; the submit in that window was refused with the connector observed `DEGRADED`; the connector is `READY` again within the first attempt's budget and not before the initial backoff; the post-reconnect order is acknowledged with a `NEW` report; and agent 2's connector never left `READY`.
 
 ### Fixture YAML shape
 

@@ -66,7 +66,9 @@ Every inbound FIX message that affects the agent (`ExecutionReport`, `MarketData
 
 ### R-10 — Reconnect is opt-in via configuration
 
-The connector supports automatic reconnection on unexpected disconnect, gated by `simulator.connector.reconnect.enabled` (default `true`). When enabled and a session drops, Artio attempts reconnect with an exponential backoff starting at `simulator.connector.reconnect.initial-backoff` (default `1s`) up to `simulator.connector.reconnect.max-backoff` (default `30s`). During reconnect the aggregate state is `DEGRADED`. After `simulator.connector.reconnect.max-attempts` (default `0` = unlimited) failed attempts, the connector transitions to `FAILED`.
+The connector supports automatic reconnection on unexpected disconnect, gated by `simulator.connector.reconnect.enabled` (default `true`). When enabled and a session drops while the connector is `READY`, the connector re-initiates the FIX logon itself — Artio does not reconnect an initiator on its own — with an exponential backoff starting at `simulator.connector.reconnect.initial-backoff` (default `1s`) up to `simulator.connector.reconnect.max-backoff` (default `30s`). Backoff runs on wall-clock time: a dropped TCP session is a real-time event whichever clock the simulation uses. During reconnect the aggregate state is `DEGRADED` and outbound calls throw `ConnectorNotReadyException`; nothing is queued for later. Each attempt re-establishes every one of the connector's sessions that is down, and the connector returns to `READY` when all are logged on again. After `simulator.connector.reconnect.max-attempts` (default `0` = unlimited) failed attempts, the connector transitions to `FAILED`. A disconnect the agent asked for (`disconnect()`) never triggers a reconnect.
+
+Reconnecting restores the session, not what was on it. Orders resting at the market are subject to the market's own cancel-on-disconnect rules, and market-data subscriptions made on a session that dropped are not re-issued by the connector; the agent re-subscribes if it needs them.
 
 ### R-11 — Inbound market data is delivered as book snapshots
 
@@ -116,6 +118,8 @@ The connector never uses an Artio `FixLibrary` or `Session` from two threads at 
 | AC-18 | Every session call (`trySend`, `isActive`, `requestDisconnect`) is made holding the library lock, and no class outside the lock's two owners calls `trySend` or `FixLibrary.poll`. | Unit (`ArtioSessionSenderLockingTest`) |
 | AC-19 | A transport exception during any outbound call reaches the caller as `ConnectorNotReadyException` with the original as cause. | Unit (`ArtioMarketConnectorTest`) |
 | AC-20 | Two threads submitting concurrently through separate connectors, against the running poll thread, complete without any failure other than back-pressure. | Integration (`ConcurrentSendStressTest`) |
+| AC-21 | A live order-entry session dropped by the market is re-established by the connector within its reconnect policy, and carries orders again. | Integration (`ReconnectSmokeTest`) |
+| AC-22 | A reconnect task left over from an earlier, already-recovered drop does not count as an attempt in a later one. | Unit (`ReconnectorTest`) |
 
 ## Configuration
 

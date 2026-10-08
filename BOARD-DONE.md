@@ -4,6 +4,42 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0022
+
+id: T-0022
+feature: F-004 Topology A embedded-market smoke (reconnect)
+component: simulator-integration-test + simulator-connector
+tags: smoke, topology-a, reconnect, connector
+blocked-by: []
+created: 2026-10-07
+updated: 2026-10-08
+
+**Reconnect integration smoke — `READY → DEGRADED → READY` against the embedded market**
+
+The reconnect path (`Reconnector`, `ReconnectPolicy`, `ReconnectScheduler`) is covered only by `ReconnectorTest` and `ArtioMarketConnectorReconnectTest` with stub senders. F-004 defers integration coverage. Nothing proves a real Artio session drop is detected, backed off, and re-established.
+
+Acceptance criteria:
+- [x] A Topology A integration test brings a connector to `READY`, then forcibly drops its FIX session mid-run (market-side disconnect or equivalent) without stopping the agent
+- [x] The test asserts the connector transitions to `DEGRADED` and the agent observes the session-state change
+- [x] The test asserts the connector returns to `READY` within the configured `ReconnectPolicy` backoff budget
+- [x] After reconnect, the agent submits an order and receives an `ExecutionReport` for it, proving the re-established session is usable
+- [x] `submit` during the `DEGRADED` window fails with `ConnectorNotReadyException` (asserted in the test)
+- [x] Any defect the smoke exposes in the reconnect path is fixed as part of this task
+- [x] F-004 docs updated: reconnect smoke removed from "Out of Scope" and described in the design
+- [x] `mvn -pl simulator-integration-test -am verify` passes repeatedly (no flakiness across 5 consecutive local runs) with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: the smoke could not be written against the code as it stood, because reconnect was never wired into the Artio runtime — `Reconnector`, `ReconnectPolicy`, and `ReconnectScheduler` existed and were unit-tested, but `ArtioConnectorBootstrap` created no reconnector, there was no production scheduler, and nothing could re-initiate a session. A dropped session left its connector `DEGRADED` for good. Implemented under this task's "any defect the smoke exposes" criterion:
+
+- `ArtioConnectorBootstrap` gives every connector a `Reconnector` (unless `BootstrapConfig.reconnectPolicy` is null). Attempts run on a `simulator-artio-reconnect` thread on wall-clock time. An attempt re-initiates each of the connector's sessions that is down, rebinds its `ArtioSessionSender` to the new `Session`, restores inbound routing, and reports the session up. Exhausting the attempts fails the connector. Reconnect work holds the library lock (T-0025) and stops at shutdown (T-0024).
+- `BootstrapConfig` gained `reconnectPolicy` (default `ReconnectPolicy.defaults()`: 1 s initial, 30 s cap, unlimited) and `withReconnectPolicy`.
+- `Reconnector` bug fixed: its stale-task guard compared a field with itself, so a task left over from an already-recovered drop would fire as an attempt in a later one. Tasks now carry their cycle number; regression test added. Its counters are now atomic, since the poll thread and the reconnect thread both touch them.
+
+Smoke: `ReconnectSmokeTest` has the market log out and disconnect `SIM_AGENT1.OE` mid-run (`ArtioMarketAcceptor.disconnectSession`). A `ReconnectProbeAgent` reacts to the session-state events on the drain thread. Asserted: the agent is told `DEGRADED`; a submit in that window throws `ConnectorNotReadyException` with the connector observed `DEGRADED`; the connector is `READY` again within the first attempt's budget (500 ms backoff + 5 s) and not before the backoff; the post-reconnect order is acknowledged `NEW`; the other agent's connector stays `READY`. `mvn -pl simulator-integration-test -am verify` passed 5 consecutive runs (8 integration tests each, reconnect test 3.9–6.7 s), and after a final one-line change (below) a full `mvn clean install` plus 4 more consecutive `verify` runs also passed. Connector suite is 104 tests. Full `mvn clean install` passes with 0 Checkstyle violations and no new ErrorProne or NullAway findings: the first build of this task reported one, `FutureReturnValueIgnored` on the reconnect scheduler's `executor.schedule(...)`, which was fixed.
+
+Pre-existing, not touched: ErrorProne reports `MissingOverride` on `AgentKernel.enqueue` (simulator-kernel). It is present on main from before T-0020 and is a warning under the kernel module's current ErrorProne mode.
+
+Limits, documented in F-003 R-10: reconnect restores the session, not what was on it. Market-data subscriptions made on a session that dropped are not re-issued; the agent must re-subscribe. The smoke drops the order-entry session only; a dropped market-data session takes the same code path but is not exercised end to end. Backoff is wall-clock even in a simulated-time run.
+
 ### T-0024
 
 id: T-0024

@@ -2,8 +2,8 @@ package com.soliscode.simulator.connector;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,8 +50,10 @@ public final class Reconnector {
     private final Runnable failureCallback;
     private final AtomicBoolean active = new AtomicBoolean();
 
-    private int attemptsTaken;
-    private @Nullable Runnable pendingTask;
+    // Touched by the thread that reports the drop and by the scheduler's thread.
+    private final AtomicInteger attemptsTaken = new AtomicInteger();
+    /** Identifies the current cycle; a task scheduled in an earlier cycle is stale. */
+    private final AtomicInteger cycle = new AtomicInteger();
 
     public Reconnector(final ReconnectScheduler schedulerArg,
                        final ReconnectPolicy policyArg,
@@ -70,7 +72,7 @@ public final class Reconnector {
 
     /** Number of attempts taken in the current cycle (0 when not active). */
     public int attemptsTaken() {
-        return attemptsTaken;
+        return attemptsTaken.get();
     }
 
     /**
@@ -82,7 +84,8 @@ public final class Reconnector {
         if (!active.compareAndSet(false, true)) {
             return;
         }
-        attemptsTaken = 0;
+        attemptsTaken.set(0);
+        cycle.incrementAndGet();
         scheduleNext();
     }
 
@@ -94,26 +97,24 @@ public final class Reconnector {
         if (!active.compareAndSet(true, false)) {
             return;
         }
-        LOG.debug("Reconnector: session recovered after {} attempts", attemptsTaken);
-        attemptsTaken = 0;
-        pendingTask = null;
+        LOG.debug("Reconnector: session recovered after {} attempts", attemptsTaken.get());
+        attemptsTaken.set(0);
     }
 
     private void scheduleNext() {
-        final long backoff = policy.backoffForAttempt(attemptsTaken);
-        final Runnable task = this::fireAttempt;
-        pendingTask = task;
-        scheduler.scheduleIn(backoff, task);
+        final long backoff = policy.backoffForAttempt(attemptsTaken.get());
+        final int scheduledIn = cycle.get();
+        scheduler.scheduleIn(backoff, () -> fireAttempt(scheduledIn));
     }
 
-    private void fireAttempt() {
-        // A late-firing task whose cycle was cancelled by sessionRecovered
-        // is a no-op.
-        if (!active.get() || pendingTask != currentTaskRef()) {
+    private void fireAttempt(final int scheduledIn) {
+        // A task whose cycle was ended by sessionRecovered is a no-op, even
+        // if a new cycle has started since: that cycle has its own task.
+        if (!active.get() || scheduledIn != cycle.get()) {
             return;
         }
-        attemptsTaken++;
-        LOG.debug("Reconnector: attempt {} firing", attemptsTaken);
+        final int attempt = attemptsTaken.incrementAndGet();
+        LOG.debug("Reconnector: attempt {} firing", attempt);
         try {
             attemptCallback.run();
         } catch (final Throwable t) {
@@ -126,12 +127,11 @@ public final class Reconnector {
             return;
         }
 
-        if (policy.maxAttempts() > 0 && attemptsTaken >= policy.maxAttempts()) {
+        if (policy.maxAttempts() > 0 && attempt >= policy.maxAttempts()) {
             LOG.warn("Reconnector: max attempts ({}) exhausted, firing failureCallback",
                     policy.maxAttempts());
             active.set(false);
-            attemptsTaken = 0;
-            pendingTask = null;
+            attemptsTaken.set(0);
             try {
                 failureCallback.run();
             } catch (final Throwable t) {
@@ -141,14 +141,5 @@ public final class Reconnector {
         }
 
         scheduleNext();
-    }
-
-    /**
-     * Read the {@code pendingTask} reference. Wrapped to make the
-     * identity-comparison in {@link #fireAttempt} read more naturally;
-     * also gives NullAway a single point at which the field is read.
-     */
-    private @Nullable Runnable currentTaskRef() {
-        return pendingTask;
     }
 }

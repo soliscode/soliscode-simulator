@@ -16,6 +16,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
 import com.soliscode.market.app.MarketApplication;
+import com.soliscode.market.session.ArtioMarketAcceptor;
 import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
@@ -76,6 +77,15 @@ final class TopologyAFixture implements AutoCloseable {
      *                        for the market, e.g. logging levels
      */
     static TopologyAFixture start(final String... extraMarketArgs) {
+        return start(ArtioConnectorBootstrap.BootstrapConfig.defaults(), extraMarketArgs);
+    }
+
+    /**
+     * As {@link #start(String...)}, with an explicit Artio bootstrap
+     * configuration, e.g. a faster reconnect policy.
+     */
+    static TopologyAFixture start(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
+                                  final String... extraMarketArgs) {
         final int oePort = FreePort.allocate();
         final int mdPort = FreePort.allocate();
         final int dcPort = FreePort.allocate();
@@ -99,8 +109,7 @@ final class TopologyAFixture implements AutoCloseable {
         awaitPort("market OE port bind", oePort);
         awaitPort("market MD port bind", mdPort);
 
-        final ArtioConnectorBootstrap bootstrap =
-                new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults());
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(bootstrapConfig);
         try {
             return new TopologyAFixture(market, bootstrap, oePort, mdPort);
         } catch (final RuntimeException e) {
@@ -131,6 +140,18 @@ final class TopologyAFixture implements AutoCloseable {
 
     ArtioMarketConnector connector2() {
         return connector2;
+    }
+
+    /**
+     * Have the market log out and disconnect one of the simulator's FIX
+     * sessions, as a venue dropping a client would.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
+     * @return {@code true} if the market had an active session to drop
+     */
+    boolean dropSessionFromMarket(final String clientCompId) {
+        return marketContext.getBean(ArtioMarketAcceptor.class)
+                .disconnectSession(MARKET_COMP_ID, clientCompId, "simulator reconnect smoke");
     }
 
     /** Register an agent with the kernel; it is stopped again by {@link #close}. */
