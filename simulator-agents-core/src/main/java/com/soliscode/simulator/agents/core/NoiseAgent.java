@@ -1,5 +1,6 @@
 package com.soliscode.simulator.agents.core;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
@@ -9,16 +10,13 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
-import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
-import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
@@ -26,32 +24,30 @@ import com.soliscode.simulator.agent.api.TimeInForce;
 import com.soliscode.simulator.agent.api.WakeupContext;
 
 /**
- * Minimal noise agent. Self-schedules its next wakeup at exponentially
- * distributed inter-arrival times (Poisson arrival process) and, on
- * each wakeup, submits a random-direction limit order on the configured
- * instrument via its {@link MarketConnector}. Counts the
- * {@link ExecutionReportEvent}s the connector delivers back.
+ * The baseline liquidity taker of ADR-005: no view and no memory. It
+ * wakes at exponentially distributed intervals (a Poisson arrival
+ * process) and, on each wakeup, submits a fixed-size order in a random
+ * direction on its one instrument.
+ *
+ * <p>In its original form the order is a limit order at a constant
+ * price, which rests until something crosses it; the Topology A smokes
+ * (F-004) use two such agents at one price to produce trades. {@link
+ * #withMarketOrders} gives a variant that sends market orders, so that
+ * it trades against whatever is quoted.
  *
  * <p>Optionally subscribes to market data from {@code onStart} and
  * counts the {@link MarketDataEvent}s delivered; the events do not
- * influence its orders.
- *
- * <p>v1 behaviour is intentionally light — random {@link Side}, fixed
- * {@link OrderType#LIMIT} at a constant price, fixed quantity. Used by
- * the Topology A embedded-market smoke (F-004) to drive the first real
- * end-to-end FIX round-trip against the sibling market.
+ * influence its orders. As a {@link TradingAgent}, its orders and
+ * position are tracked like any other kind's.
  */
-public final class NoiseAgent extends Agent {
+public final class NoiseAgent extends LiquidityTakerAgent {
 
     private static final Logger LOG = LoggerFactory.getLogger(NoiseAgent.class);
 
-    private final MarketConnector connector;
-    private final Random rng;
-    private final double arrivalRateHz;
     private final long stopAfterWakeups;
-    private final String instrument;
     private final long quantity;
     private final long limitPriceTicks;
+    private final OrderType orderType;
     @Nullable private final MarketDataSubscriptionRequest subscription;
 
     private final AtomicLong wakeupCount = new AtomicLong();
@@ -79,7 +75,7 @@ public final class NoiseAgent extends Agent {
     }
 
     /**
-     * Construct a noise agent.
+     * Construct a noise agent that sends limit orders at a fixed price.
      *
      * @param idArg              agent identifier
      * @param connectorArg       the agent's market connector (typically
@@ -112,23 +108,48 @@ public final class NoiseAgent extends Agent {
                       final long quantityArg,
                       final long limitPriceTicksArg,
                       final @Nullable MarketDataSubscriptionRequest subscriptionArg) {
-        super(idArg);
-        this.connector = Objects.requireNonNull(connectorArg, "connector");
-        this.rng = Objects.requireNonNull(rngArg, "rng");
-        if (arrivalRateHzArg <= 0.0) {
-            throw new IllegalArgumentException(
-                    "arrivalRateHz must be positive, was: " + arrivalRateHzArg);
-        }
+        this(idArg, connectorArg, rngArg, arrivalRateHzArg, stopAfterWakeupsArg,
+                instrumentArg, quantityArg, limitPriceTicksArg, subscriptionArg, OrderType.LIMIT);
+    }
+
+    private NoiseAgent(final AgentId idArg,
+                       final MarketConnector connectorArg,
+                       final Random rngArg,
+                       final double arrivalRateHzArg,
+                       final long stopAfterWakeupsArg,
+                       final String instrumentArg,
+                       final long quantityArg,
+                       final long limitPriceTicksArg,
+                       final @Nullable MarketDataSubscriptionRequest subscriptionArg,
+                       final OrderType orderTypeArg) {
+        super(idArg, connectorArg, List.of(Objects.requireNonNull(instrumentArg, "instrument")),
+                rngArg, arrivalRateHzArg);
         if (quantityArg <= 0L) {
             throw new IllegalArgumentException(
                     "quantity must be positive, was: " + quantityArg);
         }
-        this.arrivalRateHz = arrivalRateHzArg;
         this.stopAfterWakeups = stopAfterWakeupsArg;
-        this.instrument = Objects.requireNonNull(instrumentArg, "instrument");
         this.quantity = quantityArg;
         this.limitPriceTicks = limitPriceTicksArg;
         this.subscription = subscriptionArg;
+        this.orderType = orderTypeArg;
+    }
+
+    /**
+     * A noise agent that sends market orders, immediate-or-cancel,
+     * instead of limit orders at a fixed price. Parameters are as for
+     * the nine-argument constructor, without the price.
+     */
+    public static NoiseAgent withMarketOrders(final AgentId idArg,
+                                              final MarketConnector connectorArg,
+                                              final Random rngArg,
+                                              final double arrivalRateHzArg,
+                                              final long stopAfterWakeupsArg,
+                                              final String instrumentArg,
+                                              final long quantityArg,
+                                              final @Nullable MarketDataSubscriptionRequest subscriptionArg) {
+        return new NoiseAgent(idArg, connectorArg, rngArg, arrivalRateHzArg, stopAfterWakeupsArg,
+                instrumentArg, quantityArg, 0L, subscriptionArg, OrderType.MARKET);
     }
 
     /** Total wakeups dispatched to this agent. */
@@ -159,8 +180,8 @@ public final class NoiseAgent extends Agent {
     }
 
     /**
-     * Total submit failures (typically {@link ConnectorNotReadyException}
-     * due to transient state or back-pressure).
+     * Total submit failures (typically the connector not being ready,
+     * or back-pressure).
      */
     public long submitFailures() {
         return submitFailures.get();
@@ -180,42 +201,34 @@ public final class NoiseAgent extends Agent {
     public void onStart(final StartContext ctx) {
         final MarketDataSubscriptionRequest request = subscription;
         if (request != null) {
-            try {
-                connector.subscribe(request);
-            } catch (final ConnectorNotReadyException e) {
-                LOG.warn("Agent {} could not subscribe to market data ({}); continuing without it",
-                        id(), e.getMessage());
-            }
+            subscribe(request);
         }
-        scheduleNext();
+        scheduleNextArrival();
     }
 
     @Override
     public void onWakeup(final WakeupContext ctx) {
         final long count = wakeupCount.incrementAndGet();
 
-        if (connector.state() == MarketConnectorState.READY) {
-            final Side side = rng.nextBoolean() ? Side.BUY : Side.SELL;
-            final Order order = new Order(
-                    instrument, side, OrderType.LIMIT, TimeInForce.DAY,
-                    quantity, limitPriceTicks, null);
-            try {
-                connector.submit(order);
+        if (connector().state() == MarketConnectorState.READY) {
+            final Side side = rng().nextBoolean() ? Side.BUY : Side.SELL;
+            final TimeInForce timeInForce =
+                    orderType == OrderType.MARKET ? TimeInForce.IMMEDIATE_OR_CANCEL : TimeInForce.DAY;
+            if (submit(0, side, orderType, timeInForce, quantity, limitPriceTicks) != null) {
                 submittedOrders.incrementAndGet();
-            } catch (final ConnectorNotReadyException e) {
+            } else {
                 submitFailures.incrementAndGet();
-                LOG.debug("Submit failed for agent {} ({}); will retry on next wakeup",
-                        id(), e.getMessage());
+                LOG.debug("Submit failed for agent {}; will retry on next wakeup", id());
             }
         }
 
         if (stopAfterWakeups <= 0 || count < stopAfterWakeups) {
-            scheduleNext();
+            scheduleNextArrival();
         }
     }
 
     @Override
-    public void onExecutionReport(final ExecutionReportEvent e) {
+    protected void afterExecutionReport(final ExecutionReportEvent e) {
         receivedReports.incrementAndGet();
         final ExecType execType = e.execType();
         if (execType == ExecType.TRADE
@@ -228,19 +241,8 @@ public final class NoiseAgent extends Agent {
     }
 
     @Override
-    public void onMarketData(final MarketDataEvent e) {
+    protected void afterMarketData(final MarketDataEvent e) {
         receivedMarketData.incrementAndGet();
         lastMarketData.set(e);
-    }
-
-    private void scheduleNext() {
-        final double seconds = sampleExponential();
-        final long delayNanos = Math.max(1L, (long) (seconds * 1_000_000_000L));
-        kernel().scheduleWakeup(id(), delayNanos, "next");
-    }
-
-    private double sampleExponential() {
-        final double u = 1.0 - rng.nextDouble();
-        return -Math.log(u) / arrivalRateHz;
     }
 }

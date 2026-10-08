@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
@@ -47,6 +48,7 @@ final class TopologyAFixture implements AutoCloseable {
 
     static final String AGENT1_ID = "SIM_AGENT1";
     static final String AGENT2_ID = "SIM_AGENT2";
+    static final String AGENT3_ID = "SIM_AGENT3";
     static final String INSTRUMENT = "AAPL";
     /** Id of the firm that owns {@code SIM_AGENT1}'s order-entry session in the fixture YAML. */
     static final int AGENT1_FIRM_ID = 10;
@@ -64,6 +66,8 @@ final class TopologyAFixture implements AutoCloseable {
     private final int mdPort;
     @Nullable private ArtioMarketConnector connector1;
     @Nullable private ArtioMarketConnector connector2;
+    @Nullable private ArtioMarketConnector connector3;
+    private final FillLedger ledger;
     private final List<Agent> registered = new ArrayList<>();
 
     private TopologyAFixture(final ConfigurableApplicationContext marketContextArg,
@@ -75,6 +79,7 @@ final class TopologyAFixture implements AutoCloseable {
         this.scheduler = new DefaultScheduler();
         this.fjp = new ForkJoinPool(2);
         this.kernel = new AgentKernel(scheduler, fjp);
+        this.ledger = new FillLedger(kernel);
         this.oePort = oePortArg;
         this.mdPort = mdPortArg;
     }
@@ -182,6 +187,40 @@ final class TopologyAFixture implements AutoCloseable {
         return c;
     }
 
+    /** Agent 3's connector, opened and brought to {@code READY} on first use. */
+    ArtioMarketConnector connector3() {
+        ArtioMarketConnector c = connector3;
+        if (c == null) {
+            c = openConnector(AGENT3_ID);
+            connector3 = c;
+        }
+        return c;
+    }
+
+    /** Every fill the market has reported to any agent, totalled independently of the agents. */
+    FillLedger ledger() {
+        return ledger;
+    }
+
+    /**
+     * Run simulated time forward in step with the wall clock. The
+     * scheduler alone runs as fast as it can, so agents that react to
+     * the market would fire all their wakeups before a single report
+     * came back; pacing gives the market time to answer between them.
+     *
+     * @param durationNanos simulated time to cover, from the scheduler's current time
+     * @param stepNanos     simulated time per step, and wall-clock time waited after each
+     */
+    void runPaced(final long durationNanos, final long stepNanos) {
+        final long end = scheduler.currentTime() + durationNanos;
+        long t = scheduler.currentTime();
+        while (t < end) {
+            t = Math.min(end, t + stepNanos);
+            scheduler.runUntil(t);
+            LockSupport.parkNanos(stepNanos);
+        }
+    }
+
     /**
      * Whether the market's market-data library has taken over the given
      * client's session. Until it has, the market drops whatever the
@@ -255,17 +294,21 @@ final class TopologyAFixture implements AutoCloseable {
         if (c2 != null) {
             closeQuietly("connector2 disconnect", c2::disconnect);
         }
+        final ArtioMarketConnector c3 = connector3;
+        if (c3 != null) {
+            closeQuietly("connector3 disconnect", c3::disconnect);
+        }
         closeQuietly("market context", marketContext::close);
         closeQuietly("bootstrap", bootstrap::close);
         fjp.shutdownNow();
     }
 
     private ArtioMarketConnector openConnector(final String agentId) {
-        // AgentKernel implements both KernelHandle (for inbound timestamps)
-        // and MailboxSink (for enqueueing inbound events into the agent's
-        // mailbox), so it's passed twice.
+        // AgentKernel is the KernelHandle (for inbound timestamps). Inbound
+        // events go to its mailboxes through the ledger, which totals the
+        // fills on the way past.
         final ArtioMarketConnector c = bootstrap.createSplitConnector(
-                new AgentId(agentId), kernel, kernel,
+                new AgentId(agentId), kernel, ledger,
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID));
         // createSplitConnector returns once both logons are complete. Checked

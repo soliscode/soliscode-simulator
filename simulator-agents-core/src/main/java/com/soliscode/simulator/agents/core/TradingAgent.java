@@ -1,0 +1,644 @@
+package com.soliscode.simulator.agents.core;
+
+import java.util.List;
+import java.util.Objects;
+
+import org.agrona.collections.Object2IntHashMap;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.soliscode.simulator.agent.api.Agent;
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.CancelRequest;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.StopContext;
+import com.soliscode.simulator.agent.api.TimeInForce;
+import com.soliscode.simulator.agents.core.OrderTracker.TrackedOrder;
+
+/**
+ * Base for every agent that trades (ADR-005, F-005). It owns the state
+ * any trading strategy needs and keeps it in step with the market:
+ *
+ * <ul>
+ *   <li><b>Working orders</b> — every order the agent has sent and that
+ *       has not finished, with its filled and working quantity,
+ *       followed through fills, cancels, replaces, and rejects;</li>
+ *   <li><b>Position and P&amp;L</b> per instrument, at average cost;</li>
+ *   <li><b>The market</b> per instrument — the latest book and last
+ *       trade from market data.</li>
+ * </ul>
+ *
+ * <p>The agent's instruments are fixed at construction. Per-instrument
+ * state lives in arrays indexed by {@link #indexOf}, and updating any
+ * of this state allocates nothing in steady state (ADR-002). Sending an
+ * order still creates the request object the connector's API takes.
+ *
+ * <p>This class implements the {@link Agent} handlers that carry
+ * trading information and declares them {@code final}; a subclass
+ * reacts through the hooks instead — {@link #onFill}, {@link
+ * #onOrderClosed}, {@link #onReconnected}, and the {@code after...}
+ * methods, each called once this class's state is up to date.
+ *
+ * <p>All state is touched only from the agent's handlers, which the
+ * kernel runs one at a time. The public query methods read plain
+ * fields: they are for the agent itself, and for a test or reporter
+ * that reads while the agent is idle.
+ */
+public abstract class TradingAgent extends Agent {
+
+    /** Returned by price queries when there is no such price. */
+    public static final long NO_PRICE = Long.MIN_VALUE;
+
+    /** Book levels kept per side for each instrument. */
+    protected static final int MAX_DEPTH = 10;
+
+    private static final Logger LOG = LoggerFactory.getLogger(TradingAgent.class);
+
+    /** FIX 4.4 {@code CxlRejReason}: too late to cancel — the order is already finished. */
+    private static final int CXL_REJ_TOO_LATE = 0;
+    /** FIX 4.4 {@code CxlRejReason}: unknown order. */
+    private static final int CXL_REJ_UNKNOWN_ORDER = 1;
+    private static final int NOT_AN_INSTRUMENT = -1;
+    private static final MarketConnectorState[] STATES = MarketConnectorState.values();
+
+    private final MarketConnector connector;
+    private final String[] instruments;
+    private final Object2IntHashMap<String> instrumentIndex = new Object2IntHashMap<>(NOT_AN_INSTRUMENT);
+    private final OrderTracker orders = new OrderTracker();
+    private final PositionBook positions;
+
+    private final long[][] bidPrices;
+    private final long[][] bidSizes;
+    private final long[][] askPrices;
+    private final long[][] askSizes;
+    private final int[] bidLevels;
+    private final int[] askLevels;
+    private final long[] lastTradePrice;
+    private final long[] lastTradeQuantity;
+
+    private boolean degradedSinceReady;
+    private long sendFailures;
+    private long duplicateFillReports;
+    private long untrackedReports;
+    private long untrackedFills;
+    private long ordersGoneAtMarket;
+
+    /**
+     * @param idArg          agent identifier
+     * @param connectorArg   the agent's market connector
+     * @param instrumentsArg the instruments this agent trades; fixed for
+     *                       the agent's life, at least one, no duplicates
+     */
+    protected TradingAgent(final AgentId idArg,
+                           final MarketConnector connectorArg,
+                           final List<String> instrumentsArg) {
+        super(idArg);
+        this.connector = Objects.requireNonNull(connectorArg, "connector");
+        Objects.requireNonNull(instrumentsArg, "instruments");
+        if (instrumentsArg.isEmpty()) {
+            throw new IllegalArgumentException("a trading agent needs at least one instrument");
+        }
+        this.instruments = instrumentsArg.toArray(String[]::new);
+        for (int i = 0; i < instruments.length; i++) {
+            final String instrument = Objects.requireNonNull(instruments[i], "instrument");
+            if (instrumentIndex.containsKey(instrument)) {
+                throw new IllegalArgumentException("duplicate instrument: " + instrument);
+            }
+            instrumentIndex.put(instrument, i);
+        }
+        final int n = instruments.length;
+        this.positions = new PositionBook(n);
+        this.bidPrices = new long[n][MAX_DEPTH];
+        this.bidSizes = new long[n][MAX_DEPTH];
+        this.askPrices = new long[n][MAX_DEPTH];
+        this.askSizes = new long[n][MAX_DEPTH];
+        this.bidLevels = new int[n];
+        this.askLevels = new int[n];
+        this.lastTradePrice = new long[n];
+        this.lastTradeQuantity = new long[n];
+    }
+
+    // ---- instruments -------------------------------------------------------
+
+    public final int instrumentCount() {
+        return instruments.length;
+    }
+
+    public final String instrument(final int index) {
+        return instruments[index];
+    }
+
+    /** Index of the instrument in this agent's set, or {@code -1} if the agent does not trade it. */
+    public final int indexOf(final String instrument) {
+        return instrumentIndex.getValue(instrument);
+    }
+
+    // ---- position and P&L --------------------------------------------------
+
+    /** Signed position: positive long, negative short. */
+    public final long position(final int instrument) {
+        return positions.position(instrument);
+    }
+
+    /** Signed position in the named instrument; zero for one the agent does not trade. */
+    public final long position(final String instrument) {
+        final int index = indexOf(instrument);
+        return index < 0 ? 0L : positions.position(index);
+    }
+
+    /** P&amp;L booked by fills that reduced the position, in ticks times shares. */
+    public final long realisedPnl(final int instrument) {
+        return positions.realisedPnl(instrument);
+    }
+
+    /**
+     * P&amp;L on the open position marked at the market: the mid if both
+     * sides are quoted, otherwise the last trade. Zero when flat or when
+     * there is nothing to mark against.
+     */
+    public final long unrealisedPnl(final int instrument) {
+        final long mark = markTimesTwo(instrument);
+        return mark == NO_PRICE ? 0L : positions.unrealisedPnl(instrument, mark);
+    }
+
+    /** Total quantity bought in the instrument since the agent started. */
+    public final long boughtQuantity(final int instrument) {
+        return positions.boughtQuantity(instrument);
+    }
+
+    /** Total quantity sold in the instrument since the agent started. */
+    public final long soldQuantity(final int instrument) {
+        return positions.soldQuantity(instrument);
+    }
+
+    // ---- working orders ----------------------------------------------------
+
+    public final int openOrderCount() {
+        return orders.openCount();
+    }
+
+    /** The {@code index}-th working order, in no particular order; {@code 0 <= index < openOrderCount()}. */
+    public final OpenOrder openOrder(final int index) {
+        return orders.openAt(index);
+    }
+
+    /** Quantity still working on one side of one instrument, across all the agent's orders. */
+    public final long workingQuantity(final int instrument, final Side side) {
+        final boolean buy = PositionBook.isBuy(side);
+        long total = 0L;
+        for (int i = 0; i < orders.openCount(); i++) {
+            final TrackedOrder order = orders.openAt(i);
+            if (order.instrumentIndex() == instrument && PositionBook.isBuy(order.side()) == buy) {
+                total += order.leavesQty();
+            }
+        }
+        return total;
+    }
+
+    // ---- market view -------------------------------------------------------
+
+    /** Best bid from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders. */
+    public final long bestBid(final int instrument) {
+        return bidLevels[instrument] == 0 ? NO_PRICE : bidPrices[instrument][0];
+    }
+
+    /** Best ask from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders. */
+    public final long bestAsk(final int instrument) {
+        return askLevels[instrument] == 0 ? NO_PRICE : askPrices[instrument][0];
+    }
+
+    /** Number of bid levels held, at most {@link #MAX_DEPTH}. */
+    public final int bidLevelCount(final int instrument) {
+        return bidLevels[instrument];
+    }
+
+    public final int askLevelCount(final int instrument) {
+        return askLevels[instrument];
+    }
+
+    public final long bidPrice(final int instrument, final int level) {
+        return bidPrices[instrument][level];
+    }
+
+    public final long bidSize(final int instrument, final int level) {
+        return bidSizes[instrument][level];
+    }
+
+    public final long askPrice(final int instrument, final int level) {
+        return askPrices[instrument][level];
+    }
+
+    public final long askSize(final int instrument, final int level) {
+        return askSizes[instrument][level];
+    }
+
+    /** Price of the last trade reported in market data, or {@link #NO_PRICE} if none has been. */
+    public final long lastTradePrice(final int instrument) {
+        return lastTradeQuantity[instrument] == 0L ? NO_PRICE : lastTradePrice[instrument];
+    }
+
+    /**
+     * Twice the price to mark the instrument at: the sum of best bid and
+     * ask when both exist, else twice the last trade, else {@link
+     * #NO_PRICE}. Doubled so that a mid between two integer prices stays
+     * an integer.
+     */
+    public final long markTimesTwo(final int instrument) {
+        if (bidLevels[instrument] > 0 && askLevels[instrument] > 0) {
+            return bidPrices[instrument][0] + askPrices[instrument][0];
+        }
+        return lastTradeQuantity[instrument] == 0L ? NO_PRICE : 2L * lastTradePrice[instrument];
+    }
+
+    // ---- diagnostics -------------------------------------------------------
+
+    /** Orders, cancels, and replaces the connector refused to send. */
+    public final long sendFailures() {
+        return sendFailures;
+    }
+
+    /** Fill reports ignored because they repeated a fill already counted. */
+    public final long duplicateFillReports() {
+        return duplicateFillReports;
+    }
+
+    /**
+     * Execution reports for orders this agent was not tracking. Some
+     * are expected: the market can confirm a replace after reporting
+     * the fill that finished the replaced order.
+     */
+    public final long untrackedReports() {
+        return untrackedReports;
+    }
+
+    /**
+     * Fills applied to the position for orders this agent was not
+     * tracking. Not expected in normal running: each one is a fill
+     * whose quantity could not be checked against an order.
+     */
+    public final long untrackedFills() {
+        return untrackedFills;
+    }
+
+    /** Orders the agent believed were working that the market turned out no longer to have. */
+    public final long ordersGoneAtMarket() {
+        return ordersGoneAtMarket;
+    }
+
+    // ---- order entry, for subclasses ---------------------------------------
+
+    protected final MarketConnector connector() {
+        return connector;
+    }
+
+    /**
+     * Send an order and start tracking it.
+     *
+     * @param instrument index of the instrument in this agent's set
+     * @param priceTicks limit price; ignored for a market order
+     * @return the working order, or {@code null} if the connector did
+     *         not send it — it was not ready, or was back-pressured
+     */
+    protected final @Nullable OpenOrder submit(final int instrument,
+                                               final Side side,
+                                               final OrderType type,
+                                               final TimeInForce timeInForce,
+                                               final long quantity,
+                                               final long priceTicks) {
+        final String symbol = instruments[instrument];
+        final ClOrdId id;
+        try {
+            id = connector.submit(new Order(symbol, side, type, timeInForce, quantity, priceTicks, null));
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return null;
+        }
+        return orders.add(id, instrument, symbol, side, type == OrderType.MARKET ? 0L : priceTicks, quantity);
+    }
+
+    /**
+     * Ask the market to cancel a working order. The order stays tracked
+     * until the market confirms.
+     *
+     * @return {@code true} if the request was sent; {@code false} if
+     *         the order is not working, already has a request in
+     *         flight, or the connector did not send
+     */
+    protected final boolean cancel(final OpenOrder order) {
+        final TrackedOrder tracked = workingAndIdle(order);
+        if (tracked == null) {
+            return false;
+        }
+        return sendCancel(tracked);
+    }
+
+    /**
+     * Ask the market to restate a working limit order.
+     *
+     * @param newQuantity   the new total order quantity, which must
+     *                      exceed what has already filled
+     * @param newPriceTicks the new limit price
+     * @return {@code true} if the request was sent
+     */
+    protected final boolean replace(final OpenOrder order, final long newQuantity, final long newPriceTicks) {
+        final TrackedOrder tracked = workingAndIdle(order);
+        if (tracked == null) {
+            return false;
+        }
+        final ClOrdId requestId;
+        try {
+            requestId = connector.replace(new ReplaceRequest(
+                    tracked.clOrdId(), tracked.instrument(), tracked.side(), OrderType.LIMIT,
+                    newQuantity, newPriceTicks));
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return false;
+        }
+        orders.setPending(tracked, requestId, true, newQuantity, newPriceTicks);
+        return true;
+    }
+
+    /**
+     * Ask the market to cancel every working order that has no request
+     * in flight.
+     *
+     * @return the number of cancels sent
+     */
+    protected final int cancelAllOpenOrders() {
+        int sent = 0;
+        for (int i = 0; i < orders.openCount(); i++) {
+            final TrackedOrder order = orders.openAt(i);
+            if (!order.hasPendingRequest() && sendCancel(order)) {
+                sent++;
+            }
+        }
+        return sent;
+    }
+
+    /**
+     * Subscribe to market data.
+     *
+     * @return {@code true} if the request was sent
+     */
+    protected final boolean subscribe(final MarketDataSubscriptionRequest request) {
+        try {
+            connector.subscribe(request);
+            return true;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            LOG.warn("Agent {} could not subscribe to market data ({}); continuing without it",
+                    id(), e.getMessage());
+            return false;
+        }
+    }
+
+    /** Subscribe to every instrument this agent trades, in one request. */
+    protected final boolean subscribeToInstruments(final int depth,
+                                                   final boolean includeTrades,
+                                                   final boolean incremental) {
+        return subscribe(new MarketDataSubscriptionRequest(List.of(instruments), depth, includeTrades, incremental));
+    }
+
+    // ---- hooks, for subclasses ---------------------------------------------
+
+    /**
+     * A fill has been applied to the agent's position.
+     *
+     * @param order the order that filled, or {@code null} if the fill
+     *              was for an order this agent was not tracking
+     */
+    protected void onFill(final int instrument,
+                          final Side side,
+                          final long quantity,
+                          final long priceTicks,
+                          final @Nullable OpenOrder order) { }
+
+    /**
+     * A working order has finished: filled, cancelled, rejected,
+     * expired, or found to be gone from the market. The view is valid
+     * for the duration of this call and not after.
+     */
+    protected void onOrderClosed(final OpenOrder order) { }
+
+    /**
+     * The connector is {@code READY} again after having been {@code
+     * DEGRADED}. The default cancels every working order: reports sent
+     * while the session was down may have been lost, so the agent
+     * cannot know which of its orders still exist, and each cancel is
+     * answered either way — a confirmation for an order that was still
+     * working, a reject for one that was not, on which it is dropped.
+     * Outside a reconnect, a "too late" reject does not drop the order:
+     * the report that finished it is on its way and closes it.
+     */
+    protected void onReconnected() {
+        for (int i = 0; i < orders.openCount(); i++) {
+            final TrackedOrder order = orders.openAt(i);
+            // A request in flight when the session dropped will never be answered.
+            orders.clearPending(order);
+            order.markReconciling();
+            sendCancel(order);
+        }
+    }
+
+    /** Called after this class has processed an execution report. */
+    protected void afterExecutionReport(final ExecutionReportEvent e) { }
+
+    /** Called after this class has processed a cancel reject. */
+    protected void afterOrderCancelReject(final OrderCancelRejectEvent e) { }
+
+    /** Called after this class has taken a market-data update into its market view. */
+    protected void afterMarketData(final MarketDataEvent e) { }
+
+    /**
+     * Called after this class has processed a connector state change.
+     *
+     * @param state the new state, or {@code null} if the event named
+     *              one this version does not know
+     */
+    protected void afterSessionState(final @Nullable MarketConnectorState state) { }
+
+    // ---- Agent handlers ----------------------------------------------------
+
+    @Override
+    public final void onExecutionReport(final ExecutionReportEvent e) {
+        final TrackedOrder order = orders.find(e);
+        if (order == null) {
+            untrackedReports++;
+        }
+        switch (e.execType()) {
+            case NEW, PENDING_NEW -> {
+                if (order != null) {
+                    order.acknowledge(e.leavesQty());
+                }
+            }
+            case TRADE, FILL, PARTIAL_FILL -> applyFill(order, e);
+            case REPLACED -> {
+                if (order != null) {
+                    orders.applyReplace(order, e.clOrdId(), e.leavesQty());
+                }
+            }
+            case CANCELED, REJECTED, EXPIRED, DONE_FOR_DAY -> {
+                if (order != null) {
+                    closeOrder(order);
+                }
+            }
+            default -> {
+                // Pending and informational reports change nothing this class tracks.
+            }
+        }
+        afterExecutionReport(e);
+    }
+
+    @Override
+    public final void onOrderCancelReject(final OrderCancelRejectEvent e) {
+        TrackedOrder order = orders.findByPendingRequest(e.clOrdId());
+        if (order == null) {
+            order = orders.findById(e.origClOrdId());
+        }
+        if (order != null) {
+            orders.clearPending(order);
+            final boolean unknown = e.rejectReason() == CXL_REJ_UNKNOWN_ORDER;
+            final boolean finished = e.rejectReason() == CXL_REJ_TOO_LATE;
+            if (unknown || finished && order.isReconciling()) {
+                // The market has no such working order, and no report is coming
+                // to say why: either it never knew the order, or the reports
+                // were sent while the session was down. It is gone.
+                ordersGoneAtMarket++;
+                LOG.warn("Agent {}: order {} is no longer at the market ({}){}", id(), order.clOrdId(), e.text(),
+                        order.isReconciling() ? "; found on reconnect" : "");
+                closeOrder(order);
+            } else if (finished) {
+                // The order finished just as the request went out. The fill or
+                // cancel that finished it comes from another part of the market
+                // and can arrive after this reject; it will close the order.
+                order.markAwaitingFinalReport();
+            }
+        }
+        afterOrderCancelReject(e);
+    }
+
+    @Override
+    public final void onMarketData(final MarketDataEvent e) {
+        final int instrument = indexOf(e.instrument());
+        if (instrument >= 0) {
+            bidLevels[instrument] = copyLevels(e.bids(), bidPrices[instrument], bidSizes[instrument]);
+            askLevels[instrument] = copyLevels(e.asks(), askPrices[instrument], askSizes[instrument]);
+            if (e.lastTradeQty() > 0L) {
+                lastTradePrice[instrument] = e.lastTradePriceTicks();
+                lastTradeQuantity[instrument] = e.lastTradeQty();
+            }
+        }
+        afterMarketData(e);
+    }
+
+    @Override
+    public final void onSessionState(final SessionStateEvent e) {
+        final MarketConnectorState state = parseState(e.newState());
+        if (state == MarketConnectorState.DEGRADED) {
+            degradedSinceReady = true;
+        } else if (state == MarketConnectorState.READY && degradedSinceReady) {
+            degradedSinceReady = false;
+            onReconnected();
+        }
+        afterSessionState(state);
+    }
+
+    /** Cancels the agent's working orders. A subclass that overrides this should call {@code super}. */
+    @Override
+    public void onStop(final StopContext ctx) {
+        cancelAllOpenOrders();
+    }
+
+    // ---- internals ---------------------------------------------------------
+
+    private void applyFill(final @Nullable TrackedOrder order, final ExecutionReportEvent e) {
+        final int instrument = indexOf(e.instrument());
+        final long quantity;
+        if (order == null) {
+            // Nothing to measure against; take the report's own fill quantity.
+            quantity = e.lastQty();
+            untrackedFills++;
+        } else {
+            // A fill may arrive under the id of a cancel or replace still awaiting
+            // its answer. That says nothing about the answer: the market can report
+            // such a fill and then refuse the request, after which the order is
+            // known by its old id again. So the order keeps its id until told.
+            // Measured from the cumulative quantity, so a report sent twice
+            // — as a market may after a reconnect — is counted once.
+            quantity = e.cumQty() - order.cumQty();
+            if (quantity <= 0L) {
+                duplicateFillReports++;
+                return;
+            }
+            order.fill(e.cumQty(), e.leavesQty());
+        }
+        if (quantity > 0L && instrument >= 0) {
+            positions.applyFill(instrument, e.side(), quantity, e.lastPriceTicks());
+            onFill(instrument, e.side(), quantity, e.lastPriceTicks(), order);
+        }
+        if (order != null && e.leavesQty() == 0L) {
+            closeOrder(order);
+        }
+    }
+
+    private void closeOrder(final TrackedOrder order) {
+        onOrderClosed(order);
+        orders.close(order);
+    }
+
+    private boolean sendCancel(final TrackedOrder order) {
+        final ClOrdId requestId;
+        try {
+            requestId = connector.cancel(new CancelRequest(
+                    order.clOrdId(), order.instrument(), order.side(), Math.max(1L, order.quantity())));
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return false;
+        }
+        orders.setPending(order, requestId, false, 0L, 0L);
+        return true;
+    }
+
+    /** The tracked order behind a view, if it is still working and has no request in flight. */
+    private @Nullable TrackedOrder workingAndIdle(final OpenOrder order) {
+        final TrackedOrder tracked = orders.findById(order.clOrdId());
+        if (tracked == null || tracked != order || tracked.hasPendingRequest()) {
+            return null;
+        }
+        return tracked;
+    }
+
+    private static int copyLevels(final List<MarketDataEvent.DepthLevel> levels,
+                                  final long[] prices,
+                                  final long[] sizes) {
+        final int n = Math.min(levels.size(), MAX_DEPTH);
+        for (int i = 0; i < n; i++) {
+            final MarketDataEvent.DepthLevel level = levels.get(i);
+            prices[i] = level.priceTicks();
+            sizes[i] = level.quantity();
+        }
+        return n;
+    }
+
+    private static @Nullable MarketConnectorState parseState(final String name) {
+        for (final MarketConnectorState state : STATES) {
+            if (state.name().equals(name)) {
+                return state;
+            }
+        }
+        return null;
+    }
+}

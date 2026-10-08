@@ -4,6 +4,43 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0031
+
+id: T-0031
+feature: F-005 Agent behaviours (first slice)
+component: simulator-agents-core + simulator-integration-test + docs
+tags: agents, trading-agent, market-maker, momentum, feature-spec
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Agent behaviours, first slice — `TradingAgent` base, a market maker, and a momentum trader**
+
+The simulator can connect an agent to the market, but the only agent is `NoiseAgent`, a fixture that sends fixed-price orders and ignores what comes back. Nothing tracks an agent's orders, position, or P&L, and no agent reads market data to decide anything. ADR-005 designs a shallow hierarchy: a `TradingAgent` base holding the trading state every kind needs, three behavioural bases, and eleven concrete kinds. This task starts that work with the base and the first kinds that need nothing the simulator lacks.
+
+In scope here: `TradingAgent`, `LiquidityProviderAgent`, `LiquidityTakerAgent`, `MarketMakerAgent`, `MomentumAgent`, and `NoiseAgent` moved onto the new base. Not in scope, because each needs infrastructure that does not exist yet or is its own piece of work: `ValueAgent` and `InformedAgent` (fundamental value and private signals, ADR-006), `NewsTraderAgent` (market events, ADR-007), the execution algos and their `ExecutionAlgoAgent` base (`TwapAgent`, `VwapAgent`, `PovAgent`, `IcebergAgent`), `ZeroIntelligenceAgent`, and `MeanReversionAgent`. Agents are constructed in code; scenario configuration (ADR-009) is also not in scope.
+
+Acceptance criteria:
+- [x] `docs/design/features/005-agent-behaviours/requirements.md` and `design.md` exist, covering this slice and naming what later slices add
+- [x] `TradingAgent` tracks the agent's open orders from the execution reports and cancel rejects it receives: working quantity, filled quantity, and status per order, through submit, partial fill, fill, cancel, replace, and reject
+- [x] `TradingAgent` tracks position per instrument and realised and unrealised P&L, marked against the latest market data
+- [x] `TradingAgent` keeps its view correct across a connector reconnect: it does not double-count, and it reconciles orders the market cancelled on disconnect
+- [x] `MarketMakerAgent` posts a two-sided quote at a configured spread around the market, replaces its quotes as the market moves, and skews them against its inventory
+- [x] `MomentumAgent` computes a short and a long moving average from market data and trades in the direction of the short average relative to the long
+- [x] `NoiseAgent` extends the new hierarchy with no change to what the existing smokes observe
+- [x] Per-agent state updates allocate nothing in steady state beyond what the events themselves carry (ADR-002)
+- [x] Unit tests cover the order, position, and P&L tracking for every execution-report path above, and the quoting and signal logic of both new kinds, with no market or FIX session
+- [x] A Topology A smoke runs a market maker against momentum and noise agents on the embedded market and asserts: a two-sided book forms, trades occur, each agent's tracked position equals the sum of its fills, and positions across all agents net to zero
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `simulator-agents-core` now holds the base of ADR-005's hierarchy and its first working kinds. `TradingAgent` tracks working orders (`OrderTracker`: pooled entries in Agrona open-addressing maps), position and P&L at average cost (`PositionBook`: primitive arrays per instrument), and the latest book and last trade per instrument. Its event handlers are `final`; subclasses react through `onFill`, `onOrderClosed`, `onReconnected`, and `after...` hooks, so a kind cannot skip the tracking. `LiquidityTakerAgent` adds a Poisson arrival process and an immediate-or-cancel order at the opposite best; `LiquidityProviderAgent` adds two-sided quote management, a view of the book without the agent's own quotes, and an inventory skew. `MarketMakerAgent` and `MomentumAgent` are built on them. `NoiseAgent` extends `LiquidityTakerAgent` with its constructors, counters, and behaviour unchanged, plus a market-order form (`withMarketOrders`). F-005 `requirements.md` and `design.md` written; agrona added as a dependency of the module.
+
+Tests: 63 unit tests in the module (it had none): `PositionBookTest` 8, `TradingAgentTest` 30, `MarketMakerAgentTest` 12, `MomentumAgentTest` 13, all against a fake connector and kernel. The allocation test applies 4,000 fills and 2,000 market-data updates and measures under 1 KB allocated in total, against tens of kilobytes if anything were allocated per event. Smoke `AgentBehavioursSmokeTest` runs a market maker, a momentum agent, and a market-order noise agent on the embedded market for 6 simulated seconds, paced to the wall clock: about 150 fill reports per run, every agent's tracked position equal to an independent ledger of the fills the market reported to it, the three positions netting to zero, and the momentum agent inside its limit. The fixture gained a third agent session, the `FillLedger`, and `runPaced`. Integration suite is 12 tests; the existing smokes pass unchanged. Full `mvn clean install` and both acceptance commands pass with 0 Checkstyle violations and no ErrorProne or NullAway findings; `verify` passed 3 consecutive runs on the final code.
+
+Three things the smoke taught, each now a rule in F-005 R-06 with a unit test. The market sends execution reports and cancel rejects from different components, so: (1) a "too late" cancel reject can arrive before the fill that finished the order — the agent keeps the order, untouchable, until that report comes, where the first version dropped it and then met the fill as a stranger; (2) a replace confirmation can arrive after the fill of the replaced order; (3) a fill can be reported under a replace's id and the replace then refused, so a fill under a pending request's id is not taken as acceptance. A fourth defect was the agent's own: the momentum agent checked its position limit against fills only and overshot when several orders were in flight; it now counts working orders.
+
+Limits, recorded in F-005: fills lost while a session is down are not recovered — after a reconnect the agent knows which orders exist, not what filled; an order waiting for a final report that never arrives waits indefinitely; the query methods read plain fields and are safe to read only while the agent is idle; there is one arrival process per agent, not per instrument as ADR-005 describes; the market maker replaces a quote on every change of target with no tolerance band. The smoke asserts that the momentum agent sampled past its long window, not that it traded, though it did in every run.
+
 ### T-0029
 
 id: T-0029

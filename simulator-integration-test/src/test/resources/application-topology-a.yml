@@ -10,6 +10,8 @@
 # simulator-side SenderCompIDs:
 #   * SIM_AGENT1.OE — order-entry session (firms list, firm id 10)
 #   * SIM_AGENT1.MD — market-data session  (sessions.list, MARKET_DATA)
+# and the same pair for SIM_AGENT2 (firm 11) and SIM_AGENT3 (firm 12).
+# Each agent is in its own firm.
 # The market's PasswordAuthenticator accepts logons without a registered
 # bcrypt hash, so no password is configured. AAPL is the only instrument.
 #
@@ -130,6 +132,13 @@ market:
           heartbeat-interval: 30
           cancel-on-disconnect: false
           allowed-instruments: "*"
+    - name: "Simulator Firm 3"
+      id: 12
+      sessions:
+        - target-comp-id: SIM_AGENT3.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
 
   # Infrastructure sessions (no firm affiliation) — MD sessions, drop-copy.
   sessions:
@@ -147,6 +156,10 @@ market:
         cancel-on-disconnect: false
         session-type: MARKET_DATA
       - target-comp-id: SIM_AGENT2.MD
+        heartbeat-interval: 30
+        cancel-on-disconnect: false
+        session-type: MARKET_DATA
+      - target-comp-id: SIM_AGENT3.MD
         heartbeat-interval: 30
         cancel-on-disconnect: false
         session-type: MARKET_DATA

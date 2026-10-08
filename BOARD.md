@@ -8,34 +8,7 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0031
-
-id: T-0031
-feature: F-005 Agent behaviours (first slice)
-component: simulator-agents-core + simulator-integration-test + docs
-tags: agents, trading-agent, market-maker, momentum, feature-spec
-blocked-by: []
-created: 2026-10-08
-updated: 2026-10-08
-
-**Agent behaviours, first slice — `TradingAgent` base, a market maker, and a momentum trader**
-
-The simulator can connect an agent to the market, but the only agent is `NoiseAgent`, a fixture that sends fixed-price orders and ignores what comes back. Nothing tracks an agent's orders, position, or P&L, and no agent reads market data to decide anything. ADR-005 designs a shallow hierarchy: a `TradingAgent` base holding the trading state every kind needs, three behavioural bases, and eleven concrete kinds. This task starts that work with the base and the first kinds that need nothing the simulator lacks.
-
-In scope here: `TradingAgent`, `LiquidityProviderAgent`, `LiquidityTakerAgent`, `MarketMakerAgent`, `MomentumAgent`, and `NoiseAgent` moved onto the new base. Not in scope, because each needs infrastructure that does not exist yet or is its own piece of work: `ValueAgent` and `InformedAgent` (fundamental value and private signals, ADR-006), `NewsTraderAgent` (market events, ADR-007), the execution algos and their `ExecutionAlgoAgent` base (`TwapAgent`, `VwapAgent`, `PovAgent`, `IcebergAgent`), `ZeroIntelligenceAgent`, and `MeanReversionAgent`. Agents are constructed in code; scenario configuration (ADR-009) is also not in scope.
-
-Acceptance criteria:
-- [ ] `docs/design/features/005-agent-behaviours/requirements.md` and `design.md` exist, covering this slice and naming what later slices add
-- [ ] `TradingAgent` tracks the agent's open orders from the execution reports and cancel rejects it receives: working quantity, filled quantity, and status per order, through submit, partial fill, fill, cancel, replace, and reject
-- [ ] `TradingAgent` tracks position per instrument and realised and unrealised P&L, marked against the latest market data
-- [ ] `TradingAgent` keeps its view correct across a connector reconnect: it does not double-count, and it reconciles orders the market cancelled on disconnect
-- [ ] `MarketMakerAgent` posts a two-sided quote at a configured spread around the market, replaces its quotes as the market moves, and skews them against its inventory
-- [ ] `MomentumAgent` computes a short and a long moving average from market data and trades in the direction of the short average relative to the long
-- [ ] `NoiseAgent` extends the new hierarchy with no change to what the existing smokes observe
-- [ ] Per-agent state updates allocate nothing in steady state beyond what the events themselves carry (ADR-002)
-- [ ] Unit tests cover the order, position, and P&L tracking for every execution-report path above, and the quoting and signal logic of both new kinds, with no market or FIX session
-- [ ] A Topology A smoke runs a market maker against momentum and noise agents on the embedded market and asserts: a two-sided book forms, trades occur, each agent's tracked position equals the sum of its fills, and positions across all agents net to zero
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+_(empty)_
 
 ## In Progress
 

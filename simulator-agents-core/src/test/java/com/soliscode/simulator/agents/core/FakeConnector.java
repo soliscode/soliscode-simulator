@@ -1,0 +1,122 @@
+package com.soliscode.simulator.agents.core;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.CancelRequest;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.ReplaceRequest;
+
+/**
+ * Capture-only {@link MarketConnector} for agent unit tests. Hands out
+ * sequential ids, records every request, and can be switched to refuse
+ * requests the way a connector that is not {@code READY} does.
+ */
+final class FakeConnector implements MarketConnector {
+
+    private final AgentId agentId = new AgentId("AGENT");
+    private final List<Sent> sent = new ArrayList<>();
+    private final List<MarketDataSubscriptionRequest> subscriptions = new ArrayList<>();
+    private MarketConnectorState state = MarketConnectorState.READY;
+    private int nextId = 1;
+
+    @Override
+    public void connect() {
+        state = MarketConnectorState.READY;
+    }
+
+    @Override
+    public void disconnect() {
+        state = MarketConnectorState.STOPPED;
+    }
+
+    @Override
+    public ClOrdId submit(final Order order) {
+        final ClOrdId id = nextId();
+        sent.add(new Sent(id, order, null, null));
+        return id;
+    }
+
+    @Override
+    public ClOrdId cancel(final CancelRequest request) {
+        final ClOrdId id = nextId();
+        sent.add(new Sent(id, null, request, null));
+        return id;
+    }
+
+    @Override
+    public ClOrdId replace(final ReplaceRequest request) {
+        final ClOrdId id = nextId();
+        sent.add(new Sent(id, null, null, request));
+        return id;
+    }
+
+    @Override
+    public void subscribe(final MarketDataSubscriptionRequest request) {
+        requireReady();
+        subscriptions.add(request);
+    }
+
+    @Override
+    public MarketConnectorState state() {
+        return state;
+    }
+
+    @Override
+    public AgentId agentId() {
+        return agentId;
+    }
+
+    void setState(final MarketConnectorState newState) {
+        this.state = newState;
+    }
+
+    /** Everything sent, in order. */
+    List<Sent> sent() {
+        return List.copyOf(sent);
+    }
+
+    Sent last() {
+        return sent.get(sent.size() - 1);
+    }
+
+    List<Order> orders() {
+        return sent.stream().filter(s -> s.order() != null).map(Sent::order).toList();
+    }
+
+    List<CancelRequest> cancels() {
+        return sent.stream().filter(s -> s.cancel() != null).map(Sent::cancel).toList();
+    }
+
+    List<ReplaceRequest> replaces() {
+        return sent.stream().filter(s -> s.replace() != null).map(Sent::replace).toList();
+    }
+
+    List<MarketDataSubscriptionRequest> subscriptions() {
+        return List.copyOf(subscriptions);
+    }
+
+    void clear() {
+        sent.clear();
+    }
+
+    private ClOrdId nextId() {
+        requireReady();
+        return new ClOrdId("ID-" + nextId++);
+    }
+
+    private void requireReady() {
+        if (state != MarketConnectorState.READY) {
+            throw new ConnectorNotReadyException(state);
+        }
+    }
+
+    /** One request and the id the connector returned for it; exactly one of the three is set. */
+    record Sent(ClOrdId id, Order order, CancelRequest cancel, ReplaceRequest replace) { }
+}
