@@ -182,6 +182,10 @@ Connector state:
 
 The trigger is the existing state machine: Artio's `onDisconnect` callback reports the session down, the aggregate state goes `READY → DEGRADED`, and that transition starts the reconnector. Reporting the session up returns the state to `READY`, which stops it. Reconnect work obeys the library lock like every other use of Artio, and is abandoned once shutdown has been requested.
 
+**Restoring subscriptions.** `ArtioMarketConnector` appends each `MarketDataSubscriptionRequest` to `activeSubscriptions` once it has been sent. `onSessionStateChange` sets a flag when a session that carries market data goes down — the market-data session in split mode, the one session in shared mode. When a session is next reported up and the market-data session is logged on, the connector re-sends every remembered subscription on that session, each with a fresh `MDReqID`, and adds its instruments to `instrumentsAwaitingMarketData`. The aggregate state is `READY` only when both sessions are logged on and that set is empty, so after a restore the connector stays `DEGRADED`. `onMarketData` removes the event's instrument from the set; when the last one goes, it recomputes the state, which announces `READY` just ahead of the event that confirmed it.
+
+Waiting for market data instead of trusting the send closes a race seen against the real market: a `MarketDataRequest` sent the instant the logon completes can arrive before the market's market-data component has acquired the new session, and is then lost without a reject. Because the connector is not yet `READY`, the reconnect cycle is still running; each later attempt starts by calling `retryUnconfirmedSubscriptions`, which re-sends the subscriptions whose instruments are still in the set. If a re-send is refused or throws, the connector asks for the market-data session to be disconnected, and the next attempt re-initiates it and starts over.
+
 Each scheduled attempt carries the number of the drop-and-recover cycle it belongs to, so a task left over from a cycle that has already recovered does nothing if it fires during a later one.
 
 ## Data Flow

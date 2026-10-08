@@ -4,6 +4,41 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0028
+
+id: T-0028
+feature: F-003 MarketConnector (reconnect)
+component: simulator-connector + simulator-integration-test
+tags: connector, reconnect, market-data, subscription
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Restore market-data subscriptions after a market-data session reconnects**
+
+T-0022 made the connector re-establish a dropped session, but only the session. A `MarketDataRequest` sent before the drop is gone on the market side, and the connector does not send it again, so an agent that subscribed in `onStart` silently stops receiving market data after its market-data session reconnects. The agent sees `DEGRADED` then `READY` and has no way to tell that its subscriptions were lost. F-003 R-10 documents this as a limit; this task removes it.
+
+T-0022's smoke also drops only the order-entry session. A dropped market-data session takes the same reconnect path but has never been exercised end to end.
+
+Acceptance criteria:
+- [x] The connector remembers each active market-data subscription it has sent
+- [x] When the market-data session is re-established after a drop, the connector re-sends those subscriptions before the agent is told the connector is `READY`, each under a new `MDReqID`
+- [x] Subscriptions are re-sent only for a market-data session that actually dropped; a reconnect of the order-entry session alone sends no `MarketDataRequest`
+- [x] In shared-session mode, where one session carries both, a reconnect re-sends the subscriptions once
+- [x] If re-sending a subscription fails, the failure is logged and surfaced — the agent is not left believing it is subscribed
+- [x] Unit tests cover re-subscription on a market-data drop, no re-subscription on an order-entry drop, and shared mode
+- [x] A Topology A smoke subscribes an agent, has the market drop its market-data session, and asserts the agent receives `MarketDataEvent`s again after the reconnect without re-subscribing itself
+- [x] F-003 R-10 and the F-004 reconnect section updated; the "subscriptions are not re-issued" limit removed
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `ArtioMarketConnector` records each `MarketDataSubscriptionRequest` once it has been sent. When a session that carries market data drops and is re-established, the connector re-sends every recorded subscription on it, each under a new `MDReqID`. A reconnect of the order-entry session alone re-sends nothing; in shared mode a reconnect re-sends them once. A subscription whose send was refused is never recorded.
+
+Beyond the criteria as filed, `READY` after a restore now requires proof: the connector stays `DEGRADED` until market data has arrived for every re-subscribed instrument. The first implementation re-sent and reported `READY` at once, and the smoke then failed about one run in four. The market answers a client's Logon before its market-data library has acquired the session and drops whatever arrives in between (documented on the market's `MdArtioSessions`), so a `MarketDataRequest` sent the instant the logon completes can vanish without a reject. While unconfirmed, the reconnect cycle keeps running and each attempt re-sends what is still silent (`retryUnconfirmedSubscriptions`); exhausting the attempts fails the connector. A subscription that cannot be sent at all makes the connector drop the market-data session again so the cycle re-establishes it and retries. Either way the agent is not told `READY` while it would receive nothing.
+
+Tests: `ArtioMarketConnectorResubscribeTest` (15 tests) covers re-send on a market-data drop, none on an order-entry drop, both sessions dropped, once per drop, shared mode, wait for every instrument, `READY` ahead of the confirming event, retry of only the unconfirmed, a second drop while waiting, refused and failing re-sends, and a never-sent subscription. Smoke `marketDataSubscriptionIsRestoredAfterMarketDataSessionDrops` subscribes an agent once, has the market drop its market-data session through the market's new `MdArtioSessions.disconnectSession` (market T-0228), waits for `READY`, then changes the book through the other agent and asserts the subscriber sees it without subscribing again. Connector suite is 122 tests, integration suite 10. Full `mvn clean install` and both acceptance commands pass with 0 Checkstyle violations and no ErrorProne or NullAway findings; the reconnect smokes passed 5 consecutive runs against the market-side hook.
+
+Notes: in none of the passing runs after the fix did the market actually lose the re-sent request, so the retry path is proven by unit tests only. An interim version of the smoke dropped the session from the simulator's side through a `bounceSession` operation on the bootstrap, because the market had no market-data disconnect hook then; that operation was removed once the hook existed. The same market behaviour can lose a first-time subscribe sent immediately after a connector logs on; that is not addressed here.
+
 ### T-0027
 
 id: T-0027
