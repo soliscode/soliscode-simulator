@@ -1,0 +1,368 @@
+package com.soliscode.simulator.connector;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Tests that {@link ArtioMarketConnector} restores market-data
+ * subscriptions when the session carrying them is re-established
+ * (F-003 R-10, T-0028), and only then; and that it reports {@code
+ * READY} again only once market data has arrived on each of them.
+ */
+final class ArtioMarketConnectorResubscribeTest {
+
+    private static final AgentId AGENT = new AgentId("AGENT01");
+    private static final MarketDataSubscriptionRequest AAPL =
+            new MarketDataSubscriptionRequest(List.of("AAPL"), 5, true, false);
+    private static final MarketDataSubscriptionRequest MSFT =
+            new MarketDataSubscriptionRequest(List.of("MSFT"), 10, false, true);
+
+    private StubSessionSender oe;
+    private StubSessionSender md;
+    private CapturingMailboxSink mailbox;
+    private ArtioMarketConnector connector;
+
+    @BeforeEach
+    void setUp() {
+        oe = new StubSessionSender("AGENT01.OE");
+        md = new StubSessionSender("AGENT01.MD");
+        mailbox = new CapturingMailboxSink();
+        connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), mailbox, oe, md);
+        connector.connect();
+        oe.setLoggedOn(true);
+        md.setLoggedOn(true);
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldResendSubscriptionsWhenMarketDataSessionIsReestablished() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+
+        drop(md, SessionRole.MARKET_DATA);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        recover(md, SessionRole.MARKET_DATA);
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).hasSize(4);
+        assertThat(sent.get(2).instruments()).containsExactly("AAPL");
+        assertThat(sent.get(2).depth()).isEqualTo(5);
+        assertThat(sent.get(2).includeTrades()).isTrue();
+        assertThat(sent.get(2).incremental()).isFalse();
+        assertThat(sent.get(3).instruments()).containsExactly("MSFT");
+        assertThat(sent.get(3).incremental()).isTrue();
+        assertThat(sent).extracting(FixOutboundMessage.MarketDataRequest::subscriptionType)
+                .containsOnly(FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+        assertThat(sent).extracting(FixOutboundMessage.MarketDataRequest::mdReqId)
+                .as("each re-sent subscription has a new MDReqID").doesNotHaveDuplicates();
+        assertThat(oe.sent()).as("nothing on the order-entry session").isEmpty();
+    }
+
+    @Test
+    void shouldStayDegradedUntilMarketDataArrivesForEveryRestoredInstrument() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+        drop(md, SessionRole.MARKET_DATA);
+        final int readyBefore = readyEvents();
+
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(connector.state()).as("subscriptions sent but unconfirmed").isEqualTo(MarketConnectorState.DEGRADED);
+
+        marketData("AAPL");
+        assertThat(connector.state()).as("MSFT still silent").isEqualTo(MarketConnectorState.DEGRADED);
+        assertThat(readyEvents()).isEqualTo(readyBefore);
+
+        marketData("MSFT");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        assertThat(readyEvents()).isEqualTo(readyBefore + 1);
+    }
+
+    @Test
+    void shouldTellAgentReadyBeforeDeliveringTheConfirmingMarketData() {
+        connector.subscribe(AAPL);
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+
+        marketData("AAPL");
+
+        final List<CapturingMailboxSink.Enqueued> entries = mailbox.entries();
+        assertThat(entries.get(entries.size() - 1).event()).isInstanceOf(MarketDataEvent.class);
+        assertThat(entries.get(entries.size() - 2).event()).isInstanceOf(SessionStateEvent.class);
+        assertThat(((SessionStateEvent) entries.get(entries.size() - 2).event()).newState())
+                .isEqualTo(MarketConnectorState.READY.name());
+    }
+
+    @Test
+    void shouldResendOnlyUnconfirmedSubscriptionsOnRetry() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+        marketData("AAPL");
+
+        // The market lost the MSFT request; the next reconnect attempt sends it again.
+        connector.retryUnconfirmedSubscriptions();
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).hasSize(5);
+        assertThat(sent.get(4).instruments()).containsExactly("MSFT");
+        assertThat(sent).extracting(FixOutboundMessage.MarketDataRequest::mdReqId).doesNotHaveDuplicates();
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+
+        marketData("MSFT");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldNotResendOnRetryWhenNothingIsUnconfirmed() {
+        connector.subscribe(AAPL);
+
+        connector.retryUnconfirmedSubscriptions();
+        assertThat(marketDataRequests(md)).hasSize(1);
+
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+        marketData("AAPL");
+        connector.retryUnconfirmedSubscriptions();
+
+        assertThat(marketDataRequests(md)).hasSize(2);
+    }
+
+    @Test
+    void shouldStartOverWhenSessionDropsAgainBeforeConfirmation() {
+        connector.subscribe(AAPL);
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+
+        // Dropped again while still waiting: nothing to retry on a dead session...
+        drop(md, SessionRole.MARKET_DATA);
+        connector.retryUnconfirmedSubscriptions();
+        assertThat(marketDataRequests(md)).hasSize(2);
+
+        // ...and the next re-establishment sends the subscription afresh.
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(marketDataRequests(md)).hasSize(3);
+        marketData("AAPL");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldResendSubscriptionsBeforeAgentIsToldReady() {
+        final List<Integer> readyEventsSeenAtSend = new ArrayList<>();
+        final SessionSender recordingMd = new SessionSender() {
+            @Override
+            public boolean send(final FixOutboundMessage message) {
+                readyEventsSeenAtSend.add(readyEvents());
+                return md.send(message);
+            }
+
+            @Override
+            public boolean isLoggedOn() {
+                return md.isLoggedOn();
+            }
+
+            @Override
+            public void requestDisconnect() {
+                md.requestDisconnect();
+            }
+
+            @Override
+            public String compId() {
+                return md.compId();
+            }
+        };
+        final ArtioMarketConnector c = new ArtioMarketConnector(
+                AGENT, new FakeKernelHandle(1_000L), mailbox, oe, recordingMd);
+        c.connect();
+        c.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        final int readyBeforeDrop = readyEvents();
+        c.subscribe(AAPL);
+
+        md.setLoggedOn(false);
+        c.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        md.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.MARKET_DATA, true);
+
+        // The re-sent subscription went out while the agent had not yet been told READY again.
+        assertThat(readyEventsSeenAtSend).hasSize(2);
+        assertThat(readyEventsSeenAtSend.get(1)).isEqualTo(readyBeforeDrop);
+        assertThat(readyEvents()).isEqualTo(readyBeforeDrop);
+        c.onMarketData(event("AAPL"));
+        assertThat(readyEvents()).isEqualTo(readyBeforeDrop + 1);
+    }
+
+    @Test
+    void shouldNotResendSubscriptionsWhenOnlyOrderEntrySessionDrops() {
+        connector.subscribe(AAPL);
+
+        drop(oe, SessionRole.ORDER_ENTRY);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        recover(oe, SessionRole.ORDER_ENTRY);
+
+        assertThat(marketDataRequests(md)).hasSize(1);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldWaitForMarketDataSessionWhenBothSessionsDrop() {
+        connector.subscribe(AAPL);
+        drop(oe, SessionRole.ORDER_ENTRY);
+        drop(md, SessionRole.MARKET_DATA);
+
+        recover(oe, SessionRole.ORDER_ENTRY);
+        assertThat(marketDataRequests(md)).as("market-data session still down").hasSize(1);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(marketDataRequests(md)).hasSize(2);
+        marketData("AAPL");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldResendSubscriptionsOnlyOncePerDrop() {
+        connector.subscribe(AAPL);
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+        marketData("AAPL");
+
+        // A later order-entry bounce must not replay them again.
+        drop(oe, SessionRole.ORDER_ENTRY);
+        recover(oe, SessionRole.ORDER_ENTRY);
+
+        assertThat(marketDataRequests(md)).hasSize(2);
+    }
+
+    @Test
+    void shouldResendSubscriptionsOnceInSharedMode() {
+        final StubSessionSender shared = new StubSessionSender("AGENT01");
+        final ArtioMarketConnector c = new ArtioMarketConnector(
+                AGENT, new FakeKernelHandle(1_000L), mailbox, shared);
+        c.connect();
+        shared.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        c.subscribe(AAPL);
+
+        // A shared session reports as ORDER_ENTRY; it still carries market data.
+        shared.setLoggedOn(false);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        assertThat(c.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        shared.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+
+        assertThat(marketDataRequests(shared)).hasSize(2);
+        assertThat(c.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        c.onMarketData(event("AAPL"));
+        assertThat(c.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldStayDegradedAndDropSessionWhenResubscribeIsRefused() {
+        connector.subscribe(AAPL);
+        drop(md, SessionRole.MARKET_DATA);
+        final int readyBefore = readyEvents();
+
+        md.setAccepts(false);
+        recover(md, SessionRole.MARKET_DATA);
+
+        // The agent is not told READY while it would receive no market data.
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        assertThat(readyEvents()).isEqualTo(readyBefore);
+        assertThat(md.disconnectRequests()).as("session dropped so reconnect retries").isEqualTo(1);
+
+        // The retry: the session drops, comes back, and this time takes the subscription.
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        md.setAccepts(true);
+        recover(md, SessionRole.MARKET_DATA);
+
+        assertThat(marketDataRequests(md)).hasSize(2);
+        marketData("AAPL");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        assertThat(readyEvents()).isEqualTo(readyBefore + 1);
+    }
+
+    @Test
+    void shouldStayDegradedWhenTransportFailsDuringResubscribe() {
+        connector.subscribe(AAPL);
+        drop(md, SessionRole.MARKET_DATA);
+
+        md.setSendFailure(new IllegalStateException("md transport down"));
+        recover(md, SessionRole.MARKET_DATA);
+
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        assertThat(md.disconnectRequests()).isEqualTo(1);
+    }
+
+    @Test
+    void shouldNotRememberSubscriptionThatWasNeverSent() {
+        md.setAccepts(false);
+        assertThatThrownBy(() -> connector.subscribe(AAPL)).isInstanceOf(ConnectorNotReadyException.class);
+        md.setAccepts(true);
+
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+
+        assertThat(marketDataRequests(md)).isEmpty();
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldReconnectCleanlyWithNoSubscriptions() {
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+
+        assertThat(md.sent()).isEmpty();
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    private void drop(final StubSessionSender session, final SessionRole role) {
+        session.setLoggedOn(false);
+        connector.onSessionStateChange(role, false);
+    }
+
+    private void recover(final StubSessionSender session, final SessionRole role) {
+        session.setLoggedOn(true);
+        connector.onSessionStateChange(role, true);
+    }
+
+    private void marketData(final String instrument) {
+        connector.onMarketData(event(instrument));
+    }
+
+    private static MarketDataEvent event(final String instrument) {
+        return new MarketDataEvent(2_000L, instrument, List.of(), List.of(), 0L, 0L);
+    }
+
+    private int readyEvents() {
+        return (int) mailbox.entries().stream()
+                .map(CapturingMailboxSink.Enqueued::event)
+                .filter(SessionStateEvent.class::isInstance)
+                .map(SessionStateEvent.class::cast)
+                .filter(e -> MarketConnectorState.READY.name().equals(e.newState()))
+                .count();
+    }
+
+    private static List<FixOutboundMessage.MarketDataRequest> marketDataRequests(final StubSessionSender session) {
+        return session.sent().stream()
+                .filter(FixOutboundMessage.MarketDataRequest.class::isInstance)
+                .map(FixOutboundMessage.MarketDataRequest.class::cast)
+                .toList();
+    }
+}

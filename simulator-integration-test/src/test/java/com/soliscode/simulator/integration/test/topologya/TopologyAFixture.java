@@ -19,6 +19,7 @@ import com.soliscode.market.api.MembershipService;
 import com.soliscode.market.api.NewAccountRequest;
 import com.soliscode.market.api.Principal;
 import com.soliscode.market.app.MarketApplication;
+import com.soliscode.market.app.config.MdArtioSessions;
 import com.soliscode.market.session.ArtioMarketAcceptor;
 import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.Agent;
@@ -148,14 +149,27 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
-     * Have the market log out and disconnect one of the simulator's FIX
-     * sessions, as a venue dropping a client would.
+     * Have the market log out and disconnect one of the simulator's
+     * order-entry sessions, as a venue dropping a client would.
      *
      * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
      * @return {@code true} if the market had an active session to drop
      */
     boolean dropSessionFromMarket(final String clientCompId) {
         return marketContext.getBean(ArtioMarketAcceptor.class)
+                .disconnectSession(MARKET_COMP_ID, clientCompId, "simulator reconnect smoke");
+    }
+
+    /**
+     * Have the market log out and disconnect one of the simulator's
+     * market-data sessions. Market-data sessions belong to a separate
+     * Artio library in the market, with its own registry.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.MD}
+     * @return {@code true} if the market had an active session to drop
+     */
+    boolean dropMarketDataSessionFromMarket(final String clientCompId) {
+        return marketContext.getBean(MdArtioSessions.class)
                 .disconnectSession(MARKET_COMP_ID, clientCompId, "simulator reconnect smoke");
     }
 

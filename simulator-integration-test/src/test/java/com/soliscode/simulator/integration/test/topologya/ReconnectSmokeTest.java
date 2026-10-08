@@ -1,5 +1,7 @@
 package com.soliscode.simulator.integration.test.topologya;
 
+import java.util.List;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import org.awaitility.Awaitility;
@@ -13,6 +15,13 @@ import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.TimeInForce;
+import com.soliscode.simulator.agents.core.NoiseAgent;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.BootstrapConfig;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.connector.ReconnectPolicy;
@@ -25,6 +34,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * re-establish the session by itself under its {@link ReconnectPolicy},
  * return to {@code READY}, and carry orders again — all without the
  * agent being stopped.
+ *
+ * <p>A second test drops the market-data session instead and checks
+ * that the agent's subscription is restored with it (T-0028).
  */
 final class ReconnectSmokeTest {
 
@@ -41,7 +53,12 @@ final class ReconnectSmokeTest {
     private static final long ORDER_QTY = 100L;
     /// Nothing else quotes in this test, so a buy at this price rests.
     private static final long RESTING_PRICE_TICKS = 50L;
+    private static final int MD_DEPTH = 5;
+    /// Budget for restoring a subscription: up to three reconnect attempts
+    /// (0.5 s + 1 s + 2 s of backoff) plus room for logons and snapshots.
+    private static final long RESTORE_BUDGET_MS = 10_000L;
     private static final String OE_COMP_ID = TopologyAFixture.AGENT1_ID + ".OE";
+    private static final String MD_COMP_ID = TopologyAFixture.AGENT1_ID + ".MD";
 
     @Nullable private TopologyAFixture fixture;
 
@@ -109,6 +126,70 @@ final class ReconnectSmokeTest {
                 .containsSubsequence(MarketConnectorState.DEGRADED.name(), MarketConnectorState.READY.name());
         assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
         assertThat(f.connector2().state()).as("other agent unaffected").isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void marketDataSubscriptionIsRestoredAfterMarketDataSessionDrops() {
+        final TopologyAFixture f = fixture;
+        assertThat(f).isNotNull();
+        final ArtioMarketConnector connector = f.connector1();
+        // Agent 1 subscribes once, from onStart, and never again. The scheduler
+        // is not run, so neither agent trades by itself.
+        final NoiseAgent subscriber = new NoiseAgent(
+                new AgentId(TopologyAFixture.AGENT1_ID), connector, new Random(1L), 1.0, 1L,
+                TopologyAFixture.INSTRUMENT, ORDER_QTY, RESTING_PRICE_TICKS,
+                new MarketDataSubscriptionRequest(
+                        List.of(TopologyAFixture.INSTRUMENT), MD_DEPTH, /* includeTrades */ false,
+                        /* incremental */ false));
+        final NoiseAgent quoter = new NoiseAgent(
+                new AgentId(TopologyAFixture.AGENT2_ID), f.connector2(), new Random(2L), 1.0, 1L,
+                TopologyAFixture.INSTRUMENT, ORDER_QTY, RESTING_PRICE_TICKS);
+        f.register(subscriber);
+        f.register(quoter);
+
+        Awaitility.await("initial snapshot from the original subscription")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> subscriber.receivedMarketData() >= 1L);
+
+        final long eventsBeforeDrop = subscriber.receivedMarketData();
+
+        // The venue logs the client out of its market-data session, mid-run.
+        assertThat(f.dropMarketDataSessionFromMarket(MD_COMP_ID))
+                .as("market had a live MD session to drop").isTrue();
+        Awaitility.await("connector DEGRADED")
+                .atMost(5, TimeUnit.SECONDS)
+                .pollInterval(5, TimeUnit.MILLISECONDS)
+                .until(() -> connector.state() == MarketConnectorState.DEGRADED);
+        // READY means more than a re-established session here: the connector
+        // reports it only once market data has arrived on the restored
+        // subscription. The market can lose a request sent straight after
+        // logon, in which case a later reconnect attempt re-sends it, so the
+        // budget covers several attempts.
+        Awaitility.await("connector READY again, subscription confirmed")
+                .atMost(RESTORE_BUDGET_MS, TimeUnit.MILLISECONDS)
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> connector.state() == MarketConnectorState.READY);
+        final long eventsBeforeQuote = subscriber.receivedMarketData();
+        assertThat(eventsBeforeQuote).as("market data received after the reconnect").isGreaterThan(eventsBeforeDrop);
+
+        // Change the book. Only a live subscription on the new session can
+        // tell agent 1, and the agent has not subscribed again.
+        f.connector2().submit(new Order(
+                TopologyAFixture.INSTRUMENT, Side.BUY, OrderType.LIMIT, TimeInForce.DAY,
+                ORDER_QTY, RESTING_PRICE_TICKS, null));
+
+        Awaitility.await("book change delivered on the restored subscription")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> showsBid(subscriber.lastMarketData()));
+        assertThat(subscriber.receivedMarketData()).isGreaterThanOrEqualTo(eventsBeforeQuote);
+        assertThat(f.inboundDecodeFailures()).as("inbound messages that failed to decode").isZero();
+    }
+
+    private static boolean showsBid(final @Nullable MarketDataEvent event) {
+        return event != null
+                && event.bids().contains(new MarketDataEvent.DepthLevel(RESTING_PRICE_TICKS, ORDER_QTY));
     }
 
     private static boolean acknowledged(final ReconnectProbeAgent agent) {

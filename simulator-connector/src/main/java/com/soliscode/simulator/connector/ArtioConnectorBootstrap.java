@@ -454,8 +454,16 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * One reconnect attempt: re-establish every session of the connector
      * that is down. Throws if a logon fails, which the {@link Reconnector}
      * treats as a failed attempt and retries after the next backoff.
+     *
+     * <p>The cycle does not end when the sessions are up. The connector
+     * reports {@code READY} only once market data has arrived on every
+     * subscription it restored, so attempts keep firing until then, and
+     * each one re-sends what is still unconfirmed.
      */
     private void reconnect(final ArtioMarketConnector connector, final List<SessionLink> links) {
+        // Left over from an earlier attempt: sessions are up, but a restored
+        // subscription has produced no market data, so it is sent again.
+        connector.retryUnconfirmedSubscriptions();
         for (final SessionLink link : links) {
             if (shutdownRequested.get()) {
                 return;

@@ -75,6 +75,8 @@ Four smokes drive a single scripted agent over the live OE session with no other
 
 A smoke has the market log out and disconnect an agent's live order-entry session mid-run, without stopping the agent. The connector must report `DEGRADED` to the agent, refuse a submit made in that window with `ConnectorNotReadyException`, re-establish the session by itself no sooner than its policy's initial backoff, return to `READY`, and then carry an order that the market acknowledges. The other agent's connector must stay `READY` throughout.
 
+A second smoke has the market drop an agent's market-data session after the agent has subscribed. The connector must reconnect and restore the subscription by itself, reporting `READY` only once market data is arriving again: a book change made after that must reach the agent, which never subscribes a second time. The drop comes from the market, as in the order-entry smoke.
+
 ### R-14 — Self-match round-trip, and no undecodable messages
 
 A smoke has one agent rest a LIMIT buy and then submit a LIMIT sell at the same price and size, with both orders on one account registered with the market. The market's self-match prevention (`CANCEL_BOTH`, keyed on account) must cancel both. The smoke asserts the agent receives a `CANCELED` report for each order with the right id, instrument, and side, and that neither order is reported as traded.
@@ -106,6 +108,8 @@ Every Topology A smoke ends by asserting `ArtioConnectorBootstrap.inboundDecodeF
 
 | AC-17 | An agent that crosses its own resting order, both on one account, receives a `CANCELED` report for each order and no trade. | Test passes (`selfMatchIsCancelledOnBothSides`) |
 | AC-18 | No inbound message fails to decode during any smoke. | Test passes (asserted in teardown) |
+
+| AC-19 | After an agent's market-data session drops and is re-established, a later book change reaches the agent through the subscription it made before the drop. | Test passes (`marketDataSubscriptionIsRestoredAfterMarketDataSessionDrops`) |
 
 ## Configuration
 
