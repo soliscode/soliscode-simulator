@@ -1,8 +1,11 @@
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +31,8 @@ import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.app.LocalScenario;
+import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.controller.SimulationClock;
@@ -213,6 +218,38 @@ final class TopologyAFixture implements AutoCloseable {
             connector3 = c;
         }
         return c;
+    }
+
+    /**
+     * Load a scenario from this module's test resources and assemble it
+     * on the fixture: its fundamental engine on the fixture's clock and
+     * mailboxes, and its agents on the fixture's connectors. The first
+     * agent in the file gets {@code SIM_AGENT1}'s connector, the second
+     * {@code SIM_AGENT2}'s, the third {@code SIM_AGENT3}'s; the fixture
+     * market knows no more than three. Nothing is registered or started.
+     *
+     * @param resource classpath name of the scenario file, e.g.
+     *                 {@code scenarios/price-discovery.yaml}
+     */
+    LocalScenario assemble(final String resource) {
+        final String yaml;
+        try (InputStream in = TopologyAFixture.class.getClassLoader().getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IllegalArgumentException("no scenario resource " + resource);
+            }
+            yaml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        final int[] next = {0};
+        return LocalScenario.assemble(ScenarioLoader.parse(resource, yaml), clock(), ledger,
+                (population, index) -> switch (next[0]++) {
+                    case 0 -> connector1();
+                    case 1 -> connector2();
+                    case 2 -> connector3();
+                    default -> throw new IllegalStateException(
+                            "the Topology A fixture has three agents; " + resource + " asks for more");
+                });
     }
 
     /** Every fill the market has reported to any agent, totalled independently of the agents. */

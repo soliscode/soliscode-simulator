@@ -1,0 +1,44 @@
+# Two-instrument smoke (F-005 / F-006 / F-007): each instrument starts at
+# its own price and has its own fundamental value. AAPL opens cheap, MSFT
+# dear, and the same agents trade both.
+schema_version: 1
+scenario:
+  id: two-instruments
+  description: "Two markets, each settling at its own fundamental value"
+  seed: 2026
+
+instruments:
+  - id: AAPL
+    starting_price: 100
+    fundamental: { r_bar: 130, kappa: 0.5, sigma_s: 1.0, initial_value: 130 }
+  - id: MSFT
+    starting_price: 400
+    fundamental: { r_bar: 370, kappa: 0.5, sigma_s: 1.0, initial_value: 370 }
+
+populations:
+  market_maker:
+    kind: MarketMakerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 2
+      quote_size: 100
+      skew_lot_size: 100
+      skew_ticks_per_lot: 1
+      max_skew_ticks: 5
+      inventory_limit: 5000
+      requote_interval: 100ms
+
+  sharper:
+    kind: ValueAgent
+    count: 1
+    instruments: ALL
+    parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+    private_signal: { sigma_n: 2.0, observation_rate_hz: 5 }
+
+  duller:
+    kind: ValueAgent
+    count: 1
+    instruments: ALL
+    parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+    private_signal: { sigma_n: 4.0, observation_rate_hz: 5 }

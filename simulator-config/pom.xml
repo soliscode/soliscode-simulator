@@ -10,12 +10,14 @@
     </parent>
     <artifactId>simulator-config</artifactId>
     <packaging>jar</packaging>
-    <description>JSON Schemas, Jackson YAML parsing, scenario + deployment configuration validation. Per ADR-009. Implementation deferred to later sessions.</description>
+    <description>JSON Schemas, Jackson YAML parsing, scenario + deployment configuration validation. Per ADR-009. The scenario file is implemented (F-007); deployment configuration is deferred.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.dataformat</groupId><artifactId>jackson-dataformat-yaml</artifactId></dependency>
         <dependency><groupId>com.networknt</groupId><artifactId>json-schema-validator</artifactId></dependency>
         <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
     </dependencies>
 </project>

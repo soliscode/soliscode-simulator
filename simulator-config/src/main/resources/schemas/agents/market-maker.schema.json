@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MarketMakerAgent parameters",
+  "type": "object",
+  "required": ["half_spread_ticks", "quote_size", "inventory_limit"],
+  "additionalProperties": false,
+  "properties": {
+    "half_spread_ticks": { "type": "integer", "minimum": 1 },
+    "quote_size": { "type": "integer", "minimum": 1 },
+    "inventory_limit": { "type": "integer", "minimum": 1 },
+    "skew_lot_size": { "type": "integer", "minimum": 1 },
+    "skew_ticks_per_lot": { "type": "integer", "minimum": 0 },
+    "max_skew_ticks": { "type": "integer", "minimum": 0 },
+    "requote_interval": { "type": "string", "minLength": 1 },
+    "reference_prices": {
+      "type": "object",
+      "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+    }
+  }
+}

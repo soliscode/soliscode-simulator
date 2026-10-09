@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MomentumAgent parameters",
+  "type": "object",
+  "required": ["short_window", "long_window", "order_size", "max_position", "wakeup_rate_hz"],
+  "additionalProperties": false,
+  "properties": {
+    "short_window": { "type": "integer", "minimum": 1 },
+    "long_window": { "type": "integer", "minimum": 2 },
+    "order_size": { "type": "integer", "minimum": 1 },
+    "max_position": { "type": "integer", "minimum": 1 },
+    "wakeup_rate_hz": { "type": "number", "exclusiveMinimum": 0 }
+  }
+}

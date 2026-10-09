@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Simulator scenario (ADR-009), first slice",
+  "type": "object",
+  "required": ["schema_version", "scenario", "instruments", "populations"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "scenario": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "duration": { "type": ["string", "null"] },
+        "time_mode": { "enum": ["WALL_CLOCK", "ACCELERATED"] },
+        "seed": { "type": ["integer", "null"] }
+      }
+    },
+    "instruments": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/instrument" }
+    },
+    "populations": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/population" }
+    },
+    "events": { "type": "array", "maxItems": 0 },
+    "event_generators": { "type": "array", "maxItems": 0 },
+    "controls": { "type": "array", "maxItems": 0 }
+  },
+  "$defs": {
+    "instrument": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "asset_class": { "type": "string", "minLength": 1 },
+        "tick_size": { "type": "number", "exclusiveMinimum": 0 },
+        "starting_price": { "type": "number", "exclusiveMinimum": 0 },
+        "fundamental": {
+          "type": "object",
+          "required": ["kappa", "sigma_s"],
+          "additionalProperties": false,
+          "properties": {
+            "r_bar": { "type": "number" },
+            "kappa": { "type": "number", "minimum": 0 },
+            "sigma_s": { "type": "number", "minimum": 0 },
+            "initial_value": { "type": "number" },
+            "reflection": { "enum": ["NON_NEGATIVE", "NONE"] }
+          }
+        }
+      }
+    },
+    "population": {
+      "type": "object",
+      "required": ["kind", "count", "instruments", "parameters"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["MarketMakerAgent", "MomentumAgent", "NoiseAgent", "ValueAgent"] },
+        "count": { "type": "integer", "minimum": 1 },
+        "instruments": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+          ]
+        },
+        "parameters": { "type": "object" },
+        "private_signal": {
+          "type": "object",
+          "required": ["sigma_n", "observation_rate_hz"],
+          "additionalProperties": false,
+          "properties": {
+            "sigma_n": { "type": "number", "minimum": 0 },
+            "observation_rate_hz": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "market_data": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "depth": { "type": "integer", "minimum": 0, "maximum": 10 }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "MarketMakerAgent" } }, "required": ["kind"] },
+          "then": { "properties": { "parameters": { "$ref": "agents/market-maker.schema.json" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "MomentumAgent" } }, "required": ["kind"] },
+          "then": { "properties": { "parameters": { "$ref": "agents/momentum.schema.json" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "NoiseAgent" } }, "required": ["kind"] },
+          "then": { "properties": { "parameters": { "$ref": "agents/noise.schema.json" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "ValueAgent" } }, "required": ["kind"] },
+          "then": {
+            "required": ["private_signal"],
+            "properties": { "parameters": { "$ref": "agents/value.schema.json" } }
+          }
+        }
+      ]
+    }
+  }
+}

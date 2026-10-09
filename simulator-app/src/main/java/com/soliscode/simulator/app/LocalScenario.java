@@ -1,0 +1,112 @@
+package com.soliscode.simulator.app;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agents.core.ScenarioAgents;
+import com.soliscode.simulator.agents.core.ScenarioAgents.ConnectorSource;
+import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
+import com.soliscode.simulator.agents.core.TradingAgent;
+import com.soliscode.simulator.config.Scenario;
+import com.soliscode.simulator.controller.FundamentalEngine;
+import com.soliscode.simulator.controller.ScenarioFundamentals;
+import com.soliscode.simulator.controller.SimulationClock;
+
+/**
+ * A scenario assembled to run in one process (F-007): its fundamental
+ * engine and every agent of every population, built from the loaded
+ * {@link Scenario} and nothing else.
+ *
+ * <p>Assembling starts nothing. The caller registers the agents with
+ * its kernel, in whatever order suits it, and calls {@link
+ * #startObservations} once the agents that are told fundamental value
+ * are ready to hear it.
+ */
+public final class LocalScenario {
+
+    private final Scenario scenario;
+    private final FundamentalEngine fundamentals;
+    private final List<Member> members;
+
+    private LocalScenario(final Scenario scenarioArg,
+                          final FundamentalEngine fundamentalsArg,
+                          final List<Member> membersArg) {
+        this.scenario = scenarioArg;
+        this.fundamentals = fundamentalsArg;
+        this.members = List.copyOf(membersArg);
+    }
+
+    /**
+     * Build the engine and the agents.
+     *
+     * @param scenario   a loaded scenario
+     * @param clock      the simulated clock the engine runs on
+     * @param mailbox    where the engine delivers observations
+     * @param connectors where each agent's connector comes from
+     */
+    public static LocalScenario assemble(final Scenario scenario,
+                                         final SimulationClock clock,
+                                         final MailboxSink mailbox,
+                                         final ConnectorSource connectors) {
+        Objects.requireNonNull(scenario, "scenario");
+        return new LocalScenario(scenario,
+                ScenarioFundamentals.engine(scenario, clock, mailbox),
+                ScenarioAgents.build(scenario, connectors));
+    }
+
+    public Scenario scenario() {
+        return scenario;
+    }
+
+    /** The engine holding each instrument's fundamental value process. */
+    public FundamentalEngine fundamentals() {
+        return fundamentals;
+    }
+
+    /** Every agent, population by population in file order. */
+    public List<Member> members() {
+        return members;
+    }
+
+    /** The agents of one population, in index order. */
+    public List<TradingAgent> agents(final String population) {
+        scenario.population(population);
+        final List<TradingAgent> agents = new ArrayList<>();
+        for (final Member member : members) {
+            if (member.population().equals(population)) {
+                agents.add(member.agent());
+            }
+        }
+        return agents;
+    }
+
+    /** One agent, as the type its population's kind makes it. */
+    public <T extends TradingAgent> T agent(final String population, final int index, final Class<T> type) {
+        return type.cast(agents(population).get(index));
+    }
+
+    /**
+     * Start the private observations of one population's agents.
+     *
+     * @return the number of subscriptions made; zero for a population
+     *         whose kind is not told the value
+     */
+    public int startObservations(final String population) {
+        int subscriptions = 0;
+        for (final TradingAgent agent : agents(population)) {
+            subscriptions += ScenarioFundamentals.subscribe(fundamentals, scenario.population(population), agent.id());
+        }
+        return subscriptions;
+    }
+
+    /** Start the private observations of every agent that has them. */
+    public int startObservations() {
+        int subscriptions = 0;
+        for (final Scenario.PopulationSpec population : scenario.populations()) {
+            subscriptions += startObservations(population.name());
+        }
+        return subscriptions;
+    }
+}

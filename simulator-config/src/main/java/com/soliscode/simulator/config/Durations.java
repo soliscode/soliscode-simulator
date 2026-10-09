@@ -1,0 +1,44 @@
+package com.soliscode.simulator.config;
+
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Durations as scenario files write them: {@code 100ms}, {@code 30s}, {@code 6h30m}, {@code 7d}. */
+final class Durations {
+
+    private static final Pattern PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ns|us|ms|s|m|h|d)");
+    private static final Map<String, Long> NANOS_PER_UNIT = Map.of(
+            "ns", 1L,
+            "us", 1_000L,
+            "ms", 1_000_000L,
+            "s", 1_000_000_000L,
+            "m", 60_000_000_000L,
+            "h", 3_600_000_000_000L,
+            "d", 86_400_000_000_000L);
+
+    private Durations() { }
+
+    /**
+     * The duration in nanoseconds: one or more number-and-unit parts
+     * with nothing between them.
+     *
+     * @return the duration, or {@code -1} if the text is not one
+     */
+    static long parseNanos(final String text) {
+        final Matcher part = PART.matcher(text.trim());
+        double nanos = 0.0;
+        int end = 0;
+        while (part.find()) {
+            if (part.start() != end) {
+                return -1L;
+            }
+            nanos += Double.parseDouble(part.group(1)) * NANOS_PER_UNIT.get(part.group(2));
+            end = part.end();
+        }
+        if (end == 0 || end != text.trim().length() || nanos > Long.MAX_VALUE) {
+            return -1L;
+        }
+        return Math.round(nanos);
+    }
+}

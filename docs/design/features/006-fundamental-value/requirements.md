@@ -75,7 +75,7 @@ On each arrival, for each instrument it has observed: if the best ask is below i
 
 ## Configuration
 
-Set in code in this slice; these are the shapes scenario configuration (ADR-009) will bind to.
+The Java shapes. [F-007](../007-scenario-configuration/requirements.md) fills them from a scenario file's `fundamental` and `private_signal` blocks.
 
 | Where | Parameter | Meaning |
 |-------|-----------|---------|
@@ -106,7 +106,7 @@ Set in code in this slice; these are the shapes scenario configuration (ADR-009)
 - **Jumps driven by market events** — the jump operation exists; nothing calls it, because the event timeline of ADR-007 does not exist yet.
 - **`InformedAgent`** — an agent with no observation noise already works; the informed agent's edge is advance delivery of events, which needs that timeline.
 - **Delivery to agents in another process** — the engine delivers through a `MailboxSink` in its own process. Carrying observations over the control plane is part of ADR-002 / ADR-008.
-- **Scenario configuration** — ADR-009.
+- **Scenario configuration** — delivered in [F-007](../007-scenario-configuration/requirements.md).
 - **Metrics of the process** (the value over time, price against fundamental) — ADR-010. `FundamentalEngine.value` is the hook they will read.
 - **Regime switching and cross-instrument structure** — deferred by ADR-006 itself.
 

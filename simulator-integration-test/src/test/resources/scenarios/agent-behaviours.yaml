@@ -1,0 +1,44 @@
+# Agent behaviours smoke (F-005): a market maker, a momentum trader, and a
+# noise trader make a market between themselves in one instrument.
+schema_version: 1
+scenario:
+  id: agent-behaviours
+  description: "Market maker, momentum trader, and noise trader in AAPL"
+  seed: 2031
+
+instruments:
+  - id: AAPL
+    starting_price: 100
+
+populations:
+  market_maker:
+    kind: MarketMakerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 2
+      quote_size: 100
+      skew_lot_size: 100
+      skew_ticks_per_lot: 1
+      max_skew_ticks: 5
+      inventory_limit: 1000
+      requote_interval: 100ms
+
+  momentum:
+    kind: MomentumAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      short_window: 3
+      long_window: 8
+      order_size: 30
+      max_position: 300
+      wakeup_rate_hz: 10
+
+  noise:
+    kind: NoiseAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      wakeup_rate_hz: 10
+      order_size: 40

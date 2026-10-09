@@ -1,7 +1,6 @@
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.util.List;
-import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import org.awaitility.Awaitility;
@@ -12,11 +11,12 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agents.core.MarketMakerAgent;
 import com.soliscode.simulator.agents.core.MomentumAgent;
 import com.soliscode.simulator.agents.core.NoiseAgent;
 import com.soliscode.simulator.agents.core.TradingAgent;
+import com.soliscode.simulator.app.LocalScenario;
+import com.soliscode.simulator.config.KindParameters;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,7 +26,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * quotes both sides, a {@link NoiseAgent} hits those quotes with market
  * orders in random directions, and a {@link MomentumAgent} trades on
  * the price moves that result. Each is in its own firm, on its own
- * pair of FIX sessions, against the embedded market.
+ * pair of FIX sessions, against the embedded market. The agents and
+ * their settings come from {@code scenarios/agent-behaviours.yaml}
+ * (F-007); the test constructs none of them.
  *
  * <p>The test asserts that a two-sided book forms, that trades occur,
  * and that the agents' own books are right: each agent's tracked
@@ -38,12 +40,9 @@ final class AgentBehavioursSmokeTest {
 
     private static final Logger LOG = LoggerFactory.getLogger(AgentBehavioursSmokeTest.class);
 
-    private static final String INSTRUMENT = TopologyAFixture.INSTRUMENT;
-    private static final long REFERENCE_PRICE_TICKS = 100L;
+    private static final String SCENARIO = "scenarios/agent-behaviours.yaml";
     private static final long RUN_NANOS = TimeUnit.SECONDS.toNanos(6);
     private static final long STEP_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
-    private static final double TAKER_ARRIVALS_PER_SECOND = 10.0;
-    private static final long MOMENTUM_MAX_POSITION = 300L;
 
     @Nullable private TopologyAFixture fixture;
 
@@ -70,27 +69,12 @@ final class AgentBehavioursSmokeTest {
         final TopologyAFixture f = fixture;
         assertThat(f).isNotNull();
 
-        final MarketMakerAgent maker = new MarketMakerAgent(
-                new AgentId(TopologyAFixture.AGENT1_ID), f.connector1(), INSTRUMENT,
-                new MarketMakerAgent.Parameters(
-                        REFERENCE_PRICE_TICKS,
-                        /* halfSpreadTicks */ 2L,
-                        /* quoteSize */ 100L,
-                        /* skewLotSize */ 100L,
-                        /* skewTicksPerLot */ 1L,
-                        /* maxSkewTicks */ 5L,
-                        /* maxPosition */ 1_000L,
-                        /* requoteIntervalNanos */ TimeUnit.MILLISECONDS.toNanos(100),
-                        /* marketDataDepth */ 5));
-        final MomentumAgent momentum = new MomentumAgent(
-                new AgentId(TopologyAFixture.AGENT2_ID), f.connector2(), List.of(INSTRUMENT),
-                new Random(11L), TAKER_ARRIVALS_PER_SECOND,
-                new MomentumAgent.Parameters(
-                        /* shortWindow */ 3, /* longWindow */ 8,
-                        /* orderSize */ 30L, MOMENTUM_MAX_POSITION, /* marketDataDepth */ 5));
-        final NoiseAgent noise = NoiseAgent.withMarketOrders(
-                new AgentId(TopologyAFixture.AGENT3_ID), f.connector3(), new Random(23L),
-                TAKER_ARRIVALS_PER_SECOND, /* stopAfterWakeups */ 0L, INSTRUMENT, /* quantity */ 40L, null);
+        final LocalScenario scenario = f.assemble(SCENARIO);
+        final MarketMakerAgent maker = scenario.agent("market_maker", 0, MarketMakerAgent.class);
+        final MomentumAgent momentum = scenario.agent("momentum", 0, MomentumAgent.class);
+        final NoiseAgent noise = scenario.agent("noise", 0, NoiseAgent.class);
+        final long momentumMaxPosition =
+                ((KindParameters.Momentum) scenario.scenario().population("momentum").parameters()).maxPosition();
 
         // The maker first, so there are quotes for the takers to trade against.
         f.register(maker);
@@ -137,7 +121,7 @@ final class AgentBehavioursSmokeTest {
                 .as("positions across all agents net to zero").isZero();
 
         assertThat(Math.abs(momentum.position(0)))
-                .as("momentum agent stayed within its position limit").isLessThanOrEqualTo(MOMENTUM_MAX_POSITION);
+                .as("momentum agent stayed within its position limit").isLessThanOrEqualTo(momentumMaxPosition);
 
         for (final TradingAgent agent : List.of(maker, momentum, noise)) {
             assertThat(agent.position(0))

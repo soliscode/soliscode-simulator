@@ -67,7 +67,7 @@ On each arrival, for each instrument observed at least once: buy if `bestAsk < m
 
 ### The smoke
 
-`FundamentalValueSmokeTest` builds an engine on the fixture's scheduler and mailbox, gives `AAPL` a fundamental around 130, and starts a market maker whose reference price is 100. Two value agents, with observation noise of 2 and 4 ticks, are subscribed at five observations a second. Simulated time is run paced to the wall clock for twelve seconds, sampling the market mid and the fundamental every half second.
+`FundamentalValueSmokeTest` assembles `scenarios/price-discovery.yaml` (F-007) on the fixture's scheduler and mailbox: `AAPL` has a fundamental around 130, and a market maker whose reference price is the instrument's starting price of 100. Two value agents, with observation noise of 2 and 4 ticks, are subscribed at five observations a second. Simulated time is run paced to the wall clock for twelve seconds, sampling the market mid and the fundamental every half second.
 
 In practice the market reaches the fundamental within about a second and then sits within a few ticks of it. The test asserts that the first sample is well below the fundamental, that every sample from the seventh second on is within eight ticks, and the usual book checks against the `FillLedger`.
 
@@ -114,7 +114,7 @@ sequenceDiagram
 
 ## Open Questions
 
-- **Who subscribes an agent?** Here the test does. With scenario configuration the controller will, from the agent block's observation parameters.
+- **Who subscribes an agent?** `ScenarioFundamentals.subscribe`, from the population's `private_signal` block (F-007). In one process the caller decides when, through `LocalScenario.startObservations`.
 - **Should the estimate be carried forward to the time of the trade?** It would matter at low observation rates.
 - **Observation timing under back-pressure.** Observations are stamped with the time due. If the clock runs late they are still produced one by one, in order; nothing is skipped or merged.
 - **A market maker that knows nothing of the fundamental is run over.** In the smoke it ends short several hundred shares and losing. That is the adverse selection the model is meant to produce, but it means a realistic scenario needs a maker that protects itself, or many more uninformed takers.

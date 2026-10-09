@@ -26,7 +26,7 @@ final class TradingAgentTest {
     private static final int UNKNOWN_ORDER = 1;
     private static final int TOO_LATE = 0;
     private static final int OTHER = 99;
-    private static final long ALLOCATION_NOISE_BYTES = 1_024L;
+    private static final long ALLOCATION_NOISE_BYTES = 16L * 1_024L;
 
     private FakeConnector connector;
     private RecordingTradingAgent agent;
@@ -569,9 +569,9 @@ final class TradingAgentTest {
         final long allocated = threads.getCurrentThreadAllocatedBytes() - before;
 
         assertThat(agent.position(0)).isEqualTo(10L * rounds * 2);
-        // The smallest object is 16 bytes, so anything allocated per event would show as
-        // tens of kilobytes over these 6,000 events. The bound leaves room only for the
-        // few hundred bytes the measurement and the JIT can cost once.
+        // The smallest object is 16 bytes, so one allocated per event of any one of the three
+        // kinds would show as at least 32 KB over these 2,000 rounds. The bound is half that.
+        // What the measurement and the JIT cost once has been seen to pass 1 KB.
         assertThat(allocated)
                 .as("bytes allocated applying %d fills and %d market-data updates", rounds * 2, rounds)
                 .isLessThan(ALLOCATION_NOISE_BYTES);
