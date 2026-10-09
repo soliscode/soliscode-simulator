@@ -4,6 +4,46 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0036
+
+id: T-0036
+feature: F-009 Deployment configuration (first slice)
+component: simulator-config + simulator-app + simulator-cli + simulator-integration-test + docs
+tags: deployment, configuration, yaml, json-schema, sessions, feature-spec
+blocked-by: []
+created: 2026-10-09
+updated: 2026-10-09
+
+**Deployment configuration, first slice — where the market is and which session each agent uses, from a file**
+
+ADR-009 splits configuration in two: `scenario.yaml` says what runs, `deployment.yaml` says where. Only the first exists. The market's address and the mapping from a scenario's agents to FIX sessions are supplied by the caller: the test fixture hands out its three connectors in file order, and the `run` command of T-0035 takes them as command-line options. This task builds the first slice of `deployment.yaml`: enough to run one scenario, unchanged, against differently configured markets by changing only the deployment file.
+
+In scope: `deployment.topology` (A only), `deployment.sessions.mode` (split or shared), `deployment.market.connect_to` (host and ports), the market-data subscription request mode, and the mapping from population and index to session name; validation against a JSON Schema and against the scenario it is paired with; `validate` and `run` taking a deployment file. Not in scope: `market.launch` (managed mode); `controller` and `processes` blocks and anything multi-process; TLS; Topology B and C.
+
+Blocked by T-0035: a deployment file has no consumer until something runs a scenario.
+
+Acceptance criteria:
+- [x] `docs/design/features/009-deployment-configuration/requirements.md` and `design.md` exist, covering this slice and naming what later slices add
+- [x] A `deployment.yaml` is parsed with Jackson's YAML support and validated against a JSON Schema (Draft 2020-12) under `simulator-config/src/main/resources/schemas/`, with the same every-problem-at-once reporting as the scenario loader
+- [x] The file gives the market's host and its order-entry and market-data ports, and the session mode
+- [x] The file gives the market-data subscription request mode — one request per instrument, or one request for all (F-003 R-07, T-0038) — defaulting to one per instrument; it takes the place of `run`'s `--md-requests`, which remains for when no deployment file is given
+- [x] The file gives the rule that names each agent's sessions from its population and index, with a way to name individual agents' sessions explicitly
+- [x] A deployment is validated against the scenario it is paired with: a population it names must exist, every agent must end up with a session name, and no two agents may share one
+- [x] Blocks of ADR-009's `deployment.yaml` that this slice does not implement (`market.launch`, `controller`, `processes`, topology B or C) are refused, not ignored
+- [x] `validate <scenario> <deployment>` checks both files and their pairing; `run <scenario> <deployment>` uses the deployment in place of T-0035's command-line options, which remain as a default-local deployment when no file is given
+- [x] Unit tests cover parsing, each validation failure, the session-naming rule and its overrides, both session modes, and both subscription request modes
+- [x] An integration test runs one scenario file against the embedded market under two different deployment files and passes under both
+- [x] ADR-009's example `deployment.yaml` is checked against this slice, and the F-009 docs list which of its blocks are supported and why the others are not
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `DeploymentLoader` in `simulator-config` reads a `deployment.yaml` against `schemas/deployment.schema.json` with the scenario loader's reporting. A `Deployment` gives the market's address (`market.connect_to`: `host`, `port_a`, `port_b`, `comp_id`), the session mode (`sessions.mode`: split or shared), the market-data request mode (`market.market_data_requests`: per-instrument or combined), and session naming (`sessions.name_pattern` with `{n}`, `{population}`, `{index}`; `first_number`; and `names` for individual agents). `Deployment.sessionNames(scenario)` fits it to a scenario or refuses with every misfit. `validate <scenario> <deployment>` checks both files and their fit; `run <scenario> <deployment>` runs under the deployment, and the market and session options are refused beside a file but still work without one. `DeploymentSmokeTest` runs one scenario under two deployment files against the embedded market. F-009 requirements and design written.
+
+Choices made here that the task left open: the key names above, none of which ADR-009 gives beyond `connect_to`'s host and ports; `{n}` counts every agent whether or not it is named explicitly; options may not override a deployment file; `port_b` is refused in shared mode.
+
+ADR-009's example deployment is kept verbatim as a test resource and is refused for its topology B, `controller`, and `processes`; F-009 requirements tabulate each block.
+
+Not verified: shared session mode against a market. The loader, the command, and the market link handle it and unit tests cover the first two, but the fixture market has separate order-entry and market-data ports, so no run has used a shared session.
+
 ### T-0038
 
 id: T-0038

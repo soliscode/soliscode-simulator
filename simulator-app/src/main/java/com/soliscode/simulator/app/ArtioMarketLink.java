@@ -11,16 +11,19 @@ import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.SessionMode;
+import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 /**
- * A {@link MarketLink} over FIX to a market that is already running:
- * each agent gets an order-entry session and a market-data session
- * (ADR-003 split mode), named {@code <agent id>.OE} and {@code <agent
- * id>.MD}. The Artio runtime starts with the first agent.
+ * A {@link MarketLink} over FIX to a market that is already running.
+ * In split mode (ADR-003) each agent gets an order-entry session and a
+ * market-data session, named {@code <agent id>.OE} and {@code <agent
+ * id>.MD}; in shared mode one session, named by the agent id, carries
+ * both. The Artio runtime starts with the first agent.
  */
 public final class ArtioMarketLink implements MarketLink {
 
@@ -45,22 +48,32 @@ public final class ArtioMarketLink implements MarketLink {
      */
     public static ArtioMarketLink connect(final Address address) {
         Objects.requireNonNull(address, "address");
-        probe("order-entry", address.host(), address.orderEntryPort());
-        probe("market-data", address.host(), address.marketDataPort());
+        if (address.sessionMode() == SessionMode.SHARED) {
+            probe("FIX", address.host(), address.orderEntryPort());
+        } else {
+            probe("order-entry", address.host(), address.orderEntryPort());
+            probe("market-data", address.host(), address.marketDataPort());
+        }
         return new ArtioMarketLink(address);
     }
 
     @Override
     public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
+        final boolean shared = address.sessionMode() == SessionMode.SHARED;
+        final SessionEndpoint orderEntry =
+                new SessionEndpoint(address.host(), address.orderEntryPort(), address.marketCompId());
         final ArtioMarketConnector connector;
         try {
-            connector = bootstrap.createSplitConnector(agent, kernel, mailbox,
-                    new SessionEndpoint(address.host(), address.orderEntryPort(), address.marketCompId()),
-                    new SessionEndpoint(address.host(), address.marketDataPort(), address.marketCompId()));
+            connector = shared
+                    ? bootstrap.createSharedConnector(agent, kernel, mailbox, orderEntry)
+                    : bootstrap.createSplitConnector(agent, kernel, mailbox, orderEntry,
+                            new SessionEndpoint(address.host(), address.marketDataPort(), address.marketCompId()));
         } catch (final RuntimeException e) {
-            throw new ScenarioRunException("could not log on the sessions of " + agent.value() + " ("
-                    + agent.value() + ".OE and " + agent.value() + ".MD) to " + address.marketCompId() + " at "
-                    + address.host() + ": " + e.getMessage(), e);
+            final String sessions = shared
+                    ? "session " + agent.value()
+                    : "sessions of " + agent.value() + " (" + agent.value() + ".OE and " + agent.value() + ".MD)";
+            throw new ScenarioRunException("could not log on the " + sessions + " to " + address.marketCompId()
+                    + " at " + address.host() + ": " + e.getMessage(), e);
         }
         final long deadline = System.nanoTime() + READY_TIMEOUT_NANOS;
         while (connector.state() != MarketConnectorState.READY) {
@@ -91,19 +104,32 @@ public final class ArtioMarketLink implements MarketLink {
      * Where the market is.
      *
      * @param host           host name or address
-     * @param orderEntryPort its FIX order-entry port
-     * @param marketDataPort its FIX market-data port
+     * @param orderEntryPort its FIX order-entry port; in shared mode,
+     *                       the one port
+     * @param marketDataPort its FIX market-data port; unused in shared
+     *                       mode
      * @param marketCompId   the CompID the market answers to
      * @param subscriptionRequests whether it is sent one market-data
      *                       request per instrument or one for all
+     * @param sessionMode    whether each agent has two sessions or one
      */
     public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
-                          SubscriptionRequestMode subscriptionRequests) {
+                          SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode) {
 
         public Address {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(marketCompId, "marketCompId");
             Objects.requireNonNull(subscriptionRequests, "subscriptionRequests");
+            Objects.requireNonNull(sessionMode, "sessionMode");
+        }
+
+        /** The address a deployment gives. */
+        public static Address of(final Deployment deployment) {
+            final Deployment.MarketAddress market = deployment.market();
+            return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
+                    deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
+                            ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
+                    deployment.sessionMode());
         }
     }
 }

@@ -1,0 +1,125 @@
+package com.soliscode.simulator.integration.test.topologya;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.cli.SimulatorCli;
+import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Deployment smoke (F-009): one scenario file, unchanged, run through
+ * the {@code run} command against the embedded market under two
+ * deployment files that differ in which session each agent uses and in
+ * how market data is requested. Only the deployment changes.
+ */
+final class DeploymentSmokeTest {
+
+    private static final Logger LOG = LoggerFactory.getLogger(DeploymentSmokeTest.class);
+    private static final String SCENARIO = "scenarios/two-instruments-short.yaml";
+    private static final Pattern TRADED = Pattern.compile("traded=(\\d+)");
+
+    @TempDir
+    private Path directory;
+    @Nullable private TopologyAFixture fixture;
+    private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+    @BeforeEach
+    void startMarket() {
+        fixture = TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults());
+    }
+
+    @AfterEach
+    void stopMarket() {
+        final TopologyAFixture f = fixture;
+        if (f != null) {
+            f.close();
+        }
+    }
+
+    @Test
+    void runsUnderADeploymentOfDefaults() throws IOException {
+        final List<String> lines = runUnder("deployments/plain.yaml");
+
+        assertThat(lines.get(1)).startsWith("  SIM_AGENT1 ").contains("market_maker[0]");
+        assertThat(lines.get(2)).startsWith("  SIM_AGENT2 ").contains("sharper[0]");
+        assertThat(lines.get(3)).startsWith("  SIM_AGENT3 ").contains("duller[0]");
+    }
+
+    @Test
+    void runsUnderADeploymentThatRenamesTheAgentsAndCombinesMarketDataRequests() throws IOException {
+        final List<String> lines = runUnder("deployments/renamed-combined.yaml");
+
+        // The maker is named outright. The pattern numbers every agent from 0, so the value
+        // traders, second and third in the scenario, are 1 and 2.
+        assertThat(lines.get(1)).startsWith("  SIM_AGENT3 ").contains("market_maker[0]");
+        assertThat(lines.get(2)).startsWith("  SIM_AGENT1 ").contains("sharper[0]");
+        assertThat(lines.get(3)).startsWith("  SIM_AGENT2 ").contains("duller[0]");
+    }
+
+    /** Run the scenario under one deployment and check what every deployment must give. */
+    private List<String> runUnder(final String deploymentResource) throws IOException {
+        final TopologyAFixture f = fixture;
+        assertThat(f).isNotNull();
+        final Path scenario = copy(SCENARIO, text -> text);
+        final Path deployment = copy(deploymentResource, text -> text
+                .replace("OE_PORT", Integer.toString(f.orderEntryPort()))
+                .replace("MD_PORT", Integer.toString(f.marketDataPort())));
+
+        final int status = SimulatorCli.execute(
+                new String[] {"run", scenario.toString(), deployment.toString()},
+                new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8),
+                new StopSignal(), ArtioMarketLink::connect);
+        final String printed = out.toString(StandardCharsets.UTF_8);
+        LOG.info("Deployment smoke under {}: exit={} output:\n{}{}", deploymentResource, status, printed,
+                err.toString(StandardCharsets.UTF_8));
+
+        assertThat(err.toString(StandardCharsets.UTF_8)).isEmpty();
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_OK);
+        final List<String> lines = printed.lines().toList();
+        assertThat(lines).hasSize(4);
+        assertThat(lines.get(0))
+                .isEqualTo("Scenario two-instruments-short ran 6.000 s of simulated time and reached its duration.");
+        final long[] traded = TRADED.matcher(printed).results().mapToLong(m -> Long.parseLong(m.group(1))).toArray();
+        assertThat(traded[0]).as("the maker traded").isPositive();
+        assertThat(traded[0]).as("everything the value traders traded, they traded with the maker")
+                .isEqualTo(traded[1] + traded[2]);
+        // Market data reached the value traders for both instruments, or they could not have traded both.
+        assertThat(lines.get(1)).as("the maker ends short the instrument that opened cheap")
+                .containsPattern("AAPL=-\\d+");
+        assertThat(lines.get(1)).as("and long the one that opened dear").containsPattern("MSFT=\\d+");
+        for (final String session : List.of("SIM_AGENT1", "SIM_AGENT2", "SIM_AGENT3")) {
+            assertThat(f.dropSessionFromMarket(session + ".OE")).as("%s.OE still logged on", session).isFalse();
+        }
+        return lines;
+    }
+
+    private Path copy(final String resource, final UnaryOperator<String> edit) throws IOException {
+        final Path file = directory.resolve(Path.of(resource).getFileName().toString());
+        try (InputStream in = DeploymentSmokeTest.class.getClassLoader().getResourceAsStream(resource)) {
+            assertThat(in).as("resource %s", resource).isNotNull();
+            Files.writeString(file, edit.apply(new String(in.readAllBytes(), StandardCharsets.UTF_8)));
+        }
+        return file;
+    }
+}

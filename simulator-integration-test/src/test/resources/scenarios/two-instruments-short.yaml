@@ -1,0 +1,36 @@
+# Deployment smoke (F-009): six seconds of the two-instrument run, to be
+# run unchanged under different deployment files.
+schema_version: 1
+scenario:
+  id: two-instruments-short
+  description: "Two markets for six seconds"
+  duration: 6s
+
+instruments:
+  - id: AAPL
+    starting_price: 100
+    fundamental: { r_bar: 130, kappa: 0.5, sigma_s: 1.0, initial_value: 130 }
+  - id: MSFT
+    starting_price: 400
+    fundamental: { r_bar: 370, kappa: 0.5, sigma_s: 1.0, initial_value: 370 }
+
+populations:
+  market_maker:
+    kind: MarketMakerAgent
+    count: 1
+    instruments: ALL
+    parameters: { half_spread_ticks: 2, quote_size: 100, max_skew_ticks: 5, inventory_limit: 5000 }
+
+  sharper:
+    kind: ValueAgent
+    count: 1
+    instruments: ALL
+    parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+    private_signal: { sigma_n: 2.0, observation_rate_hz: 5 }
+
+  duller:
+    kind: ValueAgent
+    count: 1
+    instruments: ALL
+    parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+    private_signal: { sigma_n: 4.0, observation_rate_hz: 5 }

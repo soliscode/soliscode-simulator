@@ -1,8 +1,5 @@
 package com.soliscode.simulator.config;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -15,16 +12,8 @@ import java.util.regex.Pattern;
 
 import org.jspecify.annotations.Nullable;
 
-import com.fasterxml.jackson.core.JsonLocation;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SchemaLocation;
-import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
 import com.soliscode.simulator.config.Scenario.FundamentalSpec;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
@@ -53,17 +42,13 @@ public final class ScenarioLoader {
     /** The {@code schema_version} this loader reads. */
     public static final int SCHEMA_VERSION = 1;
 
-    private static final String SCHEMA_RESOURCE = "classpath:schemas/scenario.schema.json";
     private static final int DEFAULT_MARKET_DATA_DEPTH = 5;
     private static final String DEFAULT_REQUOTE_INTERVAL = "100ms";
     private static final double WHOLE_TICK_TOLERANCE = 1e-9;
     private static final Pattern EXPLICIT_SELECTOR = Pattern.compile("EXPLICIT\\(\\[(.*)]\\)");
     private static final Pattern FUNCTION_SELECTOR = Pattern.compile("([A-Z_]+)\\(.*\\)");
 
-    private static final ObjectMapper YAML = new ObjectMapper(
-            YAMLFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
-    private static final JsonSchema SCHEMA = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012)
-            .getSchema(SchemaLocation.of(SCHEMA_RESOURCE));
+    private static final JsonSchema SCHEMA = Documents.schema("scenario.schema.json");
 
     private ScenarioLoader() { }
 
@@ -75,12 +60,10 @@ public final class ScenarioLoader {
      */
     public static Scenario load(final Path file) {
         Objects.requireNonNull(file, "file");
-        final String yaml;
-        try {
-            yaml = Files.readString(file, StandardCharsets.UTF_8);
-        } catch (final IOException e) {
-            throw new ScenarioException(file.toString(),
-                    List.of(new Problem("", "cannot be read: " + e.getMessage())));
+        final List<Problem> problems = new ArrayList<>();
+        final String yaml = Documents.read(file, problems);
+        if (yaml == null) {
+            throw new ScenarioException(file.toString(), problems);
         }
         return parse(file.toString(), yaml);
     }
@@ -96,7 +79,7 @@ public final class ScenarioLoader {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(yaml, "yaml");
         final List<Problem> problems = new ArrayList<>();
-        final JsonNode root = readTree(yaml, problems);
+        final JsonNode root = Documents.readTree(yaml, problems);
         if (root == null) {
             throw new ScenarioException(source, problems);
         }
@@ -114,29 +97,12 @@ public final class ScenarioLoader {
         return scenario;
     }
 
-    private static @Nullable JsonNode readTree(final String yaml, final List<Problem> problems) {
-        try {
-            final JsonNode root = YAML.readTree(yaml);
-            if (root == null || root.isMissingNode()) {
-                problems.add(new Problem("", "the document is empty"));
-                return null;
-            }
-            return root;
-        } catch (final JsonProcessingException e) {
-            final JsonLocation at = e.getLocation();
-            final String where = at == null ? "" : "line " + at.getLineNr() + ", column " + at.getColumnNr();
-            problems.add(new Problem(where, "not valid YAML: " + e.getOriginalMessage()));
-            return null;
-        }
-    }
-
     /** A schema finding, in this loader's words where the validator's own are obscure. */
     private static Problem describe(final ValidationMessage message, final JsonNode root) {
-        final String location = pathOf(message.getInstanceLocation().toString());
+        final String location = Documents.locationOf(message);
         final String keyword = message.getType();
         if ("schema_version".equals(location) && "const".equals(keyword)) {
-            return new Problem(location, "unsupported schema_version " + root.path("schema_version").asText()
-                    + "; this version reads schema_version " + SCHEMA_VERSION);
+            return Documents.unsupportedVersion(root, SCHEMA_VERSION);
         }
         if (location.endsWith(".kind") && "enum".equals(keyword)) {
             final List<String> known = new ArrayList<>();
@@ -145,20 +111,7 @@ public final class ScenarioLoader {
             }
             return new Problem(location, "unknown agent kind; the kinds are " + String.join(", ", known));
         }
-        String text = message.getMessage();
-        final int colon = text.indexOf(": ");
-        if (text.startsWith("$") && colon >= 0) {
-            text = text.substring(colon + 2);
-        }
-        return new Problem(location, text);
-    }
-
-    /** {@code $.a.b[0]} as {@code a.b[0]}. */
-    private static String pathOf(final String jsonPath) {
-        if (jsonPath.startsWith("$.")) {
-            return jsonPath.substring(2);
-        }
-        return jsonPath.startsWith("$") ? jsonPath.substring(1) : jsonPath;
+        return Documents.problemOf(message);
     }
 
     /**

@@ -1,0 +1,19 @@
+# The same market used differently: the agents take the fixture's three
+# sessions in another order, by pattern and by name, and each agent's
+# market-data subscription goes out as one request for both instruments.
+schema_version: 1
+deployment:
+  topology: A
+  sessions:
+    mode: split
+    name_pattern: "SIM_AGENT{n}"
+    first_number: 0
+    names:
+      - { population: market_maker, index: 0, name: SIM_AGENT3 }
+  market:
+    connect_to:
+      host: 127.0.0.1
+      port_a: OE_PORT
+      port_b: MD_PORT
+      comp_id: MARKET
+    market_data_requests: combined

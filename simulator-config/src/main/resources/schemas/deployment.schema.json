@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Simulator deployment (ADR-009), first slice",
+  "type": "object",
+  "required": ["schema_version", "deployment"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "deployment": {
+      "type": "object",
+      "required": ["market"],
+      "additionalProperties": false,
+      "properties": {
+        "topology": { "enum": ["A"] },
+        "sessions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["split", "shared"] },
+            "name_pattern": { "type": "string", "minLength": 1 },
+            "first_number": { "type": "integer", "minimum": 0 },
+            "names": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["population", "index", "name"],
+                "additionalProperties": false,
+                "properties": {
+                  "population": { "type": "string", "minLength": 1 },
+                  "index": { "type": "integer", "minimum": 0 },
+                  "name": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "market": {
+          "type": "object",
+          "required": ["connect_to"],
+          "additionalProperties": false,
+          "properties": {
+            "connect_to": {
+              "type": "object",
+              "required": ["host", "port_a"],
+              "additionalProperties": false,
+              "properties": {
+                "host": { "type": "string", "minLength": 1 },
+                "port_a": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "port_b": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "comp_id": { "type": "string", "minLength": 1 }
+              }
+            },
+            "market_data_requests": { "enum": ["per-instrument", "combined"] }
+          }
+        }
+      }
+    }
+  }
+}
