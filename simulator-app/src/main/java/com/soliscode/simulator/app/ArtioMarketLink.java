@@ -1,0 +1,103 @@
+package com.soliscode.simulator.app;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.Objects;
+import java.util.concurrent.locks.LockSupport;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.KernelHandle;
+import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
+import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
+import com.soliscode.simulator.connector.ArtioMarketConnector;
+
+/**
+ * A {@link MarketLink} over FIX to a market that is already running:
+ * each agent gets an order-entry session and a market-data session
+ * (ADR-003 split mode), named {@code <agent id>.OE} and {@code <agent
+ * id>.MD}. The Artio runtime starts with the first agent.
+ */
+public final class ArtioMarketLink implements MarketLink {
+
+    private static final int PROBE_TIMEOUT_MILLIS = 2_000;
+    private static final long READY_TIMEOUT_NANOS = 15_000_000_000L;
+    private static final long READY_POLL_NANOS = 20_000_000L;
+
+    private final Address address;
+    private final ArtioConnectorBootstrap bootstrap;
+
+    private ArtioMarketLink(final Address addressArg) {
+        this.address = addressArg;
+        this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults());
+    }
+
+    /**
+     * Check the market is listening and prepare to open sessions on it.
+     *
+     * @throws ScenarioRunException if either port does not accept a
+     *                              connection
+     */
+    public static ArtioMarketLink connect(final Address address) {
+        Objects.requireNonNull(address, "address");
+        probe("order-entry", address.host(), address.orderEntryPort());
+        probe("market-data", address.host(), address.marketDataPort());
+        return new ArtioMarketLink(address);
+    }
+
+    @Override
+    public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
+        final ArtioMarketConnector connector;
+        try {
+            connector = bootstrap.createSplitConnector(agent, kernel, mailbox,
+                    new SessionEndpoint(address.host(), address.orderEntryPort(), address.marketCompId()),
+                    new SessionEndpoint(address.host(), address.marketDataPort(), address.marketCompId()));
+        } catch (final RuntimeException e) {
+            throw new ScenarioRunException("could not log on the sessions of " + agent.value() + " ("
+                    + agent.value() + ".OE and " + agent.value() + ".MD) to " + address.marketCompId() + " at "
+                    + address.host() + ": " + e.getMessage(), e);
+        }
+        final long deadline = System.nanoTime() + READY_TIMEOUT_NANOS;
+        while (connector.state() != MarketConnectorState.READY) {
+            if (System.nanoTime() - deadline > 0L) {
+                throw new ScenarioRunException("the sessions of " + agent.value() + " logged on but the connector is "
+                        + connector.state() + ", not READY");
+            }
+            LockSupport.parkNanos(READY_POLL_NANOS);
+        }
+        return connector;
+    }
+
+    @Override
+    public void close() {
+        bootstrap.close();
+    }
+
+    private static void probe(final String what, final String host, final int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(host, port), PROBE_TIMEOUT_MILLIS);
+        } catch (final IOException e) {
+            throw new ScenarioRunException("cannot reach the market's " + what + " port at " + host + ":" + port
+                    + " (" + e.getMessage() + "); is the market running?", e);
+        }
+    }
+
+    /**
+     * Where the market is.
+     *
+     * @param host           host name or address
+     * @param orderEntryPort its FIX order-entry port
+     * @param marketDataPort its FIX market-data port
+     * @param marketCompId   the CompID the market answers to
+     */
+    public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId) {
+
+        public Address {
+            Objects.requireNonNull(host, "host");
+            Objects.requireNonNull(marketCompId, "marketCompId");
+        }
+    }
+}

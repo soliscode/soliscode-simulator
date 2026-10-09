@@ -80,7 +80,7 @@ The wait is bounded. `TradingAgent.isStranded(order)` is true once an order has 
 
 ### Quote management
 
-`LiquidityProviderAgent.quote(instrument, bidPrice, bidSize, askPrice, askSize)` compares each side's target with the working quote:
+`LiquidityProviderAgent.quote(instrument, bidPrice, bidSize, askPrice, askSize)` first holds each target clear of the agent's own orders on the other side, so that the agent cannot trade with itself (F-008 R-09 and its design note), then compares each side's target with the working quote:
 
 | Working quote | Target | Action |
 |---------------|--------|--------|

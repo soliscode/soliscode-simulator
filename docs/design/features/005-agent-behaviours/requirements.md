@@ -152,7 +152,7 @@ Each kind takes its parameters as a record, one per instrument (R-02a). [F-007](
 - **`ZeroIntelligenceAgent`, `MeanReversionAgent`** — further liquidity takers; a later slice.
 - **Scenario configuration** — delivered in [F-007](../007-scenario-configuration/requirements.md), which builds these kinds from a file. The kinds themselves still take an explicit instrument list; the `MATCH` selector is not implemented.
 - **Per-kind metrics** — ADR-010.
-- **Self-match-prevention accounts** — agents send no `Account`; each agent in the smoke is in its own firm.
+- **Self-match-prevention accounts** — agents send no `Account`; each agent in the smoke is in its own firm. A liquidity provider keeps its own two quotes from trading with each other by never crossing them ([F-008 R-09](../008-running-a-scenario/requirements.md)).
 
 ## Dependencies
 

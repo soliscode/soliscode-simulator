@@ -45,6 +45,8 @@
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-config</artifactId><scope>test</scope></dependency>
         <!-- LocalScenario: a scenario file assembled into an engine and agents in one process (F-007). -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-app</artifactId><scope>test</scope></dependency>
+        <!-- The run command, driven end to end against the embedded market (F-008). -->
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-cli</artifactId><scope>test</scope></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-connector</artifactId><scope>test</scope></dependency>
 
         <!-- Sibling market application — embedded via Spring in the smoke test (F-004 R-01). -->

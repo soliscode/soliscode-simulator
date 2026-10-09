@@ -1,0 +1,61 @@
+package com.soliscode.simulator.app;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * What a run did, for printing when it ends.
+ *
+ * @param scenarioId      the scenario's id
+ * @param simulatedNanos  simulated time run
+ * @param stoppedOnSignal whether the run ended because it was asked to,
+ *                        as opposed to reaching its duration
+ * @param agents          one line per agent, in the scenario's order
+ */
+public record RunSummary(String scenarioId, long simulatedNanos, boolean stoppedOnSignal, List<AgentLine> agents) {
+
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
+
+    public RunSummary {
+        agents = List.copyOf(agents);
+    }
+
+    /** Fill reports across all agents; each trade produces one for each side. */
+    public long totalFills() {
+        long total = 0L;
+        for (final AgentLine agent : agents) {
+            total += agent.fills();
+        }
+        return total;
+    }
+
+    /** The summary as text, one line for the run and one per agent. */
+    public String describe() {
+        final StringBuilder text = new StringBuilder();
+        text.append(String.format(Locale.ROOT, "Scenario %s ran %.3f s of simulated time and %s.%n",
+                scenarioId, simulatedNanos / NANOS_PER_SECOND,
+                stoppedOnSignal ? "was stopped" : "reached its duration"));
+        for (final AgentLine agent : agents) {
+            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%n",
+                    agent.agentId(), agent.population(), agent.index(), agent.kind(), agent.fills(),
+                    agent.tradedQuantity(), agent.positions()));
+        }
+        return text.toString();
+    }
+
+    /**
+     * One agent's part in the run.
+     *
+     * @param agentId    the agent's id, which is its session name
+     * @param population the population it belongs to
+     * @param index      its index in that population
+     * @param kind       its kind, as the scenario names it
+     * @param fills      fill reports the market delivered to it
+     * @param tradedQuantity total quantity of those fills, bought and
+     *                   sold alike
+     * @param positions  its final position in each instrument it trades
+     */
+    public record AgentLine(String agentId, String population, int index, String kind, long fills,
+                            long tradedQuantity, Map<String, Long> positions) { }
+}

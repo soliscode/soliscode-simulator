@@ -78,6 +78,8 @@ final class MarketMakerAgentTest {
     @Test
     void shouldMoveQuotesWhenTheMarketMoves() {
         maker.onStart(new StartContext(kernel));
+        final ClOrdId bidId = connector.sent().get(0).id();
+        final ClOrdId askId = connector.sent().get(1).id();
         connector.clear();
 
         // Someone else is quoting 108 / 112, outside the maker's own 98 / 102.
@@ -88,10 +90,59 @@ final class MarketMakerAgentTest {
         final List<ReplaceRequest> replaces = connector.replaces();
         assertThat(replaces).hasSize(2);
         assertThat(replaces.get(0).side()).isEqualTo(Side.BUY);
-        assertThat(replaces.get(0).limitPriceTicks()).isEqualTo(108L);
+        assertThat(replaces.get(0).limitPriceTicks())
+                .as("the bid follows only to one tick below the maker's own ask, still at 102").isEqualTo(101L);
         assertThat(replaces.get(0).quantity()).isEqualTo(QUOTE_SIZE);
         assertThat(replaces.get(1).side()).isEqualTo(Side.SELL);
-        assertThat(replaces.get(1).limitPriceTicks()).isEqualTo(112L);
+        assertThat(replaces.get(1).limitPriceTicks()).as("the ask leads").isEqualTo(112L);
+
+        // The market confirms both moves; with the ask out of the way the bid completes its own.
+        final ClOrdId bidReplace = connector.sent().get(0).id();
+        final ClOrdId askReplace = connector.sent().get(1).id();
+        maker.onExecutionReport(Events.replaced(bidReplace, bidId, Side.BUY, QUOTE_SIZE));
+        maker.onExecutionReport(Events.replaced(askReplace, askId, Side.SELL, QUOTE_SIZE));
+        connector.clear();
+        maker.onMarketData(Events.book(
+                new long[] {108, 500, 101, QUOTE_SIZE}, new long[] {112, 500 + QUOTE_SIZE}));
+
+        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(108L);
+    }
+
+    @Test
+    void shouldNeverSendAQuoteThroughItsOwnOtherSide() {
+        maker.onStart(new StartContext(kernel));
+        connector.clear();
+
+        // The market falls a long way at once: someone else now quotes 78 / 82.
+        maker.onMarketData(Events.book(
+                new long[] {98, QUOTE_SIZE, 78, 500}, new long[] {82, 500, 102, QUOTE_SIZE}));
+
+        assertThat(maker.fairValue(0)).isEqualTo(80L);
+        final List<ReplaceRequest> replaces = connector.replaces();
+        assertThat(replaces).hasSize(2);
+        assertThat(replaces.get(0).side()).isEqualTo(Side.BUY);
+        assertThat(replaces.get(0).limitPriceTicks()).as("the bid leads down").isEqualTo(78L);
+        assertThat(replaces.get(1).side()).isEqualTo(Side.SELL);
+        assertThat(replaces.get(1).limitPriceTicks())
+                .as("the ask stops one tick above the maker's own bid, still at 98").isEqualTo(99L);
+    }
+
+    @Test
+    void shouldStayClearOfThePriceAReplaceInFlightAsksFor() {
+        maker.onStart(new StartContext(kernel));
+        final ClOrdId bidId = connector.sent().get(0).id();
+        // The market falls: the bid goes to 78 and the ask is sent down to 99, unanswered so far.
+        maker.onMarketData(Events.book(
+                new long[] {98, QUOTE_SIZE, 78, 500}, new long[] {82, 500, 102, QUOTE_SIZE}));
+        maker.onExecutionReport(Events.replaced(connector.sent().get(2).id(), bidId, Side.BUY, QUOTE_SIZE));
+        connector.clear();
+
+        // It comes straight back: someone else now quotes 108 / 112.
+        maker.onMarketData(Events.book(
+                new long[] {108, 500, 78, QUOTE_SIZE}, new long[] {102, QUOTE_SIZE, 112, 500}));
+
+        // The ask may be at 102 or already at 99. The bid stays under both.
+        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(98L);
     }
 
     @Test
@@ -103,7 +154,8 @@ final class MarketMakerAgentTest {
                 new long[] {98, QUOTE_SIZE}, new long[] {102, QUOTE_SIZE}, 105, 10));
 
         assertThat(maker.fairValue(0)).isEqualTo(105L);
-        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(103L, 107L);
+        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks)
+                .as("bid held below the maker's own ask at 102 until that has moved").containsExactly(101L, 107L);
     }
 
     @Test
@@ -124,7 +176,8 @@ final class MarketMakerAgentTest {
         maker.onExecutionReport(Events.replaced(askReplace, askId, Side.SELL, QUOTE_SIZE));
         maker.onWakeup(new WakeupContext(kernel, 1L, "requote"));
 
-        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(108L, 112L);
+        // The quotes now stand at 101 / 107; the bid may go no higher than 106 until the ask has moved on.
+        assertThat(connector.replaces()).extracting(ReplaceRequest::limitPriceTicks).containsExactly(106L, 112L);
         assertThat(connector.replaces().get(0).origClOrdId()).as("replaces the replaced order").isEqualTo(bidReplace);
     }
 
@@ -186,8 +239,11 @@ final class MarketMakerAgentTest {
         final OpenOrder strandedBid = maker.bidQuote(0);
         assertThat(strandedBid).isNotNull();
         final ClOrdId strandedId = strandedBid.clOrdId();
+        final ClOrdId askId = connector.sent().get(1).id();
         maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {}, 105, 10));
         final ClOrdId bidReplace = connector.sent().get(2).id();
+        // The ask's move to 107 goes through.
+        maker.onExecutionReport(Events.replaced(connector.sent().get(3).id(), askId, Side.SELL, QUOTE_SIZE));
 
         // The market refuses the replace, saying the bid is finished, and never says how.
         maker.onOrderCancelReject(Events.cancelReject(bidReplace, strandedId, 0));

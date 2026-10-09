@@ -1,0 +1,288 @@
+package com.soliscode.simulator.app;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.CancelRequest;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.ExecType;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.KernelHandle;
+import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.config.Scenario;
+import com.soliscode.simulator.config.ScenarioLoader;
+import com.soliscode.simulator.kernel.WallClockPacer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Unit tests for {@link ScenarioRunner} with no market: connectors that
+ * fill every order at once, and a wall clock on which waiting takes no
+ * time. They cover when a run ends, the order it shuts down in, what it
+ * reports, and each way it refuses to start.
+ */
+final class ScenarioRunnerTest {
+
+    private static final long SECOND = 1_000_000_000L;
+    private static final String SCENARIO = """
+            schema_version: 1
+            scenario: { id: runner%s }
+            instruments:
+              - { id: AAPL, starting_price: 100 }
+              - { id: MSFT, starting_price: 400 }
+            populations:
+              makers:
+                kind: MarketMakerAgent
+                count: 1
+                instruments: ALL
+                parameters: { half_spread_ticks: 2, quote_size: 100, inventory_limit: 100000 }
+              noise:
+                kind: NoiseAgent
+                count: 2
+                instruments: ALL
+                parameters: { wakeup_rate_hz: 20, order_size: 5, order_type: LIMIT }
+            """;
+
+    private final List<String> log = new CopyOnWriteArrayList<>();
+    private final FakeLink link = new FakeLink();
+    private final FakeWallClock wall = new FakeWallClock();
+    private final StopSignal stop = new StopSignal();
+
+    @Test
+    void shouldRunABoundedScenarioToItsDurationAndReportWhatHappened() {
+        final RunSummary summary = runner().run(scenario(", duration: 2s"), link, stop);
+
+        assertThat(summary.scenarioId()).isEqualTo("runner");
+        assertThat(summary.simulatedNanos()).isEqualTo(2 * SECOND);
+        assertThat(summary.stoppedOnSignal()).isFalse();
+        assertThat(wall.now).as("paced against the wall clock").isEqualTo(2 * SECOND);
+
+        assertThat(summary.agents()).extracting(RunSummary.AgentLine::agentId)
+                .as("sessions numbered in the scenario's order").containsExactly("TEST7", "TEST8", "TEST9");
+        assertThat(summary.agents()).extracting(RunSummary.AgentLine::population)
+                .containsExactly("makers", "noise", "noise");
+        assertThat(summary.agents()).extracting(RunSummary.AgentLine::kind)
+                .containsExactly("MarketMakerAgent", "NoiseAgent", "NoiseAgent");
+        final RunSummary.AgentLine firstNoise = summary.agents().get(1);
+        assertThat(firstNoise.fills()).as("about twenty arrivals a second for two seconds, each filled").isPositive();
+        assertThat(firstNoise.tradedQuantity()).as("five shares a fill").isEqualTo(5L * firstNoise.fills());
+        assertThat(firstNoise.positions()).containsOnlyKeys("AAPL");
+        assertThat(summary.agents().get(2).positions()).as("noise agents are dealt one instrument each")
+                .containsOnlyKeys("MSFT");
+        assertThat(summary.agents().get(0).positions()).containsOnlyKeys("AAPL", "MSFT");
+        assertThat(summary.totalFills()).isEqualTo(link.fillsSent.get());
+        assertThat(summary.describe()).contains("reached its duration").contains("TEST8").contains("fills=");
+    }
+
+    @Test
+    void shouldRunAnOngoingScenarioUntilStopped() {
+        wall.afterParks(30, stop::request);
+
+        final RunSummary summary = runner().run(scenario(""), link, stop);
+
+        assertThat(summary.stoppedOnSignal()).isTrue();
+        assertThat(summary.simulatedNanos()).as("thirty steps of 50 ms").isEqualTo(30 * 50_000_000L);
+        assertThat(summary.describe()).contains("was stopped");
+    }
+
+    @Test
+    void shouldStopABoundedScenarioEarlyWhenAsked() {
+        wall.afterParks(4, stop::request);
+
+        final RunSummary summary = runner().run(scenario(", duration: 1h"), link, stop);
+
+        assertThat(summary.stoppedOnSignal()).isTrue();
+        assertThat(summary.simulatedNanos()).isEqualTo(4 * 50_000_000L);
+    }
+
+    @Test
+    void shouldShutDownInOrder() {
+        runner().run(scenario(", duration: 1s"), link, stop);
+
+        final int lastCancel = lastIndexOfPrefix("cancel ");
+        final int firstDisconnect = firstIndexOfPrefix("disconnect ");
+        assertThat(lastCancel).as("the maker cancelled its working quotes as it stopped").isNotNegative();
+        assertThat(firstDisconnect).as("sessions are logged out only after the agents' cancels are sent")
+                .isGreaterThan(lastCancel);
+        assertThat(log.subList(firstDisconnect, log.size()))
+                .containsExactly("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "close link");
+        assertThat(firstIndexOfPrefix("order ")).as("nothing is sent before every agent is connected")
+                .isGreaterThan(log.indexOf("open TEST9"));
+    }
+
+    @Test
+    void shouldStartNoAgentWhenASessionCannotBeEstablished() {
+        link.failOn = "TEST8";
+
+        assertThatThrownBy(() -> runner().run(scenario(", duration: 1s"), link, stop))
+                .isInstanceOf(ScenarioRunException.class)
+                .hasMessageContaining("TEST8");
+
+        assertThat(log).as("the session that did open is closed again, and nothing was sent on it")
+                .containsExactly("open TEST7", "disconnect TEST7", "close link");
+        assertThat(wall.parks).as("the run never started").isZero();
+    }
+
+    @Test
+    void shouldRefuseAcceleratedTime() {
+        assertThatThrownBy(() -> runner().run(scenario(", duration: 1s, time_mode: ACCELERATED"), link, stop))
+                .isInstanceOf(ScenarioRunException.class)
+                .hasMessageContaining("ACCELERATED")
+                .hasMessageContaining("not supported yet");
+
+        assertThat(log).as("refused before any session is opened").containsExactly("close link");
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    private ScenarioRunner runner() {
+        return new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7), wall);
+    }
+
+    private static Scenario scenario(final String headerClause) {
+        return ScenarioLoader.parse("test", String.format(SCENARIO, headerClause));
+    }
+
+    private int firstIndexOfPrefix(final String prefix) {
+        for (int i = 0; i < log.size(); i++) {
+            if (log.get(i).startsWith(prefix)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int lastIndexOfPrefix(final String prefix) {
+        for (int i = log.size() - 1; i >= 0; i--) {
+            if (log.get(i).startsWith(prefix)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** A wall clock on which waiting takes no real time, and which can act after a number of waits. */
+    private static final class FakeWallClock implements WallClockPacer.WallClock {
+
+        private long now;
+        private int parks;
+        private int actAfter = -1;
+        private Runnable action = () -> { };
+
+        void afterParks(final int count, final Runnable actionArg) {
+            this.actAfter = count;
+            this.action = actionArg;
+        }
+
+        @Override
+        public long nanoTime() {
+            return now;
+        }
+
+        @Override
+        public void parkNanos(final long nanos) {
+            now += nanos;
+            parks++;
+            if (parks == actAfter) {
+                action.run();
+            }
+        }
+    }
+
+    /** A market that fills every limit order in full the moment it is sent. */
+    private final class FakeLink implements MarketLink {
+
+        private final AtomicInteger fillsSent = new AtomicInteger();
+        private String failOn = "";
+
+        @Override
+        public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
+            if (agent.value().equals(failOn)) {
+                throw new ScenarioRunException("could not log on the sessions of " + agent.value());
+            }
+            log.add("open " + agent.value());
+            return new FakeConnector(agent, mailbox, fillsSent);
+        }
+
+        @Override
+        public void close() {
+            log.add("close link");
+        }
+    }
+
+    private final class FakeConnector implements MarketConnector {
+
+        private final AgentId agent;
+        private final MailboxSink mailbox;
+        private final AtomicInteger fillsSent;
+        private final AtomicInteger nextId = new AtomicInteger();
+        private final List<ClOrdId> resting = new ArrayList<>();
+
+        FakeConnector(final AgentId agentArg, final MailboxSink mailboxArg, final AtomicInteger fillsSentArg) {
+            this.agent = agentArg;
+            this.mailbox = mailboxArg;
+            this.fillsSent = fillsSentArg;
+        }
+
+        @Override
+        public void connect() { }
+
+        @Override
+        public void disconnect() {
+            log.add("disconnect " + agent.value());
+        }
+
+        @Override
+        public ClOrdId submit(final Order order) {
+            final ClOrdId id = new ClOrdId(agent.value() + "-" + nextId.incrementAndGet());
+            log.add("order " + id.value());
+            if (order.quantity() == 5L) {
+                // A noise trader's order: filled in full at its price.
+                fillsSent.incrementAndGet();
+                mailbox.enqueue(agent, new ExecutionReportEvent(0L, id, null, order.instrument(), order.side(),
+                        ExecType.TRADE, 0L, order.quantity(), order.quantity(), order.limitPriceTicks(), null));
+            } else {
+                // A maker's quote: acknowledged and left resting.
+                resting.add(id);
+                mailbox.enqueue(agent, new ExecutionReportEvent(0L, id, null, order.instrument(), order.side(),
+                        ExecType.NEW, order.quantity(), 0L, 0L, 0L, null));
+            }
+            return id;
+        }
+
+        @Override
+        public ClOrdId cancel(final CancelRequest request) {
+            log.add("cancel " + agent.value());
+            return new ClOrdId(agent.value() + "-" + nextId.incrementAndGet());
+        }
+
+        @Override
+        public ClOrdId replace(final ReplaceRequest request) {
+            return new ClOrdId(agent.value() + "-" + nextId.incrementAndGet());
+        }
+
+        @Override
+        public void subscribe(final MarketDataSubscriptionRequest request) { }
+
+        @Override
+        public MarketConnectorState state() {
+            return MarketConnectorState.READY;
+        }
+
+        @Override
+        public AgentId agentId() {
+            return agent;
+        }
+    }
+}
