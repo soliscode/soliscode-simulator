@@ -20,6 +20,7 @@ import com.soliscode.simulator.app.StopSignal;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioException;
 import com.soliscode.simulator.config.ScenarioLoader;
+import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 /**
  * The simulator's command line (ADR-009, F-008):
@@ -29,6 +30,7 @@ import com.soliscode.simulator.config.ScenarioLoader;
  * simulator run &lt;scenario.yaml&gt; --host H --oe-port N --md-port N
  *               [--market-comp-id MARKET] [--session-prefix SIM_AGENT]
  *               [--first-session 1] [--step-ms 50]
+ *               [--md-requests per-instrument|combined]
  * </pre>
  *
  * <p>{@code validate} reads the file and connects to nothing. {@code
@@ -54,6 +56,8 @@ public final class SimulatorCli {
                                                         (default SIM_AGENT: SIM_AGENT1.OE, SIM_AGENT1.MD, ...)
                             [--first-session <n>]       the first agent's number (default 1)
                             [--step-ms <n>]             simulated time per pacing step (default 50)
+                            [--md-requests <mode>]      per-instrument (default): one market-data request
+                                                        for each instrument; combined: one for all
             """;
 
     private SimulatorCli() { }
@@ -168,7 +172,7 @@ public final class SimulatorCli {
                              ScenarioRunner.Options options) {
 
         private static final List<String> RUN_OPTIONS = List.of("--host", "--oe-port", "--md-port",
-                "--market-comp-id", "--session-prefix", "--first-session", "--step-ms");
+                "--market-comp-id", "--session-prefix", "--first-session", "--step-ms", "--md-requests");
         private static final int MAX_PORT = 65_535;
         private static final long NANOS_PER_MILLI = 1_000_000L;
 
@@ -202,13 +206,15 @@ public final class SimulatorCli {
             final Path scenario = Path.of(positional.get(0));
             if (command == Command.VALIDATE) {
                 return new Arguments(command, scenario,
-                        new ArtioMarketLink.Address("", 0, 0, ""), ScenarioRunner.Options.defaults());
+                        new ArtioMarketLink.Address("", 0, 0, "", SubscriptionRequestMode.PER_INSTRUMENT),
+                        ScenarioRunner.Options.defaults());
             }
             final ArtioMarketLink.Address address = new ArtioMarketLink.Address(
                     required(named, "--host"),
                     port(named, "--oe-port"),
                     port(named, "--md-port"),
-                    named.getOrDefault("--market-comp-id", "MARKET"));
+                    named.getOrDefault("--market-comp-id", "MARKET"),
+                    requestMode(named.getOrDefault("--md-requests", "per-instrument")));
             final String prefix = named.getOrDefault("--session-prefix", ScenarioRunner.Options.DEFAULT_SESSION_PREFIX);
             if (prefix.isBlank()) {
                 throw new UsageException("--session-prefix must not be blank");
@@ -217,6 +223,14 @@ public final class SimulatorCli {
                     .withSessions(prefix, number(named, "--first-session", 1, 0, Integer.MAX_VALUE))
                     .withStepNanos(number(named, "--step-ms", 50, 1, 60_000) * NANOS_PER_MILLI);
             return new Arguments(command, scenario, address, options);
+        }
+
+        private static SubscriptionRequestMode requestMode(final String text) throws UsageException {
+            return switch (text) {
+                case "per-instrument" -> SubscriptionRequestMode.PER_INSTRUMENT;
+                case "combined" -> SubscriptionRequestMode.COMBINED;
+                default -> throw new UsageException("--md-requests must be per-instrument or combined, was: " + text);
+            };
         }
 
         private static String required(final Map<String, String> named, final String option) throws UsageException {

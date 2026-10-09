@@ -460,6 +460,94 @@ final class ArtioMarketConnectorResubscribeTest {
     }
 
     @Test
+    void combinedModeShouldSendOneRequestNamingEveryInstrument() {
+        connector.setSubscriptionRequestMode(SubscriptionRequestMode.COMBINED);
+        final MarketDataSubscriptionRequest both =
+                new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, true, false);
+
+        connector.subscribe(both);
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).hasSize(1);
+        assertThat(sent.get(0).instruments()).containsExactly("AAPL", "MSFT");
+        assertThat(sent.get(0).depth()).isEqualTo(5);
+        assertThat(sent.get(0).includeTrades()).isTrue();
+    }
+
+    @Test
+    void combinedModeShouldAskAgainOnlyForTheInstrumentsStillSilent() {
+        connector.setSubscriptionRequestMode(SubscriptionRequestMode.COMBINED);
+        connector.subscribe(new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT", "IBM"), 5, false, false));
+
+        marketData("MSFT");
+        fireOutstandingChecks();
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).as("one request again, for the two still silent").hasSize(2);
+        assertThat(sent.get(1).instruments()).containsExactly("AAPL", "IBM");
+        assertThat(sent.get(1).mdReqId()).isNotEqualTo(sent.get(0).mdReqId());
+        assertThat(connector.subscriptionResends()).isEqualTo(1L);
+
+        marketData("AAPL");
+        marketData("IBM");
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("confirmed").hasSize(2);
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void combinedModeShouldFailTheSubscriptionWhenTheMarketRejectsItsRequest() {
+        connector.setSubscriptionRequestMode(SubscriptionRequestMode.COMBINED);
+        final MarketDataSubscriptionRequest both =
+                new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false);
+        connector.subscribe(both);
+
+        connector.onMarketDataRequestReject(marketDataRequests(md).get(0).mdReqId(), "Unknown symbol: MSFT");
+
+        final MarketDataSubscriptionFailedEvent failed = onlyFailure();
+        assertThat(failed.request()).isEqualTo(both);
+        assertThat(failed.reason()).isEqualTo(MarketDataSubscriptionFailedEvent.Reason.REJECTED);
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("a rejected subscription is not retried").hasSize(1);
+    }
+
+    @Test
+    void combinedModeShouldRestoreASubscriptionAsOneRequestAfterAReconnect() {
+        connector.setSubscriptionRequestMode(SubscriptionRequestMode.COMBINED);
+        connector.subscribe(new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false));
+        marketData("AAPL");
+        marketData("MSFT");
+
+        drop(md, SessionRole.MARKET_DATA);
+        recover(md, SessionRole.MARKET_DATA);
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).as("the first request and its restore").hasSize(2);
+        assertThat(sent.get(1).instruments()).containsExactly("AAPL", "MSFT");
+        assertThat(connector.state()).as("not READY until both instruments have market data again")
+                .isNotEqualTo(MarketConnectorState.READY);
+        marketData("AAPL");
+        marketData("MSFT");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void theRequestModeShouldBePerInstrumentUnlessChosenAndApplyFromThenOn() {
+        final MarketDataSubscriptionRequest both =
+                new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false);
+        connector.subscribe(both);
+        assertThat(marketDataRequests(md)).as("the default: a request each").hasSize(2);
+
+        // Changed while the subscription is still unconfirmed: the re-send follows the new mode.
+        connector.setSubscriptionRequestMode(SubscriptionRequestMode.COMBINED);
+        fireOutstandingChecks();
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).hasSize(3);
+        assertThat(sent.get(2).instruments()).containsExactly("AAPL", "MSFT");
+    }
+
+    @Test
     void shouldFailTheWholeSubscriptionWhenTheMarketRejectsOneOfItsInstruments() {
         final MarketDataSubscriptionRequest both =
                 new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false);

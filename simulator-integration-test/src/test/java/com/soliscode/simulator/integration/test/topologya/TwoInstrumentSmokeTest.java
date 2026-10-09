@@ -6,8 +6,8 @@ import java.util.concurrent.TimeUnit;
 import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,6 +15,8 @@ import com.soliscode.simulator.agents.core.MarketMakerAgent;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.agents.core.ValueAgent;
 import com.soliscode.simulator.app.LocalScenario;
+import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
+import com.soliscode.simulator.connector.SubscriptionRequestMode;
 import com.soliscode.simulator.controller.FundamentalEngine;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,11 +58,6 @@ final class TwoInstrumentSmokeTest {
 
     @Nullable private TopologyAFixture fixture;
 
-    @BeforeEach
-    void start() {
-        fixture = TopologyAFixture.start();
-    }
-
     @AfterEach
     void stop() {
         final TopologyAFixture f = fixture;
@@ -74,10 +71,18 @@ final class TwoInstrumentSmokeTest {
         }
     }
 
-    @Test
-    void eachMarketSettlesAtItsOwnFundamentalValue() {
-        final TopologyAFixture f = fixture;
-        assertThat(f).isNotNull();
+    /**
+     * Run once for each way a two-instrument subscription can be put on
+     * the wire: a request per instrument, and one request naming both
+     * (F-003 R-07). The second depends on the market serving every
+     * symbol of a request.
+     */
+    @ParameterizedTest
+    @EnumSource(SubscriptionRequestMode.class)
+    void eachMarketSettlesAtItsOwnFundamentalValue(final SubscriptionRequestMode requestMode) {
+        final TopologyAFixture f = TopologyAFixture.start(
+                ArtioConnectorBootstrap.BootstrapConfig.defaults().withSubscriptionRequestMode(requestMode));
+        fixture = f;
 
         final LocalScenario scenario = f.assemble(SCENARIO);
         final FundamentalEngine engine = scenario.fundamentals();

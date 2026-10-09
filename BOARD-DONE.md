@@ -4,6 +4,34 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0038
+
+id: T-0038
+feature: F-003 MarketConnector (subscription request mode)
+component: simulator-connector + simulator-app + simulator-cli + simulator-integration-test + docs
+tags: connector, market-data, subscription, configuration
+blocked-by: []
+created: 2026-10-09
+updated: 2026-10-09
+
+**Make it configurable whether a market-data subscription goes out as one request per instrument or one request for all**
+
+Since T-0033 the connector sends a separate `MarketDataRequest` for each instrument of a subscription, because the sibling market then subscribed only the last symbol of a request naming several. The market has fixed that (its T-0231: a request is served for every symbol it names, or rejected whole). Requested by the user on 2026-10-09: make the choice configurable rather than fixed either way.
+
+Acceptance criteria:
+- [x] The connector has a subscription request mode with two values: one request per instrument, and one request naming every instrument
+- [x] One request per instrument stays the default, so nothing changes for a caller that does not choose
+- [x] In the combined mode a subscription is one request under one `MDReqID`; a re-send names only the instruments still without market data; a reject fails the subscription; subscriptions are restored after a reconnect in the same mode
+- [x] The mode is set through `BootstrapConfig`, and from the command line by an option of `run`
+- [x] Unit tests cover both modes for first send, re-send, reject, and restore, and the command-line option
+- [x] The two-instrument smoke runs in both modes against the embedded market and passes in both, which puts the market's multi-symbol fix under test
+- [x] F-003 and F-008 docs updated; the connector comment and F-003 sentence that describe the market's old behaviour as current are corrected
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `SubscriptionRequestMode` has `PER_INSTRUMENT` (the default) and `COMBINED`. It is set through `BootstrapConfig.withSubscriptionRequestMode`, carried to each connector, and read at every send, so re-sends and restores follow it. `run` takes `--md-requests per-instrument|combined`. In both modes each instrument is confirmed separately, a re-send names only the silent ones, and a reject fails the whole subscription. `TwoInstrumentSmokeTest` now runs once per mode against the embedded market and passes in both, so the market's multi-symbol fix (its T-0231) is under test. F-003 R-07 and its design note, and the F-008 option table, are updated, and the text describing the market's old behaviour as current is corrected.
+
+Corrected on the way: T-0033 and this task's first draft cited "F-003 R-08" for subscriptions; the rule is R-07. Fixed in the code comments, the docs, and T-0033's Done entry.
+
 ### T-0035
 
 id: T-0035
@@ -108,7 +136,7 @@ Acceptance criteria:
 
 Outcome: `MarketMakerAgent`, `ValueAgent`, and `MomentumAgent` take one `Parameters` per instrument, by symbol, and hold them in an array indexed like the rest of their per-instrument state. A market maker or value agent in one instrument is built from a symbol and one `Parameters`; the constructors that applied one `Parameters` to a list of instruments are removed from those two kinds, since their settings include prices. `MomentumAgent` has no price setting and keeps a shared-settings constructor beside the per-instrument one. `NoiseAgent` trades one instrument and needed nothing. Missing settings, or settings for an instrument not traded, fail at construction naming the instrument. One subscription and one requote timer serve all of an agent's instruments, at the greatest depth and shortest interval asked for. The fixture market lists `MSFT` beside `AAPL`, `FillLedger` totals per instrument, and `TwoInstrumentSmokeTest` has one maker and two value agents bring `AAPL` up from 100 to about 130 and `MSFT` down from 400 to about 370.
 
-Found on the way: the sibling market subscribes a client to only the last symbol of a `MarketDataRequest` naming several (`MdArtioSessionHandler.MdRequestOtfAcceptor` keeps one symbol buffer), without rejecting the request. No smoke had subscribed to two instruments before. The connector now sends one request per instrument, each under its own `MDReqID`, and re-sends only the instruments still silent (F-003 R-08 text, AC-25). Reported to the user for the market project.
+Found on the way: the sibling market subscribes a client to only the last symbol of a `MarketDataRequest` naming several (`MdArtioSessionHandler.MdRequestOtfAcceptor` keeps one symbol buffer), without rejecting the request. No smoke had subscribed to two instruments before. The connector now sends one request per instrument, each under its own `MDReqID`, and re-sends only the instruments still silent (F-003 R-07 text, AC-25). Reported to the user for the market project.
 
 Seen once and not caused by this task: `FundamentalValueSmokeTest` missed its settled tolerance by 0.06 of a tick in one run in which the market stranded one of the maker's quotes (the `leavesQty` defect recorded under T-0032). It passed in the other six runs.
 

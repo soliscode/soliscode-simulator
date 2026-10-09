@@ -21,6 +21,7 @@ import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -103,7 +104,8 @@ final class SimulatorCliTest {
         final int status = execute("run", valid.toString(), "--host", "market.local",
                 "--oe-port", "9876", "--md-port", "9877", "--market-comp-id", "VENUE");
 
-        assertThat(dialled).containsExactly(new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE"));
+        assertThat(dialled).containsExactly(new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE",
+                SubscriptionRequestMode.PER_INSTRUMENT));
         assertThat(status).as("the stub market refuses").isEqualTo(SimulatorCli.EXIT_FAILED);
         assertThat(text(err)).contains("cannot run").contains("valid.yaml").contains("stub market is not there");
         assertThat(text(out)).isEmpty();
@@ -113,7 +115,19 @@ final class SimulatorCliTest {
     void runShouldDefaultTheMarketCompId() {
         execute("run", valid.toString(), "--host", "127.0.0.1", "--oe-port", "1", "--md-port", "2");
 
-        assertThat(dialled).containsExactly(new ArtioMarketLink.Address("127.0.0.1", 1, 2, "MARKET"));
+        assertThat(dialled).containsExactly(
+                new ArtioMarketLink.Address("127.0.0.1", 1, 2, "MARKET", SubscriptionRequestMode.PER_INSTRUMENT));
+    }
+
+    @Test
+    void runShouldTakeTheMarketDataRequestMode() {
+        execute("run", valid.toString(), "--host", "h", "--oe-port", "1", "--md-port", "2",
+                "--md-requests", "combined");
+        execute("run", valid.toString(), "--host", "h", "--oe-port", "1", "--md-port", "2",
+                "--md-requests", "per-instrument");
+
+        assertThat(dialled).extracting(ArtioMarketLink.Address::subscriptionRequests)
+                .containsExactly(SubscriptionRequestMode.COMBINED, SubscriptionRequestMode.PER_INSTRUMENT);
     }
 
     @Test
@@ -164,6 +178,8 @@ final class SimulatorCliTest {
         assertUsage("unknown option for run: --port", "run", valid.toString(), "--port", "1");
         assertUsage("--step-ms must be a whole number from 1 to 60000, was: 0",
                 "run", valid.toString(), "--host", "h", "--oe-port", "1", "--md-port", "2", "--step-ms", "0");
+        assertUsage("--md-requests must be per-instrument or combined, was: both",
+                "run", valid.toString(), "--host", "h", "--oe-port", "1", "--md-port", "2", "--md-requests", "both");
         assertThat(dialled).isEmpty();
     }
 
