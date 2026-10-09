@@ -17,6 +17,7 @@ import com.soliscode.simulator.agent.api.Side;
 final class Events {
 
     static final String AAPL = "AAPL";
+    static final String MSFT = "MSFT";
 
     private Events() { }
 
@@ -61,6 +62,19 @@ final class Events {
     static MarketDataEvent bookWithTrade(final long[] bids, final long[] asks,
                                          final long tradePrice, final long tradeQty) {
         return new MarketDataEvent(1L, AAPL, levels(bids), levels(asks), tradePrice, tradeQty);
+    }
+
+    /** As {@link #book}, for any instrument. */
+    static MarketDataEvent bookFor(final String instrument, final long[] bids, final long[] asks) {
+        return new MarketDataEvent(1L, instrument, levels(bids), levels(asks), 0L, 0L);
+    }
+
+    /** As {@link #fill}, for any instrument. */
+    static ExecutionReportEvent fillFor(final String instrument, final ClOrdId id, final Side side,
+                                        final long lastQty, final long price, final long cumQty,
+                                        final long leaves) {
+        return new ExecutionReportEvent(1L, id, null, instrument, side, ExecType.TRADE, leaves, cumQty,
+                lastQty, price, null);
     }
 
     private static List<DepthLevel> levels(final long[] priceSizePairs) {

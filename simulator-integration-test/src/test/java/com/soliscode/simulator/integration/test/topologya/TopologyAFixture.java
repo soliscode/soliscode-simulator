@@ -30,6 +30,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
+import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
 
@@ -50,6 +51,8 @@ final class TopologyAFixture implements AutoCloseable {
     static final String AGENT2_ID = "SIM_AGENT2";
     static final String AGENT3_ID = "SIM_AGENT3";
     static final String INSTRUMENT = "AAPL";
+    /** The fixture YAML's second instrument, for tests that trade more than one. */
+    static final String SECOND_INSTRUMENT = "MSFT";
     /** Id of the firm that owns {@code SIM_AGENT1}'s order-entry session in the fixture YAML. */
     static final int AGENT1_FIRM_ID = 10;
 
@@ -165,6 +168,21 @@ final class TopologyAFixture implements AutoCloseable {
 
     DefaultScheduler scheduler() {
         return scheduler;
+    }
+
+    /** The controller's clock in a single process: the kernel's scheduler. */
+    SimulationClock clock() {
+        return new SimulationClock() {
+            @Override
+            public long currentTime() {
+                return scheduler.currentTime();
+            }
+
+            @Override
+            public void scheduleAt(final long whenNanos, final Runnable task) {
+                scheduler.scheduleAt(whenNanos, task);
+            }
+        };
     }
 
     /** Agent 1's connector, opened and brought to {@code READY} on first use. */

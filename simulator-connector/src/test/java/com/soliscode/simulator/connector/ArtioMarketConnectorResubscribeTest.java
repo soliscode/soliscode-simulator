@@ -445,15 +445,31 @@ final class ArtioMarketConnectorResubscribeTest {
         final MarketDataSubscriptionRequest both =
                 new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false);
         connector.subscribe(both);
+        assertThat(marketDataRequests(md)).as("one request per instrument").hasSize(2);
 
         marketData("AAPL");
         fireOutstandingChecks();
-        assertThat(marketDataRequests(md)).as("MSFT still silent, so the request is sent again").hasSize(2);
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).as("MSFT still silent, so MSFT alone is asked for again").hasSize(3);
+        assertThat(sent.get(2).instruments()).containsExactly("MSFT");
 
         marketData("MSFT");
         fireOutstandingChecks();
-        assertThat(marketDataRequests(md)).hasSize(2);
+        assertThat(marketDataRequests(md)).hasSize(3);
         assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldFailTheWholeSubscriptionWhenTheMarketRejectsOneOfItsInstruments() {
+        final MarketDataSubscriptionRequest both =
+                new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false);
+        connector.subscribe(both);
+
+        connector.onMarketDataRequestReject(marketDataRequests(md).get(1).mdReqId(), "Unknown symbol: MSFT");
+
+        final MarketDataSubscriptionFailedEvent failed = onlyFailure();
+        assertThat(failed.request()).isEqualTo(both);
+        assertThat(failed.reason()).isEqualTo(MarketDataSubscriptionFailedEvent.Reason.REJECTED);
     }
 
     @Test

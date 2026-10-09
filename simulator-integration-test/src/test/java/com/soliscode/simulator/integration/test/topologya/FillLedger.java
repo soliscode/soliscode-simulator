@@ -24,6 +24,7 @@ final class FillLedger implements MailboxSink {
 
     private final MailboxSink delegate;
     private final Map<AgentId, AtomicLong> netByAgent = new ConcurrentHashMap<>();
+    private final Map<AgentInstrument, AtomicLong> netByAgentAndInstrument = new ConcurrentHashMap<>();
     private final AtomicLong fills = new AtomicLong();
     private final AtomicLong tradedQuantity = new AtomicLong();
 
@@ -36,15 +37,23 @@ final class FillLedger implements MailboxSink {
         if (event instanceof ExecutionReportEvent report && isFill(report.execType()) && report.lastQty() > 0L) {
             final long signed = report.side() == Side.BUY ? report.lastQty() : -report.lastQty();
             netByAgent.computeIfAbsent(target, id -> new AtomicLong()).addAndGet(signed);
+            netByAgentAndInstrument.computeIfAbsent(new AgentInstrument(target, report.instrument()),
+                    key -> new AtomicLong()).addAndGet(signed);
             fills.incrementAndGet();
             tradedQuantity.addAndGet(report.lastQty());
         }
         delegate.enqueue(target, event);
     }
 
-    /** Net quantity bought less sold that the market has reported to the agent. */
+    /** Net quantity bought less sold that the market has reported to the agent, across all instruments. */
     long netPosition(final AgentId agent) {
         final AtomicLong net = netByAgent.get(agent);
+        return net == null ? 0L : net.get();
+    }
+
+    /** Net quantity of one instrument bought less sold that the market has reported to the agent. */
+    long netPosition(final AgentId agent, final String instrument) {
+        final AtomicLong net = netByAgentAndInstrument.get(new AgentInstrument(agent, instrument));
         return net == null ? 0L : net.get();
     }
 
@@ -61,4 +70,6 @@ final class FillLedger implements MailboxSink {
     private static boolean isFill(final ExecType type) {
         return type == ExecType.TRADE || type == ExecType.FILL || type == ExecType.PARTIAL_FILL;
     }
+
+    private record AgentInstrument(AgentId agent, String instrument) { }
 }

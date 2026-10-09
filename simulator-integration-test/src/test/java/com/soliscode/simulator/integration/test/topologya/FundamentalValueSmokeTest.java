@@ -20,8 +20,6 @@ import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.agents.core.ValueAgent;
 import com.soliscode.simulator.controller.FundamentalEngine;
 import com.soliscode.simulator.controller.FundamentalParameters;
-import com.soliscode.simulator.controller.SimulationClock;
-import com.soliscode.simulator.kernel.DefaultScheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -89,12 +87,12 @@ final class FundamentalValueSmokeTest {
         assertThat(f).isNotNull();
 
         final FundamentalEngine engine = new FundamentalEngine(
-                clockOver(f.scheduler()), f.ledger(), new Random(2026L));
+                f.clock(), f.ledger(), new Random(2026L));
         engine.addInstrument(INSTRUMENT,
                 FundamentalParameters.price(FUNDAMENTAL_MEAN, REVERSION_PER_SECOND, VOLATILITY));
 
         final MarketMakerAgent maker = new MarketMakerAgent(
-                new AgentId(TopologyAFixture.AGENT1_ID), f.connector1(), List.of(INSTRUMENT),
+                new AgentId(TopologyAFixture.AGENT1_ID), f.connector1(), INSTRUMENT,
                 new MarketMakerAgent.Parameters(
                         OPENING_PRICE_TICKS,
                         /* halfSpreadTicks */ 2L,
@@ -183,7 +181,7 @@ final class FundamentalValueSmokeTest {
     private static ValueAgent valueAgent(final String id, final TopologyAFixture f,
                                          final double observationNoise, final long seed) {
         final boolean second = TopologyAFixture.AGENT2_ID.equals(id);
-        return new ValueAgent(new AgentId(id), second ? f.connector2() : f.connector3(), List.of(INSTRUMENT),
+        return new ValueAgent(new AgentId(id), second ? f.connector2() : f.connector3(), INSTRUMENT,
                 new Random(seed), ARRIVALS_PER_SECOND,
                 new ValueAgent.Parameters(FUNDAMENTAL_MEAN, REVERSION_PER_SECOND, VOLATILITY, observationNoise,
                         THRESHOLD_TICKS, /* orderSize */ 40L, /* maxPosition */ 2_000L, /* marketDataDepth */ 5));
@@ -197,20 +195,5 @@ final class FundamentalValueSmokeTest {
 
     private static double mid(final TradingAgent agent) {
         return agent.markTimesTwo(0) / 2.0;
-    }
-
-    /** The controller's clock in a single process: the kernel's scheduler. */
-    private static SimulationClock clockOver(final DefaultScheduler scheduler) {
-        return new SimulationClock() {
-            @Override
-            public long currentTime() {
-                return scheduler.currentTime();
-            }
-
-            @Override
-            public void scheduleAt(final long whenNanos, final Runnable task) {
-                scheduler.scheduleAt(whenNanos, task);
-            }
-        };
     }
 }

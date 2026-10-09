@@ -44,6 +44,16 @@ Agent (simulator-agent-api)
 
 `OrderTracker` and `PositionBook` are package-private parts of `TradingAgent`. `OpenOrder` is the public read-only view of a tracked order.
 
+### Per-instrument settings
+
+Each kind's `Parameters` record is one instrument's settings. A multi-instrument constructor takes the instrument list and a `Map<String, Parameters>` by symbol; `TradingAgent.perInstrument` lines the map up with the list, in the list's order, and throws if an instrument has no entry or an entry has no instrument. The kind keeps the result as an array indexed like every other per-instrument array, so reading a setting on the hot path is an array load.
+
+The list stays separate from the map because the list fixes the instrument indices that the query methods take, and a `Map` has no dependable order.
+
+`MarketMakerAgent` and `ValueAgent` have a second constructor taking one symbol and one `Parameters`. The earlier constructors, which applied one `Parameters` to a list of instruments, are gone: a maker in two instruments would have opened both at one reference price, and a value agent would have believed both worth the same. `MomentumAgent` keeps its shared-settings constructor, since windows, order size, and position limit are not prices.
+
+Depth and requote interval are properties of the agent's one subscription and one timer, but they sit in the per-instrument record so that the single-instrument case stays one record. The agent takes the greatest depth and the shortest interval.
+
 ### Order tracking
 
 `OrderTracker` holds each working order as a `TrackedOrder`, findable three ways:
@@ -130,6 +140,7 @@ sequenceDiagram
 | Cancel reject: unknown order | Order dropped; counted as gone at market | The market has no such order and no report is coming. |
 | Cancel reject: too late, in normal running | Order kept, untouchable, until its final report | The fill or cancel report is in flight from another market component. |
 | Cancel reject: too late, after a reconnect | Order dropped; counted as gone at market | Its final report was sent while the session was down. |
+| An instrument with no settings, or settings for an instrument not traded | `IllegalArgumentException` at construction, naming the instrument | Otherwise it would show up much later as a quote at the wrong price. A spare entry is most likely a misspelt symbol. |
 | Market data for an instrument the agent does not trade | Market view unchanged; the hook still runs | An agent may subscribe more widely than it trades. |
 
 ## Open Questions
@@ -138,5 +149,6 @@ sequenceDiagram
 - **Stranded orders accumulate.** An order the market will neither finish nor let the agent cancel stays in the book at its old price for the rest of the run, and may fill there. Nothing removes it short of the market being fixed.
 - **`workingQuantityAt` scans every working order.** Fine for an agent with a handful of orders; a maker quoting hundreds of instruments will want its orders indexed by instrument.
 - **Reading agent state from other threads.** The query methods read plain fields. A reporter running alongside the agents will need the state published safely; ADR-010 should say how.
+- **Order size and position limit are in shares.** Per-instrument settings let them differ by instrument, but nothing derives them from price. Sizing by notional would need a price to size against; scenario configuration (F-007) is the place to decide.
 - **One arrival process per agent.** ADR-005 describes an arrival process per instrument. One per agent is simpler and equivalent for single-instrument agents; a many-instrument taker may want them independent.
 - **Market-maker quote churn.** The maker replaces a quote on every change of target. A tolerance band or a minimum quote life would cut message traffic.

@@ -1,6 +1,8 @@
 package com.soliscode.simulator.agents.core;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.agrona.collections.Object2IntHashMap;
@@ -135,6 +137,40 @@ public abstract class TradingAgent extends Agent {
         this.askLevels = new int[n];
         this.lastTradePrice = new long[n];
         this.lastTradeQuantity = new long[n];
+    }
+
+    /**
+     * Line up settings given per instrument with the agent's
+     * instruments, in the agent's order. Every instrument must have a
+     * setting and every setting an instrument: a missing one would
+     * otherwise surface as a wrong price much later, and a spare one is
+     * most likely a misspelt symbol.
+     *
+     * @param kind        the agent kind, for the error message
+     * @param instruments the agent's instruments
+     * @param settings    one setting for each of them, by symbol
+     * @throws IllegalArgumentException naming the instrument at fault
+     */
+    protected static <T> List<T> perInstrument(final String kind,
+                                               final List<String> instruments,
+                                               final Map<String, ? extends T> settings) {
+        Objects.requireNonNull(instruments, "instruments");
+        Objects.requireNonNull(settings, "settings");
+        final List<T> ordered = new ArrayList<>(instruments.size());
+        for (final String instrument : instruments) {
+            final T setting = settings.get(instrument);
+            if (setting == null) {
+                throw new IllegalArgumentException(kind + " has no parameters for instrument " + instrument);
+            }
+            ordered.add(setting);
+        }
+        for (final String instrument : settings.keySet()) {
+            if (!instruments.contains(instrument)) {
+                throw new IllegalArgumentException(kind + " was given parameters for instrument " + instrument
+                        + ", which it does not trade; its instruments are " + instruments);
+            }
+        }
+        return ordered;
     }
 
     // ---- instruments -------------------------------------------------------

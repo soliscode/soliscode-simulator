@@ -54,7 +54,7 @@ The connector does not implement heartbeat logic itself. Artio's `Session.Heartb
 
 `replace(ReplaceRequest)`: encodes a FIX `OrderCancelReplaceRequest` (35=G) and sends it on the OE session. The request restates the order: `quantity` is the new total order quantity and `limitPriceTicks` the new limit price. Instrument and side must match the original order. Returns the `ClOrdId` of the replacement, which identifies the order once the market accepts the replace. Throws `ConnectorNotReadyException` if state is not `READY` or the outbound buffer is full.
 
-`subscribe(MarketDataSubscriptionRequest)`: encodes a FIX `MarketDataRequest` (35=V) and sends it on the MD session. Per ADR-003 the agent's `MarketDataSubscription` (ADR-008) is materialised into one such request per subscribed instrument at scenario start; this method is also callable mid-run for dynamic subscription changes (post-v1).
+`subscribe(MarketDataSubscriptionRequest)`: encodes one FIX `MarketDataRequest` (35=V) for each instrument in the request, each naming that one symbol under its own `MDReqID`, and sends them on the MD session. A market need not serve several symbols in one request, and the sibling market subscribes only the last one named. To the agent it is still one subscription: it is confirmed when every instrument has market data, and it fails as a whole if the market rejects any of its requests. Per ADR-003 the agent's `MarketDataSubscription` (ADR-008) is materialised into one such request per subscribed instrument at scenario start; this method is also callable mid-run for dynamic subscription changes (post-v1).
 
 ### R-08 — Inbound dispatch is mailbox-bound
 
@@ -98,7 +98,7 @@ The connector never uses an Artio `FixLibrary` or `Session` from two threads at 
 
 `subscribe` returning means the request was sent. It does not mean the market acted on it: the market answers a client's Logon before its market-data component has acquired the session, and drops without a reject whatever the client sends in between. The connector therefore holds every subscription as pending until market data has arrived for each of its instruments.
 
-While a subscription is pending, the connector waits `simulator.connector.subscription.confirm-timeout` (default `2s`) after each request and, if an instrument is still silent, sends the request again under a new `MDReqID`, up to `simulator.connector.subscription.max-requests` requests in all (default `3`). The timing runs on the same clock as reconnect backoff. A confirmed subscription is never re-sent by this mechanism.
+While a subscription is pending, the connector waits `simulator.connector.subscription.confirm-timeout` (default `2s`) after each request and, if an instrument is still silent, sends the request for each silent instrument again under a new `MDReqID`, up to `simulator.connector.subscription.max-requests` requests in all (default `3`). The timing runs on the same clock as reconnect backoff. A confirmed subscription is never re-sent by this mechanism.
 
 A subscription is abandoned when the market rejects it (`MarketDataRequestReject`, 35=Y) or the requests run out. The connector then logs at ERROR, forgets the subscription, and delivers a `MarketDataSubscriptionFailedEvent` on the must-deliver lane, dispatched to `Agent.onMarketDataSubscriptionFailed`, carrying the original request and the reason. An agent is never left believing it is subscribed when it is not.
 
@@ -135,7 +135,7 @@ A first-time subscription that is pending does not affect the connector's state:
 | AC-23 | After the market-data session is re-established, every active subscription is re-sent under a new `MDReqID`, and the connector reports `READY` only once market data has arrived for every re-subscribed instrument; none is re-sent when only the order-entry session dropped; in shared mode they are re-sent once. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 | AC-24 | A restored subscription that cannot be sent at all leaves the connector `DEGRADED` and drops the market-data session so reconnect retries; one that is never confirmed is reported to the agent as failed, after which the connector reports `READY`. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 
-| AC-25 | A first-time subscription with no market data is re-sent under a new `MDReqID` after the confirmation timeout, and never once confirmed; each instrument of a multi-instrument subscription is confirmed separately. | Unit (`ArtioMarketConnectorResubscribeTest`) |
+| AC-25 | A first-time subscription with no market data is re-sent under a new `MDReqID` after the confirmation timeout, and never once confirmed; a multi-instrument subscription goes out as one request per instrument, each instrument is confirmed separately, only the silent ones are asked for again, and a reject of one fails the whole. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 | AC-26 | A subscription the market rejects, or that is still unconfirmed after the allowed requests, produces a `MarketDataSubscriptionFailedEvent` and is not sent or restored again. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 | AC-27 | A subscription sent before the market has acquired the session still takes effect. | Integration (`FirstSubscribeSmokeTest`) |
 
