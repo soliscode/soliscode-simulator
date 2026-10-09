@@ -154,7 +154,7 @@ The scenario file. Keys marked * are required.
 
 Each of these is part of ADR-009 and left for a later slice:
 
-- **`deployment.yaml`** — topology, session mode, market connection or launch, process placement. A scenario is assembled against connectors the caller already has.
+- **`deployment.yaml`** — its first slice is [F-009](../009-deployment-configuration/requirements.md): market address, session mode, and session names. Launching a market and placing processes are still to come.
 - **Running a scenario** — delivered in [F-008](../008-running-a-scenario/requirements.md): the `validate` and `run` commands, which act on `duration`.
 - **`events`, `event_generators`, `controls`** — need the event timeline of ADR-007 and the control plane.
 - **Per-population `latency` and `market_event_subscription`** — ADR-008.

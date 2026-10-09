@@ -1,0 +1,174 @@
+package com.soliscode.simulator.config;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.networknt.schema.JsonSchema;
+import com.networknt.schema.ValidationMessage;
+import com.soliscode.simulator.agent.api.SessionMode;
+import com.soliscode.simulator.config.Deployment.MarketAddress;
+import com.soliscode.simulator.config.Deployment.MarketDataRequests;
+import com.soliscode.simulator.config.Deployment.SessionName;
+import com.soliscode.simulator.config.Deployment.SessionNaming;
+import com.soliscode.simulator.config.ScenarioException.Problem;
+
+/**
+ * Reads a {@code deployment.yaml} (ADR-009), in the same three steps as
+ * {@link ScenarioLoader} and with the same reporting: parse, validate
+ * against the JSON Schema in this module, then check what the schema
+ * cannot. Every problem found is reported at once.
+ *
+ * <p>A deployment is checked against a scenario separately, by {@link
+ * Deployment#sessionNames}, since one deployment serves many scenarios.
+ */
+public final class DeploymentLoader {
+
+    /** The {@code schema_version} this loader reads. */
+    public static final int SCHEMA_VERSION = 1;
+
+    private static final JsonSchema SCHEMA = Documents.schema("deployment.schema.json");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^}]*)}");
+    private static final List<String> PLACEHOLDERS = List.of("n", "population", "index");
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]+");
+
+    private DeploymentLoader() { }
+
+    /**
+     * Load a deployment from a file.
+     *
+     * @throws DeploymentException if the file cannot be read or is not
+     *                             a valid deployment
+     */
+    public static Deployment load(final Path file) {
+        Objects.requireNonNull(file, "file");
+        final List<Problem> problems = new ArrayList<>();
+        final String yaml = Documents.read(file, problems);
+        if (yaml == null) {
+            throw new DeploymentException(file.toString(), problems);
+        }
+        return parse(file.toString(), yaml);
+    }
+
+    /**
+     * Load a deployment from YAML text.
+     *
+     * @param source what to call the text in error messages
+     * @throws DeploymentException if the text is not a valid deployment
+     */
+    public static Deployment parse(final String source, final String yaml) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(yaml, "yaml");
+        final List<Problem> problems = new ArrayList<>();
+        final JsonNode root = Documents.readTree(yaml, problems);
+        if (root == null) {
+            throw new DeploymentException(source, problems);
+        }
+        if (!root.isObject()) {
+            throw new DeploymentException(source, List.of(new Problem("",
+                    "a deployment is a mapping with schema_version and deployment")));
+        }
+        for (final ValidationMessage message : SCHEMA.validate(root)) {
+            problems.add(describe(message, root));
+        }
+        final Deployment deployment = resolve(source, root.path("deployment"), problems);
+        if (!problems.isEmpty()) {
+            throw new DeploymentException(source, problems);
+        }
+        return deployment;
+    }
+
+    /** A schema finding, saying outright when it is a part of ADR-009 this version leaves out. */
+    private static Problem describe(final ValidationMessage message, final JsonNode root) {
+        final String location = Documents.locationOf(message);
+        final String keyword = message.getType();
+        final String property = message.getProperty();
+        if ("schema_version".equals(location) && "const".equals(keyword)) {
+            return Documents.unsupportedVersion(root, SCHEMA_VERSION);
+        }
+        if ("deployment.topology".equals(location) && "enum".equals(keyword)) {
+            return new Problem(location, "topology " + root.path("deployment").path("topology").asText()
+                    + " is not supported in this version; only topology A, one process, can be deployed");
+        }
+        if ("additionalProperties".equals(keyword) && property != null) {
+            if ("deployment".equals(location) && ("controller".equals(property) || "processes".equals(property))) {
+                return new Problem(location + "." + property, "the " + property + " block places a run across "
+                        + "processes, which is not supported in this version; a run is one process");
+            }
+            if ("deployment.market".equals(location) && "launch".equals(property)) {
+                return new Problem(location + ".launch", "starting the market (market.launch) is not supported in "
+                        + "this version; start it yourself and give its address under market.connect_to");
+            }
+        }
+        if ("deployment.market".equals(location) && "required".equals(keyword)
+                && root.path("deployment").path("market").has("launch")) {
+            return new Problem(location, "market.connect_to is required: the market must already be running");
+        }
+        return Documents.problemOf(message);
+    }
+
+    private static Deployment resolve(final String source, final JsonNode deployment, final List<Problem> problems) {
+        final JsonNode sessions = deployment.path("sessions");
+        final SessionMode mode = "shared".equals(sessions.path("mode").asText())
+                ? SessionMode.SHARED : SessionMode.SPLIT;
+        final JsonNode market = deployment.path("market");
+        final JsonNode address = market.path("connect_to");
+        final boolean hasPortB = address.path("port_b").isInt();
+        if (address.isObject()) {
+            if (mode == SessionMode.SPLIT && !hasPortB) {
+                problems.add(new Problem("deployment.market.connect_to", "split session mode needs port_b, the "
+                        + "market-data port, as well as port_a"));
+            } else if (mode == SessionMode.SHARED && hasPortB) {
+                problems.add(new Problem("deployment.market.connect_to.port_b", "shared session mode has one "
+                        + "session per agent, on port_a; remove port_b or use mode: split"));
+            }
+        }
+        final String pattern = sessions.path("name_pattern").asText(Deployment.DEFAULT_NAME_PATTERN);
+        checkPattern(pattern, problems);
+        final List<SessionName> names = new ArrayList<>();
+        final JsonNode given = sessions.path("names");
+        for (int i = 0; i < given.size(); i++) {
+            final JsonNode entry = given.get(i);
+            if (entry.path("population").isTextual() && entry.path("index").isInt()
+                    && entry.path("name").isTextual()) {
+                final String name = entry.path("name").asText();
+                checkName(name, "deployment.sessions.names[" + i + "].name", problems);
+                names.add(new SessionName(entry.path("population").asText(), entry.path("index").asInt(), name));
+            }
+        }
+        return new Deployment(
+                source,
+                mode,
+                new MarketAddress(
+                        address.path("host").asText(""),
+                        address.path("port_a").asInt(0),
+                        mode == SessionMode.SPLIT ? address.path("port_b").asInt(0) : 0,
+                        address.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID)),
+                "combined".equals(market.path("market_data_requests").asText())
+                        ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT,
+                new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names));
+    }
+
+    private static void checkPattern(final String pattern, final List<Problem> problems) {
+        final String at = "deployment.sessions.name_pattern";
+        final Matcher placeholder = PLACEHOLDER.matcher(pattern);
+        while (placeholder.find()) {
+            if (!PLACEHOLDERS.contains(placeholder.group(1))) {
+                problems.add(new Problem(at, "unknown placeholder " + placeholder.group()
+                        + "; the placeholders are {n}, {population}, and {index}"));
+            }
+        }
+        checkName(placeholder.replaceAll("x"), at, problems);
+    }
+
+    /** A name becomes a FIX CompID, so it is kept to characters every FIX engine accepts. */
+    private static void checkName(final String name, final String at, final List<Problem> problems) {
+        if (!NAME.matcher(name).matches()) {
+            problems.add(new Problem(at, "a session name may contain only letters, digits, '_', '-' and '.'"));
+        }
+    }
+}

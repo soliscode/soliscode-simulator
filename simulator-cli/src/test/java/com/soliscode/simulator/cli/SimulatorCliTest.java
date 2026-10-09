@@ -17,6 +17,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
@@ -44,6 +45,20 @@ final class SimulatorCliTest {
                 count: 3
                 instruments: ALL
                 parameters: { wakeup_rate_hz: 1, order_size: 1 }
+            """;
+
+    private static final String DEPLOYMENT = """
+            schema_version: 1
+            deployment:
+              topology: A
+              sessions:
+                mode: split
+                name_pattern: "DESK{n}"
+                names:
+                  - { population: noise, index: 2, name: FIRM-NOISE }
+              market:
+                connect_to: { host: market.local, port_a: 9876, port_b: 9877, comp_id: VENUE }
+                market_data_requests: combined
             """;
 
     @TempDir
@@ -105,7 +120,7 @@ final class SimulatorCliTest {
                 "--oe-port", "9876", "--md-port", "9877", "--market-comp-id", "VENUE");
 
         assertThat(dialled).containsExactly(new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE",
-                SubscriptionRequestMode.PER_INSTRUMENT));
+                SubscriptionRequestMode.PER_INSTRUMENT, SessionMode.SPLIT));
         assertThat(status).as("the stub market refuses").isEqualTo(SimulatorCli.EXIT_FAILED);
         assertThat(text(err)).contains("cannot run").contains("valid.yaml").contains("stub market is not there");
         assertThat(text(out)).isEmpty();
@@ -116,7 +131,8 @@ final class SimulatorCliTest {
         execute("run", valid.toString(), "--host", "127.0.0.1", "--oe-port", "1", "--md-port", "2");
 
         assertThat(dialled).containsExactly(
-                new ArtioMarketLink.Address("127.0.0.1", 1, 2, "MARKET", SubscriptionRequestMode.PER_INSTRUMENT));
+                new ArtioMarketLink.Address("127.0.0.1", 1, 2, "MARKET", SubscriptionRequestMode.PER_INSTRUMENT,
+                        SessionMode.SPLIT));
     }
 
     @Test
@@ -158,17 +174,106 @@ final class SimulatorCliTest {
         assertThat(link.closed).isTrue();
     }
 
+    // ---- with a deployment file --------------------------------------------
+
+    @Test
+    void validateShouldCheckBothFilesAndThatTheyFit() throws IOException {
+        final Path deployment = deployment(DEPLOYMENT);
+
+        final int status = execute("validate", valid.toString(), deployment.toString());
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("valid.yaml: valid")
+                .contains("deployment.yaml: valid, and fits the scenario")
+                .contains("split sessions to VENUE at market.local:9876 and :9877")
+                .contains("sessions DESK1, DESK2, FIRM-NOISE");
+        assertThat(dialled).isEmpty();
+    }
+
+    @Test
+    void validateShouldReportEveryProblemInBothFilesAtOnce() throws IOException {
+        final Path broken = directory.resolve("broken.yaml");
+        Files.writeString(broken, VALID.replace("NoiseAgent", "NoisyAgent"));
+        final Path deployment = deployment(DEPLOYMENT.replace("port_a: 9876", "port_a: 0"));
+
+        final int status = execute("validate", broken.toString(), deployment.toString());
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("broken.yaml: 1 problem").contains("unknown agent kind")
+                .contains("deployment.yaml: 1 problem").contains("deployment.market.connect_to.port_a");
+        assertThat(text(out)).isEmpty();
+    }
+
+    @Test
+    void validateShouldRefuseADeploymentThatDoesNotFitTheScenario() throws IOException {
+        final Path deployment = deployment(DEPLOYMENT.replace("index: 2", "index: 3"));
+
+        final int status = execute("validate", valid.toString(), deployment.toString());
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("deployment.yaml: 1 problem")
+                .contains("deployment.sessions.names[0].index: population noise has 3 agent(s), so no index 3")
+                .contains("checked against").contains("valid.yaml");
+        assertThat(text(out)).isEmpty();
+    }
+
+    @Test
+    void runShouldTakeTheMarketAndItsSettingsFromTheDeployment() throws IOException {
+        execute("run", valid.toString(), deployment(DEPLOYMENT).toString(), "--step-ms", "20");
+        execute("run", valid.toString(), deployment("""
+                schema_version: 1
+                deployment:
+                  sessions: { mode: shared }
+                  market:
+                    connect_to: { host: one-port.local, port_a: 7000 }
+                """).toString());
+
+        assertThat(dialled).containsExactly(
+                new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE", SubscriptionRequestMode.COMBINED,
+                        SessionMode.SPLIT),
+                new ArtioMarketLink.Address("one-port.local", 7000, 0, "MARKET",
+                        SubscriptionRequestMode.PER_INSTRUMENT, SessionMode.SHARED));
+    }
+
+    @Test
+    void runShouldNotDialWhenTheDeploymentDoesNotFit() throws IOException {
+        final Path deployment = deployment(DEPLOYMENT.replace("population: noise", "population: traders"));
+
+        final int status = execute("run", valid.toString(), deployment.toString());
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("scenario cli-test has no population traders");
+        assertThat(dialled).isEmpty();
+    }
+
+    @Test
+    void runShouldRefuseMarketOptionsBesideADeploymentFile() throws IOException {
+        final String deployment = deployment(DEPLOYMENT).toString();
+
+        assertUsage("--host cannot be given with a deployment file", "run", valid.toString(), deployment,
+                "--host", "elsewhere");
+        assertUsage("--md-requests cannot be given with a deployment file", "run", valid.toString(), deployment,
+                "--md-requests", "combined");
+        assertUsage("--session-prefix cannot be given with a deployment file", "run", valid.toString(), deployment,
+                "--session-prefix", "X");
+        assertThat(dialled).isEmpty();
+    }
+
     // ---- the command line --------------------------------------------------
 
     @Test
     void shouldExplainABadCommandLine() {
         assertUsage("no command given");
         assertUsage("unknown command: launch", "launch", valid.toString());
-        assertUsage("validate takes one scenario file, got 0", "validate");
-        assertUsage("validate takes one scenario file, got 2", "validate", "a.yaml", "b.yaml");
+        assertUsage("validate takes a scenario file and optionally a deployment file, got 0 file(s)",
+                "validate");
+        assertUsage("run takes a scenario file and optionally a deployment file, got 3 file(s)",
+                "run", "a.yaml", "b.yaml", "c.yaml");
         assertUsage("unknown option for validate: --host", "validate", valid.toString(), "--host", "h");
-        assertUsage("run needs --host", "run", valid.toString(), "--oe-port", "1", "--md-port", "2");
-        assertUsage("run needs --md-port", "run", valid.toString(), "--host", "h", "--oe-port", "1");
+        assertUsage("run needs --host, or a deployment file",
+                "run", valid.toString(), "--oe-port", "1", "--md-port", "2");
+        assertUsage("run needs --md-port, or a deployment file",
+                "run", valid.toString(), "--host", "h", "--oe-port", "1");
         assertUsage("--oe-port must be a whole number from 1 to 65535, was: http",
                 "run", valid.toString(), "--host", "h", "--oe-port", "http", "--md-port", "2");
         assertUsage("--md-port must be a whole number from 1 to 65535, was: 70000",
@@ -187,7 +292,8 @@ final class SimulatorCliTest {
         out.reset();
         err.reset();
         assertThat(execute(args)).as("%s", message).isEqualTo(SimulatorCli.EXIT_USAGE);
-        assertThat(text(err)).contains(message).contains("usage:").contains("simulator run <scenario.yaml>");
+        assertThat(text(err)).contains(message).contains("usage:")
+                .contains("simulator run <scenario.yaml> <deployment.yaml>");
         assertThat(text(out)).isEmpty();
     }
 
@@ -199,6 +305,12 @@ final class SimulatorCliTest {
             dialled.add(address);
             throw new ScenarioRunException("stub market is not there");
         });
+    }
+
+    private Path deployment(final String yaml) throws IOException {
+        final Path file = directory.resolve("deployment.yaml");
+        Files.writeString(file, yaml);
+        return file;
     }
 
     private static PrintStream print(final ByteArrayOutputStream bytes) {

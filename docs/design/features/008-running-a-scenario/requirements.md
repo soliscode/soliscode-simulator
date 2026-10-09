@@ -79,7 +79,7 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 
 ## Configuration
 
-`run`'s options. The scenario file itself is F-007's.
+`run`'s options when it is given no deployment file. With one, only `--step-ms` applies ([F-009 R-08](../009-deployment-configuration/requirements.md)). The scenario file itself is F-007's.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
@@ -112,12 +112,12 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 
 ## Out of Scope (this slice)
 
-- **`deployment.yaml`** — the market's address, session mode, and the mapping from agents to sessions from a file. T-0036.
+- **`deployment.yaml`** — delivered in [F-009](../009-deployment-configuration/requirements.md): `run <scenario> <deployment>` takes the market's address, session mode, request mode, and session names from a file, and the options below remain for when there is none.
 - **Starting the market** — launching it as a process, or embedding it. `run` needs it up.
 - **`ACCELERATED` time** — needs the controller's clock broadcast and a market that honours it (ADR-001, ADR-003).
 - **Report files and metrics** — the summary is printed, not written. ADR-010.
 - **An executable jar or installed `simulator` script** — the command is run as a class.
-- **Shared session mode from the command line** — `run` opens split sessions only.
+- **Shared session mode from the options** — the options describe split sessions; a deployment file can ask for shared ([F-009](../009-deployment-configuration/requirements.md)).
 - **Topology B and C** — one process.
 - **Controls during a run** — halt, resume, and injected events (ADR-009). A run can only be stopped.
 

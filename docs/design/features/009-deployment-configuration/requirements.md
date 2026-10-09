@@ -1,0 +1,151 @@
+# Feature 009 — Deployment configuration: Requirements
+
+> See [design.md](design.md) for design decisions and approach.
+
+---
+
+## Purpose
+
+ADR-009 splits configuration in two. A `scenario.yaml` says what runs (F-007). A `deployment.yaml` says where: which market, how sessions to it are made, and which session each agent uses. Until this feature only the first existed, and the `run` command (F-008) took the market's address and a session-naming rule as options. This feature delivers the first slice of the deployment file: enough to run one scenario, unchanged, against differently configured markets by changing only the deployment.
+
+## Rules
+
+### R-01 — A deployment is one YAML file with a schema version
+
+A deployment is a YAML mapping with two required keys: `schema_version`, which must be `1`, and `deployment`. It is parsed with Jackson and validated against a JSON Schema (Draft 2020-12) shipped in `simulator-config` under `schemas/`, then checked for what a schema cannot express. A file that fails is refused with every problem found, each naming its place in the file, exactly as a scenario is (F-007 R-02, R-03).
+
+### R-02 — The deployment says where the market is
+
+`deployment.market.connect_to` gives the market's `host`, its `port_a` (FIX order entry), its `port_b` (FIX market data), and optionally its `comp_id` (default `MARKET`). The market must already be running; the simulator does not start it.
+
+### R-03 — The deployment says how sessions are made
+
+`deployment.sessions.mode` is `split` (the default) or `shared` (ADR-003).
+
+- In `split` mode each agent has an order-entry session to `port_a` and a market-data session to `port_b`, named with the agent's name followed by `.OE` and `.MD`. `port_b` is required.
+- In `shared` mode each agent has one session, to `port_a`, named with the agent's name, carrying both. `port_b` must not be given.
+
+### R-04 — The deployment says how market data is requested
+
+`deployment.market.market_data_requests` is `per-instrument` (the default) or `combined`: whether an agent's subscription to several instruments goes to the market as one request for each or as one request for all (F-003 R-07). `combined` is for a market that serves every symbol a request names.
+
+### R-05 — The deployment names each agent's sessions
+
+Each agent a scenario asks for needs a name: its id, and the stem of its session names. `deployment.sessions` gives them:
+
+- `name_pattern` (default `SIM_AGENT{n}`) is the rule for an agent with no name of its own. In it `{n}` stands for a running number over all the scenario's agents, populations in file order and each population by index; `{population}` for the agent's population; and `{index}` for its index in that population.
+- `first_number` (default 1) is the first agent's `{n}`.
+- `names` lists names for individual agents, each entry giving a `population`, an `index`, and a `name`. A name given this way takes precedence over the pattern. `{n}` still counts every agent, named or not.
+
+A name may contain only letters, digits, `_`, `-`, and `.`, since it becomes a FIX CompID.
+
+### R-06 — A deployment must fit the scenario it is paired with
+
+A deployment is checked against a scenario before anything connects:
+
+- a population named under `names` must exist in the scenario;
+- an index named there must be less than that population's count;
+- an agent may be named only once;
+- no two agents may end up with the same name, whether by the pattern or by name.
+
+Every agent always ends up with a name, since the pattern covers any agent not named. A deployment that does not fit is refused with every such problem, each naming its place in the deployment file.
+
+### R-07 — Parts of ADR-009 this slice does not implement are refused, not ignored
+
+`deployment.topology` may be `A` or omitted; `B` and `C` are refused. `deployment.market.launch`, `deployment.controller`, and `deployment.processes` are refused, each with a message saying what it is for and that it is not supported yet. Any other unknown key, such as `tls`, is refused as unknown.
+
+### R-08 — `validate` and `run` take a deployment file
+
+- `simulator validate <scenario> <deployment>` checks both files and that they fit. Problems in both files are reported together. When all is well it prints a line for each file; the deployment's line gives the session mode, the market's address, and the session names the scenario's agents would get. It connects to nothing.
+- `simulator run <scenario> <deployment>` runs the scenario under the deployment. The options that describe a market or name sessions (`--host`, `--oe-port`, `--md-port`, `--market-comp-id`, `--session-prefix`, `--first-session`, `--md-requests`) cannot be given with a deployment file. `--step-ms` can.
+- `simulator run <scenario>` with those options, and no deployment file, still works as F-008 describes. The options amount to a deployment of split sessions named by prefix and number.
+
+## Acceptance Criteria
+
+| ID | Criterion | Verified by |
+|----|-----------|-------------|
+| AC-01 | A minimal deployment loads with its defaults: split sessions, `MARKET`, one request per instrument, `SIM_AGENT{n}` from 1. | Unit (`DeploymentLoaderTest`) |
+| AC-02 | Every setting loads; both session modes and both request modes load; a deployment loads from a file. | Unit (`DeploymentLoaderTest`) |
+| AC-03 | An unsupported version, a missing or out-of-range setting, an unknown key, ports that do not fit the session mode, a bad pattern, and a bad name are each refused at their place. | Unit (`DeploymentLoaderTest`) |
+| AC-04 | ADR-009's example deployment is refused for its topology, `controller`, and `processes`, each with a message saying why; a managed market (`market.launch`) is refused. | Unit (`DeploymentLoaderTest`) |
+| AC-05 | Agents are named by the default pattern in the scenario's order; by a pattern of population and index; and by explicit names, with the rest numbered as before. | Unit (`DeploymentLoaderTest`) |
+| AC-06 | A deployment that names a missing population, an index out of range, or one agent twice, or leaves two agents with one name, is refused with every such problem. | Unit (`DeploymentLoaderTest`) |
+| AC-07 | `validate` with both files reports both valid and the sessions the agents would get; reports problems in both files at once; refuses a deployment that does not fit; and connects to nothing. | Unit (`SimulatorCliTest`) |
+| AC-08 | `run` with a deployment dials the market the deployment names, in its session mode and request mode; does not dial when the deployment does not fit; and refuses market options beside a deployment file. | Unit (`SimulatorCliTest`) |
+| AC-09 | `run` without a deployment file behaves as before. | Unit (`SimulatorCliTest`), Integration (`ScenarioRunSmokeTest`) |
+| AC-10 | One scenario file runs to its duration against the embedded market under two deployment files — one of defaults, one that gives the agents different sessions by pattern and by name and combines market-data requests — and under both it trades in both instruments, each agent under the name its deployment gives it, and leaves no session logged on. | Integration (`DeploymentSmokeTest`) |
+
+## Configuration
+
+The deployment file. Keys marked * are required.
+
+| Block | Key | Meaning |
+|-------|-----|---------|
+| top level | `schema_version` * | `1`. |
+| `deployment` | `topology` | `A`, the default and the only value accepted. |
+| `deployment.sessions` | `mode` | `split` (default) or `shared`. |
+| | `name_pattern` | Default `SIM_AGENT{n}`. Placeholders `{n}`, `{population}`, `{index}`. |
+| | `first_number` | The first agent's `{n}`; default 1. |
+| | `names` | List of `{ population, index, name }`. |
+| `deployment.market` * | `connect_to` * | The market's address, below. |
+| | `market_data_requests` | `per-instrument` (default) or `combined`. |
+| `deployment.market.connect_to` | `host` * | The market's host. |
+| | `port_a` * | FIX order entry; in shared mode, the one port. |
+| | `port_b` | FIX market data. Required in split mode, refused in shared mode. |
+| | `comp_id` | The market's CompID; default `MARKET`. |
+
+An example, for a market on the local machine whose sessions are `DESK1.OE`, `DESK1.MD`, and so on, with the market maker on a session of its own name:
+
+```yaml
+schema_version: 1
+deployment:
+  topology: A
+  sessions:
+    mode: split
+    name_pattern: "DESK{n}"
+    names:
+      - { population: market_maker, index: 0, name: MM-PRIMARY }
+  market:
+    connect_to: { host: 127.0.0.1, port_a: 9876, port_b: 9877 }
+    market_data_requests: combined
+```
+
+## Edge Cases
+
+- **A pattern with no placeholder that distinguishes agents** — fine for a scenario with one agent, refused under R-06 for any other.
+- **A name given to an agent that the pattern would also give to another** — refused under R-06; the message names both agents.
+- **One deployment, many scenarios** — a deployment that names agents explicitly fits only scenarios that have those populations. One that uses only a pattern fits any scenario.
+- **A market that knows fewer sessions than the scenario has agents** — not detected here. The sibling market lets an unknown CompID log on (F-008 open questions).
+- **`shared` mode against a market with separate ports** — the deployment is valid; the run fails or misbehaves at the market. The fixture market has separate ports, so shared mode is not run against it; see design.md.
+
+## Out of Scope (this slice)
+
+- **Managed markets (`market.launch`)** — starting the market from its jar, the ready check, and shutting it down. ADR-003, ADR-009.
+- **`controller` and `processes`** — placing a run across processes and hosts. Topology B and C.
+- **TLS** to the market.
+- **Reconnect, logon timeout, and pacing step in the file** — connector settings (F-003) still have their defaults; the step is a `run` option.
+- **Cross-checking against the market's own configuration** — ADR-009 has the validator compare ports with the market's config where it can parse it.
+- **A default-local deployment that embeds the market** — ADR-009's `--scenario` with no deployment. `run` without a deployment file still needs the market's address.
+- **Line and column on problems** — as F-007.
+
+### ADR-009's example deployment
+
+| Block | Supported? | Why not |
+|-------|------------|---------|
+| `schema_version` | Yes. | |
+| `topology: B` | No; only `A`. | One process. Topology B needs the controller and agent processes to be separate. |
+| `sessions.mode: split` | Yes. | |
+| `market.connect_to` (`host`, `port_a`, `port_b`) | Yes. | |
+| `market.launch` (commented out in the example) | No. | Nothing starts a market yet. |
+| `controller` | No. | No controller process or control plane yet. |
+| `processes` | No. | No placement of agents across processes yet. |
+
+The example is kept verbatim as a test resource and a test asserts it is refused for exactly those three reasons. `sessions.name_pattern`, `sessions.first_number`, `sessions.names`, `connect_to.comp_id`, and `market.market_data_requests` are this slice's additions; ADR-009 does not say how an agent is mapped to a session.
+
+## Dependencies
+
+| Feature | Relationship |
+|---------|--------------|
+| [F-007 — Scenario configuration](../007-scenario-configuration/requirements.md) | The scenario a deployment is fitted to, and the loading and reporting this feature reuses. |
+| [F-008 — Running a scenario](../008-running-a-scenario/requirements.md) | The `validate` and `run` commands, which now take a deployment file. |
+| [F-003 — MarketConnector](../003-market-connector/requirements.md) | Split and shared sessions, and the subscription request mode. |

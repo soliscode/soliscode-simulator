@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Function;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,10 +83,11 @@ public final class ScenarioRunner {
             }
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final FillTally tally = new FillTally(kernel);
-            final int[] nextSession = {options.firstSessionNumber()};
+            final List<String> names = options.sessionNames().apply(scenario);
+            final int[] next = {0};
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), tally,
                     (population, index) -> {
-                        final AgentId id = new AgentId(options.sessionPrefix() + nextSession[0]++);
+                        final AgentId id = new AgentId(names.get(next[0]++));
                         final MarketConnector connector = link.open(id, kernel, tally);
                         connectors.add(connector);
                         return connector;
@@ -184,16 +186,15 @@ public final class ScenarioRunner {
     /**
      * How a run is carried out, as opposed to what runs.
      *
-     * @param sessionPrefix      each agent's id, and so its session name,
-     *                           is this followed by a running number
-     * @param firstSessionNumber the first agent's number; agents are
-     *                           numbered in the scenario's order
+     * @param sessionNames       gives each agent's id, and so its
+     *                           session name: one name per agent, in the
+     *                           scenario's order
      * @param stepNanos          simulated time per pacing step
      * @param stopTimeoutNanos   how long to wait for agents to stop
      *                           before logging their sessions out anyway
      * @param kernelThreads      threads that run agent handlers
      */
-    public record Options(String sessionPrefix, int firstSessionNumber, long stepNanos, long stopTimeoutNanos,
+    public record Options(Function<Scenario, List<String>> sessionNames, long stepNanos, long stopTimeoutNanos,
                           int kernelThreads) {
 
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
@@ -202,10 +203,7 @@ public final class ScenarioRunner {
         private static final int DEFAULT_KERNEL_THREADS = 2;
 
         public Options {
-            Objects.requireNonNull(sessionPrefix, "sessionPrefix");
-            if (sessionPrefix.isBlank()) {
-                throw new IllegalArgumentException("sessionPrefix must not be blank");
-            }
+            Objects.requireNonNull(sessionNames, "sessionNames");
             if (stepNanos <= 0L || stopTimeoutNanos <= 0L || kernelThreads < 1) {
                 throw new IllegalArgumentException("stepNanos, stopTimeoutNanos and kernelThreads must be positive");
             }
@@ -213,16 +211,35 @@ public final class ScenarioRunner {
 
         /** Sessions {@code SIM_AGENT1}, {@code SIM_AGENT2}, ... and 50 ms steps. */
         public static Options defaults() {
-            return new Options(DEFAULT_SESSION_PREFIX, 1, DEFAULT_STEP_NANOS, DEFAULT_STOP_TIMEOUT_NANOS,
+            return new Options(numbered(DEFAULT_SESSION_PREFIX, 1), DEFAULT_STEP_NANOS, DEFAULT_STOP_TIMEOUT_NANOS,
                     DEFAULT_KERNEL_THREADS);
         }
 
+        /** Agents named by a prefix and a running number from {@code firstNumber}. */
         public Options withSessions(final String prefix, final int firstNumber) {
-            return new Options(prefix, firstNumber, stepNanos, stopTimeoutNanos, kernelThreads);
+            return withSessionNames(numbered(prefix, firstNumber));
+        }
+
+        /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
+        public Options withSessionNames(final Function<Scenario, List<String>> names) {
+            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads);
         }
 
         public Options withStepNanos(final long nanos) {
-            return new Options(sessionPrefix, firstSessionNumber, nanos, stopTimeoutNanos, kernelThreads);
+            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads);
+        }
+
+        private static Function<Scenario, List<String>> numbered(final String prefix, final int firstNumber) {
+            Objects.requireNonNull(prefix, "prefix");
+            return scenario -> {
+                final List<String> names = new ArrayList<>();
+                for (final Scenario.PopulationSpec population : scenario.populations()) {
+                    for (int index = 0; index < population.count(); index++) {
+                        names.add(prefix + (firstNumber + names.size()));
+                    }
+                }
+                return names;
+            };
         }
     }
 }

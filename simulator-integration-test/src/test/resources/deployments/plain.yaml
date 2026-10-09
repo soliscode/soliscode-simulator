@@ -1,0 +1,11 @@
+# The fixture market with every default: split sessions, SIM_AGENT1.. in
+# the scenario's order, one market-data request per instrument.
+# OE_PORT and MD_PORT are filled in by the test, which allocates them.
+schema_version: 1
+deployment:
+  topology: A
+  market:
+    connect_to:
+      host: 127.0.0.1
+      port_a: OE_PORT
+      port_b: MD_PORT

@@ -5,37 +5,46 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
+import org.jspecify.annotations.Nullable;
+
+import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.RunSummary;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.ScenarioRunner;
 import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.config.Deployment;
+import com.soliscode.simulator.config.DeploymentException;
+import com.soliscode.simulator.config.DeploymentLoader;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioException;
 import com.soliscode.simulator.config.ScenarioLoader;
-import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 /**
  * The simulator's command line (ADR-009, F-008):
  *
  * <pre>
- * simulator validate &lt;scenario.yaml&gt;
+ * simulator validate &lt;scenario.yaml&gt; [&lt;deployment.yaml&gt;]
+ * simulator run &lt;scenario.yaml&gt; &lt;deployment.yaml&gt; [--step-ms 50]
  * simulator run &lt;scenario.yaml&gt; --host H --oe-port N --md-port N
  *               [--market-comp-id MARKET] [--session-prefix SIM_AGENT]
  *               [--first-session 1] [--step-ms 50]
  *               [--md-requests per-instrument|combined]
  * </pre>
  *
- * <p>{@code validate} reads the file and connects to nothing. {@code
+ * <p>{@code validate} reads the files and connects to nothing. {@code
  * run} connects to a market that is already up and runs the scenario to
- * its duration, or until interrupted.
+ * its duration, or until interrupted. Where the market is and what the
+ * agents' sessions are called come from the deployment file (F-009),
+ * or, without one, from the options.
  */
 public final class SimulatorCli {
 
@@ -49,7 +58,8 @@ public final class SimulatorCli {
     private static final long SHUTDOWN_WAIT_SECONDS = 30L;
     private static final String USAGE = """
             usage:
-              simulator validate <scenario.yaml>
+              simulator validate <scenario.yaml> [<deployment.yaml>]
+              simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
               simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
                             [--market-comp-id <id>]     the market's CompID (default MARKET)
                             [--session-prefix <text>]   agents' session names are this plus a number
@@ -120,22 +130,56 @@ public final class SimulatorCli {
             err.print(USAGE);
             return EXIT_USAGE;
         }
-        final Scenario scenario;
+        // Both files are read before anything is reported, so one attempt shows every problem in each.
+        final List<String> refusals = new ArrayList<>();
+        Scenario scenario = null;
         try {
             scenario = ScenarioLoader.load(arguments.scenario());
         } catch (final ScenarioException e) {
-            err.println(e.getMessage());
+            refusals.add(e.getMessage());
+        }
+        Deployment deployment = arguments.local();
+        final Path deploymentFile = arguments.deploymentFile();
+        if (deploymentFile != null) {
+            try {
+                deployment = DeploymentLoader.load(deploymentFile);
+            } catch (final DeploymentException e) {
+                refusals.add(e.getMessage());
+            }
+        }
+        List<String> sessions = List.of();
+        if (scenario != null && deployment != null && refusals.isEmpty()) {
+            try {
+                sessions = deployment.sessionNames(scenario);
+            } catch (final DeploymentException e) {
+                refusals.add(e.getMessage() + System.lineSeparator() + "  (checked against "
+                        + arguments.scenario() + ")");
+            }
+        }
+        if (!refusals.isEmpty() || scenario == null) {
+            refusals.forEach(err::println);
             return EXIT_FAILED;
         }
         if (arguments.command() == Command.VALIDATE) {
             out.println(arguments.scenario() + ": valid (scenario " + scenario.id() + ", "
                     + scenario.instruments().size() + " instrument(s), " + agentCount(scenario) + " agent(s) in "
                     + scenario.populations().size() + " population(s))");
+            if (deploymentFile != null && deployment != null) {
+                out.println(deploymentFile + ": valid, and fits the scenario (" + describe(deployment)
+                        + "; sessions " + String.join(", ", sessions) + ")");
+            }
             return EXIT_OK;
         }
+        if (deployment == null) {
+            // Unreachable: run without a deployment file always has a local deployment.
+            return EXIT_USAGE;
+        }
         try {
-            final RunSummary summary = new ScenarioRunner(arguments.options())
-                    .run(scenario, markets.apply(arguments.address()), stop);
+            final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
+                    .withSessionNames(deployment::sessionNames)
+                    .withStepNanos(arguments.stepNanos());
+            final RunSummary summary = new ScenarioRunner(options)
+                    .run(scenario, markets.apply(ArtioMarketLink.Address.of(deployment)), stop);
             out.print(summary.describe());
             return EXIT_OK;
         } catch (final ScenarioRunException e) {
@@ -150,6 +194,13 @@ public final class SimulatorCli {
             agents += population.count();
         }
         return agents;
+    }
+
+    private static String describe(final Deployment deployment) {
+        final Deployment.MarketAddress market = deployment.market();
+        return deployment.sessionMode().name().toLowerCase(Locale.ROOT) + " sessions to " + market.compId() + " at "
+                + market.host() + ":" + market.orderEntryPort()
+                + (deployment.sessionMode() == SessionMode.SPLIT ? " and :" + market.marketDataPort() : "");
     }
 
     private enum Command {
@@ -167,12 +218,23 @@ public final class SimulatorCli {
         }
     }
 
-    /** A parsed command line. The address and options are meaningful for {@code run} only. */
-    private record Arguments(Command command, Path scenario, ArtioMarketLink.Address address,
-                             ScenarioRunner.Options options) {
+    /**
+     * A parsed command line.
+     *
+     * @param command        what to do
+     * @param scenario       the scenario file
+     * @param deploymentFile the deployment file, if one was given
+     * @param local          the deployment the options describe, when a
+     *                       {@code run} was given no deployment file
+     * @param stepNanos      simulated time per pacing step
+     */
+    private record Arguments(Command command, Path scenario, @Nullable Path deploymentFile,
+                             @Nullable Deployment local, long stepNanos) {
 
-        private static final List<String> RUN_OPTIONS = List.of("--host", "--oe-port", "--md-port",
-                "--market-comp-id", "--session-prefix", "--first-session", "--step-ms", "--md-requests");
+        private static final List<String> MARKET_OPTIONS = List.of("--host", "--oe-port", "--md-port",
+                "--market-comp-id", "--session-prefix", "--first-session", "--md-requests");
+        private static final String STEP_OPTION = "--step-ms";
+        private static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         private static final int MAX_PORT = 65_535;
         private static final long NANOS_PER_MILLI = 1_000_000L;
 
@@ -190,7 +252,8 @@ public final class SimulatorCli {
             for (int i = 1; i < args.length; i++) {
                 if (!args[i].startsWith("--")) {
                     positional.add(args[i]);
-                } else if (command != Command.RUN || !RUN_OPTIONS.contains(args[i])) {
+                } else if (command != Command.RUN
+                        || !(MARKET_OPTIONS.contains(args[i]) || STEP_OPTION.equals(args[i]))) {
                     throw new UsageException("unknown option for " + args[0] + ": " + args[i]);
                 } else if (i + 1 >= args.length) {
                     throw new UsageException("option " + args[i] + " needs a value");
@@ -200,35 +263,45 @@ public final class SimulatorCli {
                     i++;
                 }
             }
-            if (positional.size() != 1) {
-                throw new UsageException(args[0] + " takes one scenario file, got " + positional.size());
+            if (positional.isEmpty() || positional.size() > 2) {
+                throw new UsageException(args[0] + " takes a scenario file and optionally a deployment file, got "
+                        + positional.size() + " file(s)");
             }
             final Path scenario = Path.of(positional.get(0));
-            if (command == Command.VALIDATE) {
-                return new Arguments(command, scenario,
-                        new ArtioMarketLink.Address("", 0, 0, "", SubscriptionRequestMode.PER_INSTRUMENT),
-                        ScenarioRunner.Options.defaults());
+            final Path deploymentFile = positional.size() == 2 ? Path.of(positional.get(1)) : null;
+            final long stepNanos = number(named, STEP_OPTION, 50, 1, 60_000) * NANOS_PER_MILLI;
+            if (deploymentFile != null) {
+                for (final String option : MARKET_OPTIONS) {
+                    if (named.containsKey(option)) {
+                        throw new UsageException(option + " cannot be given with a deployment file, which says "
+                                + "where the market is and what the sessions are called");
+                    }
+                }
+                return new Arguments(command, scenario, deploymentFile, null, stepNanos);
             }
-            final ArtioMarketLink.Address address = new ArtioMarketLink.Address(
-                    required(named, "--host"),
-                    port(named, "--oe-port"),
-                    port(named, "--md-port"),
-                    named.getOrDefault("--market-comp-id", "MARKET"),
-                    requestMode(named.getOrDefault("--md-requests", "per-instrument")));
-            final String prefix = named.getOrDefault("--session-prefix", ScenarioRunner.Options.DEFAULT_SESSION_PREFIX);
+            if (command == Command.VALIDATE) {
+                return new Arguments(command, scenario, null, null, stepNanos);
+            }
+            final String prefix = named.getOrDefault("--session-prefix", DEFAULT_SESSION_PREFIX);
             if (prefix.isBlank()) {
                 throw new UsageException("--session-prefix must not be blank");
             }
-            final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
-                    .withSessions(prefix, number(named, "--first-session", 1, 0, Integer.MAX_VALUE))
-                    .withStepNanos(number(named, "--step-ms", 50, 1, 60_000) * NANOS_PER_MILLI);
-            return new Arguments(command, scenario, address, options);
+            final Deployment local = Deployment.local(
+                    new Deployment.MarketAddress(
+                            required(named, "--host"),
+                            port(named, "--oe-port"),
+                            port(named, "--md-port"),
+                            named.getOrDefault("--market-comp-id", Deployment.DEFAULT_MARKET_COMP_ID)),
+                    requestMode(named.getOrDefault("--md-requests", "per-instrument")),
+                    prefix,
+                    number(named, "--first-session", 1, 0, Integer.MAX_VALUE));
+            return new Arguments(command, scenario, null, local, stepNanos);
         }
 
-        private static SubscriptionRequestMode requestMode(final String text) throws UsageException {
+        private static Deployment.MarketDataRequests requestMode(final String text) throws UsageException {
             return switch (text) {
-                case "per-instrument" -> SubscriptionRequestMode.PER_INSTRUMENT;
-                case "combined" -> SubscriptionRequestMode.COMBINED;
+                case "per-instrument" -> Deployment.MarketDataRequests.PER_INSTRUMENT;
+                case "combined" -> Deployment.MarketDataRequests.COMBINED;
                 default -> throw new UsageException("--md-requests must be per-instrument or combined, was: " + text);
             };
         }
@@ -236,7 +309,7 @@ public final class SimulatorCli {
         private static String required(final Map<String, String> named, final String option) throws UsageException {
             final String value = named.get(option);
             if (value == null || value.isBlank()) {
-                throw new UsageException("run needs " + option);
+                throw new UsageException("run needs " + option + ", or a deployment file");
             }
             return value;
         }
