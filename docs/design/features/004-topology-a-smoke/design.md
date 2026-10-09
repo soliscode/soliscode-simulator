@@ -408,5 +408,5 @@ sequenceDiagram
 
 ## Open Questions
 
-- **Where should the polling-thread fragment limit + idle park be configurable from?** v1 hard-codes them in `BootstrapConfig`. A scenario/deployment YAML field is the long-term home; deferred until F-002 plumbs the controller-side config flow.
-- **Should the smoke also assert that the order produced a fill (`ExecType.TRADE`)?** v1 asserts `≥1 ExecutionReport` (any type) — sufficient to prove the round-trip works. A "fill" assertion requires seeding the book with a counter-party order first; that's the natural next test.
+- **Where should the polling-thread fragment limit + idle park be configurable from?** They are fields of `BootstrapConfig` with defaults, settable only in code. The deployment file (F-009) is the natural home and does not carry them yet.
+- **Should the smoke also assert that the order produced a fill (`ExecType.TRADE`)?** Resolved: it does. The first smoke still asserts only that an execution report of any type comes back (AC-07). Later smokes in the same class cross two agents' orders and assert the trades, and the agent smokes built on the fixture (F-005 to F-009) assert fills, positions, and traded quantities.

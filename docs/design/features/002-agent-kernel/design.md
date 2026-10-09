@@ -187,5 +187,5 @@ sequenceDiagram
 
 ## Open Questions
 
-- **Should `onStart` errors be allowed once before `FAILED`?** Currently an error in `onStart` counts as one of the two consecutive errors needed for `FAILED`, meaning a single `onStart` failure does *not* fail the agent — the next handler is the second strike. This feels too lenient; a startup failure is structurally different from a runtime failure. Candidate refinement: errors before `READY` immediately `FAILED`.
-- **Should `errorCount` reset on successful handler returns or use a sliding window only?** Currently a sliding window; the implementation is straightforward but the sliding-window-clock under accelerated time deserves a closer look.
+- **Should `onStart` errors be allowed once before `FAILED`?** Resolved in the code as the refinement proposed here: an error thrown from `onInit` or `onStart` transitions the agent to `FAILED` at once (`AgentKernel.handleErrorDuringStartup`). A startup failure is not one strike of two.
+- **Should `errorCount` reset on successful handler returns or use a sliding window only?** Still open, and the question is wider than it reads: neither exists. `AgentKernel.handleHandlerError` increments a counter and nothing reads it, so R-08's two-errors-within-a-window rule is unimplemented and a handler that always throws never fails its agent. `simulator.agent.error.window` is documented and bound to nothing.

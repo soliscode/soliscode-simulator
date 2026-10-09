@@ -143,7 +143,7 @@ A first-time subscription that is pending does not affect the connector's state:
 
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
-| `simulator.connector.sessions.mode` | `split` / `shared` | `split` | Session topology per ADR-003. Only `split` implemented in v1. |
+| `simulator.connector.sessions.mode` | `split` / `shared` | `split` | Session topology per ADR-003. Chosen by which connector the bootstrap is asked for, and from a deployment file's `sessions.mode` ([F-009](../009-deployment-configuration/requirements.md)). |
 | `simulator.connector.logon.timeout` | duration | `10s` | Time to wait for `Logon` response. |
 | `simulator.connector.logout.timeout` | duration | `5s` | Time to wait for `Logout` ack. |
 | `simulator.connector.heartbeat-interval` | duration | `30s` | FIX `HeartBtInt` tag-108 value, negotiated at logon. |
@@ -169,8 +169,8 @@ A first-time subscription that is pending does not affect the connector's state:
 
 ## Out of Scope (v1)
 
-- **`shared` session mode** — only `split` is implemented. Adding `shared` is a single-flag switch in the connector's session-setup path; deferred.
-- **Dynamic subscription changes** — `subscribe` works but agents call it once at startup. Mid-run subscribe/unsubscribe with proper FIX `MarketDataRequest` `SubscriptionRequestType=2` (unsubscribe) is a follow-up.
+- **Running `shared` session mode against a market** — `shared` is implemented (`ArtioConnectorBootstrap.createSharedConnector`, one session carrying order entry and market data) and unit-tested (`ArtioMarketConnectorSharedModeTest`), and a deployment file can ask for it. No test has run it against a market: the fixture market serves order entry and market data on separate ports.
+- **Unsubscribing** — `subscribe` can be called at any time, but there is no unsubscribe. The FIX encoding for `SubscriptionRequestType=2` exists in `ArtioSessionSender`; nothing in `MarketConnector` calls it.
 - **Multi-leg / multi-instrument single-order semantics** — orders are single-instrument single-side `NewOrderSingle` only.
 - **Drop-copy session (Port C)** — out of scope per ADR-003 v1.
 - **TLS** — the v1 connector connects over plain TCP. TLS configuration on the Artio initiator side is deferred.

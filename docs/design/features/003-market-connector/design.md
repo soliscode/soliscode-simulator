@@ -12,7 +12,7 @@ The `MarketConnector` is a per-agent facade over an Artio `Session` (or pair of 
 - Outbound `NewOrderSingle`, `OrderCancelRequest`, `OrderCancelReplaceRequest`, `MarketDataRequest` encoders
 - Inbound `ExecutionReport`, `OrderCancelReject`, `MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh` decoders → kernel enqueue
 - Session lifecycle (logon, logout, disconnect, reconnect-with-backoff)
-- Split-session mode (default, only mode in v1)
+- Split-session mode (default) and shared-session mode
 
 **Out of scope (deferred):**
 - Topology A embedded-market smoke (separate session)
@@ -231,7 +231,7 @@ sequenceDiagram
 | `Session.trySend` returns false | Throws `ConnectorNotReadyException(state, "outbound backpressure")` | Distinct sub-cause; agent may retry on next wakeup. |
 | `Session.trySend` throws | Logged at ERROR; rethrown as `ConnectorNotReadyException(state, "transport failure ...")` with the original as its cause | The message was not sent. The agent gets the one failure the `MarketConnector` contract documents, so its normal handling applies and a lost order cannot pass as an unrelated handler crash. |
 | Inbound market-data decode fails | Log at WARN, drop the message without applying any of it; the book may lag until the next 35=W | Validation completes before the book is touched, so a bad message cannot leave a half-applied delta. |
-| `MarketDataRequestReject` (35=Y) received | Log at WARN with the `MDReqID`, reason, and text | The agent has no handler for subscription rejects in v1. |
+| `MarketDataRequestReject` (35=Y) received | Fail the pending subscription whose latest send includes that `MDReqID`: log at ERROR and deliver a `MarketDataSubscriptionFailedEvent` with reason `REJECTED` to the agent. A reject naming no request the connector is waiting on is ignored. | R-14: a subscription the market refused is not in effect, and the agent is told. |
 | Inbound execution report or cancel reject fails to decode | Log one ERROR line carrying the exception and the raw FIX message (SOH shown as `\|`), drop the message, and count it in `ArtioConnectorBootstrap.inboundDecodeFailures()` | The agent loses that report, so the log line must be enough to diagnose it without a packet capture. The counter covers market-data drops too and lets a test assert that nothing was dropped. |
 | Logon timeout | Transitions to `FAILED`; emits `SessionStateEvent(FAILED)`; further `submit` calls throw | The agent's controller observes the failure via `onSessionState` and can decide whether to terminate the agent or the scenario. |
 | `RejectLogon` from the market | Same as logon timeout — transition to `FAILED` with the reject reason in the event payload | Same rationale. |
@@ -242,5 +242,5 @@ sequenceDiagram
 
 ## Open Questions
 
-- **How does the connector signal back-pressure on outbound to the agent in a useful way?** v1 throws on `trySend == false`; a richer API might offer a `submitAsync(Order, retryPolicy)` variant. Deferred.
-- **Should `subscribe` be implicit at `connect()` time from the agent's `MarketDataSubscription`, or always explicit?** v1 makes it explicit — the agent calls `subscribe` from `onStart`. A future refinement could resolve the subscription from scenario config and auto-issue at logon, removing the need for agent code to do it.
+- **How does the connector signal back-pressure on outbound to the agent in a useful way?** A message Artio does not take is reported to the caller as a `ConnectorNotReadyException` (R-13); the agent kinds count it and try again at their next decision. A richer API might offer a `submitAsync(Order, retryPolicy)` variant. Deferred.
+- **Should `subscribe` be implicit at `connect()` time from the agent's `MarketDataSubscription`, or always explicit?** It is explicit: the agent calls `subscribe` from `onStart`. The built-in kinds do so through `TradingAgent.subscribeToInstruments`, at the depth the scenario gives (F-007), so no scenario author writes it; a custom agent still must.

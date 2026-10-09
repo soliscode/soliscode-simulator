@@ -111,5 +111,5 @@ sequenceDiagram
 
 ## Open Questions
 
-- **Wall-clock anchoring** — should this scheduler also expose a "sleep to wall-clock" hook so the driver can throttle to real time in `WALL_CLOCK` mode, or should that throttle live in the agent-process outer loop? Deferred to F-003 (agent-process bootstrap, later session).
+- **Wall-clock anchoring** — resolved: the throttle lives outside the scheduler, in `WallClockPacer`, which drives `runUntil` in steps and waits for the wall clock between them (F-008). The scheduler has no notion of real time.
 - **Lock-free priority queue** — under what scenario size does `PriorityBlockingQueue` become a bottleneck? Deferred to performance characterisation; replace if needed.
