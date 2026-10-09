@@ -20,11 +20,19 @@ import com.soliscode.simulator.agent.api.ReplaceRequest;
  */
 final class FakeConnector implements MarketConnector {
 
-    private final AgentId agentId = new AgentId("AGENT");
+    private final AgentId agentId;
     private final List<Sent> sent = new ArrayList<>();
     private final List<MarketDataSubscriptionRequest> subscriptions = new ArrayList<>();
     private MarketConnectorState state = MarketConnectorState.READY;
     private int nextId = 1;
+
+    FakeConnector() {
+        this("AGENT");
+    }
+
+    FakeConnector(final String agentIdArg) {
+        this.agentId = new AgentId(agentIdArg);
+    }
 
     @Override
     public void connect() {

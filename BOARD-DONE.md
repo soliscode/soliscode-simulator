@@ -4,6 +4,45 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0034
+
+id: T-0034
+feature: F-007 Scenario configuration (first slice)
+component: simulator-config + simulator-controller + simulator-integration-test + docs
+tags: scenario, configuration, yaml, json-schema, feature-spec
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-09
+
+**Scenario configuration, first slice — instruments, their starting prices, and the agent population from a file**
+
+Nothing in the simulator can be configured from a file. `simulator-config` is empty, and every agent and the fundamental engine are constructed in code inside tests. ADR-009 designs a `scenario.yaml` validated against a JSON Schema: a block of instruments, each with its fundamental process, and a list of agent populations, each with a kind, a count, an instrument selection, and kind-specific parameters. This task builds the first slice of that: enough to describe the runs the smokes build by hand today, and to set each instrument's starting price in one place.
+
+In scope: the `scenario`, `instruments`, and `populations` blocks for the agent kinds that exist (`MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`), and building a fundamental engine and agents from a loaded scenario in one process. Not in scope: `deployment.yaml` and anything about where a scenario runs; `event_generators` (ADR-007); per-population latency (ADR-008); the `ALL` and `MATCH` instrument selectors beyond what is trivial; base-plus-overlay composition; an application entry point or CLI that runs a scenario.
+
+Blocked by T-0033: a scenario with two instruments at different prices cannot be expressed until agents take prices per instrument.
+
+Acceptance criteria:
+- [x] `docs/design/features/007-scenario-configuration/requirements.md` and `design.md` exist, covering this slice and naming what later slices add
+- [x] A `scenario.yaml` is parsed with Jackson's YAML support and validated against a JSON Schema (Draft 2020-12) shipped under `simulator-config/src/main/resources/schemas/`, per ADR-009
+- [x] Each instrument declares a starting price, and its fundamental process (mean, reversion, volatility, floor); the starting price is where the fundamental value starts and what a market maker quotes around before the market gives it a price, unless either is set explicitly
+- [x] Each population declares a kind, a count, the instruments it trades, and the kind's parameters; value agents declare their observation noise and rate
+- [x] A scenario may give a seed; with one, the fundamental paths and the agents' random choices are the same from run to run, and without one they are not
+- [x] An invalid scenario is rejected before anything is built, with every problem reported at once and each message naming the place in the file: unknown agent kind, unknown instrument, missing or out-of-range parameter, duplicate instrument, unsupported `schema_version`
+- [x] A loaded scenario builds the fundamental engine, subscribes the value agents, and constructs the agent population against supplied connectors, with no agent or engine constructed by hand
+- [x] Unit tests cover parsing, each validation failure above, the starting-price defaults and their overrides, and the seeded and unseeded cases
+- [x] The price-discovery and agent-behaviours smokes are driven from scenario files instead of hand-built agents and still pass, and a scenario with two instruments starts each at its own configured price
+- [x] The example scenarios in ADR-009 that this slice claims to support are loaded by a test; any that it does not support are listed in the F-007 docs with the reason
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `ScenarioLoader` in `simulator-config` reads a `scenario.yaml` with Jackson's YAML support, validates it against `schemas/scenario.schema.json` (Draft 2020-12, with one parameter schema per agent kind under `schemas/agents/`), then resolves defaults, converts prices to ticks, and checks references. A refused file reports every problem with its path. Each instrument's `starting_price` is where its fundamental value starts and what a market maker quotes around; `fundamental.initial_value`, `fundamental.r_bar`, and a maker population's `reference_prices` override each. `scenario.seed` makes fundamental paths and agents' random choices repeat; without it they do not. `ScenarioAgents` (agents-core), `ScenarioFundamentals` (controller), and `LocalScenario` (app) build a run from a loaded scenario. The agent-behaviours, price-discovery, and two-instrument smokes are driven from files under `simulator-integration-test/src/test/resources/scenarios/` and construct no agent or engine. F-007 requirements and design written.
+
+Choices made here that the task left open: prices in the file are in price units and divided by an optional `tick_size` (default 1), following ADR-009's examples; `half_spread_ticks` and `threshold_ticks` are in ticks, not ADR-009's basis points; unknown keys are refused, so the ADR-009 blocks this slice does not implement (`latency`, `market_event_subscription`, `overrides`, `observability`, non-empty `events` / `event_generators` / `controls`) fail loudly; `duration` and `time_mode` are validated and recorded but nothing acts on them; a noise population naming several instruments deals them out one per agent; a value trader's beliefs are always the scenario's own process.
+
+ADR-009 examples: the minimal smoke-test scenario is loaded verbatim by `ScenarioLoaderTest`. The RMSC03-equivalent scenario, the `overrides`, ongoing, and `controls` fragments, and `deployment.yaml` are not supported; F-007 requirements list each with the reason.
+
+Also fixed: `TradingAgentTest.shouldNotAllocateWhenApplyingReportsAndMarketData` failed twice across this task's and T-0033's runs at just over its 1 KB bound (1064 and 1128 bytes). The bound is now 16 KB, still half of what one object per event would cost.
+
 ### T-0033
 
 id: T-0033

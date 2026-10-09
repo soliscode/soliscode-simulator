@@ -117,7 +117,7 @@ On each arrival, samples the market price of each instrument into a short and a 
 
 ## Configuration
 
-Agents are constructed in code in this slice. Each kind takes its parameters as a record, one per instrument (R-02a), which is the shape scenario configuration (ADR-009) will bind to. `MarketMakerAgent.Parameters.withReferencePriceTicks` copies one instrument's settings to another at a different price.
+Each kind takes its parameters as a record, one per instrument (R-02a). [F-007](../007-scenario-configuration/requirements.md) builds these records from a scenario file; the names below are the Java ones. `MarketMakerAgent.Parameters.withReferencePriceTicks` copies one instrument's settings to another at a different price.
 
 | Kind | Parameter | Meaning |
 |------|-----------|---------|
@@ -150,7 +150,7 @@ Agents are constructed in code in this slice. Each kind takes its parameters as 
 - **`NewsTraderAgent`** — needs the market events of ADR-007.
 - **`ExecutionAlgoAgent`, `TwapAgent`, `VwapAgent`, `PovAgent`, `IcebergAgent`** — the execution-algo family is its own slice.
 - **`ZeroIntelligenceAgent`, `MeanReversionAgent`** — further liquidity takers; a later slice.
-- **Scenario configuration and instrument selectors** (`ALL`, `MATCH`) — ADR-009. Agents take an explicit instrument list.
+- **Scenario configuration** — delivered in [F-007](../007-scenario-configuration/requirements.md), which builds these kinds from a file. The kinds themselves still take an explicit instrument list; the `MATCH` selector is not implemented.
 - **Per-kind metrics** — ADR-010.
 - **Self-match-prevention accounts** — agents send no `Account`; each agent in the smoke is in its own firm.
 

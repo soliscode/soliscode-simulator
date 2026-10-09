@@ -1,0 +1,188 @@
+# Feature 007 — Scenario configuration: Requirements
+
+> See [design.md](design.md) for design decisions and approach.
+
+---
+
+## Purpose
+
+Until this feature every run was built in code: a test constructed the fundamental engine and each agent by hand, with their settings as Java constants. ADR-009 describes a `scenario.yaml` that says what runs — instruments, their fundamental value processes, and populations of agents — validated against a JSON Schema before anything starts. This feature delivers the first slice of it: enough to describe the runs the smokes build, to set each instrument's starting price in one place, and to refuse a bad file with every problem listed.
+
+## Rules
+
+### R-01 — A scenario is one YAML file with a schema version
+
+A scenario is a YAML mapping with four required keys: `schema_version`, `scenario`, `instruments`, and `populations`. `schema_version` must be `1`. A file with any other version is refused, with a message that says which version this build reads.
+
+### R-02 — The file is validated before anything is built
+
+Loading parses the YAML with Jackson, validates the result against a JSON Schema (Draft 2020-12) shipped in `simulator-config` under `schemas/`, and then checks what a schema cannot express. A file that fails is refused with a `ScenarioException`. No engine, agent, or connector is touched before validation has passed.
+
+### R-03 — Every problem is reported at once, with its place
+
+A refused scenario reports every problem found, not the first. Each problem names its place in the file as a path of keys and list indices, such as `populations.makers.parameters.quote_size` or `instruments[2].id`. Problems reported include:
+
+- an unsupported `schema_version`;
+- an unknown agent `kind`;
+- an instrument a population names that the scenario does not declare;
+- an instrument declared twice;
+- a parameter that is missing, misspelt, of the wrong type, or out of range;
+- a price that is not a whole number of ticks;
+- settings that contradict each other, such as a `long_window` no greater than the `short_window`.
+
+Text that is not valid YAML is reported with the line and column of the fault. A mapping key that appears twice is treated as invalid YAML.
+
+### R-04 — Prices are written as prices and held as ticks
+
+An instrument may give a `tick_size`; without one a tick is `1`. Every price in the file — an instrument's `starting_price`, its fundamental `r_bar`, `initial_value` and `sigma_s`, a market maker's `reference_prices`, a noise trader's `limit_price`, a value trader's observation noise `sigma_n` — is written in price units and divided by the instrument's tick size on loading. A price an order can be sent at must come to a positive whole number of ticks. Settings whose names end in `_ticks` are already in ticks.
+
+### R-05 — Each instrument has a starting price
+
+An instrument's `starting_price` is:
+
+- the price a market maker quotes around before the market gives it a price to go on, and
+- where the instrument's fundamental value starts, and the mean it reverts to, if the fundamental block does not say.
+
+Either can be set explicitly instead. A fundamental block's `initial_value` sets where the value starts and its `r_bar` the mean. A market-maker population's `reference_prices` sets, per instrument, the price that population quotes around.
+
+An instrument with no `starting_price` takes it from its fundamental `r_bar`. An instrument with neither is refused.
+
+### R-06 — An instrument may have a fundamental value process
+
+An instrument's `fundamental` block gives its process (F-006): `kappa`, the reversion rate per second of simulated time, and `sigma_s`, the volatility, are required. `r_bar` and `initial_value` are optional as R-05 says. `reflection` is `NON_NEGATIVE` (the default), for a price that cannot go below zero, or `NONE`. An instrument without the block has no process and cannot be traded by a `ValueAgent`.
+
+### R-07 — A population is a number of agents of one kind
+
+Each entry under `populations` has a name (its key) and declares:
+
+| Key | Meaning |
+|-----|---------|
+| `kind` | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, or `ValueAgent`. |
+| `count` | How many agents, at least one. |
+| `instruments` | What they trade: `ALL`, `EXPLICIT([A, B])`, or a YAML list of instrument ids. |
+| `parameters` | The kind's settings; see Configuration. |
+| `private_signal` | `ValueAgent` only, and required for it: `sigma_n`, the observation noise, and `observation_rate_hz`. |
+| `market_data` | Optional. `depth`, the book depth each agent subscribes to, 0 to 10; default 5. A depth of 0 means best bid and offer and is treated as 1. |
+
+Every agent of a multi-instrument kind trades all the population's instruments, each on that instrument's own prices (F-005 R-02a). A `NoiseAgent` trades one instrument; a noise population that names several deals them out to its agents in turn.
+
+A `ValueAgent` believes each instrument follows the process the scenario declares for it. It cannot be given a different belief in this slice.
+
+### R-08 — A seed makes a run repeatable; no seed leaves it random
+
+`scenario.seed` is optional. With a seed, each instrument's fundamental path and each agent's random choices come from generators derived from it, so they are the same on every run, and different agents and instruments get different streams. Without a seed, or with `seed: null`, every generator is seeded by the JVM and runs differ. This follows ADR-009: reproducibility is something a scenario opts into.
+
+A seed fixes the random numbers, not the outcome of a run against a live market, where the timing of messages is not controlled.
+
+### R-09 — A loaded scenario builds the run
+
+From a loaded scenario and nothing else:
+
+- `ScenarioFundamentals.engine` builds the fundamental engine with a process for each instrument that declares one;
+- `ScenarioAgents.build` constructs every agent of every population, each on a connector the caller supplies; an agent's id is its connector's;
+- `ScenarioFundamentals.subscribe` starts a value trader's observations of every instrument its population trades, at the population's noise and rate;
+- `LocalScenario.assemble` does all of this for a run in one process.
+
+Assembling starts nothing. The caller registers the agents with its kernel and starts the observations.
+
+### R-10 — Parts of ADR-009 this slice does not implement are refused, not ignored
+
+A file that uses a block this slice does not implement is refused, so that a scenario never runs with part of it silently dropped. `events`, `event_generators`, and `controls` are accepted only when empty. `latency`, `market_event_subscription`, `overrides`, `observability`, and `extends` are refused as unknown keys. An instrument selector other than `ALL` or `EXPLICIT`, such as `MATCH(...)`, is refused by name.
+
+`scenario.duration` and `scenario.time_mode` are validated and recorded on the loaded scenario, but nothing acts on them yet, since nothing yet runs a scenario to its end. `ACCELERATED` with an ongoing duration is refused, as ADR-009 requires.
+
+## Acceptance Criteria
+
+| ID | Criterion | Verified by |
+|----|-----------|-------------|
+| AC-01 | The minimal scenario of ADR-009 loads, with its starting price taken from `r_bar` and converted by its tick size. | Unit (`ScenarioLoaderTest`) |
+| AC-02 | A scenario with every kind and two instruments with different tick sizes loads with defaults applied and prices in ticks. | Unit (`ScenarioLoaderTest`) |
+| AC-03 | The starting price is where the fundamental value starts and what a market maker quotes around; each is overridable. | Unit (`ScenarioLoaderTest`, `ScenarioFundamentalsTest`, `ScenarioAgentsTest`) |
+| AC-04 | Each refusal of R-03 is reported at its place: unsupported version, unknown kind, unknown instrument, duplicate instrument, missing parameter, out-of-range parameter, misspelt parameter. | Unit (`ScenarioLoaderTest`) |
+| AC-05 | A file with many faults reports all of them in one refusal. | Unit (`ScenarioLoaderTest`) |
+| AC-06 | Unimplemented blocks, contradictory settings, invalid YAML, and repeated keys are refused. | Unit (`ScenarioLoaderTest`) |
+| AC-07 | Every population's agents are built with the right kind, count, instruments, and settings; noise agents are dealt one instrument each. | Unit (`ScenarioAgentsTest`) |
+| AC-08 | With a seed the agents' arrival times and the fundamental paths repeat and differ from another seed's; without one they differ from run to run. | Unit (`ScenarioAgentsTest`, `ScenarioFundamentalsTest`) |
+| AC-09 | The engine carries a process for each instrument that declares one, and a value trader is subscribed to every instrument its population trades. | Unit (`ScenarioFundamentalsTest`) |
+| AC-10 | One call assembles the engine and the agents, and starts observations for the agents that have them. | Unit (`LocalScenarioTest`) |
+| AC-11 | The agent-behaviours, price-discovery, and two-instrument smokes run from scenario files, with no agent or engine constructed in the test, and pass; in the two-instrument smoke each market opens at its own configured starting price. | Integration (`AgentBehavioursSmokeTest`, `FundamentalValueSmokeTest`, `TwoInstrumentSmokeTest`) |
+
+## Configuration
+
+The scenario file. Keys marked * are required.
+
+| Block | Key | Meaning |
+|-------|-----|---------|
+| top level | `schema_version` * | `1`. |
+| `scenario` | `id` * | Run identifier prefix. |
+| | `description` | Free text. |
+| | `seed` | Integer, or `null` for an unseeded run (the default). |
+| | `duration` | Simulated time, such as `30s`, `1m`, `6h30m`, `7d`; or `ongoing` or absent for a run that goes until stopped. Recorded only. |
+| | `time_mode` | `WALL_CLOCK` (default) or `ACCELERATED`. Recorded only. |
+| `instruments[]` | `id` * | Symbol, unique in the scenario. |
+| | `asset_class` | Recorded only. |
+| | `tick_size` | Price of one tick; default 1. |
+| | `starting_price` | See R-05. Required unless `fundamental.r_bar` is given. |
+| `instruments[].fundamental` | `kappa` *, `sigma_s` * | Reversion per second and volatility. |
+| | `r_bar` | Long-term mean; default the starting price. |
+| | `initial_value` | Value at the start; default the starting price. |
+| | `reflection` | `NON_NEGATIVE` (default) or `NONE`. |
+| `MarketMakerAgent` parameters | `half_spread_ticks` *, `quote_size` *, `inventory_limit` * | Distance from fair value to each quote, size shown, and the position beyond which a side is withdrawn. |
+| | `skew_lot_size`, `skew_ticks_per_lot`, `max_skew_ticks` | Inventory skew; defaults are the quote size, 1, and the half spread. |
+| | `requote_interval` | Default `100ms`. |
+| | `reference_prices` | Map of instrument to the price to quote around; default each instrument's starting price. |
+| `MomentumAgent` parameters | `short_window` *, `long_window` *, `order_size` *, `max_position` *, `wakeup_rate_hz` * | As F-005. |
+| `NoiseAgent` parameters | `wakeup_rate_hz` *, `order_size` * | Arrival rate and order size. |
+| | `order_type` | `MARKET` (default) or `LIMIT`. |
+| | `limit_price` | With `LIMIT`; default the instrument's starting price. |
+| | `stop_after_wakeups` | Default 0, never. |
+| `ValueAgent` parameters | `threshold_ticks` *, `order_size` *, `max_position` *, `wakeup_rate_hz` * | As F-006. |
+| `private_signal` | `sigma_n` *, `observation_rate_hz` * | Observation noise, in price units, and rate. |
+| `market_data` | `depth` | Default 5. |
+
+## Edge Cases
+
+- **An empty file, or a file that is a list** — refused with one message saying what a scenario is.
+- **`ALL` in a scenario with one instrument** — that instrument.
+- **A population naming an instrument twice** — refused.
+- **`reference_prices` for an instrument the population does not trade** — refused, as a likely misspelling.
+- **`limit_price` without `order_type: LIMIT`** — refused.
+- **A fundamental process with `NON_NEGATIVE` reflection and a negative mean or start** — refused.
+- **More agents than the caller has connectors** — the caller's connector source decides. The Topology A fixture has three and fails with a message naming the scenario.
+
+## Out of Scope (this slice)
+
+Each of these is part of ADR-009 and left for a later slice:
+
+- **`deployment.yaml`** — topology, session mode, market connection or launch, process placement. A scenario is assembled against connectors the caller already has.
+- **Running a scenario** — an application entry point, the `simulator-cli` `validate` and `run` commands, and acting on `duration` and `time_mode`. Scenarios are loaded and run by tests.
+- **`events`, `event_generators`, `controls`** — need the event timeline of ADR-007 and the control plane.
+- **Per-population `latency` and `market_event_subscription`** — ADR-008.
+- **`market_data.trades` and `market_data.incremental`** — the agent kinds subscribe with trades and full refreshes; only depth is configurable.
+- **`overrides`** — per-agent variation within a population. Two populations do the same job for now, as the price-discovery scenario's `sharper` and `duller` show.
+- **The `MATCH` selector and instrument attributes beyond id** — ADR-005.
+- **Base and overlay files (`extends`)** — ADR-009 defers it itself.
+- **`observability`** — ADR-010.
+- **Line and column on validation problems** — problems carry a path. Only YAML syntax errors carry a line and column.
+- **Per-kind schemas supplied by an `AgentFactory` SPI** — the four kinds' parameter schemas are files in `simulator-config`, referenced from the master schema by `$ref`.
+- **A value trader with wrong beliefs** — a `ValueAgent`'s view of the process is always the scenario's.
+- **Parameters in basis points** — ADR-009's examples use `spread_bps` and `threshold_bps`. The kinds take ticks.
+
+### ADR-009's example scenarios
+
+| Example | Loaded by a test? | Why not |
+|---------|-------------------|---------|
+| The minimal smoke-test scenario | Yes, verbatim (`adr-009-smoke-test.yaml`). | |
+| The RMSC03-equivalent scenario | No. | Uses `latency`, `market_event_subscription`, `market_data.trades`, `observability`, and parameters in basis points; its market maker and value trader blocks omit settings the kinds require. |
+| The `overrides` fragment | No. | `overrides` is not implemented, and it is a fragment, not a scenario. |
+| The ongoing `continuous-demo` fragment | No. | A fragment with no instruments or populations. `duration: ongoing` itself is accepted. |
+| The `controls` fragment | No. | `controls` is accepted only when empty. |
+| `deployment.yaml` | No. | Deployment configuration is out of scope. |
+
+## Dependencies
+
+| Feature | Relationship |
+|---------|--------------|
+| [F-005 — Agent behaviours](../005-agent-behaviours/requirements.md) | The kinds a population can name, and the per-instrument settings they are built with. |
+| [F-006 — Fundamental value process](../006-fundamental-value/requirements.md) | The engine and processes an instrument's `fundamental` block configures, and the observations `private_signal` subscribes. |
+| [F-004 — Topology A smoke](../004-topology-a-smoke/requirements.md) | The fixture the scenario-driven smokes run on. |

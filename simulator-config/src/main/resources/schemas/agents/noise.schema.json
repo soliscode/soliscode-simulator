@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NoiseAgent parameters",
+  "type": "object",
+  "required": ["wakeup_rate_hz", "order_size"],
+  "additionalProperties": false,
+  "properties": {
+    "wakeup_rate_hz": { "type": "number", "exclusiveMinimum": 0 },
+    "order_size": { "type": "integer", "minimum": 1 },
+    "order_type": { "enum": ["MARKET", "LIMIT"] },
+    "limit_price": { "type": "number", "exclusiveMinimum": 0 },
+    "stop_after_wakeups": { "type": "integer", "minimum": 0 }
+  }
+}

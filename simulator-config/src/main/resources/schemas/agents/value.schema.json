@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ValueAgent parameters",
+  "type": "object",
+  "required": ["threshold_ticks", "order_size", "max_position", "wakeup_rate_hz"],
+  "additionalProperties": false,
+  "properties": {
+    "threshold_ticks": { "type": "number", "minimum": 0 },
+    "order_size": { "type": "integer", "minimum": 1 },
+    "max_position": { "type": "integer", "minimum": 1 },
+    "wakeup_rate_hz": { "type": "number", "exclusiveMinimum": 0 }
+  }
+}

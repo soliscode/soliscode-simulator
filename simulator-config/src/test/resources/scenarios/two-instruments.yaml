@@ -1,0 +1,45 @@
+schema_version: 1
+scenario:
+  id: two-instruments
+  description: "Every kind, two instruments at different prices"
+  duration: "6h30m"
+  seed: 42
+instruments:
+  - id: AAPL
+    starting_price: 100
+    fundamental: { r_bar: 130, kappa: 0.5, sigma_s: 1.0 }
+  - id: MSFT
+    tick_size: 0.05
+    starting_price: 20.00
+    fundamental:
+      r_bar: 18.50
+      kappa: 0.25
+      sigma_s: 0.10
+      initial_value: 19.00
+      reflection: NONE
+populations:
+  makers:
+    kind: MarketMakerAgent
+    count: 2
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 2
+      quote_size: 100
+      inventory_limit: 5000
+  value_traders:
+    kind: ValueAgent
+    count: 3
+    instruments: [MSFT, AAPL]
+    parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+    private_signal: { sigma_n: 2.0, observation_rate_hz: 5 }
+    market_data: { depth: 0 }
+  momentum:
+    kind: MomentumAgent
+    count: 1
+    instruments: EXPLICIT([AAPL])
+    parameters: { short_window: 3, long_window: 8, order_size: 30, max_position: 300, wakeup_rate_hz: 10 }
+  noise:
+    kind: NoiseAgent
+    count: 4
+    instruments: EXPLICIT([AAPL, MSFT])
+    parameters: { wakeup_rate_hz: 0.5, order_size: 10, order_type: LIMIT, stop_after_wakeups: 20 }

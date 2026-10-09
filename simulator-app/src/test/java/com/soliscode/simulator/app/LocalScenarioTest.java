@@ -1,0 +1,154 @@
+package com.soliscode.simulator.app;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.CancelRequest;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.Event;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
+import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.PrivateSignal;
+import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agents.core.MarketMakerAgent;
+import com.soliscode.simulator.agents.core.TradingAgent;
+import com.soliscode.simulator.agents.core.ValueAgent;
+import com.soliscode.simulator.config.ScenarioLoader;
+import com.soliscode.simulator.controller.SimulationClock;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Unit tests for {@link LocalScenario} (F-007): one call turns a loaded
+ * scenario into its fundamental engine and its agents, and the agents
+ * that are told the value can be subscribed to it.
+ */
+final class LocalScenarioTest {
+
+    private static final String SCENARIO = """
+            schema_version: 1
+            scenario: { id: local, seed: 5 }
+            instruments:
+              - id: AAPL
+                starting_price: 100
+                fundamental: { r_bar: 130, kappa: 0.5, sigma_s: 1.0 }
+              - id: MSFT
+                starting_price: 400
+                fundamental: { r_bar: 370, kappa: 0.5, sigma_s: 1.0 }
+            populations:
+              makers:
+                kind: MarketMakerAgent
+                count: 1
+                instruments: ALL
+                parameters: { half_spread_ticks: 2, quote_size: 100, inventory_limit: 1000 }
+              value_traders:
+                kind: ValueAgent
+                count: 2
+                instruments: ALL
+                parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+                private_signal: { sigma_n: 2.0, observation_rate_hz: 5 }
+            """;
+
+    private final List<Runnable> scheduled = new ArrayList<>();
+    private final List<AgentId> signalled = new ArrayList<>();
+    private final List<Event> signals = new ArrayList<>();
+
+    @Test
+    void shouldAssembleTheEngineAndEveryAgentFromTheScenarioAlone() {
+        final LocalScenario local = assemble();
+
+        assertThat(local.scenario().id()).isEqualTo("local");
+        assertThat(local.fundamentals().value("AAPL")).isEqualTo(100.0);
+        assertThat(local.fundamentals().value("MSFT")).isEqualTo(400.0);
+        assertThat(local.members()).hasSize(3);
+        assertThat(local.agents("makers")).hasSize(1);
+        assertThat(local.agents("value_traders")).extracting(a -> a.id().value())
+                .containsExactly("value_traders-0", "value_traders-1");
+        final MarketMakerAgent maker = local.agent("makers", 0, MarketMakerAgent.class);
+        assertThat(maker.fairValue(1)).as("MSFT's own starting price").isEqualTo(400L);
+        final ValueAgent value = local.agent("value_traders", 1, ValueAgent.class);
+        assertThat(value.estimate(1)).as("MSFT's own mean").isEqualTo(370.0);
+        assertThatThrownBy(() -> local.agents("nobody")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shouldStartObservationsForTheAgentsThatAreToldTheValue() {
+        final LocalScenario local = assemble();
+
+        assertThat(local.startObservations("makers")).isZero();
+        assertThat(local.startObservations()).as("two agents, two instruments each").isEqualTo(4);
+        assertThat(scheduled).hasSize(4);
+        scheduled.get(0).run();
+
+        assertThat(signalled).containsExactly(new AgentId("value_traders-0"));
+        assertThat(signals.get(0)).isInstanceOf(PrivateSignal.class);
+        final TradingAgent first = local.agents("value_traders").get(0);
+        assertThat(first.id()).isEqualTo(signalled.get(0));
+    }
+
+    private LocalScenario assemble() {
+        final SimulationClock clock = new SimulationClock() {
+            @Override
+            public long currentTime() {
+                return 0L;
+            }
+
+            @Override
+            public void scheduleAt(final long whenNanos, final Runnable task) {
+                scheduled.add(task);
+            }
+        };
+        return LocalScenario.assemble(ScenarioLoader.parse("test", SCENARIO), clock,
+                (target, event) -> {
+                    signalled.add(target);
+                    signals.add(event);
+                },
+                (population, index) -> new StubConnector(population.name() + "-" + index));
+    }
+
+    /** A connector that is never used to send: assembling starts nothing. */
+    private record StubConnector(String name) implements MarketConnector {
+
+        @Override
+        public void connect() { }
+
+        @Override
+        public void disconnect() { }
+
+        @Override
+        public ClOrdId submit(final Order order) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ClOrdId cancel(final CancelRequest request) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ClOrdId replace(final ReplaceRequest request) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void subscribe(final MarketDataSubscriptionRequest request) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public MarketConnectorState state() {
+            return MarketConnectorState.READY;
+        }
+
+        @Override
+        public AgentId agentId() {
+            return new AgentId(name);
+        }
+    }
+}
