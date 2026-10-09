@@ -4,6 +4,33 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0037
+
+id: T-0037
+feature: F-002 / F-003 / F-004 (documentation)
+component: docs
+tags: docs, cleanup
+blocked-by: []
+created: 2026-10-09
+updated: 2026-10-09
+
+**Bring the F-002, F-003, and F-004 docs in line with what has been built**
+
+Three early feature docs still describe as deferred, or as limits, things that later tasks delivered. Found when sweeping the docs for unfiled work on 2026-10-09.
+
+Acceptance criteria:
+- [x] F-003 no longer lists `shared` session mode as out of scope; it is implemented and covered by `ArtioMarketConnectorSharedModeTest`
+- [x] F-004 no longer says the smoke has one agent and one connector, or that it does not assert a fill; its out-of-scope and open-question entries match the smokes that exist
+- [x] F-002's out-of-scope list no longer defers the connector wiring (delivered by F-003) or the fundamental-engine wiring (delivered by F-006), and no longer calls the control API "F-007", which is scenario configuration
+- [x] Each remaining out-of-scope and open-question entry in F-001 to F-004 is checked against the code, and any other stale entry found is corrected
+- [x] `CLAUDE.md`'s pointers to `docs/design/system/constitution.md` and to "Features 001–029" are checked against what exists, and the user is told what is missing rather than the pointers being silently changed
+
+Outcome: docs only, no code. F-003 no longer lists shared session mode as unbuilt; it now says what is true, that it is implemented and unit-tested and has not been run against a market. F-003's design no longer says a subscription reject is only logged (the agent is told, R-14), and its two open questions describe the current behaviour. F-004's out-of-scope and open-question entries match the three-agent fixture and the smokes that assert trades. F-002's out-of-scope list credits F-003 and F-006 with the wiring they delivered and no longer assigns latency to "F-008" or control events to "F-007". F-001's wall-clock entries point at `WallClockPacer`.
+
+Found while checking F-002 against the code: R-08's rule that two handler errors within a window fail the agent is not implemented. `AgentKernel.handleHandlerError` counts errors and nothing reads the count, so a handler that always throws never fails its agent, and AC-05's second half is unmet. Errors in `onInit` and `onStart` do fail the agent at once. The docs now say so; the code is unchanged and no task is filed for it.
+
+`CLAUDE.md` pointers checked, nothing changed, reported to the user. Missing: `docs/design/system/constitution.md`, `architecture.md`, `domain-model.md`, `api-contracts.md`; all four files under `docs/design/reference/`; `docs/design/components/`; `docs/design/modules/`; `.ai/_index.md` and `.ai/agents/_index.md`; `.claude/commands/`; `.settings/org.eclipse.jdt.core.prefs`. Present: `docs/design/system/decisions/` (ADRs 001 to 010, where CLAUDE.md says 001 to 011), `docs/design/features/` (001 to 009, where CLAUDE.md says 001 to 029), `.ai/references/_index.md`, `.ai/templates/_index.md`, `config/checkstyle/checkstyle.xml`. CLAUDE.md also names modules `market-*` and a module table that do not match the `simulator-*` modules in the repository.
+
 ### T-0036
 
 id: T-0036

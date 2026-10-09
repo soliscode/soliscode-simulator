@@ -133,7 +133,7 @@ Every Topology A smoke ends by asserting `ArtioConnectorBootstrap.inboundDecodeF
 ## Out of Scope (v1 smoke)
 
 - **Drop-copy session (35=8 to DC client)**: out of scope. The fixture configures a DC port purely so the market-app boots cleanly.
-- **Multiple agents**: one agent, one connector, one round-trip. Multi-agent load tests come later in the sizing story.
+- **More than three agents**: the fixture market is configured with three agents, each in its own firm with its own pair of sessions, and the smokes use one, two, or all three. Runs with larger populations, and load tests, come later in the sizing story.
 - **Accelerated time**: the smoke uses wall-clock time. Heartbeats are real-time. Accelerated-mode integration is a separate, larger story.
 - **TLS**: out of scope (per F-003).
 - **Topology B / C smokes**: separate stories (multi-process / multi-machine).

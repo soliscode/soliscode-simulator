@@ -80,10 +80,11 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 
 ## Out of Scope (v1)
 
-- **`onMarketData` / `onExecutionReport` actual wiring to the FIX connector** — that's F-003 (MarketConnector, later session). For session 1, only `onWakeup` and `onMarketEvent` from a synthetic source are exercised.
-- **`LatencyApplier` per-channel + per-parity-group delivery timing** — handled by F-008 (later session) per ADR-008. Session 1 delivers events at insertion time.
-- **`onPrivateSignal` wiring to the controller's `FundamentalEngine`** — F-006 (later session).
-- **`onControl` and the controller admin API** — F-007 (later session).
+- **`onMarketData` / `onExecutionReport` wiring to the FIX connector** — delivered by [F-003](../003-market-connector/requirements.md), which also added `onOrderCancelReject`, `onMarketDataSubscriptionFailed`, and `onSessionState`.
+- **`LatencyApplier` per-channel + per-parity-group delivery timing** — ADR-008; not built and not yet a numbered feature. Events are delivered when they are enqueued.
+- **`onPrivateSignal` wiring to the controller's `FundamentalEngine`** — delivered by [F-006](../006-fundamental-value/requirements.md) for a single process. Delivery to agents in another process is still to come.
+- **`onControl` and the controller admin API** — ADR-009's control events; not built and not yet a numbered feature. `onControl` exists as a no-op handler and nothing produces a `ControlEvent`. A run is stopped through `AgentKernel.requestStop` (F-008).
+- **The `FAILED` transition of R-08 for handler errors** — not implemented. The kernel catches, logs, and counts an error thrown from a handler, and the agent carries on however many it throws; there is no window and no threshold, and AC-05's second half is not met. An error thrown from `onInit` or `onStart` does fail the agent at once.
 
 ## Dependencies
 
