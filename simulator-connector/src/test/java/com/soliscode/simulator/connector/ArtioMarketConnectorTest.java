@@ -167,14 +167,23 @@ final class ArtioMarketConnectorTest {
 
         connector.subscribe(req);
 
-        assertThat(md.sent()).hasSize(1);
-        assertThat(md.sent().get(0)).isInstanceOf(FixOutboundMessage.MarketDataRequest.class);
-        final FixOutboundMessage.MarketDataRequest mdr =
+        // One FIX request per instrument, each under its own MDReqID.
+        assertThat(md.sent()).hasSize(2);
+        assertThat(md.sent()).allSatisfy(m -> assertThat(m).isInstanceOf(FixOutboundMessage.MarketDataRequest.class));
+        final FixOutboundMessage.MarketDataRequest first =
                 (FixOutboundMessage.MarketDataRequest) md.sent().get(0);
-        assertThat(mdr.instruments()).containsExactly("AAPL", "MSFT");
-        assertThat(mdr.depth()).isEqualTo(10);
-        assertThat(mdr.subscriptionType())
-                .isEqualTo(FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+        final FixOutboundMessage.MarketDataRequest second =
+                (FixOutboundMessage.MarketDataRequest) md.sent().get(1);
+        assertThat(first.instruments()).containsExactly("AAPL");
+        assertThat(second.instruments()).containsExactly("MSFT");
+        assertThat(second.mdReqId()).isNotEqualTo(first.mdReqId());
+        for (final FixOutboundMessage.MarketDataRequest mdr : List.of(first, second)) {
+            assertThat(mdr.depth()).isEqualTo(10);
+            assertThat(mdr.includeTrades()).isTrue();
+            assertThat(mdr.incremental()).isTrue();
+            assertThat(mdr.subscriptionType())
+                    .isEqualTo(FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+        }
         // oe session received nothing
         assertThat(oe.sent()).isEmpty();
     }

@@ -71,7 +71,7 @@ final class AgentBehavioursSmokeTest {
         assertThat(f).isNotNull();
 
         final MarketMakerAgent maker = new MarketMakerAgent(
-                new AgentId(TopologyAFixture.AGENT1_ID), f.connector1(), List.of(INSTRUMENT),
+                new AgentId(TopologyAFixture.AGENT1_ID), f.connector1(), INSTRUMENT,
                 new MarketMakerAgent.Parameters(
                         REFERENCE_PRICE_TICKS,
                         /* halfSpreadTicks */ 2L,

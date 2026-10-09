@@ -296,11 +296,12 @@ public final class ArtioMarketConnector implements MarketConnector {
         activeSubscriptions.add(request);
     }
 
-    /** A subscribe request under a fresh {@code MDReqID}. */
-    private FixOutboundMessage.MarketDataRequest subscribeMessage(final MarketDataSubscriptionRequest request) {
+    /** A subscribe request for one of a subscription's instruments, under a fresh {@code MDReqID}. */
+    private FixOutboundMessage.MarketDataRequest subscribeMessage(final MarketDataSubscriptionRequest request,
+                                                                  final String instrument) {
         return new FixOutboundMessage.MarketDataRequest(
                 nextMdReqId(),
-                request.instruments(),
+                List.of(instrument),
                 request.depth(),
                 request.includeTrades(),
                 request.incremental(),
@@ -395,7 +396,7 @@ public final class ArtioMarketConnector implements MarketConnector {
     public void onMarketDataRequestReject(final String mdReqId, final @Nullable String text) {
         Objects.requireNonNull(mdReqId, "mdReqId");
         for (final PendingSubscription pending : pendingSubscriptions) {
-            if (mdReqId.equals(pending.lastMdReqId)) {
+            if (pending.mdReqIds.contains(mdReqId)) {
                 failSubscription(pending, MarketDataSubscriptionFailedEvent.Reason.REJECTED, text);
                 return;
             }
@@ -470,16 +471,26 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
-     * Send a pending subscription under a new {@code MDReqID} and
-     * schedule the check that it was confirmed.
+     * Send a pending subscription and schedule the check that it was
+     * confirmed. Each instrument still waiting for market data goes in
+     * a FIX request of its own, under a new {@code MDReqID}: a market
+     * need not serve more than one symbol per request, and the sibling
+     * market subscribes only the last one named. An instrument already
+     * confirmed is not asked for again.
      *
-     * @throws ConnectorNotReadyException if the session did not take the request
+     * @throws ConnectorNotReadyException if the session did not take a
+     *         request; instruments earlier in the list have then been sent
      */
     private void sendPending(final PendingSubscription pending) {
-        final FixOutboundMessage.MarketDataRequest msg = subscribeMessage(pending.request);
-        pending.lastMdReqId = msg.mdReqId();
         final int sendNumber = pending.sends.incrementAndGet();
-        send(marketDataSession, msg, "MD");
+        pending.mdReqIds.clear();
+        for (final String instrument : pending.request.instruments()) {
+            if (pending.unconfirmed.contains(instrument)) {
+                final FixOutboundMessage.MarketDataRequest msg = subscribeMessage(pending.request, instrument);
+                pending.mdReqIds.add(msg.mdReqId());
+                send(marketDataSession, msg, "MD");
+            }
+        }
         final ReconnectScheduler scheduler = confirmationScheduler;
         if (scheduler != null) {
             scheduler.scheduleIn(confirmPolicy.timeoutNanos(), () -> checkConfirmed(pending, sendNumber));
@@ -562,7 +573,8 @@ public final class ArtioMarketConnector implements MarketConnector {
         private final boolean restored;
         private final Set<String> unconfirmed = ConcurrentHashMap.newKeySet();
         private final AtomicInteger sends = new AtomicInteger();
-        @Nullable private volatile String lastMdReqId;
+        /** {@code MDReqID}s of the latest send, one per instrument asked for; a reject of any fails the whole. */
+        private final Set<String> mdReqIds = ConcurrentHashMap.newKeySet();
         private volatile boolean confirmed;
 
         PendingSubscription(final MarketDataSubscriptionRequest requestArg, final boolean restoredArg) {

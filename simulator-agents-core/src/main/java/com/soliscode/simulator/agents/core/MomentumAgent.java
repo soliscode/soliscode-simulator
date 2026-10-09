@@ -1,6 +1,8 @@
 package com.soliscode.simulator.agents.core;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 
@@ -29,7 +31,8 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  */
 public class MomentumAgent extends LiquidityTakerAgent {
 
-    private final Parameters parameters;
+    private final Parameters[] parameters;
+    private final int marketDataDepth;
     private final long[][] window;
     private final int[] samples;
     private final long[] shortSum;
@@ -37,20 +40,64 @@ public class MomentumAgent extends LiquidityTakerAgent {
     private final int[] signal;
     private long ordersSent;
 
+    /**
+     * A momentum trader on the same settings in every instrument. None
+     * of the settings is a price, so one set can serve instruments at
+     * any level; give each its own where order size or position limit
+     * should differ.
+     */
     public MomentumAgent(final AgentId idArg,
                          final MarketConnector connectorArg,
                          final List<String> instrumentsArg,
                          final Random rngArg,
                          final double arrivalRateHzArg,
                          final Parameters parametersArg) {
+        this(idArg, connectorArg, instrumentsArg, rngArg, arrivalRateHzArg,
+                sameForAll(instrumentsArg, parametersArg));
+    }
+
+    /**
+     * A momentum trader with its own settings for each instrument. The
+     * market-data subscription is shared, at the greatest depth any
+     * instrument asks for.
+     *
+     * @param parametersByInstrument settings for each instrument, by
+     *                               symbol; exactly the instruments in
+     *                               {@code instrumentsArg}
+     * @throws IllegalArgumentException if an instrument has no settings,
+     *                                  naming it
+     */
+    public MomentumAgent(final AgentId idArg,
+                         final MarketConnector connectorArg,
+                         final List<String> instrumentsArg,
+                         final Random rngArg,
+                         final double arrivalRateHzArg,
+                         final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg, rngArg, arrivalRateHzArg);
-        this.parameters = Objects.requireNonNull(parametersArg, "parameters");
-        final int n = instrumentsArg.size();
-        this.window = new long[n][parametersArg.longWindow()];
+        this.parameters = perInstrument("MomentumAgent", instrumentsArg, parametersByInstrument)
+                .toArray(Parameters[]::new);
+        final int n = parameters.length;
+        this.window = new long[n][];
+        int depth = 0;
+        for (int i = 0; i < n; i++) {
+            window[i] = new long[parameters[i].longWindow()];
+            depth = Math.max(depth, parameters[i].marketDataDepth());
+        }
+        this.marketDataDepth = depth;
         this.samples = new int[n];
         this.shortSum = new long[n];
         this.longSum = new long[n];
         this.signal = new int[n];
+    }
+
+    private static Map<String, Parameters> sameForAll(final List<String> instruments, final Parameters parameters) {
+        Objects.requireNonNull(instruments, "instruments");
+        Objects.requireNonNull(parameters, "parameters");
+        final Map<String, Parameters> byInstrument = new HashMap<>();
+        for (final String instrument : instruments) {
+            byInstrument.put(instrument, parameters);
+        }
+        return byInstrument;
     }
 
     /** Number of price samples taken for the instrument. */
@@ -70,7 +117,7 @@ public class MomentumAgent extends LiquidityTakerAgent {
 
     @Override
     public void onStart(final StartContext ctx) {
-        subscribeToInstruments(parameters.marketDataDepth(), true, false);
+        subscribeToInstruments(marketDataDepth, true, false);
         scheduleNextArrival();
     }
 
@@ -88,8 +135,8 @@ public class MomentumAgent extends LiquidityTakerAgent {
 
     /** Add a price to both moving averages. The price is the doubled mark, which leaves comparisons unchanged. */
     private void sample(final int instrument, final long price) {
-        final int longWindow = parameters.longWindow();
-        final int shortWindow = parameters.shortWindow();
+        final int longWindow = parameters[instrument].longWindow();
+        final int shortWindow = parameters[instrument].shortWindow();
         final long[] ring = window[instrument];
         final int taken = samples[instrument];
         final int slot = taken % longWindow;
@@ -107,28 +154,29 @@ public class MomentumAgent extends LiquidityTakerAgent {
     }
 
     private void act(final int instrument) {
-        if (samples[instrument] < parameters.longWindow()) {
+        final Parameters p = parameters[instrument];
+        if (samples[instrument] < p.longWindow()) {
             signal[instrument] = 0;
             return;
         }
         // shortSum / shortWindow versus longSum / longWindow, without dividing.
-        final long shortScaled = shortSum[instrument] * parameters.longWindow();
-        final long longScaled = longSum[instrument] * parameters.shortWindow();
+        final long shortScaled = shortSum[instrument] * p.longWindow();
+        final long longScaled = longSum[instrument] * p.shortWindow();
         final int direction = Long.compare(shortScaled, longScaled);
         signal[instrument] = direction;
         if (direction == 0 || connector().state() != MarketConnectorState.READY) {
             return;
         }
         final Side side = direction > 0 ? Side.BUY : Side.SELL;
-        final long size = parameters.orderSize();
-        if (withinPositionLimit(instrument, side, size, parameters.maxPosition())
+        final long size = p.orderSize();
+        if (withinPositionLimit(instrument, side, size, p.maxPosition())
                 && take(instrument, side, size) != null) {
             ordersSent++;
         }
     }
 
     /**
-     * A momentum trader's configuration.
+     * A momentum trader's settings for one instrument.
      *
      * @param shortWindow     samples in the short moving average
      * @param longWindow      samples in the long moving average; more

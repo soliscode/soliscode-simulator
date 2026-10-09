@@ -44,7 +44,7 @@ No agent holds the engine or can ask it anything. The only thing that passes fro
 
 ### R-07 — `ValueAgent` forms a belief from its observations
 
-A `ValueAgent` knows the kind of process fundamental value follows — its mean, reversion, and volatility — and its own observation noise. From these and its observations it maintains an estimate of the value and a measure of its uncertainty:
+A `ValueAgent` knows the kind of process fundamental value follows — its mean, reversion, and volatility — and its own observation noise. It knows these for each instrument it trades separately, since each instrument has its own process (R-01) and the agent may see one more clearly than another. From these and its observations it maintains, per instrument, an estimate of the value and a measure of its uncertainty:
 
 - before any observation, the estimate is the process mean and the uncertainty is the process's long-run spread;
 - between observations the estimate drifts toward the mean and the uncertainty grows, as the process itself would;
@@ -52,7 +52,7 @@ A `ValueAgent` knows the kind of process fundamental value follows — its mean,
 
 ### R-08 — `ValueAgent` trades the market toward its estimate
 
-On each arrival, for each instrument it has observed: if the best ask is below its estimate by more than a configured threshold, it buys; if the best bid is above its estimate by more than the threshold, it sells; otherwise it does nothing. Each trade is one order of a fixed size against the best opposite quote, within a position limit that counts orders still in flight.
+On each arrival, for each instrument it has observed: if the best ask is below its estimate by more than a configured threshold, it buys; if the best bid is above its estimate by more than the threshold, it sells; otherwise it does nothing. Each trade is one order of a fixed size against the best opposite quote, within a position limit that counts orders still in flight. Threshold, order size, and limit are that instrument's own.
 
 ## Acceptance Criteria
 
@@ -70,6 +70,9 @@ On each arrival, for each instrument it has observed: if the best ask is below i
 | AC-10 | `ValueAgent` buys, sells, or holds as R-08 says, does not trade before its first observation, and respects its position limit. | Unit (`ValueAgentTest`) |
 | AC-11 | With the market opening far below the fundamental value, value agents and a market maker bring the market price to the fundamental value and keep it near, and every agent's position matches the fill ledger, with positions netting to zero. | Integration (`FundamentalValueSmokeTest`) |
 
+| AC-12 | A `ValueAgent` trading two instruments at very different levels starts each estimate from that instrument's own mean and spread, weighs each instrument's observations by that instrument's noise, reverts each toward its own mean, and trades each against its own estimate, threshold, and size. | Unit (`MultiInstrumentAgentsTest`) |
+| AC-13 | With two instruments whose fundamentals sit at different levels, one market opening below its fundamental and one above, the same value agents and market maker bring each market to its own fundamental and keep it near, and every agent's position in each instrument matches the fill ledger. | Integration (`TwoInstrumentSmokeTest`) |
+
 ## Configuration
 
 Set in code in this slice; these are the shapes scenario configuration (ADR-009) will bind to.
@@ -83,8 +86,8 @@ Set in code in this slice; these are the shapes scenario configuration (ADR-009)
 | | `floorAtZero` | Whether the value is reflected at zero. |
 | Subscription | `noiseStdDev` | The agent's observation noise, in ticks. |
 | | `observationsPerSecond` | How often the agent observes, in simulated time. |
-| `ValueAgent.Parameters` | `mean`, `reversionPerSecond`, `volatility` | The process as the agent understands it. |
-| | `observationNoise` | The noise the agent assumes on its observations. |
+| `ValueAgent.Parameters`, one per instrument | `mean`, `reversionPerSecond`, `volatility` | That instrument's process as the agent understands it. |
+| | `observationNoise` | The noise the agent assumes on its observations of that instrument. |
 | | `thresholdTicks` | How far the market must be from the estimate before it trades. |
 | | `orderSize`, `maxPosition` | Size of each order and the largest position to build. |
 
@@ -95,6 +98,7 @@ Set in code in this slice; these are the shapes scenario configuration (ADR-009)
 - **An agent whose beliefs about the process are wrong** — the engine does not check. The agent's estimate is then biased; with a mean it believes in more than it should, it leans toward that mean.
 - **A value far from the process mean** — a correctly informed agent still leans toward the mean, because it believes the value will revert. It never quite credits a level many standard deviations out.
 - **Unknown or duplicate instrument, or invalid parameters** — rejected with `IllegalArgumentException` when the engine is configured.
+- **A `ValueAgent` given no parameters for one of its instruments** — rejected at construction, naming the instrument ([F-005 R-02a](../005-agent-behaviours/requirements.md)).
 - **Engine stopped** — no further observations are produced or scheduled; values can still be read.
 
 ## Out of Scope (this slice)

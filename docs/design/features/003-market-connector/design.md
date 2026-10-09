@@ -174,11 +174,12 @@ Connector state:
 
 ### Pending subscriptions
 
-A `PendingSubscription` is a request that has been sent and not yet confirmed: the original `MarketDataSubscriptionRequest`, the set of its instruments still silent, how many times it has been sent, the `MDReqID` of the latest send, and whether it is a restore. `subscribe` creates one before sending, so market data arriving at once is not missed; `restoreSubscriptions` creates one per remembered subscription.
+A `PendingSubscription` is a request that has been sent and not yet confirmed: the original `MarketDataSubscriptionRequest`, the set of its instruments still silent, how many times it has been sent, the `MDReqID`s of the latest send (one per instrument asked for), and whether it is a restore. `subscribe` creates one before sending, so market data arriving at once is not missed; `restoreSubscriptions` creates one per remembered subscription.
 
 - **Confirm.** `onMarketData` removes the event's instrument from every pending subscription. One with nothing left silent is dropped from the pending list. The check is skipped when nothing is pending, which is the steady state.
-- **Retry.** Each send schedules a check after the confirmation timeout on the scheduler supplied through `setSubscriptionConfirmation`. The check does nothing if the subscription has been confirmed, has been sent again since, or the session is down. Otherwise it sends the request again, or fails the subscription if the allowed requests are used up.
-- **Reject.** `ArtioInboundSessionHandler` passes a 35=Y to `onMarketDataRequestReject`, which fails the pending subscription whose latest `MDReqID` it names.
+- **Retry.** Each send schedules a check after the confirmation timeout on the scheduler supplied through `setSubscriptionConfirmation`. The check does nothing if the subscription has been confirmed, has been sent again since, or the session is down. Otherwise it sends a request for each instrument still silent, or fails the subscription if the allowed requests are used up.
+- **Reject.** `ArtioInboundSessionHandler` passes a 35=Y to `onMarketDataRequestReject`, which fails the pending subscription whose latest send includes the `MDReqID` it names.
+- **One symbol per request.** `sendPending` writes a separate 35=V for each instrument. If the session refuses one part-way through, the earlier instruments have been sent; `subscribe` still reports failure and forgets the subscription, so the agent may receive market data it did not, in the end, subscribe to.
 - **Fail.** The subscription is removed from the pending list and from `activeSubscriptions`, a `MarketDataSubscriptionFailedEvent` is enqueued, and the aggregate state is recomputed, since a failed restore no longer holds the connector back.
 
 If a re-send is refused or throws, the session itself is suspect: the connector asks for it to be disconnected, and the reconnect cycle re-establishes it and restores every subscription.

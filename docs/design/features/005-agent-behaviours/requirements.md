@@ -18,6 +18,16 @@ Until this feature the simulator could connect an agent to the market but had no
 
 An agent is constructed with the list of instruments it trades. The list does not change for the agent's life. All per-instrument state is sized from it once.
 
+### R-02a — Settings are per instrument
+
+Instruments trade at different price levels, so a kind's settings are given for each instrument it trades: a `MarketMakerAgent`, `MomentumAgent`, or `ValueAgent` trading several instruments takes one `Parameters` per instrument, keyed by symbol. Each instrument is quoted, sampled, estimated, and limited on its own settings.
+
+- An agent cannot be constructed with an instrument's settings missing, or with settings for an instrument it does not trade. Either fails at construction with an `IllegalArgumentException` that names the instrument.
+- A market maker and a value agent in one instrument are constructed with that instrument's symbol and one `Parameters`. Neither has a constructor that applies one `Parameters` to several instruments, because their settings include prices.
+- A momentum agent's settings include no price, so it may still be given one `Parameters` for all its instruments.
+- An agent has one market-data subscription and, for a market maker, one requote timer. Where instruments ask for different depths or intervals the agent uses the greatest depth and the shortest interval.
+- `NoiseAgent` trades one instrument and is unaffected.
+
 ### R-03 — Working orders are tracked from the reports the agent receives
 
 An order is tracked from the moment the connector accepts it until the market says it has finished. For each working order the agent knows its current id, side, price, total quantity, filled quantity, and working quantity. The tracking follows every report path:
@@ -101,20 +111,23 @@ On each arrival, samples the market price of each instrument into a short and a 
 | AC-10 | A market maker, a momentum agent, and a noise agent trade on the embedded market: a two-sided book forms, trades occur, each agent's tracked position equals the fills the market reported to it, and the three positions net to zero. | Integration (`AgentBehavioursSmokeTest`) |
 | AC-11 | The existing Topology A smokes pass unchanged with `NoiseAgent` on the new base. | Integration (`TopologyAEmbeddedMarketSmokeTest`) |
 | AC-12 | An order whose final report never arrives becomes stranded after two simulated seconds, stays tracked, and is still closed by a late report; a market maker replaces a stranded quote and does not mistake it for another participant's. | Unit (`TradingAgentTest`, `MarketMakerAgentTest`) |
+| AC-13 | A market maker trading two instruments at very different price levels quotes each around its own reference price in its own size, follows one market without moving its quotes in the other, and skews and limits each on its own position. A momentum agent keeps each instrument's own windows and order size. | Unit (`MultiInstrumentAgentsTest`) |
+| AC-14 | Constructing a market maker, momentum agent, or value agent with an instrument's settings missing, or with settings for an instrument it does not trade, fails with a message naming the instrument. | Unit (`MultiInstrumentAgentsTest`) |
+| AC-15 | On the embedded market, with two instruments opened at different prices, one market maker quotes both, each at its own level. | Integration (`TwoInstrumentSmokeTest`) |
 
 ## Configuration
 
-Agents are constructed in code in this slice. Each kind takes its parameters as a record, which is the shape scenario configuration (ADR-009) will bind to.
+Agents are constructed in code in this slice. Each kind takes its parameters as a record, one per instrument (R-02a), which is the shape scenario configuration (ADR-009) will bind to. `MarketMakerAgent.Parameters.withReferencePriceTicks` copies one instrument's settings to another at a different price.
 
 | Kind | Parameter | Meaning |
 |------|-----------|---------|
-| `MarketMakerAgent` | `referencePriceTicks` | Fair value to assume before the market offers a price. |
+| `MarketMakerAgent` | `referencePriceTicks` | Fair value to assume for this instrument before the market offers a price. |
 | | `halfSpreadTicks` | Distance from fair value to each quote. |
 | | `quoteSize` | Size shown on each side. |
 | | `skewLotSize`, `skewTicksPerLot`, `maxSkewTicks` | Inventory skew: ticks per lot of position, and its cap. |
 | | `maxPosition` | Position beyond which the side that adds to it is withdrawn. |
-| | `requoteIntervalNanos` | Simulated time between periodic requotes. |
-| | `marketDataDepth` | Book depth to subscribe to. |
+| | `requoteIntervalNanos` | Simulated time between periodic requotes; the agent uses the shortest across its instruments. |
+| | `marketDataDepth` | Book depth to subscribe to; the agent uses the greatest across its instruments. |
 | `MomentumAgent` | `shortWindow`, `longWindow` | Samples in each moving average. |
 | | `orderSize`, `maxPosition` | Size of each order and the largest position to build. |
 | | `marketDataDepth` | Book depth to subscribe to. |

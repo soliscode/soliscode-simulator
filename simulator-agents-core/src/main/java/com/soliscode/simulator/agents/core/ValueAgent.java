@@ -1,7 +1,7 @@
 package com.soliscode.simulator.agents.core;
 
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 
@@ -41,29 +41,61 @@ public class ValueAgent extends LiquidityTakerAgent {
 
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
-    private final Parameters parameters;
+    private final Parameters[] parameters;
+    private final int marketDataDepth;
     private final double[] estimate;
     private final double[] variance;
     private final long[] observedAt;
     private final long[] observations;
     private long ordersSent;
 
+    /** A value trader in one instrument. */
+    public ValueAgent(final AgentId idArg,
+                      final MarketConnector connectorArg,
+                      final String instrumentArg,
+                      final Random rngArg,
+                      final double arrivalRateHzArg,
+                      final Parameters parametersArg) {
+        this(idArg, connectorArg, List.of(Objects.requireNonNull(instrumentArg, "instrument")),
+                rngArg, arrivalRateHzArg,
+                Map.of(instrumentArg, Objects.requireNonNull(parametersArg, "parameters")));
+    }
+
+    /**
+     * A value trader in several instruments. Each instrument's value
+     * follows its own process around its own level, and the agent may
+     * see one more clearly than another, so each has its own {@link
+     * Parameters}. The market-data subscription is shared, at the
+     * greatest depth any instrument asks for.
+     *
+     * @param parametersByInstrument settings for each instrument, by
+     *                               symbol; exactly the instruments in
+     *                               {@code instrumentsArg}
+     * @throws IllegalArgumentException if an instrument has no settings,
+     *                                  naming it
+     */
     public ValueAgent(final AgentId idArg,
                       final MarketConnector connectorArg,
                       final List<String> instrumentsArg,
                       final Random rngArg,
                       final double arrivalRateHzArg,
-                      final Parameters parametersArg) {
+                      final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg, rngArg, arrivalRateHzArg);
-        this.parameters = Objects.requireNonNull(parametersArg, "parameters");
-        final int n = instrumentsArg.size();
+        this.parameters = perInstrument("ValueAgent", instrumentsArg, parametersByInstrument)
+                .toArray(Parameters[]::new);
+        final int n = parameters.length;
         this.estimate = new double[n];
         this.variance = new double[n];
         this.observedAt = new long[n];
         this.observations = new long[n];
-        // Before any observation the agent knows only the process: its mean, and its long-run spread.
-        Arrays.fill(estimate, parametersArg.mean());
-        Arrays.fill(variance, parametersArg.stationaryVariance());
+        int depth = 0;
+        for (int i = 0; i < n; i++) {
+            // Before any observation the agent knows only the process: its mean, and its long-run spread.
+            estimate[i] = parameters[i].mean();
+            variance[i] = parameters[i].stationaryVariance();
+            depth = Math.max(depth, parameters[i].marketDataDepth());
+        }
+        this.marketDataDepth = depth;
     }
 
     /** The agent's current estimate of the instrument's fundamental value, in ticks. */
@@ -88,7 +120,7 @@ public class ValueAgent extends LiquidityTakerAgent {
 
     @Override
     public void onStart(final StartContext ctx) {
-        subscribeToInstruments(parameters.marketDataDepth(), true, false);
+        subscribeToInstruments(marketDataDepth, true, false);
         scheduleNextArrival();
     }
 
@@ -118,7 +150,8 @@ public class ValueAgent extends LiquidityTakerAgent {
         if (observations[instrument] > 0L) {
             predict(instrument, (atNanos - observedAt[instrument]) / NANOS_PER_SECOND);
         }
-        final double noiseVariance = parameters.observationNoise() * parameters.observationNoise();
+        final double noise = parameters[instrument].observationNoise();
+        final double noiseVariance = noise * noise;
         final double prior = variance[instrument];
         if (prior + noiseVariance == 0.0) {
             // Certain already and observing exactly: the two agree, or the observation wins.
@@ -137,14 +170,15 @@ public class ValueAgent extends LiquidityTakerAgent {
         if (seconds <= 0.0) {
             return;
         }
-        final double k = parameters.reversionPerSecond();
-        final double sigmaSquared = parameters.volatility() * parameters.volatility();
+        final Parameters p = parameters[instrument];
+        final double k = p.reversionPerSecond();
+        final double sigmaSquared = p.volatility() * p.volatility();
         if (k == 0.0) {
             variance[instrument] += sigmaSquared * seconds;
             return;
         }
         final double decay = Math.exp(-k * seconds);
-        estimate[instrument] = parameters.mean() + (estimate[instrument] - parameters.mean()) * decay;
+        estimate[instrument] = p.mean() + (estimate[instrument] - p.mean()) * decay;
         variance[instrument] = variance[instrument] * decay * decay
                 + sigmaSquared * (1.0 - decay * decay) / (2.0 * k);
     }
@@ -153,26 +187,27 @@ public class ValueAgent extends LiquidityTakerAgent {
         if (connector().state() != MarketConnectorState.READY) {
             return;
         }
+        final Parameters p = parameters[instrument];
         final double value = estimate[instrument];
         final long ask = bestAsk(instrument);
         final long bid = bestBid(instrument);
         final Side side;
-        if (ask != NO_PRICE && ask < value - parameters.thresholdTicks()) {
+        if (ask != NO_PRICE && ask < value - p.thresholdTicks()) {
             side = Side.BUY;
-        } else if (bid != NO_PRICE && bid > value + parameters.thresholdTicks()) {
+        } else if (bid != NO_PRICE && bid > value + p.thresholdTicks()) {
             side = Side.SELL;
         } else {
             return;
         }
-        final long size = parameters.orderSize();
-        if (withinPositionLimit(instrument, side, size, parameters.maxPosition())
+        final long size = p.orderSize();
+        if (withinPositionLimit(instrument, side, size, p.maxPosition())
                 && take(instrument, side, size) != null) {
             ordersSent++;
         }
     }
 
     /**
-     * A value trader's configuration. The first three describe the
+     * A value trader's settings for one instrument. The first three describe the
      * fundamental process as the agent understands it, in the units of
      * the controller's own parameters: ticks, and seconds of simulated
      * time.

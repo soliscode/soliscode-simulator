@@ -39,7 +39,7 @@ final class MarketMakerAgentTest {
         connector = new FakeConnector();
         kernel = new FakeKernel();
         // One tick of skew per 100 shares, capped at 5 ticks.
-        maker = new MarketMakerAgent(new AgentId("MM"), connector, List.of(Events.AAPL),
+        maker = new MarketMakerAgent(new AgentId("MM"), connector, Events.AAPL,
                 new MarketMakerAgent.Parameters(REFERENCE, HALF_SPREAD, QUOTE_SIZE, 100L, 1L, 5L,
                         MAX_POSITION, REQUOTE_INTERVAL, 5));
         AgentDriver.wireKernel(maker, kernel);

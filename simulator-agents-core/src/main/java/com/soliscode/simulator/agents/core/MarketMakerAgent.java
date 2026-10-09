@@ -1,6 +1,7 @@
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
@@ -17,7 +18,8 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  * Posts a two-sided quote in each of its instruments and keeps it
  * around the market (ADR-005). The principal liquidity provider.
  *
- * <p>For each instrument, independently:
+ * <p>For each instrument, independently and on that instrument's own
+ * {@link Parameters}:
  *
  * <ol>
  *   <li><b>Fair value</b> is the mid of the best bid and ask that are
@@ -40,15 +42,53 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
 
     private static final String REQUOTE_TAG = "requote";
 
-    private final Parameters parameters;
+    private final Parameters[] parameters;
+    private final long requoteIntervalNanos;
+    private final int marketDataDepth;
     private long requotes;
 
+    /** A market maker in one instrument. */
+    public MarketMakerAgent(final AgentId idArg,
+                            final MarketConnector connectorArg,
+                            final String instrumentArg,
+                            final Parameters parametersArg) {
+        this(idArg, connectorArg, List.of(Objects.requireNonNull(instrumentArg, "instrument")),
+                Map.of(instrumentArg, Objects.requireNonNull(parametersArg, "parameters")));
+    }
+
+    /**
+     * A market maker in several instruments, each quoted on its own
+     * settings — at the least its own reference price, since
+     * instruments trade at different levels. {@link
+     * Parameters#withReferencePriceTicks} derives one instrument's
+     * settings from another's.
+     *
+     * <p>The agent has one requote timer and one market-data
+     * subscription for all its instruments: it requotes at the shortest
+     * interval any of them asks for and subscribes at the greatest
+     * depth.
+     *
+     * @param parametersByInstrument settings for each instrument, by
+     *                               symbol; exactly the instruments in
+     *                               {@code instrumentsArg}
+     * @throws IllegalArgumentException if an instrument has no settings,
+     *                                  naming it
+     */
     public MarketMakerAgent(final AgentId idArg,
                             final MarketConnector connectorArg,
                             final List<String> instrumentsArg,
-                            final Parameters parametersArg) {
+                            final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg);
-        this.parameters = Objects.requireNonNull(parametersArg, "parameters");
+        this.parameters = perInstrument("MarketMakerAgent", instrumentsArg, parametersByInstrument)
+                .toArray(Parameters[]::new);
+        long interval = Long.MAX_VALUE;
+        int depth = 0;
+        for (final Parameters p : parameters) {
+            interval = Math.min(interval, p.requoteIntervalNanos());
+            depth = Math.max(depth, p.marketDataDepth());
+        }
+        this.requoteIntervalNanos = interval;
+        this.marketDataDepth = depth;
     }
 
     /** Number of times the agent has recomputed a quote. */
@@ -64,12 +104,12 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
             return (bid + ask) / 2L;
         }
         final long last = lastTradePrice(instrument);
-        return last != NO_PRICE ? last : parameters.referencePriceTicks();
+        return last != NO_PRICE ? last : parameters[instrument].referencePriceTicks();
     }
 
     @Override
     public void onStart(final StartContext ctx) {
-        subscribeToInstruments(parameters.marketDataDepth(), true, false);
+        subscribeToInstruments(marketDataDepth, true, false);
         requoteAll();
         scheduleRequote();
     }
@@ -115,12 +155,13 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
             return;
         }
         requotes++;
+        final Parameters p = parameters[instrument];
         final long position = position(instrument);
-        final long skew = inventorySkewTicks(position, parameters.skewLotSize(),
-                parameters.skewTicksPerLot(), parameters.maxSkewTicks());
+        final long skew = inventorySkewTicks(position, p.skewLotSize(),
+                p.skewTicksPerLot(), p.maxSkewTicks());
         final long fair = fairValue(instrument);
-        long bid = fair - parameters.halfSpreadTicks() - skew;
-        long ask = fair + parameters.halfSpreadTicks() - skew;
+        long bid = fair - p.halfSpreadTicks() - skew;
+        long ask = fair + p.halfSpreadTicks() - skew;
 
         // Provide liquidity, never take it: stay inside everyone else's quotes.
         final long othersAsk = externalBestAsk(instrument);
@@ -133,17 +174,17 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         }
         ask = Math.max(ask, bid + 1L);
 
-        final long bidQuantity = bid < 1L || position >= parameters.maxPosition() ? 0L : parameters.quoteSize();
-        final long askQuantity = position <= -parameters.maxPosition() ? 0L : parameters.quoteSize();
+        final long bidQuantity = bid < 1L || position >= p.maxPosition() ? 0L : p.quoteSize();
+        final long askQuantity = position <= -p.maxPosition() ? 0L : p.quoteSize();
         quote(instrument, bid, bidQuantity, ask, askQuantity);
     }
 
     private void scheduleRequote() {
-        kernel().scheduleWakeup(id(), parameters.requoteIntervalNanos(), REQUOTE_TAG);
+        kernel().scheduleWakeup(id(), requoteIntervalNanos, REQUOTE_TAG);
     }
 
     /**
-     * A market maker's configuration.
+     * A market maker's settings for one instrument.
      *
      * @param referencePriceTicks  fair value to assume before the market
      *                             offers any price to go on
@@ -182,6 +223,12 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
                 throw new IllegalArgumentException(
                         "marketDataDepth must be between 1 and " + MAX_DEPTH + ", was: " + marketDataDepth);
             }
+        }
+
+        /** These settings around a different reference price, for another instrument. */
+        public Parameters withReferencePriceTicks(final long referencePriceTicksArg) {
+            return new Parameters(referencePriceTicksArg, halfSpreadTicks, quoteSize, skewLotSize,
+                    skewTicksPerLot, maxSkewTicks, maxPosition, requoteIntervalNanos, marketDataDepth);
         }
 
         private static void requirePositive(final long value, final String name) {

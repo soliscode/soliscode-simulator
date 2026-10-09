@@ -50,7 +50,7 @@ All methods are synchronised: observations are produced on the thread that advan
 
 ### The agent's belief
 
-`ValueAgent` keeps, per instrument, an estimate `m`, a variance `P`, and the time of its last observation. It starts with `m` at the process mean and `P` at the stationary variance `volatility² / (2·k)`.
+`ValueAgent` keeps, per instrument, an estimate `m`, a variance `P`, and the time of its last observation. It starts with `m` at the process mean and `P` at the stationary variance `volatility² / (2·k)`. The process parameters and the observation noise are that instrument's own `ValueAgent.Parameters`, held in an array beside the estimates (F-005, per-instrument settings).
 
 On an observation `y` at a time `d` seconds after the last:
 
@@ -72,6 +72,8 @@ On each arrival, for each instrument observed at least once: buy if `bestAsk < m
 In practice the market reaches the fundamental within about a second and then sits within a few ticks of it. The test asserts that the first sample is well below the fundamental, that every sample from the seventh second on is within eight ticks, and the usual book checks against the `FillLedger`.
 
 Running this smoke repeatedly exposed a market defect and a simulator weakness, both recorded in F-005. In about one run in four, the market stopped accepting replaces for one of the maker's quotes, answering "order already terminal" for an order still resting in its book. The trigger is the maker's own behaviour: after a partial fill it restores its quote's size with a replace that raises the order's total quantity, and the market's session layer does not raise its own count of the order's remaining quantity to match, so once the fills exceed the original quantity it believes the order finished. The simulator now recognises such an order as stranded, has the maker quote afresh past it, and keeps the maker from mistaking its own stranded order for another participant's.
+
+`TwoInstrumentSmokeTest` is the same experiment over two instruments at once. The fixture's market lists `AAPL` and `MSFT`. `AAPL` has a fundamental around 130 and opens at 100, `MSFT` a fundamental around 370 and opens at 400, so the value agents must buy one and sell the other. One market maker quotes both, and the same two value agents trade both, each with a belief per instrument. The test asserts for each instrument what the single-instrument smoke asserts for one, checks positions against the `FillLedger` instrument by instrument, and checks that the two markets end more than 200 ticks apart.
 
 `TopologyAFixture.runPaced` was changed for this smoke to pace against wall-clock deadlines. It used to wait a full step after each step's work, which made twelve simulated seconds take thirty-seven.
 

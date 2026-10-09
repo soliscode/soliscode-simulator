@@ -1,6 +1,5 @@
 package com.soliscode.simulator.agents.core;
 
-import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -248,7 +247,7 @@ final class ValueAgentTest {
     // ---- helpers -----------------------------------------------------------
 
     private ValueAgent agent(final double observationNoise) {
-        final ValueAgent agent = new ValueAgent(new AgentId("VALUE"), connector, List.of(Events.AAPL),
+        final ValueAgent agent = new ValueAgent(new AgentId("VALUE"), connector, Events.AAPL,
                 new Random(3L), 10.0,
                 new ValueAgent.Parameters(MEAN, REVERSION, VOLATILITY, observationNoise, THRESHOLD,
                         ORDER_SIZE, MAX_POSITION, 5));

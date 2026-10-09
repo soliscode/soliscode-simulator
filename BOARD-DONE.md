@@ -4,6 +4,37 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0033
+
+id: T-0033
+feature: F-005 Agent behaviours / F-006 Fundamental value (per-instrument parameters)
+component: simulator-agents-core + simulator-integration-test
+tags: agents, market-maker, value-agent, multi-instrument, parameters
+blocked-by: []
+created: 2026-10-08
+updated: 2026-10-08
+
+**Per-instrument prices and process parameters for multi-instrument agents**
+
+An agent can trade several instruments, and each instrument's state is already kept separately, but two kinds take one price-like setting for all of them. `MarketMakerAgent.Parameters.referencePriceTicks` is the price the maker quotes around before the market gives it anything to go on, so a maker in AAPL and MSFT opens both around the same price. `ValueAgent.Parameters` carries one `mean`, `reversionPerSecond`, and `volatility`, so a value agent believes every instrument it trades follows the same process around the same level. The fundamental engine already takes these per instrument. Every smoke so far trades only AAPL, which is why this has not bitten.
+
+Acceptance criteria:
+- [x] `MarketMakerAgent` takes its reference price per instrument; its other settings (spread, size, skew, limits) may stay shared but can be overridden per instrument
+- [x] `ValueAgent` takes the process it believes in — mean, reversion, volatility — per instrument, and its observation noise per instrument
+- [x] `MomentumAgent` and `NoiseAgent` are checked for the same problem, and any setting that is a price or depends on an instrument's price level is made per instrument
+- [x] Constructing an agent with a setting missing for one of its instruments fails at construction with a message naming the instrument
+- [x] Single-instrument construction stays as convenient as it is now, and the existing smokes need no more than mechanical changes
+- [x] Unit tests cover a market maker and a value agent each trading two instruments at very different price levels, with each instrument quoted, estimated, and traded at its own level
+- [x] The Topology A fixture registers a second instrument, and a smoke runs a market maker and value agents over two instruments whose fundamentals sit at different levels, asserting each market settles at its own fundamental
+- [x] F-005 and F-006 docs updated
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `MarketMakerAgent`, `ValueAgent`, and `MomentumAgent` take one `Parameters` per instrument, by symbol, and hold them in an array indexed like the rest of their per-instrument state. A market maker or value agent in one instrument is built from a symbol and one `Parameters`; the constructors that applied one `Parameters` to a list of instruments are removed from those two kinds, since their settings include prices. `MomentumAgent` has no price setting and keeps a shared-settings constructor beside the per-instrument one. `NoiseAgent` trades one instrument and needed nothing. Missing settings, or settings for an instrument not traded, fail at construction naming the instrument. One subscription and one requote timer serve all of an agent's instruments, at the greatest depth and shortest interval asked for. The fixture market lists `MSFT` beside `AAPL`, `FillLedger` totals per instrument, and `TwoInstrumentSmokeTest` has one maker and two value agents bring `AAPL` up from 100 to about 130 and `MSFT` down from 400 to about 370.
+
+Found on the way: the sibling market subscribes a client to only the last symbol of a `MarketDataRequest` naming several (`MdArtioSessionHandler.MdRequestOtfAcceptor` keeps one symbol buffer), without rejecting the request. No smoke had subscribed to two instruments before. The connector now sends one request per instrument, each under its own `MDReqID`, and re-sends only the instruments still silent (F-003 R-08 text, AC-25). Reported to the user for the market project.
+
+Seen once and not caused by this task: `FundamentalValueSmokeTest` missed its settled tolerance by 0.06 of a tick in one run in which the market stranded one of the maker's quotes (the `leavesQty` defect recorded under T-0032). It passed in the other six runs.
+
 ### T-0032
 
 id: T-0032

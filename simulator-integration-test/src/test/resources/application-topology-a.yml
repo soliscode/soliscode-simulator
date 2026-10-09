@@ -13,7 +13,8 @@
 # and the same pair for SIM_AGENT2 (firm 11) and SIM_AGENT3 (firm 12).
 # Each agent is in its own firm.
 # The market's PasswordAuthenticator accepts logons without a registered
-# bcrypt hash, so no password is configured. AAPL is the only instrument.
+# bcrypt hash, so no password is configured. Two instruments, AAPL and
+# MSFT, with the same trading rules, most smokes trade only AAPL.
 #
 # Ports default to 0 here; the smoke test overrides them with Spring
 # properties allocated via ServerSocket(0) at @BeforeEach time.
@@ -106,6 +107,15 @@ market:
   instruments:
     - id: 1
       symbol: AAPL
+      tick-size: 1
+      min-price: 1
+      max-price: 10000000
+      min-qty: 1
+      max-qty: 10000000
+      lot-size: 1
+      shard: 0
+    - id: 2
+      symbol: MSFT
       tick-size: 1
       min-price: 1
       max-price: 10000000
