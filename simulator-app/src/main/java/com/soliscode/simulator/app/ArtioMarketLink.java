@@ -14,6 +14,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
+import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 /**
  * A {@link MarketLink} over FIX to a market that is already running:
@@ -32,7 +33,8 @@ public final class ArtioMarketLink implements MarketLink {
 
     private ArtioMarketLink(final Address addressArg) {
         this.address = addressArg;
-        this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults());
+        this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
+                .withSubscriptionRequestMode(addressArg.subscriptionRequests()));
     }
 
     /**
@@ -92,12 +94,16 @@ public final class ArtioMarketLink implements MarketLink {
      * @param orderEntryPort its FIX order-entry port
      * @param marketDataPort its FIX market-data port
      * @param marketCompId   the CompID the market answers to
+     * @param subscriptionRequests whether it is sent one market-data
+     *                       request per instrument or one for all
      */
-    public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId) {
+    public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
+                          SubscriptionRequestMode subscriptionRequests) {
 
         public Address {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(marketCompId, "marketCompId");
+            Objects.requireNonNull(subscriptionRequests, "subscriptionRequests");
         }
     }
 }

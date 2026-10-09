@@ -422,6 +422,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     private void attachReconnector(final ArtioMarketConnector connector, final List<SessionLink> links) {
         connector.setSubscriptionConfirmation(this::scheduleOnTimer, config.subscriptionConfirmPolicy);
+        connector.setSubscriptionRequestMode(config.subscriptionRequestMode);
         final ReconnectPolicy policy = config.reconnectPolicy;
         if (policy == null) {
             return;
@@ -577,6 +578,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param subscriptionConfirmPolicy how long to wait for market data
      *                        to confirm a subscription and how many
      *                        times to request it (F-003 R-14)
+     * @param subscriptionRequestMode whether a subscription to several
+     *                        instruments is one request each or one for
+     *                        all (F-003 R-07)
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
@@ -584,7 +588,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             long idleParkNanos,
             long logonTimeoutNanos,
             @Nullable ReconnectPolicy reconnectPolicy,
-            SubscriptionConfirmPolicy subscriptionConfirmPolicy) {
+            SubscriptionConfirmPolicy subscriptionConfirmPolicy,
+            SubscriptionRequestMode subscriptionRequestMode) {
 
         public BootstrapConfig {
             if (engineLogDir != null) {
@@ -603,6 +608,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                         "idleParkNanos must be non-negative, was: " + idleParkNanos);
             }
             Objects.requireNonNull(subscriptionConfirmPolicy, "subscriptionConfirmPolicy");
+            Objects.requireNonNull(subscriptionRequestMode, "subscriptionRequestMode");
             if (logonTimeoutNanos <= 0L) {
                 throw new IllegalArgumentException(
                         "logonTimeoutNanos must be positive, was: " + logonTimeoutNanos);
@@ -612,24 +618,31 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         /**
          * Default configuration: no log dir override, fragmentLimit=10,
          * idle-park=1 ms, logon timeout=10 s, reconnect enabled with
-         * {@link ReconnectPolicy#defaults()}. Honors F-003 R-05, R-10 +
-         * F-004 R-06.
+         * {@link ReconnectPolicy#defaults()}, one subscription request
+         * per instrument. Honors F-003 R-05, R-07, R-10 + F-004 R-06.
          */
         public static BootstrapConfig defaults() {
             return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
-                    ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults());
+                    ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults(),
+                    SubscriptionRequestMode.PER_INSTRUMENT);
         }
 
         /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    policy, subscriptionConfirmPolicy);
+                    policy, subscriptionConfirmPolicy, subscriptionRequestMode);
         }
 
         /** This configuration with a different subscription-confirmation policy. */
         public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, policy);
+                    reconnectPolicy, policy, subscriptionRequestMode);
+        }
+
+        /** This configuration with a different subscription request mode. */
+        public BootstrapConfig withSubscriptionRequestMode(final SubscriptionRequestMode mode) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, mode);
         }
     }
 }

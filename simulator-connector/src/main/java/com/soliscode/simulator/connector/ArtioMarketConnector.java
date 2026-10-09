@@ -1,5 +1,6 @@
 package com.soliscode.simulator.connector;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -91,6 +92,7 @@ public final class ArtioMarketConnector implements MarketConnector {
     /** Runs confirmation checks; without one, pending subscriptions are never re-sent on a timer. */
     @Nullable private ReconnectScheduler confirmationScheduler;
     private SubscriptionConfirmPolicy confirmPolicy = SubscriptionConfirmPolicy.defaults();
+    private volatile SubscriptionRequestMode requestMode = SubscriptionRequestMode.PER_INSTRUMENT;
 
     @Nullable private Reconnector reconnector;
 
@@ -170,6 +172,15 @@ public final class ArtioMarketConnector implements MarketConnector {
                                             final SubscriptionConfirmPolicy policyArg) {
         this.confirmationScheduler = Objects.requireNonNull(schedulerArg, "scheduler");
         this.confirmPolicy = Objects.requireNonNull(policyArg, "policy");
+    }
+
+    /**
+     * Choose how a subscription to several instruments is put on the
+     * wire (F-003 R-07). Applies to requests sent from now on,
+     * including re-sends and restores of earlier subscriptions.
+     */
+    public void setSubscriptionRequestMode(final SubscriptionRequestMode mode) {
+        this.requestMode = Objects.requireNonNull(mode, "mode");
     }
 
     /**
@@ -296,12 +307,12 @@ public final class ArtioMarketConnector implements MarketConnector {
         activeSubscriptions.add(request);
     }
 
-    /** A subscribe request for one of a subscription's instruments, under a fresh {@code MDReqID}. */
+    /** A subscribe request for some of a subscription's instruments, under a fresh {@code MDReqID}. */
     private FixOutboundMessage.MarketDataRequest subscribeMessage(final MarketDataSubscriptionRequest request,
-                                                                  final String instrument) {
+                                                                  final List<String> instruments) {
         return new FixOutboundMessage.MarketDataRequest(
                 nextMdReqId(),
-                List.of(instrument),
+                instruments,
                 request.depth(),
                 request.includeTrades(),
                 request.incremental(),
@@ -472,29 +483,43 @@ public final class ArtioMarketConnector implements MarketConnector {
 
     /**
      * Send a pending subscription and schedule the check that it was
-     * confirmed. Each instrument still waiting for market data goes in
-     * a FIX request of its own, under a new {@code MDReqID}: a market
-     * need not serve more than one symbol per request, and the sibling
-     * market subscribes only the last one named. An instrument already
-     * confirmed is not asked for again.
+     * confirmed. Only the instruments still waiting for market data are
+     * asked for, in a FIX request each or in one request for all, as
+     * the {@link SubscriptionRequestMode} says, under new {@code
+     * MDReqID}s. An instrument already confirmed is not asked for again.
      *
      * @throws ConnectorNotReadyException if the session did not take a
-     *         request; instruments earlier in the list have then been sent
+     *         request; with a request per instrument, those earlier in
+     *         the list have then been sent
      */
     private void sendPending(final PendingSubscription pending) {
         final int sendNumber = pending.sends.incrementAndGet();
         pending.mdReqIds.clear();
+        final List<String> silent = new ArrayList<>();
         for (final String instrument : pending.request.instruments()) {
             if (pending.unconfirmed.contains(instrument)) {
-                final FixOutboundMessage.MarketDataRequest msg = subscribeMessage(pending.request, instrument);
-                pending.mdReqIds.add(msg.mdReqId());
-                send(marketDataSession, msg, "MD");
+                silent.add(instrument);
+            }
+        }
+        if (requestMode == SubscriptionRequestMode.COMBINED) {
+            if (!silent.isEmpty()) {
+                sendRequest(pending, silent);
+            }
+        } else {
+            for (final String instrument : silent) {
+                sendRequest(pending, List.of(instrument));
             }
         }
         final ReconnectScheduler scheduler = confirmationScheduler;
         if (scheduler != null) {
             scheduler.scheduleIn(confirmPolicy.timeoutNanos(), () -> checkConfirmed(pending, sendNumber));
         }
+    }
+
+    private void sendRequest(final PendingSubscription pending, final List<String> instruments) {
+        final FixOutboundMessage.MarketDataRequest msg = subscribeMessage(pending.request, instruments);
+        pending.mdReqIds.add(msg.mdReqId());
+        send(marketDataSession, msg, "MD");
     }
 
     /**

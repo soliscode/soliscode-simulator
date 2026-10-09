@@ -90,6 +90,7 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 | `--session-prefix` | `SIM_AGENT` | Agents' ids are this plus a number. |
 | `--first-session` | `1` | The first agent's number. |
 | `--step-ms` | `50` | Simulated time per pacing step, 1 to 60000. |
+| `--md-requests` | `per-instrument` | How a subscription to several instruments is requested: `per-instrument`, one market-data request for each; or `combined`, one for all, for a market that serves every symbol a request names ([F-003 R-07](../003-market-connector/requirements.md)). |
 
 Exit status: 0 for a valid scenario or a completed run, 1 for an invalid scenario or a run that could not start, 2 for a wrong command line.
 
