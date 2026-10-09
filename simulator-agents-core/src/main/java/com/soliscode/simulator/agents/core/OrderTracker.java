@@ -202,6 +202,11 @@ final class OrderTracker {
             return leavesQty;
         }
 
+        /** The price a replace in flight asks for, or zero if none is in flight. */
+        long pendingReplacePriceTicks() {
+            return pendingRequestId != null && pendingIsReplace ? pendingPriceTicks : 0L;
+        }
+
         @Override
         public boolean hasPendingRequest() {
             return pendingRequestId != null || awaitingFinalReport;

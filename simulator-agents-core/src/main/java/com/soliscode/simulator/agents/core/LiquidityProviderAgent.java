@@ -61,14 +61,37 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
      * sizes. A side with a size of zero is withdrawn. A side whose
      * order has a cancel or replace in flight is left alone until the
      * market answers; call again then.
+     *
+     * <p>Neither side is ever sent to a price that would trade with the
+     * agent's own orders on the other side, at the price the market
+     * last confirmed for each or at the price a replace in flight asks
+     * for. When both quotes move the same way, the leading
+     * side goes at once and the trailing side stops one tick short of
+     * where the leading side still is; it completes on a later call,
+     * once the market has confirmed the leading side's move. Moving
+     * both at once would cross the trailing side's new price with the
+     * leading side's old one, and the agent would trade with itself.
      */
     protected final void quote(final int instrument,
                                final long bidPriceTicks,
                                final long bidQuantity,
                                final long askPriceTicks,
                                final long askQuantity) {
-        bidQuotes[instrument] = work(instrument, Side.BUY, bidQuotes[instrument], bidPriceTicks, bidQuantity);
-        askQuotes[instrument] = work(instrument, Side.SELL, askQuotes[instrument], askPriceTicks, askQuantity);
+        // Read both limits before sending anything, so each side is held to the other as it stands now.
+        final long ownAsk = bestWorkingPrice(instrument, Side.SELL);
+        final long ownBid = bestWorkingPrice(instrument, Side.BUY);
+        long bid = bidPriceTicks;
+        if (ownAsk != NO_PRICE && bid != NO_PRICE) {
+            bid = Math.min(bid, ownAsk - 1L);
+        }
+        long ask = askPriceTicks;
+        if (ownBid != NO_PRICE && ask != NO_PRICE) {
+            ask = Math.max(ask, ownBid + 1L);
+        }
+        // Held below the lowest price there is: no bid can be shown yet.
+        final long bidSize = bid != NO_PRICE && bid < 1L ? 0L : bidQuantity;
+        bidQuotes[instrument] = work(instrument, Side.BUY, bidQuotes[instrument], bid, bidSize);
+        askQuotes[instrument] = work(instrument, Side.SELL, askQuotes[instrument], ask, askQuantity);
     }
 
     /**

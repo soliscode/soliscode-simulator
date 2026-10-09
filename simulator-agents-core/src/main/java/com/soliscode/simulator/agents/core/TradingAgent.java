@@ -265,6 +265,39 @@ public abstract class TradingAgent extends Agent {
     }
 
     /**
+     * The most aggressive price the agent has a limit order working at
+     * on one side of one instrument — its highest bid or its lowest ask
+     * — or {@link #NO_PRICE} if it has none. An order with a replace in
+     * flight could be at either price by the time anything else reaches
+     * the market, so it counts at the price the market last confirmed
+     * and at the price the replace asks for.
+     */
+    public final long bestWorkingPrice(final int instrument, final Side side) {
+        final boolean buy = PositionBook.isBuy(side);
+        long best = NO_PRICE;
+        for (int i = 0; i < orders.openCount(); i++) {
+            final TrackedOrder order = orders.openAt(i);
+            if (order.instrumentIndex() == instrument && PositionBook.isBuy(order.side()) == buy
+                    && order.leavesQty() > 0L) {
+                best = moreAggressive(buy, best, order.priceTicks());
+                best = moreAggressive(buy, best, order.pendingReplacePriceTicks());
+            }
+        }
+        return best;
+    }
+
+    /** The better of a best-so-far and a candidate price; a candidate of zero or less is no price. */
+    private static long moreAggressive(final boolean buy, final long best, final long candidate) {
+        if (candidate <= 0L) {
+            return best;
+        }
+        if (best == NO_PRICE) {
+            return candidate;
+        }
+        return buy ? Math.max(best, candidate) : Math.min(best, candidate);
+    }
+
+    /**
      * Whether a working order is stranded: the market has refused a
      * request for it as too late, saying it is finished, yet no report
      * finishing it has arrived within {@link

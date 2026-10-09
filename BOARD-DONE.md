@@ -4,6 +4,44 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0035
+
+id: T-0035
+feature: F-008 Running a scenario (first slice)
+component: simulator-app + simulator-cli + simulator-kernel + simulator-integration-test + docs
+tags: scenario, runner, cli, entry-point, time, feature-spec
+blocked-by: []
+created: 2026-10-09
+updated: 2026-10-09
+
+**Run a scenario from the command line — validate, run to its duration, stop cleanly**
+
+A scenario file can be loaded and assembled (F-007), but only a test can run one. There is no application entry point, `simulator-cli` is empty, nothing acts on a scenario's `duration` or `time_mode`, and the code that paces simulated time against the wall clock lives in the test fixture (`TopologyAFixture.runPaced`). This task makes a scenario runnable without writing Java: a `validate` command that checks a file, and a `run` command that connects to a market that is already up, runs the scenario for its duration, and shuts down in order.
+
+In scope: the two commands; a runner that owns the kernel, the Artio bootstrap, the connectors, and the assembled scenario; wall-clock pacing moved out of the test fixture into production code; stopping at `duration` or on SIGINT/SIGTERM; a short end-of-run summary. The market's address and the agents' session names come from command-line options, by a simple documented rule, until deployment configuration (T-0036) replaces them. Not in scope: `deployment.yaml`; launching or embedding the market; `ACCELERATED` time; metrics and report files (ADR-010); Topology B and C.
+
+Acceptance criteria:
+- [x] `docs/design/features/008-running-a-scenario/requirements.md` and `design.md` exist, covering this slice and naming what later slices add
+- [x] `validate <scenario>` loads the file and prints either that it is valid or every problem with its place, and exits non-zero when it is not valid; it connects to nothing
+- [x] `run <scenario>` with the market's host and its order-entry and market-data ports connects one pair of sessions per agent, registers the agents, starts the value traders' observations, and runs
+- [x] Each agent's session name follows a documented rule set from the command line (a prefix and a running number in file order), so a scenario can be run against a market configured for those names
+- [x] Simulated time is paced against the wall clock by production code, not the test fixture; the fixture's `runPaced` uses that code or is removed
+- [x] A bounded scenario stops when simulated time reaches `duration`; an ongoing one runs until SIGINT or SIGTERM; either way agents are stopped, their working orders cancelled, sessions logged out, and the process exits zero
+- [x] `time_mode: ACCELERATED` is refused by `run` with a message saying it is not supported yet
+- [x] If the market cannot be reached, or a session fails to log on, `run` exits non-zero with a message naming the session, having started no agent
+- [x] At the end of a run a summary is printed: simulated time run, and per agent its fills and final position in each instrument
+- [x] Unit tests cover the pacing, the stop conditions, command-line parsing, and each failure exit
+- [x] An integration test runs a scenario file end to end through the `run` command's code path against the embedded market, with a short duration, and asserts trades occurred and the exit was clean
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `simulator validate <scenario>` and `simulator run <scenario> --host --oe-port --md-port` exist as `SimulatorCli` in `simulator-cli`. `ScenarioRunner` in `simulator-app` opens every agent's sessions through a `MarketLink` before starting any agent, registers the agents, starts observations, paces simulated time, and shuts down in order: observations, agents (which cancel their orders), sessions, FIX runtime. Agents are named by `--session-prefix` plus a running number from `--first-session`. Pacing is `WallClockPacer` in `simulator-kernel`; `TopologyAFixture.runPaced` now calls it. A bounded scenario stops at its duration, an ongoing one on SIGINT/SIGTERM through a shutdown hook that ends the run in order and exits with the run's status. `ACCELERATED`, an unreachable port, and a failed logon each exit 1 with a message, with no agent started. The summary prints simulated time and, per agent, fills, traded quantity, and positions. F-008 requirements and design written.
+
+Found and fixed on the way: the market maker traded with itself. When both quotes moved the same way it replaced the bid before the ask, the new bid crossed its own old ask, and the market matched them; agents send no account, so the market's self-match prevention did not apply. In the first real run 960 of the maker's 2,420 shares were with itself. Position checks never showed it, since a self-trade leaves the position unchanged; the run summary's traded quantities did. `LiquidityProviderAgent.quote` now holds each side clear of the agent's own orders on the other, counting confirmed prices and prices of replaces in flight (F-008 R-09). The trailing quote reaches its target one requote later than before.
+
+Observed, for the market project: the market lets a CompID it does not know log on (it warns "Unknown participant on logon" and keeps the session), so a scenario with more agents than the market has sessions starts normally. The logon-failure test therefore uses a port that accepts connections and never answers.
+
+Not done because not asked: no executable jar or `simulator` script; the command is run as a class (the F-008 docs give the Maven invocation).
+
 ### T-0034
 
 id: T-0034

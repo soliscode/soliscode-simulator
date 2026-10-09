@@ -1,0 +1,131 @@
+# Feature 008 — Running a scenario: Requirements
+
+> See [design.md](design.md) for design decisions and approach.
+
+---
+
+## Purpose
+
+A scenario file describes a run (F-007), but until this feature only a test could run one. This feature makes a scenario runnable from the command line: `validate` checks a file, and `run` connects to a market that is already up, runs the scenario for its duration or until interrupted, shuts down in order, and prints what happened. It also moves the pacing of simulated time against the wall clock out of the test fixture and into production code.
+
+## Rules
+
+### R-01 — `validate` checks a scenario and connects to nothing
+
+`simulator validate <scenario.yaml>` loads the file as F-007 specifies. If it is valid it prints one line saying so, with the scenario's id and its counts of instruments, agents, and populations, and exits 0. If not, it prints every problem with its place and exits 1. It opens no connection.
+
+### R-02 — `run` runs a scenario against a market that is already up
+
+`simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>` loads and validates the file, then connects to the market at that address. It does not start the market. An invalid scenario is refused as `validate` refuses it, before anything is connected.
+
+### R-03 — Each agent's session name is a prefix and a running number
+
+Agents are numbered in the scenario's order: populations in file order, and within a population by index. An agent's id is `--session-prefix` (default `SIM_AGENT`) followed by its number, starting from `--first-session` (default 1). Its FIX sessions are that id with `.OE` and `.MD` appended, to the CompID given by `--market-comp-id` (default `MARKET`). The market must be configured for those names.
+
+### R-04 — No agent starts unless every agent is connected
+
+`run` first checks that both of the market's ports accept a connection. It then opens every agent's sessions, one agent after another. If a port cannot be reached, or any session does not log on, the run is refused: the sessions already opened are logged out, the message names what failed, and the exit status is 1. No agent has been started and no order sent.
+
+### R-05 — Simulated time keeps step with the wall clock
+
+During a run simulated time advances at the rate of the wall clock (ADR-001 `WALL_CLOCK`). Time moves in steps of `--step-ms` (default 50): each step runs everything due within it, then waits until the wall clock has covered the same span since the run began. A step whose work overran is not waited for, so the run catches up instead of falling steadily behind.
+
+A scenario with `time_mode: ACCELERATED` is refused by `run`, with a message that it is not supported yet. `validate` accepts it.
+
+### R-06 — A run ends at its duration, or when asked
+
+A scenario with a `duration` stops when simulated time reaches it. A scenario without one runs until the process receives an interrupt or termination signal (Ctrl-C, `SIGINT`, `SIGTERM`). A signal also ends a bounded run early. The run ends at the next step boundary.
+
+### R-07 — A run shuts down in order and exits 0
+
+However it ends, a run that started:
+
+1. stops the fundamental engine's observations;
+2. asks every agent to stop, and waits for each to do so — an agent cancels its working orders as it stops;
+3. logs out every session;
+4. releases the FIX runtime.
+
+It then prints its summary and exits 0. After a signal the exit status is still the run's own, not the signal's. If an agent has not stopped within ten seconds its sessions are logged out anyway.
+
+### R-08 — A run reports what it did
+
+The summary gives the scenario id, the simulated time run, and whether the run reached its duration or was stopped. For each agent it gives the session name, population and index, kind, the number of fill reports the market delivered to it, the total quantity of those fills, and its final position in each instrument it trades. Fill counts and quantities are taken from the reports as they arrive, independently of the agents' own bookkeeping.
+
+### R-09 — A market maker does not trade with itself
+
+`LiquidityProviderAgent` never sends a quote to a price that would trade with the agent's own orders on the other side of the same instrument, counting each such order at the price the market last confirmed and at the price any replace in flight asks for. When both quotes move the same way, the leading side moves at once and the trailing side stops one tick short of the leading side's standing price, completing on a later requote.
+
+This rule belongs to F-005. It is recorded and delivered here because the run summary of R-08 is what showed its absence: see design.md.
+
+## Acceptance Criteria
+
+| ID | Criterion | Verified by |
+|----|-----------|-------------|
+| AC-01 | `validate` prints that a valid scenario is valid and exits 0; prints every problem of an invalid one and exits 1; reports an unreadable file; and never connects. | Unit (`SimulatorCliTest`) |
+| AC-02 | `run` dials the host, ports, and CompID it was given, with the CompID defaulted; it does not dial for an invalid scenario. | Unit (`SimulatorCliTest`) |
+| AC-03 | A wrong command line — no command, unknown command or option, missing or repeated option, missing or out-of-range value, wrong number of files — prints what is wrong and the usage, and exits 2. | Unit (`SimulatorCliTest`) |
+| AC-04 | The pacer covers a duration in steps, runs tasks at their simulated times, keeps step with the wall clock, does not wait for a step that overran, stops at the next step when asked, and continues from where the scheduler is. | Unit (`WallClockPacerTest`) |
+| AC-05 | A bounded run stops at its duration; an ongoing run stops when asked; a bounded run stops early when asked. | Unit (`ScenarioRunnerTest`) |
+| AC-06 | Agents are numbered in the scenario's order from the configured first number. | Unit (`ScenarioRunnerTest`) |
+| AC-07 | Shutdown is in order: nothing is sent before every agent is connected, and no session is logged out before the agents' cancels are sent. | Unit (`ScenarioRunnerTest`) |
+| AC-08 | When one agent's sessions cannot be opened, the sessions already open are closed, nothing was sent, and the run never started. | Unit (`ScenarioRunnerTest`) |
+| AC-09 | `ACCELERATED` is refused before any session is opened. | Unit (`ScenarioRunnerTest`, `SimulatorCliTest`) |
+| AC-10 | The summary names each agent's session, population, kind, fills, traded quantity, and positions. | Unit (`ScenarioRunnerTest`) |
+| AC-11 | Through the `run` command against the embedded market, a five-second scenario runs for five seconds of wall time, trades, prints its summary, exits 0, and leaves no session logged on; everything the takers traded they traded with the maker. | Integration (`ScenarioRunSmokeTest`) |
+| AC-12 | Through the `run` command, a scenario with no duration runs until stopped, and then exits 0 with no session left logged on. | Integration (`ScenarioRunSmokeTest`) |
+| AC-13 | Through the `run` command, a market-data session that cannot log on fails the run with a message naming the agent and session, exit 1, no summary, and the order-entry session that did log on logged out again. | Integration (`ScenarioRunSmokeTest`) |
+| AC-14 | Through the `run` command, a market that is not listening fails the run with a message naming the port, exit 1. | Integration (`ScenarioRunSmokeTest`) |
+| AC-15 | A market maker whose quotes both move up, or both down, keeps the trailing quote clear of its own leading quote's standing price and of a price a replace in flight asks for. | Unit (`MarketMakerAgentTest`, `MultiInstrumentAgentsTest`) |
+
+## Configuration
+
+`run`'s options. The scenario file itself is F-007's.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--host` | required | The market's host. |
+| `--oe-port` | required | Its FIX order-entry port. |
+| `--md-port` | required | Its FIX market-data port. |
+| `--market-comp-id` | `MARKET` | The CompID the market answers to. |
+| `--session-prefix` | `SIM_AGENT` | Agents' ids are this plus a number. |
+| `--first-session` | `1` | The first agent's number. |
+| `--step-ms` | `50` | Simulated time per pacing step, 1 to 60000. |
+
+Exit status: 0 for a valid scenario or a completed run, 1 for an invalid scenario or a run that could not start, 2 for a wrong command line.
+
+The command is the class `com.soliscode.simulator.cli.SimulatorCli`. From the repository root, after `mvn install`:
+
+```
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+    -Dexec.args="validate path/to/scenario.yaml"
+```
+
+## Edge Cases
+
+- **A scenario asking for more agents than the market has sessions for** — depends on the market. The sibling market lets an unknown CompID log on and warns in its own log, so the run starts and that agent's orders are refused. The run does not detect this.
+- **A stop requested before the first step** — the run starts its agents, covers no simulated time, and shuts down in order.
+- **A run interrupted while agents are still connecting** — the stop takes effect at the first step. Connecting is not interrupted.
+- **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues and still ends at its duration or on a signal.
+- **An agent that fails** — the kernel marks it failed (F-002) and the run continues with the rest. At the end it counts as stopped.
+- **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out.
+
+## Out of Scope (this slice)
+
+- **`deployment.yaml`** — the market's address, session mode, and the mapping from agents to sessions from a file. T-0036.
+- **Starting the market** — launching it as a process, or embedding it. `run` needs it up.
+- **`ACCELERATED` time** — needs the controller's clock broadcast and a market that honours it (ADR-001, ADR-003).
+- **Report files and metrics** — the summary is printed, not written. ADR-010.
+- **An executable jar or installed `simulator` script** — the command is run as a class.
+- **Shared session mode from the command line** — `run` opens split sessions only.
+- **Topology B and C** — one process.
+- **Controls during a run** — halt, resume, and injected events (ADR-009). A run can only be stopped.
+
+## Dependencies
+
+| Feature | Relationship |
+|---------|--------------|
+| [F-007 — Scenario configuration](../007-scenario-configuration/requirements.md) | The scenario a run loads, and `LocalScenario`, which assembles it. |
+| [F-003 — MarketConnector](../003-market-connector/requirements.md) | The sessions a run opens. |
+| [F-002 — Agent kernel](../002-agent-kernel/requirements.md) | The kernel and scheduler a run drives. |
+| [F-005 — Agent behaviours](../005-agent-behaviours/requirements.md) | The agents; R-09 here amends its quote management. |
+| [F-004 — Topology A smoke](../004-topology-a-smoke/requirements.md) | The embedded market the integration test runs against. |

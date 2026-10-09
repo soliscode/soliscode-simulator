@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 
 import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
@@ -38,6 +37,7 @@ import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
+import com.soliscode.simulator.kernel.WallClockPacer;
 
 /**
  * Topology A test fixture: the sibling market booted inside this JVM,
@@ -258,29 +258,24 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
-     * Run simulated time forward in step with the wall clock. The
-     * scheduler alone runs as fast as it can, so agents that react to
-     * the market would fire all their wakeups before a single report
-     * came back; pacing gives the market time to answer between them.
+     * Run simulated time forward in step with the wall clock, as a
+     * real run does ({@link WallClockPacer}).
      *
      * @param durationNanos simulated time to cover, from the scheduler's current time
-     * @param stepNanos     simulated time per step; each step ends no earlier
-     *                      on the wall clock than it does in simulated time
+     * @param stepNanos     simulated time per step
      */
     void runPaced(final long durationNanos, final long stepNanos) {
-        final long simulatedStart = scheduler.currentTime();
-        final long wallStart = System.nanoTime();
-        long elapsed = 0L;
-        while (elapsed < durationNanos) {
-            elapsed = Math.min(durationNanos, elapsed + stepNanos);
-            scheduler.runUntil(simulatedStart + elapsed);
-            // Wait until the wall clock has covered the same span. If the step's
-            // own work took longer than the step, there is nothing left to wait.
-            final long ahead = wallStart + elapsed - System.nanoTime();
-            if (ahead > 0L) {
-                LockSupport.parkNanos(ahead);
-            }
-        }
+        new WallClockPacer(scheduler, stepNanos).run(durationNanos, () -> false);
+    }
+
+    /** The port the market accepts order-entry sessions on. */
+    int orderEntryPort() {
+        return oePort;
+    }
+
+    /** The port the market accepts market-data sessions on. */
+    int marketDataPort() {
+        return mdPort;
     }
 
     /**

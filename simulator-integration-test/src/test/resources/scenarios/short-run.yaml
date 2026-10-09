@@ -1,0 +1,34 @@
+# Run-command smoke (F-008): a bounded run of a few seconds, with a
+# market maker, a momentum trader, and a noise trader in one instrument.
+schema_version: 1
+scenario:
+  id: short-run
+  description: "Five seconds of trading, then a clean stop"
+  duration: 5s
+
+instruments:
+  - id: AAPL
+    starting_price: 100
+
+populations:
+  market_maker:
+    kind: MarketMakerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 2
+      quote_size: 100
+      max_skew_ticks: 5
+      inventory_limit: 1000
+
+  momentum:
+    kind: MomentumAgent
+    count: 1
+    instruments: ALL
+    parameters: { short_window: 3, long_window: 8, order_size: 30, max_position: 300, wakeup_rate_hz: 10 }
+
+  noise:
+    kind: NoiseAgent
+    count: 1
+    instruments: ALL
+    parameters: { wakeup_rate_hz: 10, order_size: 40 }

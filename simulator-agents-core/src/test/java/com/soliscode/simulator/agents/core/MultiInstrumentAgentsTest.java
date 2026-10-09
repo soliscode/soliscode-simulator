@@ -94,7 +94,8 @@ final class MultiInstrumentAgentsTest {
         final List<ReplaceRequest> replaces = connector.replaces();
         assertThat(replaces).hasSize(2);
         assertThat(replaces).allSatisfy(r -> assertThat(r.instrument()).isEqualTo(Events.MSFT));
-        assertThat(replaces.get(0).limitPriceTicks()).isEqualTo(4_200L - MSFT_HALF_SPREAD);
+        assertThat(replaces.get(0).limitPriceTicks())
+                .as("the bid follows to one tick below the maker's own MSFT ask, still at 4025").isEqualTo(4_024L);
         assertThat(replaces.get(1).limitPriceTicks()).isEqualTo(4_200L + MSFT_HALF_SPREAD);
     }
 
