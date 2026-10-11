@@ -155,7 +155,7 @@ public final class ScenarioRunner {
             }
             lines.add(new RunSummary.AgentLine(agent.id().value(), member.population(), member.index(),
                     scenario.population(member.population()).kind().scenarioName(), tally.fills(agent.id()),
-                    tally.tradedQuantity(agent.id()), positions));
+                    tally.tradedQuantity(agent.id()), positions, agent.state() == LifecycleState.FAILED));
         }
         return new RunSummary(scenario.id(), simulated, stopped, lines);
     }

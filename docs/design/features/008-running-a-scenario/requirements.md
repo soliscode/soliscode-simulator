@@ -49,7 +49,7 @@ It then prints its summary and exits 0. After a signal the exit status is still 
 
 ### R-08 — A run reports what it did
 
-The summary gives the scenario id, the simulated time run, and whether the run reached its duration or was stopped. For each agent it gives the session name, population and index, kind, the number of fill reports the market delivered to it, the total quantity of those fills, and its final position in each instrument it trades. Fill counts and quantities are taken from the reports as they arrive, independently of the agents' own bookkeeping.
+The summary gives the scenario id, the simulated time run, and whether the run reached its duration or was stopped. For each agent it gives the session name, population and index, kind, the number of fill reports the market delivered to it, the total quantity of those fills, its final position in each instrument it trades, and `FAILED` if the kernel took it out of service. Fill counts and quantities are taken from the reports as they arrive, independently of the agents' own bookkeeping.
 
 ### R-09 — A market maker does not trade with itself
 
@@ -107,7 +107,7 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 - **A stop requested before the first step** — the run starts its agents, covers no simulated time, and shuts down in order.
 - **A run interrupted while agents are still connecting** — the stop takes effect at the first step. Connecting is not interrupted.
 - **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues and still ends at its duration or on a signal.
-- **An agent that fails** — the kernel marks it failed (F-002) and the run continues with the rest. At the end it counts as stopped.
+- **An agent that fails** — the kernel takes it out of service after two handler errors within its window (F-002 R-08), having let it cancel its orders, and the run continues with the rest. At the end it counts as stopped, its summary line ends `FAILED`, and its figures are as of when it failed. The exit status is still 0: the run completed.
 - **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out.
 
 ## Out of Scope (this slice)

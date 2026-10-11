@@ -4,6 +4,40 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0039
+
+id: T-0039
+feature: F-002 Agent kernel (R-08 handler-error failure)
+component: simulator-kernel + docs
+tags: kernel, lifecycle, error-handling
+blocked-by: []
+created: 2026-10-09
+updated: 2026-10-09
+
+**Fail an agent whose handlers keep throwing — implement F-002 R-08's two-errors-within-a-window rule**
+
+F-002 R-08 says the kernel catches an error thrown from a handler, logs it, counts it, and carries on, and that two errors within a configurable window (default 10 simulated seconds) transition the agent to `FAILED`, after which it receives no further events. Only the first half exists. `AgentKernel.handleHandlerError` increments a counter that nothing reads, so an agent whose handler always throws keeps running for the whole of a run, logging an error per event. Errors in `onInit` and `onStart` already fail the agent at once. Found in T-0037.
+
+Acceptance criteria:
+- [x] A handler error is still caught, logged, and counted, and a single one leaves the agent running
+- [x] A second handler error within the window of the first transitions the agent to `FAILED`; two errors further apart than the window do not
+- [x] The window is measured in simulated time and is configurable when the kernel is constructed, defaulting to 10 seconds; F-002's open question on whether a successful handler resets the count is decided, and the decision recorded in the design doc
+- [x] A `FAILED` agent receives no further events and schedules no further wakeups; events addressed to it are dropped without an error per event
+- [x] A `FAILED` trading agent does not leave orders working: whether the kernel gives it a last chance to cancel them, or the runner does it, is decided and implemented, and the run summary of F-008 shows which agents failed
+- [x] The failure is logged once, at ERROR, naming the agent, the two errors, and the window
+- [x] Unit tests cover one error, two within the window, two outside it, events after failure, and an error in each kind of handler
+- [x] An integration or runner-level test shows a run with one failing agent ends cleanly, with the other agents unaffected
+- [x] F-002 requirements and design updated: the out-of-scope entry and open question added in T-0037 are resolved, and AC-05 is marked as verified by a named test
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `AgentKernel` fails an agent on a second handler error within a window of the one before it (default 10 simulated seconds, set through a new constructor argument). The failing agent gets its `onStop` once with the reason `failed`, so a `TradingAgent` cancels its working orders; its mailbox is emptied; it is `FAILED`; and events addressed to it afterwards, its own wakeups and a stop request included, are dropped and counted without a log line each. The failure is logged once at ERROR with both errors and the window. The run summary marks failed agents. `AgentKernelFailureTest` (18 tests) covers one error, two inside and outside the window, every handler kind, events after failure, and errors in the stop handler; `ScenarioRunnerTest` runs a scenario in which one agent fails and the others finish normally.
+
+Decided here: a successful handler does not reset anything — the rule is two errors within the window, not two in a row — because an agent with one broken handler among working ones would otherwise never fail. F-002 R-08 is reworded to say so. The kernel, not the runner, gives the failing agent its last chance to cancel. An error from `onStop` during an ordinary stop leaves the agent `STOPPED`, as F-002's design already said; before, it left the agent in `STOPPING` and a run waiting out its stop timeout. A run in which an agent failed still exits 0.
+
+Found and fixed on the way: every built-in kind scheduled its next wakeup after acting, so one error in a wakeup left the agent with no timer — silent for the rest of the run, and never failed, since no second event came. The kinds now schedule the next wakeup in a `finally`. A custom agent must do the same; F-002's design records this as an open question.
+
+Not done: notifying a controller of the failure, which R-08 as first written asked for. There is no controller process.
+
 ### T-0037
 
 id: T-0037

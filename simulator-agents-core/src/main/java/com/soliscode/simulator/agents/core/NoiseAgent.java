@@ -209,21 +209,23 @@ public final class NoiseAgent extends LiquidityTakerAgent {
     @Override
     public void onWakeup(final WakeupContext ctx) {
         final long count = wakeupCount.incrementAndGet();
-
-        if (connector().state() == MarketConnectorState.READY) {
-            final Side side = rng().nextBoolean() ? Side.BUY : Side.SELL;
-            final TimeInForce timeInForce =
-                    orderType == OrderType.MARKET ? TimeInForce.IMMEDIATE_OR_CANCEL : TimeInForce.DAY;
-            if (submit(0, side, orderType, timeInForce, quantity, limitPriceTicks) != null) {
-                submittedOrders.incrementAndGet();
-            } else {
-                submitFailures.incrementAndGet();
-                LOG.debug("Submit failed for agent {}; will retry on next wakeup", id());
+        // The next arrival is scheduled whatever this one does; see MarketMakerAgent.onWakeup.
+        try {
+            if (connector().state() == MarketConnectorState.READY) {
+                final Side side = rng().nextBoolean() ? Side.BUY : Side.SELL;
+                final TimeInForce timeInForce =
+                        orderType == OrderType.MARKET ? TimeInForce.IMMEDIATE_OR_CANCEL : TimeInForce.DAY;
+                if (submit(0, side, orderType, timeInForce, quantity, limitPriceTicks) != null) {
+                    submittedOrders.incrementAndGet();
+                } else {
+                    submitFailures.incrementAndGet();
+                    LOG.debug("Submit failed for agent {}; will retry on next wakeup", id());
+                }
             }
-        }
-
-        if (stopAfterWakeups <= 0 || count < stopAfterWakeups) {
-            scheduleNextArrival();
+        } finally {
+            if (stopAfterWakeups <= 0 || count < stopAfterWakeups) {
+                scheduleNextArrival();
+            }
         }
     }
 

@@ -135,6 +135,26 @@ final class ScenarioRunnerTest {
     }
 
     @Test
+    void shouldFinishCleanlyWhenOneAgentFailsAndSayWhichOne() {
+        // The second agent's connector breaks on every order: its wakeup handler throws each time.
+        link.breakOrdersOf = "TEST8";
+
+        final RunSummary summary = runner().run(scenario(", duration: 2s"), link, stop);
+
+        assertThat(summary.simulatedNanos()).as("the run went on to its duration").isEqualTo(2 * SECOND);
+        assertThat(summary.failedAgents()).isEqualTo(1L);
+        assertThat(summary.agents()).extracting(RunSummary.AgentLine::failed).containsExactly(false, true, false);
+        assertThat(summary.agents().get(1).fills()).isZero();
+        assertThat(summary.agents().get(2).fills()).as("the other noise trader was unaffected").isPositive();
+        assertThat(summary.describe()).containsPattern("TEST8 .*FAILED").doesNotContainPattern("TEST9 .*FAILED");
+        assertThat(log.stream().filter(entry -> entry.equals("order attempt TEST8")).count())
+                .as("it was stopped after its second error, not left throwing for the rest of the run")
+                .isEqualTo(2L);
+        assertThat(log).as("and still logged out in order")
+                .endsWith("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "close link");
+    }
+
+    @Test
     void shouldRefuseAcceleratedTime() {
         assertThatThrownBy(() -> runner().run(scenario(", duration: 1s, time_mode: ACCELERATED"), link, stop))
                 .isInstanceOf(ScenarioRunException.class)
@@ -205,6 +225,7 @@ final class ScenarioRunnerTest {
 
         private final AtomicInteger fillsSent = new AtomicInteger();
         private String failOn = "";
+        private String breakOrdersOf = "";
 
         @Override
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
@@ -212,7 +233,7 @@ final class ScenarioRunnerTest {
                 throw new ScenarioRunException("could not log on the sessions of " + agent.value());
             }
             log.add("open " + agent.value());
-            return new FakeConnector(agent, mailbox, fillsSent);
+            return new FakeConnector(agent, mailbox, fillsSent, agent.value().equals(breakOrdersOf));
         }
 
         @Override
@@ -228,11 +249,14 @@ final class ScenarioRunnerTest {
         private final AtomicInteger fillsSent;
         private final AtomicInteger nextId = new AtomicInteger();
         private final List<ClOrdId> resting = new ArrayList<>();
+        private final boolean broken;
 
-        FakeConnector(final AgentId agentArg, final MailboxSink mailboxArg, final AtomicInteger fillsSentArg) {
+        FakeConnector(final AgentId agentArg, final MailboxSink mailboxArg, final AtomicInteger fillsSentArg,
+                      final boolean brokenArg) {
             this.agent = agentArg;
             this.mailbox = mailboxArg;
             this.fillsSent = fillsSentArg;
+            this.broken = brokenArg;
         }
 
         @Override
@@ -245,6 +269,10 @@ final class ScenarioRunnerTest {
 
         @Override
         public ClOrdId submit(final Order order) {
+            if (broken) {
+                log.add("order attempt " + agent.value());
+                throw new IllegalStateException("connector bug");
+            }
             final ClOrdId id = new ClOrdId(agent.value() + "-" + nextId.incrementAndGet());
             log.add("order " + id.value());
             if (order.quantity() == 5L) {

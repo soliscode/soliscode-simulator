@@ -137,12 +137,16 @@ public class ValueAgent extends LiquidityTakerAgent {
 
     @Override
     public void onWakeup(final WakeupContext ctx) {
-        for (int i = 0; i < instrumentCount(); i++) {
-            if (observations[i] > 0L) {
-                act(i);
+        // The next arrival is scheduled whatever this one does; see MarketMakerAgent.onWakeup.
+        try {
+            for (int i = 0; i < instrumentCount(); i++) {
+                if (observations[i] > 0L) {
+                    act(i);
+                }
             }
+        } finally {
+            scheduleNextArrival();
         }
-        scheduleNextArrival();
     }
 
     /** One Kalman step: carry the belief forward to the observation's time, then take the observation in. */

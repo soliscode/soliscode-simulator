@@ -180,7 +180,8 @@ sequenceDiagram
 | Condition | Behavior | Rationale |
 |-----------|----------|-----------|
 | Handler throws `Throwable` | Logged at ERROR with agent id + event; `errorCount` incremented; drain continues with next event | R-08; one bad event must not poison the kernel. |
-| Two errors within `error.window` | Agent transitions to `FAILED`; controller notified; no more events delivered | R-08; pattern of failures indicates a bug worth halting that agent for. |
+| Two errors within `error.window` | The agent's `onStop` is invoked once, its mailbox is emptied, and it transitions to `FAILED`; no more events are delivered | R-08; pattern of failures indicates a bug worth halting that agent for, and a halted trading agent must not leave orders working. |
+| Event addressed to a `FAILED` agent | Dropped and counted (`AgentKernel.droppedAfterFailure`), with no log line | A failed agent in a busy market would otherwise log thousands of lines. |
 | `onStop` throws | Logged; lifecycle still transitions to `STOPPED` | Shutdown is not blocked by a buggy stop handler. |
 | Must-deliver-lane overflow | Producer blocks (back-pressure) | R-04; dropping a fill is never the right choice. |
 | Producer-consumer race on guard release | Drain re-acquires and continues | R-03; standard MPSC-with-async-handoff pattern. |
@@ -188,4 +189,6 @@ sequenceDiagram
 ## Open Questions
 
 - **Should `onStart` errors be allowed once before `FAILED`?** Resolved in the code as the refinement proposed here: an error thrown from `onInit` or `onStart` transitions the agent to `FAILED` at once (`AgentKernel.handleErrorDuringStartup`). A startup failure is not one strike of two.
-- **Should `errorCount` reset on successful handler returns or use a sliding window only?** Still open, and the question is wider than it reads: neither exists. `AgentKernel.handleHandlerError` increments a counter and nothing reads it, so R-08's two-errors-within-a-window rule is unimplemented and a handler that always throws never fails its agent. `simulator.agent.error.window` is documented and bound to nothing.
+- **Should `errorCount` reset on successful handler returns or use a sliding window only?** Resolved: a window only, with no reset. `AgentKernel.handleHandlerError` keeps the simulated time of the agent's latest error; an error within the window of it fails the agent, and a successful handler in between changes nothing. Resetting on success would let an agent with one broken handler run for ever so long as its other handlers were called in between, which in a market with steady market data they always are. The window is in simulated time, read from the scheduler, so it means the same under accelerated time.
+- **A failed agent's orders.** The kernel gives a failing agent its `onStop`, and `TradingAgent.onStop` sends a cancel for each working order. The agent is then deaf, so it never sees the cancels confirmed, and an order the market refuses to cancel stays in the book. Nothing outside the agent cancels on its behalf.
+- **One error can still silence an agent.** An agent that drives itself by wakeups and throws before scheduling the next one has no later event to throw on, so it is never failed, only quiet. The built-in kinds now schedule their next wakeup in a `finally` (F-005). A custom agent must do the same, or the kernel could own periodic timers.

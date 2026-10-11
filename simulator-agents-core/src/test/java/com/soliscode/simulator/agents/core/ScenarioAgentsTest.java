@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import com.soliscode.simulator.agent.api.AgentDriver;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.PrivateSignal;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
 import com.soliscode.simulator.agent.api.WakeupContext;
@@ -16,6 +17,7 @@ import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for {@link ScenarioAgents} (F-007): the agents a scenario
@@ -153,6 +155,43 @@ final class ScenarioAgentsTest {
     @Test
     void withoutASeedRandomChoicesShouldDifferFromRunToRun() {
         assertThat(arrivalDelays(scenario(""))).isNotEqualTo(arrivalDelays(scenario("")));
+    }
+
+    @Test
+    void everyKindShouldKeepItsTimerWhenAWakeupThrows() {
+        final List<Member> members = build(scenario(", seed: 7"));
+
+        for (int i = 0; i < members.size(); i++) {
+            final TradingAgent agent = members.get(i).agent();
+            final FakeKernel kernel = new FakeKernel();
+            AgentDriver.wireKernel(agent, kernel);
+            if (agent instanceof ValueAgent value) {
+                // A value trader acts only on an instrument it has observed, with a market to act on.
+                value.onPrivateSignal(new PrivateSignal(1L, PrivateSignal.FUNDAMENTAL_OBSERVATION, "AAPL", 500.0));
+            }
+            if (agent instanceof MomentumAgent) {
+                // A momentum trader acts only once its long window is full.
+                for (int sample = 0; sample < 8; sample++) {
+                    agent.onMarketData(Events.bookFor("MSFT",
+                            new long[] {400 + sample, 500}, new long[] {402 + sample, 500}));
+                    agent.onWakeup(new WakeupContext(kernel, 1L, "arrival"));
+                }
+            }
+            if (!(agent instanceof MarketMakerAgent)) {
+                // A taker needs a market to trade against. A maker with none posts its opening quotes.
+                agent.onMarketData(Events.bookFor("AAPL", new long[] {99, 500}, new long[] {101, 500}));
+                agent.onMarketData(Events.bookFor("MSFT", new long[] {420, 500}, new long[] {422, 500}));
+            }
+            final int scheduledBefore = kernel.wakeupDelays().size();
+            connectors.get(i).breakSubmits();
+
+            final String kind = agent.getClass().getSimpleName() + " " + members.get(i).population();
+            assertThatThrownBy(() -> agent.onWakeup(new WakeupContext(kernel, 1L, "arrival")))
+                    .as("%s: the bug surfaces, for the kernel to count", kind)
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(kernel.wakeupDelays()).as("%s: and the next wakeup is scheduled all the same", kind)
+                    .hasSize(scheduledBefore + 1);
+        }
     }
 
     // ---- helpers -----------------------------------------------------------

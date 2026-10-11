@@ -140,7 +140,8 @@ Each kind takes its parameters as a record, one per instrument (R-02a). [F-007](
 - **Late report for a finished order** — a replace confirmation that arrives after the replaced order has filled refers to an order no longer tracked. It is counted as an untracked report and changes nothing.
 - **No price to act on** — a momentum agent with no quote and no trade to sample skips the sample; one with a signal but no opposite quote sends nothing. A market maker with nothing to go on quotes around its reference price.
 - **One side of the book is only the maker's own quote** — fair value falls back to the last trade, then the reference price.
-- **Agent stopped** — `TradingAgent.onStop` cancels the agent's working orders.
+- **Agent stopped** — `TradingAgent.onStop` cancels the agent's working orders. The same handler runs when the kernel fails the agent (F-002 R-08).
+- **A wakeup that throws** — every built-in kind schedules its next wakeup whether or not the current one throws. Otherwise one error would leave the agent with no timer: silent for the rest of the run, and never failed by the kernel, which needs a second error to act.
 
 ## Out of Scope (this slice)
 

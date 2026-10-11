@@ -30,16 +30,21 @@ public record RunSummary(String scenarioId, long simulatedNanos, boolean stopped
         return total;
     }
 
-    /** The summary as text, one line for the run and one per agent. */
+    /** How many agents the kernel took out of service during the run. */
+    public long failedAgents() {
+        return agents.stream().filter(AgentLine::failed).count();
+    }
+
+    /** The summary as text, one line for the run and one per agent; a failed agent's line says so. */
     public String describe() {
         final StringBuilder text = new StringBuilder();
         text.append(String.format(Locale.ROOT, "Scenario %s ran %.3f s of simulated time and %s.%n",
                 scenarioId, simulatedNanos / NANOS_PER_SECOND,
                 stoppedOnSignal ? "was stopped" : "reached its duration"));
         for (final AgentLine agent : agents) {
-            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%n",
+            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%n",
                     agent.agentId(), agent.population(), agent.index(), agent.kind(), agent.fills(),
-                    agent.tradedQuantity(), agent.positions()));
+                    agent.tradedQuantity(), agent.positions(), agent.failed() ? "  FAILED" : ""));
         }
         return text.toString();
     }
@@ -55,7 +60,10 @@ public record RunSummary(String scenarioId, long simulatedNanos, boolean stopped
      * @param tradedQuantity total quantity of those fills, bought and
      *                   sold alike
      * @param positions  its final position in each instrument it trades
+     * @param failed     whether the kernel took it out of service
+     *                   because its handlers kept throwing (F-002 R-08);
+     *                   its figures are then as of when it failed
      */
     public record AgentLine(String agentId, String population, int index, String kind, long fills,
-                            long tradedQuantity, Map<String, Long> positions) { }
+                            long tradedQuantity, Map<String, Long> positions, boolean failed) { }
 }
