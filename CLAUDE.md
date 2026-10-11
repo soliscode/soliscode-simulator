@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+[`AGENTS.md`](AGENTS.md) carries the same directives for Codex, which reviews the code written here. **The two files must be kept in step: whenever a rule in this file is added, changed, or removed, make the same change in `AGENTS.md` in the same commit.** They differ only in this introduction, in `AGENTS.md`'s "Your Role" section, and in the "Java Tooling" section, which describe each tool's own situation. Every other section is word for word the same, and `diff CLAUDE.md AGENTS.md` should show nothing outside those three places.
+
 ## Project Overview
 
 An agent-based electronic market simulator, built in Java 25 with Maven. It runs a population of trading agents against a real market implementation, the sibling `market` project checked out beside this repository at `../market`. The simulator contains no matching engine: every agent connects to the market as its own FIX 4.4 client.
