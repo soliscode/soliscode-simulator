@@ -8,31 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0042
-
-id: T-0042
-feature: F-002 Agent kernel (R-04 must-deliver lane)
-component: simulator-kernel + docs
-tags: kernel, mailbox, back-pressure, must-deliver
-blocked-by: []
-created: 2026-10-11
-updated: 2026-10-11
-
-**Never drop a must-deliver event — make a full must-deliver lane hold the producer back, as F-002 R-04 says**
-
-F-002 R-04 and ADR-004 say a must-deliver event (an execution report, a cancel reject, a private signal, a stop) is never dropped: when the lane is full the producer waits. `AgentKernel.enqueue` instead logs "Must-deliver lane full ... dropping (v1)" and drops the event. A dropped fill leaves an agent's position wrong for the rest of the run with nothing but a log line to show for it. The producer is usually the Artio poll thread, which holds the library lock while it delivers, so how it waits matters. Found in T-0041.
-
-Acceptance criteria:
-- [ ] A must-deliver event offered to a full lane is not dropped: the producer is held back until there is room, and the event is then delivered in order
-- [ ] The way the producer waits is decided and recorded in the F-002 design, with its effect on the Artio poll thread and the library lock stated: what else is stalled while it waits, and for how long at most
-- [ ] A producer cannot wait for ever on an agent that will never drain: an agent that has failed or stopped, or whose handler is stuck, is covered, and what happens to the event in that case is defined, counted, and logged once per agent rather than once per event
-- [ ] Best-effort overflow is unchanged: the oldest event is dropped and counted
-- [ ] A count of must-deliver events that had to wait, and of any that were given up on, is available per agent
-- [ ] Unit tests cover a full lane with a slow consumer (nothing lost, order kept), several producers at once, and the agent failing or stopping while a producer waits
-- [ ] An integration or stress test floods one agent with execution reports faster than it drains them and shows every report arrives
-- [ ] F-002 requirements and design, and the entries in `architecture.md` section 9 and `constitution.md` Q-5, are updated to match
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0043
 
 id: T-0043

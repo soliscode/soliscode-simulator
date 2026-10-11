@@ -18,9 +18,15 @@ When an event is enqueued for agent `a`, the producer checks `a.running.compareA
 
 A drain task drains the agent's mailbox until empty, then sets `running := false`. After releasing, it re-checks the mailbox; if non-empty (race against a producer), it re-acquires the guard and continues. This avoids lost wakeups under producer-consumer race.
 
-### R-04 — Mailbox overflow defaults to `drop_oldest` with two-tier protection
+### R-04 — A full best-effort lane drops its oldest event, a must-deliver event is never dropped
 
-The default overflow policy is `drop_oldest`: when the mailbox is full, the oldest unread event is discarded and a `queue.overflow` counter increments. The mailbox is logically two-tier: a *must-deliver* lane (`ExecutionReportEvent`, `SessionStateEvent`, `ControlEvent`, `MarketEvent`, `PrivateSignal`, `StopEvent`) and a *best-effort* lane (`MarketDataEvent`, `WakeupEvent`). `drop_oldest` only drops from the best-effort lane; the must-deliver lane reserves a configurable fraction (default 25%) of the mailbox and back-pressures producers (`block_producer` fallback) rather than dropping. Per ADR-004 (and the T-0009/T-0011 refinements aren't needed here — this is the core mailbox contract).
+The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `ControlEvent`, `MarketEvent`, `PrivateSignal`, and `StopEvent`. The *best-effort* lane takes `MarketDataEvent` and `WakeupEvent`.
+
+- **Best-effort.** The lane is bounded (default 1024). When it is full, the oldest unread event in it is discarded and a per-agent overflow counter increments.
+- **Must-deliver.** An event is never dropped to make room, and its producer is never made to wait. The lane has a nominal capacity (default 1024) and grows past it as it must. The first time an agent's backlog passes the nominal capacity a warning is logged, once per agent. The largest backlog an agent has had is kept.
+- **The ceiling.** An agent whose must-deliver backlog passes a ceiling (default 100,000) is not draining its mailbox, and letting the lane grow further would only take memory. The agent is failed: it is marked `FAILED`, what is queued for it and what arrives later is dropped and counted, and this is logged once. If its handler ever returns, it is given its `onStop` once, as any failing agent is (R-08).
+
+The producer does not block because the producer is usually the FIX poll thread, which holds the connector's library lock while it delivers, and the agent whose mailbox is full needs that lock to send from the handler that would make room. Blocking would deadlock the two, and would stop FIX traffic for every agent meanwhile. ADR-004 and the first wording of this rule had the producer block; see the design for the reasoning.
 
 ### R-05 — Agents have a fixed lifecycle owned by the kernel
 
@@ -63,7 +69,7 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 | AC-01 | A `NoiseAgent` registered with the kernel transitions `NEW → INITIALIZING → CONNECTING → SUBSCRIBING → READY → STOPPING → STOPPED` over a smoke run. | Unit |
 | AC-02 | An agent that overrides `onWakeup` to count invocations and self-schedules `delay = 1ms` 5 times will see exactly 5 invocations after `runUntil(t = 6ms)`. | Unit |
 | AC-03 | Enqueueing 1500 events for an agent with mailbox capacity 1024 causes 476 `queue.overflow` increments (drop_oldest) and the most-recent 1024 events to be delivered. | Unit |
-| AC-04 | An `ExecutionReportEvent` arriving when the best-effort lane is full and the must-deliver lane has space is delivered (not dropped). | Unit |
+| AC-04 | A must-deliver event is delivered, in order, however many are already waiting: past the lane's nominal capacity nothing is dropped and no producer waits, with one producer or several. A full best-effort lane drops its oldest event and counts it. An agent whose must-deliver backlog passes the ceiling is failed, takes no more memory, and gets its `onStop` once when its handler returns. A flood of execution reports faster than the agent drains them all arrives. | Unit (`AgentKernelBacklogTest`) |
 | AC-05 | A handler throwing once is logged but the agent continues; throwing twice within 10s of simulated time transitions to `FAILED`, whichever handler it is and whatever succeeded in between; twice further apart does not. A failed agent gets its `onStop` once and then nothing: later events, its own wakeups, and a stop request are dropped. | Unit (`AgentKernelFailureTest`) |
 | AC-06 | Multiple producer threads enqueueing to the same agent see exactly-once-or-not-at-all delivery (no lost or duplicated events). | Unit (multi-threaded) |
 | AC-07 | When the kernel is `STOPPING`, no `onWakeup`/`onMarketData`/`onExecutionReport` is invoked; `onStop` is invoked exactly once. | Unit |
@@ -76,15 +82,15 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
 | `simulator.agent.mailbox.capacity` | int ≥ 64 | 1024 | Total mailbox capacity per agent. |
-| `simulator.agent.mailbox.overflow_policy` | `drop_oldest` / `block_producer` | `drop_oldest` | Best-effort-lane overflow handling. Must-deliver lane always blocks. |
-| `simulator.agent.mailbox.must_deliver_reserve_fraction` | float ∈ [0.0, 0.5] | 0.25 | Fraction of mailbox capacity reserved for must-deliver events. |
+| `simulator.agent.mailbox.must-deliver-ceiling` | int ≥ lane capacity | 100000 | Must-deliver backlog past which an agent is failed as not draining (R-04). Set through `AgentKernel`'s constructor; not bound to a configuration file. |
 | `simulator.agent.error.window` | duration | `10s` | Window for the "two errors → FAILED" rule of R-08, in simulated time. Set through `AgentKernel`'s constructor; not yet bound to a configuration file. |
 
 ## Edge Cases
 
 - **Producer enqueues, sees guard already taken, but drain releases the guard before checking the mailbox post-release** — R-03 handles this via the post-release re-check. The drain task re-acquires the guard and continues.
 - **An agent's `onStart` itself throws** — handled by R-08; agent transitions to `FAILED` (one error in `onStart` is sufficient because the agent never reached `READY`).
-- **Mailbox is full with all-must-deliver events** — fallback to `block_producer` for must-deliver per R-04; the kernel logs a sustained-back-pressure warning.
+- **Must-deliver events arriving faster than the agent handles them** — the lane grows and nothing is dropped; a warning is logged the first time the backlog passes the lane's nominal capacity (R-04).
+- **An agent stuck in a handler** — its must-deliver lane grows to the ceiling, the agent is failed, and later events for it are dropped and counted. Its stop handler cannot run while it is stuck, so its working orders are not cancelled unless the handler returns.
 - **`onStop` throws** — logged but does not block the lifecycle transition to `STOPPED`. The error contributes to the `errors` counter but does not change the lifecycle outcome.
 - **Reentrant `scheduleWakeup` from inside `onWakeup`** — fully supported; the new wakeup enters the F-001 scheduler queue and fires later.
 

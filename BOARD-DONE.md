@@ -4,6 +4,41 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0042
+
+id: T-0042
+feature: F-002 Agent kernel (R-04 must-deliver lane)
+component: simulator-kernel + docs
+tags: kernel, mailbox, back-pressure, must-deliver
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-11
+
+**Never drop a must-deliver event — let a full must-deliver lane grow instead of dropping**
+
+F-002 R-04 and ADR-004 say a must-deliver event (an execution report, a cancel reject, a private signal, a stop) is never dropped: when the lane is full the producer waits. `AgentKernel.enqueue` instead logs "Must-deliver lane full ... dropping (v1)" and drops the event. A dropped fill leaves an agent's position wrong for the rest of the run with nothing but a log line to show for it. The producer is usually the Artio poll thread, which holds the library lock while it delivers, so how it waits matters. Found in T-0041.
+
+Decision, made by the user on 2026-10-11 before work started: the lane grows and the producer never blocks. Holding the producer back, as this task and F-002 R-04 were first worded, deadlocks: the poll thread would wait for room while holding the library lock, and the agent whose mailbox is full needs that lock to send from the very handler that would make room. So a must-deliver event is never dropped and never blocks its producer; a warning is logged when an agent's backlog first passes the lane's nominal capacity; and an agent whose backlog passes a hard ceiling (default 100,000) is failed, since it is not draining. The first, second, third, and fifth criteria below are reworded to that decision; the others are as filed.
+
+Acceptance criteria:
+- [x] A must-deliver event offered to a lane that already holds its nominal capacity is not dropped and does not block its producer: the lane grows, and the event is delivered in order
+- [x] Why the producer does not wait is recorded in the F-002 design, with the deadlock on the library lock that waiting would cause, and what growing costs instead
+- [x] An agent that will never drain cannot take memory without limit: an agent that has failed, or whose handler is stuck, is covered. Past a configurable ceiling the agent is failed, later events for it are dropped and counted, and this is logged once per agent rather than once per event
+- [x] Best-effort overflow is unchanged: the oldest event is dropped and counted
+- [x] The largest must-deliver backlog an agent has had, and the count of events dropped for it after it failed, are available per agent
+- [x] Unit tests cover a full lane with a slow consumer (nothing lost, order kept), several producers at once, and the agent failing or stopping while a producer waits
+- [x] An integration or stress test floods one agent with execution reports faster than it drains them and shows every report arrives
+- [x] F-002 requirements and design, and the entries in `architecture.md` section 9 and `constitution.md` Q-5, are updated to match
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: the must-deliver lane is a JCTools `MpscUnboundedArrayQueue`. An event offered to it is never dropped and never waits; `AgentKernel.enqueue` reads the lane's size after each offer, keeps the largest backlog per agent (`mustDeliverBacklogHighWater`), warns once per agent when the backlog first passes the nominal capacity, and fails the agent when it passes the ceiling (default 100,000, a new constructor argument). An agent failed for its backlog is failed from the producer's thread, which cannot run its handlers, so the stop it is owed is recorded and given once if its handler returns. The best-effort lane is unchanged. `AgentKernelBacklogTest` (8 tests) covers ten lanes' worth delivered in order behind a held consumer, a producer not being held up, four producers at once, the ceiling, a stop behind a backlog, best-effort overflow, and a flood of 30,000 execution reports from two threads into a slow agent. F-002 R-04, AC-04, the edge cases and the design (with the deadlock reasoning) are rewritten, and `constitution.md` Q-5, `architecture.md`, `domain-model.md`, and the two reference docs are updated.
+
+Not done as first filed: the producer is not held back. See the decision above.
+
+The stress test is in the kernel module, not `simulator-integration-test`: no integration smoke produces a backlog (see below), and a flood through the kernel with real `ExecutionReportEvent`s is what exercises the lane.
+
+Verification: the install gate passes with 0 findings. `mvn -pl simulator-integration-test -am verify` passed in three of five runs. The first two each failed one price-discovery assertion: `TwoInstrumentSmokeTest` (MSFT mid 11.3 ticks from its fundamental at one late sample, both request modes) and `DeploymentSmokeTest` (the maker ended 20 long the instrument that opened cheap). The next three full runs passed, as did eight runs of those smokes on their own. In all five runs no agent in any integration test had a must-deliver backlog past the lane's capacity, so the code this task changed did not run differently in them. What did change before those runs: the market's jars were reinstalled at 09:29 on 2026-10-11 (the market project had new commits on order expiry and auctions), and the machine was under heavy load from other work (load averages 7 to 17). A comparison against the previous kernel was attempted and was not valid, because the old kernel failed to build with this task's new test file present. The cause of the two failures is not established.
+
 ### T-0040
 
 id: T-0040

@@ -183,8 +183,26 @@ sequenceDiagram
 | Two errors within `error.window` | The agent's `onStop` is invoked once, its mailbox is emptied, and it transitions to `FAILED`; no more events are delivered | R-08; pattern of failures indicates a bug worth halting that agent for, and a halted trading agent must not leave orders working. |
 | Event addressed to a `FAILED` agent | Dropped and counted (`AgentKernel.droppedAfterFailure`), with no log line | A failed agent in a busy market would otherwise log thousands of lines. |
 | `onStop` throws | Logged; lifecycle still transitions to `STOPPED` | Shutdown is not blocked by a buggy stop handler. |
-| Must-deliver-lane overflow | Producer blocks (back-pressure) | R-04; dropping a fill is never the right choice. |
+| Must-deliver backlog past the lane's nominal capacity | The lane grows; a warning is logged once per agent | R-04; dropping a fill is never the right choice, and blocking the producer deadlocks (see the note below). |
+| Must-deliver backlog past the ceiling | The agent is failed from the producer's thread; queued and later events are dropped and counted; logged once | An agent that far behind is not draining, and memory must be bounded. |
 | Producer-consumer race on guard release | Drain re-acquires and continues | R-03; standard MPSC-with-async-handoff pattern. |
+
+## Why a full must-deliver lane grows instead of blocking
+
+ADR-004 and the first wording of R-04 had a producer wait when the must-deliver lane was full. The first implementation dropped the event with a warning instead, which loses fills. Neither is right here, and waiting is not safe:
+
+- The producer of an execution report is the Artio poll thread. It delivers from inside `FixLibrary.poll`, holding the connector's library lock (F-003).
+- The agent's handler, on a pool worker or the scheduler thread, takes the same lock to send an order, a cancel, or a replace.
+- So if the poll thread waited for room in an agent's mailbox while that agent's handler was waiting for the lock to send, neither could proceed. The handler that would make room is the one blocked.
+- Even without that cycle, a poll thread that waits stops FIX traffic for every agent in the process, not only the slow one.
+
+A bounded wait would avoid the permanent deadlock but would time out in exactly the case that matters, a busy agent sending while reports arrive, and would then have to drop the event after all. Delivering outside the lock, by collecting events during a poll and handing them over afterwards, would make waiting safe for senders but would still stall every agent's inbound traffic behind one slow agent.
+
+So the lane is an `MpscUnboundedArrayQueue`: `offer` always succeeds and never waits. It allocates a new chunk of the nominal capacity each time it grows, which is the cost: an agent that keeps pace allocates nothing, and one that falls behind allocates in proportion to how far. Memory is bounded by the ceiling. `enqueue` reads the queue's size after each must-deliver offer to keep the high-water mark and to apply the warning and the ceiling.
+
+Failing an agent for its backlog happens on the producer's thread, which cannot run the agent's handlers: the agent may be inside one. The kernel therefore marks the agent failed and records that a stop is owed. If the agent's handler returns, the drain finds the agent failed, drops what is queued, and runs `onStop` once.
+
+The decision was put to the user on 2026-10-11 before T-0042 started, with the two alternatives above.
 
 ## Open Questions
 

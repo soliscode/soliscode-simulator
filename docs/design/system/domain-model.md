@@ -67,7 +67,7 @@ An aggregate is a group of objects that is only ever changed together, by one ow
 | Aggregate | Root | Contains | Invariants |
 |-----------|------|----------|------------|
 | Agent | `Agent` | Its strategy state. For a `TradingAgent`: working orders, position and P&L per instrument, the latest book per instrument. | Exactly one thread runs an agent's handlers at any time, so agent state needs no locking. An agent's instruments are fixed at construction. Agent code observes its lifecycle state but never changes it. |
-| Mailbox | Kernel's per-agent slot | A must-deliver lane and a best-effort lane, each bounded (default 1024 entries per lane). | The must-deliver lane is drained before the best-effort lane. A full best-effort lane drops its oldest entry. A failed agent receives nothing. |
+| Mailbox | Kernel's per-agent slot | A must-deliver lane, which grows past its nominal 1024 entries, and a best-effort lane bounded at 1024. | The must-deliver lane is drained before the best-effort lane. A full best-effort lane drops its oldest entry. A failed agent receives nothing. |
 | Market connector | `ArtioMarketConnector` | One or two sessions, the list of subscriptions it has been asked for, the subscriptions awaiting confirmation. | One connector per agent. Outbound calls are accepted only in state `READY`. A message is either handed to the session or the caller gets an exception. |
 | Market-data book | Connector's decoder, one per session | One book per instrument: bid levels, ask levels, last trade. | A message is validated in full before the book is touched. Levels are held best first. |
 | Fundamental process | `FundamentalEngine` | One process per instrument and one subscription per (agent, instrument). | A process has one value at any simulated time. Agents never hold a reference to the engine. |
@@ -99,7 +99,7 @@ Two more handlers, `onInit` and `onStart`, are called directly by the kernel whe
 
 - **One at a time.** The kernel guarantees a single thread is inside an agent's handlers at any moment.
 - **Must-deliver first.** When the kernel drains a mailbox it takes everything in the must-deliver lane before anything in the best-effort lane. Within a lane, order is arrival order. An agent can therefore see an execution report before a market-data event that was enqueued earlier.
-- **Overflow.** A full best-effort lane drops its oldest event and counts the drop. A full must-deliver lane logs a warning and drops the new event.
+- **Overflow.** A full best-effort lane drops its oldest event and counts the drop. A must-deliver event is never dropped and never blocks its producer: the lane grows. An agent whose must-deliver backlog passes a ceiling (default 100,000) is failed.
 - **Wakeups** run on the scheduler's thread at their simulated time. They go through the mailbox only if another thread is already running the agent.
 - **Time stamps.** The connector stamps an inbound event with the kernel's simulated time when it decodes the message. A private signal is stamped with the time it fell due. A wakeup is stamped with the time it was scheduled for.
 - **No simulated latency.** An event is delivered as soon as it is enqueued.
@@ -394,7 +394,6 @@ These appear in the ADRs, and some have types or stubs in the code, but nothing 
 | `MarketEvent` (news, earnings, halts) and the event timeline | [ADR-007](decisions/007-event-model.md) | The record and `onMarketEvent` exist. Nothing produces a `MarketEvent`. |
 | `ControlEvent` (halt, resume, reload) and the control plane | [ADR-009](decisions/009-scenario-configuration-model.md) | The record and `onControl` exist. Nothing produces a `ControlEvent`. A run can only be stopped. |
 | Agent lifecycle `DEGRADED`, and real work in `CONNECTING` and `SUBSCRIBING` | [ADR-004](decisions/004-agent-architecture.md) | The enumeration values exist. The kernel never enters `DEGRADED` and passes straight through the other two. |
-| Must-deliver back-pressure | [ADR-004](decisions/004-agent-architecture.md) | A full must-deliver lane drops the event with a warning. |
 | Latency model and public-data parity groups | [ADR-008](decisions/008-information-model.md) | Not built. Events are delivered when enqueued. |
 | Unsubscribe | [ADR-003](decisions/003-market-connectivity.md) | The wire encoding for `SubscriptionRequestType=2` exists. Nothing in `MarketConnector` calls it. |
 | Stop orders | — | `STOP` and `STOP_LIMIT` are in the enumeration. The connector has no stop-price field. |
