@@ -317,13 +317,14 @@ Agrona uses `sun.misc.Unsafe` and JDK internals, which is why test JVMs are star
 
 ## JCTools
 
-One use: the agent mailboxes in `AgentKernel`. Each registered agent gets two bounded
-`MpscArrayQueue<Event>` lanes:
+One use: the agent mailboxes in `AgentKernel`. Each registered agent gets two lanes, an
+`MpscUnboundedArrayQueue<Event>` that grows for must-deliver events and a bounded
+`MpscArrayQueue<Event>` for best-effort ones:
 
 ```java
 final AgentSlot slot = new AgentSlot(
         agent,
-        new MpscArrayQueue<>(mustDeliverCapacity),
+        new MpscUnboundedArrayQueue<>(mustDeliverCapacity),
         new MpscArrayQueue<>(bestEffortCapacity));
 ```
 
@@ -334,7 +335,7 @@ final AgentSlot slot = new AgentSlot(
 | Lane choice | `event.isMustDeliver()` picks the lane. Execution reports are must-deliver, market data is best-effort |
 | Drain order | Must-deliver first, then best-effort |
 | Full best-effort lane | Drop the oldest: `poll()` the head, count the overflow, `offer` the new event |
-| Full must-deliver lane | Logged and dropped in this version |
+| Must-deliver lane | An `MpscUnboundedArrayQueue`: `offer` always succeeds, so an event is never dropped and its producer never waits. `size()` after each offer feeds the backlog high-water mark, a one-time warning, and the ceiling past which the agent is failed |
 | After release | The drain re-checks both lanes and resubmits itself if a producer raced the release |
 
 ```java
@@ -349,7 +350,7 @@ advances one event at a time. Background:
 [ADR-004](../system/decisions/004-agent-architecture.md) and
 [F-002 Agent kernel](../features/002-agent-kernel/design.md).
 
-Only `offer`, `poll`, `isEmpty`, and `clear` are used. The queue is `Mpsc`, although the
+Only `offer`, `poll`, `isEmpty`, `size`, and `clear` are used. The queues are `Mpsc`, although the
 kernel's `package-info.java` and the root POM's comment still say `Spsc`.
 
 ## Jackson YAML and JSON Schema

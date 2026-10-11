@@ -1,0 +1,329 @@
+package com.soliscode.simulator.kernel;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import com.soliscode.simulator.agent.api.Agent;
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.ExecType;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.LifecycleState;
+import com.soliscode.simulator.agent.api.MarketDataEvent;
+import com.soliscode.simulator.agent.api.PrivateSignal;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.StopContext;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Tests F-002 R-04: a must-deliver event is never dropped and never
+ * blocks its producer, however far behind the agent is, until the
+ * agent's backlog passes the ceiling and the agent is failed. A
+ * best-effort event is still dropped, oldest first, when its lane is
+ * full.
+ *
+ * <p>The agent here can be held inside a handler, which is how a
+ * backlog is built without depending on timing.
+ */
+final class AgentKernelBacklogTest {
+
+    private static final AgentId ID = new AgentId("slow");
+    private static final int CAPACITY = 64;
+    private static final int CEILING = 1_000;
+
+    private final DefaultScheduler scheduler = new DefaultScheduler();
+    private final ForkJoinPool pool = new ForkJoinPool(4);
+    private final AgentKernel kernel = new AgentKernel(scheduler, pool, CAPACITY, CAPACITY,
+            AgentKernel.DEFAULT_ERROR_WINDOW_NANOS, CEILING);
+    private final HeldAgent agent = new HeldAgent(ID);
+
+    @AfterEach
+    void shutDown() {
+        agent.release();
+        pool.shutdownNow();
+    }
+
+    @Test
+    void mustDeliverEventsPastTheLanesCapacityAreAllDeliveredInOrder() throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+        final int count = 10 * CAPACITY;
+
+        for (int i = 0; i < count; i++) {
+            kernel.enqueue(ID, signal(0, i));
+        }
+        agent.awaitEntered();
+        assertThat(agent.signals).as("the agent is held in its first handler").hasSize(1);
+        assertThat(kernel.mustDeliverBacklogHighWater(ID)).as("the backlog grew past the lane's capacity")
+                .isGreaterThan(CAPACITY).isLessThanOrEqualTo(count);
+
+        agent.release();
+        settle();
+
+        assertThat(agent.signals).hasSize(count);
+        assertThat(agent.signals).extracting(s -> (int) s.value()).isSorted().doesNotHaveDuplicates();
+        assertThat(agent.state()).isEqualTo(LifecycleState.READY);
+        assertThat(kernel.droppedAfterFailure(ID)).isZero();
+    }
+
+    @Test
+    void producersAreNotHeldUpByAnAgentThatIsNotDraining() {
+        kernel.register(agent);
+        agent.hold();
+
+        // On the test's own thread, with the consumer stopped: this returns only if enqueue does not wait.
+        final long started = System.nanoTime();
+        for (int i = 0; i < 10 * CAPACITY; i++) {
+            kernel.enqueue(ID, signal(0, i));
+        }
+
+        assertThat(System.nanoTime() - started).as("ten lanes' worth enqueued without waiting for room")
+                .isLessThan(TimeUnit.SECONDS.toNanos(5));
+    }
+
+    @Test
+    void severalProducersAtOnceLoseNothingAndKeepEachProducersOrder() throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+        final int producers = 4;
+        final int each = 3 * CAPACITY;
+        final List<Thread> threads = new ArrayList<>();
+        for (int p = 0; p < producers; p++) {
+            final int producer = p;
+            threads.add(new Thread(() -> {
+                for (int i = 0; i < each; i++) {
+                    kernel.enqueue(ID, signal(producer, i));
+                }
+            }, "producer-" + p));
+        }
+        threads.forEach(Thread::start);
+        for (final Thread thread : threads) {
+            thread.join(TimeUnit.SECONDS.toMillis(10));
+        }
+
+        agent.release();
+        settle();
+
+        assertThat(agent.signals).hasSize(producers * each);
+        for (int p = 0; p < producers; p++) {
+            final String producer = "producer-" + p;
+            assertThat(agent.signals).filteredOn(s -> s.instrument().equals(producer))
+                    .extracting(s -> (int) s.value())
+                    .as("%s's events, in the order it sent them", producer)
+                    .hasSize(each).isSorted().doesNotHaveDuplicates();
+        }
+    }
+
+    @Test
+    void anAgentWhoseBacklogPassesTheCeilingIsFailedAndTakesNoMoreMemory() throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+
+        for (int i = 0; i < CEILING + 500; i++) {
+            kernel.enqueue(ID, signal(0, i));
+        }
+        agent.awaitEntered();
+
+        assertThat(agent.state()).as("failed from the producer's side, while still held in a handler")
+                .isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.mustDeliverBacklogHighWater(ID)).isGreaterThan(CEILING);
+        final long droppedWhileStuck = kernel.droppedAfterFailure(ID);
+        assertThat(droppedWhileStuck).as("events offered after the failure are dropped, not queued").isPositive();
+
+        // The handler finally returns. The agent gets its stop once and nothing else.
+        agent.release();
+        settle();
+
+        assertThat(agent.signals).as("only the one it was already handling").hasSize(1);
+        assertThat(agent.stops).containsExactly("failed");
+        assertThat(kernel.droppedAfterFailure(ID)).as("what was queued is dropped too")
+                .isGreaterThan(droppedWhileStuck);
+        kernel.enqueue(ID, signal(0, -1));
+        settle();
+        assertThat(agent.signals).hasSize(1);
+        assertThat(agent.stops).as("not stopped twice").containsExactly("failed");
+    }
+
+    @Test
+    void aStopRequestedBehindABacklogIsHandledAfterIt() throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+        final int count = 3 * CAPACITY;
+        for (int i = 0; i < count; i++) {
+            kernel.enqueue(ID, signal(0, i));
+        }
+        agent.awaitEntered();
+
+        kernel.requestStop(ID, "run-end");
+        agent.release();
+        settle();
+
+        assertThat(agent.signals).as("everything queued before the stop was delivered first").hasSize(count);
+        assertThat(agent.stops).containsExactly("run-end");
+        assertThat(agent.state()).isEqualTo(LifecycleState.STOPPED);
+    }
+
+    @Test
+    void aFullBestEffortLaneStillDropsItsOldestEvent() throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+        kernel.enqueue(ID, signal(0, 0));
+        agent.awaitEntered();
+
+        final int offered = 3 * CAPACITY;
+        for (int i = 0; i < offered; i++) {
+            kernel.enqueue(ID, new MarketDataEvent(i, "AAPL", List.of(), List.of(), 0L, 0L));
+        }
+        agent.release();
+        settle();
+
+        assertThat(kernel.overflowCount(ID)).as("the lane holds its capacity and drops the rest, oldest first")
+                .isEqualTo(offered - CAPACITY);
+        assertThat(agent.marketData).hasSize(CAPACITY);
+        assertThat(agent.marketData.get(0).deliveredAt()).as("the newest survive").isEqualTo(offered - CAPACITY);
+        assertThat(kernel.mustDeliverBacklogHighWater(ID)).isZero();
+    }
+
+    @Test
+    void aFloodOfExecutionReportsFasterThanTheAgentDrainsThemAllArrives() throws InterruptedException {
+        // Default lane capacity and ceiling, no latch: a consumer that is merely slower than its producers.
+        final AgentKernel standard = new AgentKernel(scheduler, pool);
+        final SlowReportAgent slow = new SlowReportAgent(ID);
+        standard.register(slow);
+        final int producers = 2;
+        final int each = 15_000;
+        final List<Thread> threads = new ArrayList<>();
+        for (int p = 0; p < producers; p++) {
+            final ClOrdId order = new ClOrdId("ORDER-" + p);
+            threads.add(new Thread(() -> {
+                for (int i = 1; i <= each; i++) {
+                    standard.enqueue(ID, new ExecutionReportEvent(i, order, null, "AAPL", Side.BUY,
+                            ExecType.TRADE, each - i, i, 1L, 100L, null));
+                }
+            }, "flood-" + p));
+        }
+
+        threads.forEach(Thread::start);
+        for (final Thread thread : threads) {
+            thread.join(TimeUnit.SECONDS.toMillis(30));
+        }
+        assertThat(pool.awaitQuiescence(60, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(slow.reports).as("every report arrived").isEqualTo((long) producers * each);
+        assertThat(slow.outOfOrder).as("each order's reports arrived in the order they were sent").isZero();
+        assertThat(standard.mustDeliverBacklogHighWater(ID)).as("the agent did fall behind")
+                .isGreaterThan(AgentKernel.DEFAULT_LANE_CAPACITY);
+        assertThat(standard.droppedAfterFailure(ID)).isZero();
+        assertThat(slow.state()).isEqualTo(LifecycleState.READY);
+    }
+
+    @Test
+    void theCeilingCannotBeBelowTheLanesCapacity() {
+        assertThatThrownBy(() -> new AgentKernel(scheduler, pool, CAPACITY, CAPACITY,
+                AgentKernel.DEFAULT_ERROR_WINDOW_NANOS, CAPACITY - 1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static PrivateSignal signal(final int producer, final int sequence) {
+        return new PrivateSignal(sequence, "TEST", "producer-" + producer, sequence);
+    }
+
+    private void settle() {
+        assertThat(pool.awaitQuiescence(10, TimeUnit.SECONDS)).isTrue();
+    }
+
+    /** An agent that takes a little time over each execution report and checks they come in order. */
+    private static final class SlowReportAgent extends Agent {
+
+        volatile long reports;
+        volatile long outOfOrder;
+        private final Map<ClOrdId, Long> lastCumQty = new HashMap<>();
+
+        SlowReportAgent(final AgentId id) {
+            super(id);
+        }
+
+        @Override
+        public void onExecutionReport(final ExecutionReportEvent e) {
+            for (int spin = 0; spin < 2_000; spin++) {
+                Thread.onSpinWait();
+            }
+            final Long previous = lastCumQty.put(e.clOrdId(), e.cumQty());
+            if (previous != null && e.cumQty() != previous + 1L) {
+                outOfOrder = outOfOrder + 1L;
+            }
+            reports = reports + 1L;
+        }
+    }
+
+    /** An agent that can be made to wait inside whichever handler it is given next. */
+    private static final class HeldAgent extends Agent {
+
+        final List<PrivateSignal> signals = new CopyOnWriteArrayList<>();
+        final List<MarketDataEvent> marketData = new CopyOnWriteArrayList<>();
+        final List<@Nullable String> stops = new CopyOnWriteArrayList<>();
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private volatile @Nullable CountDownLatch gate;
+
+        HeldAgent(final AgentId id) {
+            super(id);
+        }
+
+        /** Make the next handler wait until {@link #release}. */
+        void hold() {
+            gate = new CountDownLatch(1);
+        }
+
+        void release() {
+            final CountDownLatch g = gate;
+            gate = null;
+            if (g != null) {
+                g.countDown();
+            }
+        }
+
+        void awaitEntered() throws InterruptedException {
+            assertThat(entered.await(10, TimeUnit.SECONDS)).as("a handler was entered").isTrue();
+        }
+
+        private void waitIfHeld() {
+            entered.countDown();
+            final CountDownLatch g = gate;
+            if (g != null) {
+                try {
+                    g.await(30, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        @Override
+        public void onPrivateSignal(final PrivateSignal s) {
+            signals.add(s);
+            waitIfHeld();
+        }
+
+        @Override
+        public void onMarketData(final MarketDataEvent e) {
+            marketData.add(e);
+        }
+
+        @Override
+        public void onStop(final StopContext ctx) {
+            stops.add(ctx.reason());
+        }
+    }
+}

@@ -158,7 +158,7 @@ Versions are properties in the root `pom.xml`.
 | Artio (`artio-core`, `artio-codecs`, `artio-session-codecs`) | 0.177 | `simulator-connector` | FIX engine and codec generation. |
 | Aeron | 1.51.0 | `simulator-connector`, through Artio | Transport between Artio's engine and library inside the process. |
 | Agrona | 2.4.0 | `simulator-connector`, `simulator-agents-core` | Buffers, and allocation-free maps for trading state. |
-| JCTools | 4.0.5 | `simulator-kernel` | `MpscArrayQueue` mailboxes. |
+| JCTools | 4.0.5 | `simulator-kernel` | The mailbox lanes: `MpscUnboundedArrayQueue` and `MpscArrayQueue`. |
 | Jackson (YAML) and networknt `json-schema-validator` 1.5.2 | Jackson from the Spring Boot BOM | `simulator-config` | Parsing and validating configuration. |
 | Spring Boot | 4.1.1 | Declared by `simulator-app` and `simulator-cli`, used only by `simulator-integration-test` to boot the market | Version alignment with the market. |
 | LMAX Disruptor 3.4.4, SBE 1.37.1, Micrometer, Commons Math, Commons CSV | managed in the root `pom.xml` | Disruptor and SBE: no module. The others: declared by the empty `simulator-metrics` and `simulator-report`. | **Designed** uses only. |
@@ -230,7 +230,7 @@ This section describes the objects that exist during a run and who owns them. **
 | `DefaultScheduler` | 1 | `ScenarioRunner` | A priority queue of tasks ordered by simulated time, then by insertion order. `runUntil(t)` runs every task due by `t` on the calling thread and sets the time to `t`. It has no notion of real time. |
 | `WallClockPacer` | 1 | `ScenarioRunner` | Calls `runUntil` in steps (50 ms of simulated time by default) and parks until the wall clock has covered the same span. |
 | `ForkJoinPool` | 1, two threads by default | `ScenarioRunner` | Runs mailbox drains. |
-| `AgentKernel` | 1 | `ScenarioRunner` | Holds a slot per agent: two bounded queues (a must-deliver lane and a best-effort lane, 1024 entries each by default), a guard flag, and error counters. Implements `KernelHandle` and `MailboxSink`. |
+| `AgentKernel` | 1 | `ScenarioRunner` | Holds a slot per agent: two queues (a must-deliver lane that grows past its nominal 1024 entries, and a best-effort lane bounded at 1024), a guard flag, and error and backlog counters. Implements `KernelHandle` and `MailboxSink`. |
 | `FillTally` | 1 | `ScenarioRunner` | A `MailboxSink` that wraps the kernel and counts each agent's fills from the raw reports, for the run summary. |
 | `FundamentalEngine` | 1 | `LocalScenario` | One Ornstein-Uhlenbeck process per instrument that declares one, and the list of observation subscriptions. Runs on a `SimulationClock`, which in one process is an adapter over the scheduler. |
 | Agents | One per population member | `ScenarioAgents` | Each holds its `MarketConnector` and, once registered, its `KernelHandle`. |
@@ -513,7 +513,8 @@ These are set in code, with defaults. The feature documents give some of them pr
 
 | Setting | Default | Where |
 |---------|---------|-------|
-| Mailbox lane capacity | 1024 per lane | `AgentKernel` constructor |
+| Mailbox lane capacity | 1024 per lane, nominal for the must-deliver lane | `AgentKernel` constructor |
+| Must-deliver backlog ceiling | 100,000 events | `AgentKernel` constructor |
 | Error window for failing an agent | 10 simulated seconds | `AgentKernel` constructor |
 | Pool threads for agent handlers | 2 | `ScenarioRunner.Options` |
 | Wait for agents to stop | 10 s | `ScenarioRunner.Options` |
@@ -532,9 +533,9 @@ The ADRs are proposals and were written before the code. This table lists each p
 | Topic | The ADR says | The code does | Where to look |
 |-------|--------------|---------------|---------------|
 | Inbound routing | An LMAX Disruptor carries inbound FIX events from Artio to agent mailboxes ([ADR-002](decisions/002-concurrency%20model.md), [ADR-004](decisions/004-agent-architecture.md)). | No Disruptor. The Artio poll thread decodes and enqueues directly. The Disruptor version is managed in the root `pom.xml` and no module uses it. | `ArtioInboundSessionHandler`, `AgentKernel.enqueue` |
-| Mailbox structure | One single-producer ring buffer per agent, default 1024 entries, with 25% reserved for must-deliver events ([ADR-004](decisions/004-agent-architecture.md)). | Two multi-producer queues per agent (`MpscArrayQueue`), 1024 entries each. The feature design explains why: there are several producers ([F-002 design](../features/002-agent-kernel/design.md)). | `AgentKernel` |
+| Mailbox structure | One single-producer ring buffer per agent, default 1024 entries, with 25% reserved for must-deliver events ([ADR-004](decisions/004-agent-architecture.md)). | Two multi-producer queues per agent: a must-deliver lane that grows past a nominal 1024 entries (`MpscUnboundedArrayQueue`) and a best-effort lane bounded at 1024 (`MpscArrayQueue`). The feature design explains why: there are several producers ([F-002 design](../features/002-agent-kernel/design.md)). | `AgentKernel` |
 | Delivery order | Events are delivered in arrival order across kinds, with no priority lane ([ADR-004](decisions/004-agent-architecture.md), repeated in [F-002 R-07](../features/002-agent-kernel/requirements.md)). | A drain empties the must-deliver lane before taking from the best-effort lane. An execution report can overtake market data that arrived before it. [F-002 design](../features/002-agent-kernel/design.md) states this choice. | `AgentKernel.poll` |
-| Must-deliver overflow | The producer blocks. A must-deliver event is never dropped ([ADR-004](decisions/004-agent-architecture.md), [F-002 R-04](../features/002-agent-kernel/requirements.md)). | When the must-deliver lane is full the event is dropped with a warning in the log. The code comment marks this as a first-version shortcut. | `AgentKernel.enqueue` |
+| Must-deliver overflow | The producer blocks. A must-deliver event is never dropped ([ADR-004](decisions/004-agent-architecture.md)). | The event is never dropped and the producer never blocks: the lane grows, and an agent whose backlog passes a ceiling is failed. Blocking would deadlock the poll thread, which holds the library lock, against an agent waiting for that lock to send ([F-002 R-04 and design](../features/002-agent-kernel/design.md)). | `AgentKernel.enqueue` |
 | Wakeups | A wakeup is enqueued into the mailbox like any other event ([ADR-004](decisions/004-agent-architecture.md)). | A wakeup is dispatched inline on the scheduler thread, under the agent's guard. It goes to the mailbox only if the guard is held. | `AgentKernel.scheduleWakeup`, `deliverInline` |
 | Failure rule | Two consecutive errors within a window fail an agent ([ADR-004](decisions/004-agent-architecture.md)). | A second error within the window of the previous one fails it, whatever succeeded in between. The feature document explains why ([F-002 R-08](../features/002-agent-kernel/requirements.md)). | `AgentKernel.handleHandlerError` |
 | Lifecycle | The kernel drives `CONNECTING` and `SUBSCRIBING` as real phases and pauses delivery in `DEGRADED` ([ADR-004](decisions/004-agent-architecture.md)). | The connector is connected before the agent is registered. The kernel passes through `CONNECTING` and `SUBSCRIBING` at once and never sets `DEGRADED`. | `AgentKernel.register`, section 5.1 |

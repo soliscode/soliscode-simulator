@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.jctools.queues.MpscArrayQueue;
+import org.jctools.queues.MpscUnboundedArrayQueue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,10 +30,14 @@ import com.soliscode.simulator.agent.api.WakeupEvent;
  * mailboxes, and the {@link ForkJoinPool}-based drain dispatch with the
  * per-agent {@link AtomicBoolean} guard described in ADR-004.
  *
- * <p>v1 walking-skeleton: the must-deliver and best-effort lanes are
- * two separate {@link MpscArrayQueue}s; the drain polls must-deliver
- * first, then best-effort. Real {@code LatencyApplier} integration
- * (ADR-008) lands in a later session.
+ * <p>Each agent has two lanes, and a drain empties the must-deliver
+ * lane before it takes from the best-effort lane. The best-effort lane
+ * is a bounded {@link MpscArrayQueue}: when it is full its oldest
+ * event is dropped and counted. The must-deliver lane is an {@link
+ * MpscUnboundedArrayQueue}: an event offered to it is never dropped
+ * and never blocks its producer, and an agent whose backlog passes a
+ * ceiling is failed (F-002 R-04). The {@code LatencyApplier} of
+ * ADR-008 is not built.
  */
 public final class AgentKernel implements KernelHandle, MailboxSink {
 
@@ -40,6 +45,8 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
     public static final int DEFAULT_LANE_CAPACITY = 1024;
     /** Default window within which a second handler error fails an agent: 10 simulated seconds (F-002 R-08). */
     public static final long DEFAULT_ERROR_WINDOW_NANOS = 10_000_000_000L;
+    /** Default must-deliver backlog past which an agent is failed as not draining (F-002 R-04). */
+    public static final int DEFAULT_MUST_DELIVER_CEILING = 100_000;
 
     private static final String FAILURE_STOP_REASON = "failed";
 
@@ -51,6 +58,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
     private final int mustDeliverCapacity;
     private final int bestEffortCapacity;
     private final long errorWindowNanos;
+    private final int mustDeliverCeiling;
 
     public AgentKernel(final Scheduler schedulerArg, final ForkJoinPool fjpArg) {
         this(schedulerArg, fjpArg, DEFAULT_LANE_CAPACITY, DEFAULT_LANE_CAPACITY);
@@ -75,6 +83,28 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
                        final int mustDeliverCapacityArg,
                        final int bestEffortCapacityArg,
                        final long errorWindowNanosArg) {
+        this(schedulerArg, fjpArg, mustDeliverCapacityArg, bestEffortCapacityArg, errorWindowNanosArg,
+                Math.max(DEFAULT_MUST_DELIVER_CEILING, mustDeliverCapacityArg));
+    }
+
+    /**
+     * @param mustDeliverCapacityArg the must-deliver lane's nominal
+     *                            capacity: it grows past this without
+     *                            dropping or blocking, and a backlog
+     *                            beyond it is warned of once per agent
+     * @param bestEffortCapacityArg  the best-effort lane's capacity; a
+     *                            full lane drops its oldest event
+     * @param errorWindowNanosArg see the five-argument constructor
+     * @param mustDeliverCeilingArg must-deliver backlog past which an
+     *                            agent is failed as not draining; at
+     *                            least the nominal capacity
+     */
+    public AgentKernel(final Scheduler schedulerArg,
+                       final ForkJoinPool fjpArg,
+                       final int mustDeliverCapacityArg,
+                       final int bestEffortCapacityArg,
+                       final long errorWindowNanosArg,
+                       final int mustDeliverCeilingArg) {
         this.scheduler = Objects.requireNonNull(schedulerArg, "scheduler");
         this.fjp = Objects.requireNonNull(fjpArg, "fjp");
         this.mustDeliverCapacity = mustDeliverCapacityArg;
@@ -83,6 +113,11 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
             throw new IllegalArgumentException("errorWindowNanos must not be negative, was: " + errorWindowNanosArg);
         }
         this.errorWindowNanos = errorWindowNanosArg;
+        if (mustDeliverCeilingArg < mustDeliverCapacityArg) {
+            throw new IllegalArgumentException("mustDeliverCeiling must be at least the must-deliver capacity ("
+                    + mustDeliverCapacityArg + "), was: " + mustDeliverCeilingArg);
+        }
+        this.mustDeliverCeiling = mustDeliverCeilingArg;
     }
 
     // ---- KernelHandle (agent-facing API) ----------------------------------
@@ -119,7 +154,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         AgentDriver.wireKernel(agent, this);
         final AgentSlot slot = new AgentSlot(
                 agent,
-                new MpscArrayQueue<>(mustDeliverCapacity),
+                new MpscUnboundedArrayQueue<>(mustDeliverCapacity),
                 new MpscArrayQueue<>(bestEffortCapacity));
         if (agents.putIfAbsent(agent.id(), slot) != null) {
             throw new IllegalStateException("Agent already registered: " + agent.id());
@@ -179,28 +214,58 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
             slot.droppedAfterFailure.incrementAndGet();
             return;
         }
-        final MpscArrayQueue<Event> lane =
-                event.isMustDeliver() ? slot.mustDeliverLane : slot.bestEffortLane;
-        boolean accepted = lane.offer(event);
-        if (!accepted) {
-            if (event.isMustDeliver()) {
-                // Must-deliver back-pressure: spin briefly. In v1 we
-                // don't model this fully — log and drop with a warning.
-                LOG.warn("Must-deliver lane full for agent {}, dropping {} (v1)",
-                        target, event.getClass().getSimpleName());
-            } else {
-                // drop_oldest: poll the head and offer the new event.
-                lane.poll();
-                slot.overflowCount.incrementAndGet();
-                accepted = lane.offer(event);
-                if (!accepted) {
-                    LOG.warn("Best-effort lane still full after drop for agent {}", target);
-                }
+        if (event.isMustDeliver()) {
+            // Never dropped, and never blocks its producer: the lane grows. See F-002 R-04.
+            slot.mustDeliverLane.offer(event);
+            noteBacklog(slot, slot.mustDeliverLane.size());
+        } else if (!slot.bestEffortLane.offer(event)) {
+            // drop_oldest: poll the head and offer the new event.
+            slot.bestEffortLane.poll();
+            slot.overflowCount.incrementAndGet();
+            if (!slot.bestEffortLane.offer(event)) {
+                LOG.warn("Best-effort lane still full after drop for agent {}", target);
             }
         }
         if (slot.running.compareAndSet(false, true)) {
             fjp.execute(() -> drain(slot));
         }
+    }
+
+    /**
+     * Keep track of how far behind an agent is on must-deliver events.
+     * Past the lane's nominal capacity it is warned of once. Past the
+     * ceiling the agent is not draining and its backlog would otherwise
+     * grow without limit, so it is failed: what is queued and what
+     * arrives later is dropped and counted.
+     */
+    private void noteBacklog(final AgentSlot slot, final int backlog) {
+        if (backlog <= mustDeliverCapacity) {
+            return;
+        }
+        slot.backlogHighWater.accumulateAndGet(backlog, Math::max);
+        if (backlog > mustDeliverCeiling) {
+            if (!slot.failed && slot.stopOwed.compareAndSet(false, true)) {
+                slot.failed = true;
+                LOG.error("Agent {} failed: {} must-deliver events are waiting for it, past the ceiling of {}. "
+                                + "It is not draining its mailbox. Events for it are dropped from here on.",
+                        slot.agent.id(), backlog, mustDeliverCeiling);
+                transition(slot, LifecycleState.FAILED);
+            }
+        } else if (slot.backlogWarned.compareAndSet(false, true)) {
+            LOG.warn("Agent {} is falling behind: {} must-deliver events are waiting for it, past the lane's "
+                            + "nominal capacity of {}. None is dropped. It is failed if the backlog passes {}.",
+                    slot.agent.id(), backlog, mustDeliverCapacity, mustDeliverCeiling);
+        }
+    }
+
+    /**
+     * The largest number of must-deliver events that have been waiting
+     * for the agent at once, or zero if its backlog never passed the
+     * lane's nominal capacity.
+     */
+    public long mustDeliverBacklogHighWater(final AgentId target) {
+        final AgentSlot slot = agents.get(target);
+        return slot == null ? 0L : slot.backlogHighWater.get();
     }
 
     /** Number of errors the agent's handlers have thrown (test/observability use). */
@@ -290,6 +355,11 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
     private void dispatch(final AgentSlot slot, final Event event) {
         if (slot.failed) {
             slot.droppedAfterFailure.incrementAndGet();
+            if (slot.stopOwed.compareAndSet(true, false)) {
+                // Failed from a producer's thread for its backlog, which could not run a handler.
+                // Now that the agent has come back, it gets the stop every failing agent gets.
+                stopFailedAgent(slot);
+            }
             return;
         }
         try {
@@ -365,26 +435,34 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
      */
     private void fail(final AgentSlot slot) {
         slot.failed = true;
+        stopFailedAgent(slot);
+        slot.mustDeliverLane.clear();
+        slot.bestEffortLane.clear();
+        transition(slot, LifecycleState.FAILED);
+    }
+
+    private void stopFailedAgent(final AgentSlot slot) {
         try {
             AgentDriver.dispatch(slot.agent, new StopEvent(scheduler.currentTime(), FAILURE_STOP_REASON));
         } catch (final Throwable t) {
             LOG.error("Agent {} threw from its stop handler while failing; ignored", slot.agent.id(), t);
         }
-        slot.mustDeliverLane.clear();
-        slot.bestEffortLane.clear();
-        transition(slot, LifecycleState.FAILED);
     }
 
     // ---- Per-agent state record ------------------------------------------
 
     private static final class AgentSlot {
         final Agent agent;
-        final MpscArrayQueue<Event> mustDeliverLane;
+        final MpscUnboundedArrayQueue<Event> mustDeliverLane;
         final MpscArrayQueue<Event> bestEffortLane;
         final AtomicBoolean running = new AtomicBoolean();
         final AtomicLong errorCount = new AtomicLong();
         final AtomicLong overflowCount = new AtomicLong();
         final AtomicLong droppedAfterFailure = new AtomicLong();
+        final AtomicLong backlogHighWater = new AtomicLong();
+        final AtomicBoolean backlogWarned = new AtomicBoolean();
+        /** Set when a producer fails the agent for its backlog; cleared when the agent's stop handler has run. */
+        final AtomicBoolean stopOwed = new AtomicBoolean();
         /** Set once, under the guard, when the agent fails; read by producers on any thread. */
         volatile boolean failed;
         /** The latest handler error and its simulated time; touched only under the guard. */
@@ -392,7 +470,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         long lastErrorAt;
 
         AgentSlot(final Agent agentArg,
-                  final MpscArrayQueue<Event> mustDeliverLaneArg,
+                  final MpscUnboundedArrayQueue<Event> mustDeliverLaneArg,
                   final MpscArrayQueue<Event> bestEffortLaneArg) {
             this.agent = agentArg;
             this.mustDeliverLane = mustDeliverLaneArg;
