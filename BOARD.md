@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0041
+Next task ID: T-0042
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -16,13 +16,15 @@ component: CLAUDE.md + docs
 tags: docs, claude-md, cleanup
 blocked-by: []
 created: 2026-10-09
-updated: 2026-10-09
+updated: 2026-10-11
 
 **Rewrite `CLAUDE.md` for this repository**
 
 `CLAUDE.md` tells every session to read files that do not exist and describes a different project's layout; it reads as though it was copied from the market project. T-0037 checked each pointer and changed nothing. Missing: `docs/design/system/constitution.md`, `architecture.md`, `domain-model.md`, `api-contracts.md`; all four files under `docs/design/reference/`; `docs/design/components/`; `docs/design/modules/`; `.ai/_index.md`; `.ai/agents/`; `.claude/commands/`; `.settings/org.eclipse.jdt.core.prefs`. Wrong: ADRs "001–011" (there are ten), features "001–029" (there are nine), the `market-*` module names and the "Planned Module Structure" table (the modules are `simulator-*`), and build commands naming `com.soliscode.MarketApplication` and `market-1.0-SNAPSHOT.jar`.
 
 The rules the file sets for how work is done — task tracking in `BOARD.md`, a branch per task, no unilateral decomposition, the static-analysis gates and prohibited flags, the Mermaid convention — are in use and are not in question.
+
+The first criterion was answered by the user on 2026-10-11: the missing design documents do not exist elsewhere and are to be written from the simulator's design before `CLAUDE.md` is rewritten. That is T-0041, which blocks this task; `CLAUDE.md` should then refer to the documents as written.
 
 Acceptance criteria:
 - [ ] Before anything is rewritten, the user is asked whether the missing design documents (constitution, architecture, domain model, API contracts, reference docs) exist elsewhere and should be brought in, or do not exist and should stop being referenced; the answer is recorded in this task
