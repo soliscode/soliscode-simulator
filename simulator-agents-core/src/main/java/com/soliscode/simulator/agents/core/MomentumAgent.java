@@ -123,14 +123,18 @@ public class MomentumAgent extends LiquidityTakerAgent {
 
     @Override
     public void onWakeup(final WakeupContext ctx) {
-        for (int i = 0; i < instrumentCount(); i++) {
-            final long price = markTimesTwo(i);
-            if (price != NO_PRICE) {
-                sample(i, price);
-                act(i);
+        // The next arrival is scheduled whatever this one does; see MarketMakerAgent.onWakeup.
+        try {
+            for (int i = 0; i < instrumentCount(); i++) {
+                final long price = markTimesTwo(i);
+                if (price != NO_PRICE) {
+                    sample(i, price);
+                    act(i);
+                }
             }
+        } finally {
+            scheduleNextArrival();
         }
-        scheduleNextArrival();
     }
 
     /** Add a price to both moving averages. The price is the doubled mark, which leaves comparisons unchanged. */

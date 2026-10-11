@@ -25,6 +25,7 @@ final class FakeConnector implements MarketConnector {
     private final List<MarketDataSubscriptionRequest> subscriptions = new ArrayList<>();
     private MarketConnectorState state = MarketConnectorState.READY;
     private int nextId = 1;
+    private boolean broken;
 
     FakeConnector() {
         this("AGENT");
@@ -46,6 +47,9 @@ final class FakeConnector implements MarketConnector {
 
     @Override
     public ClOrdId submit(final Order order) {
+        if (broken) {
+            throw new IllegalStateException("connector bug");
+        }
         final ClOrdId id = nextId();
         sent.add(new Sent(id, order, null, null));
         return id;
@@ -79,6 +83,11 @@ final class FakeConnector implements MarketConnector {
     @Override
     public AgentId agentId() {
         return agentId;
+    }
+
+    /** Make every later submit throw something no agent expects, as a bug would. */
+    void breakSubmits() {
+        this.broken = true;
     }
 
     void setState(final MarketConnectorState newState) {

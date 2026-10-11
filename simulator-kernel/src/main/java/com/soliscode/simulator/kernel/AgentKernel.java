@@ -38,6 +38,10 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
 
     /** Default mailbox capacity per lane. Total per-agent capacity is 2x this. */
     public static final int DEFAULT_LANE_CAPACITY = 1024;
+    /** Default window within which a second handler error fails an agent: 10 simulated seconds (F-002 R-08). */
+    public static final long DEFAULT_ERROR_WINDOW_NANOS = 10_000_000_000L;
+
+    private static final String FAILURE_STOP_REASON = "failed";
 
     private static final Logger LOG = LoggerFactory.getLogger(AgentKernel.class);
 
@@ -46,6 +50,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
     private final Map<AgentId, AgentSlot> agents = new ConcurrentHashMap<>();
     private final int mustDeliverCapacity;
     private final int bestEffortCapacity;
+    private final long errorWindowNanos;
 
     public AgentKernel(final Scheduler schedulerArg, final ForkJoinPool fjpArg) {
         this(schedulerArg, fjpArg, DEFAULT_LANE_CAPACITY, DEFAULT_LANE_CAPACITY);
@@ -55,10 +60,29 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
                        final ForkJoinPool fjpArg,
                        final int mustDeliverCapacityArg,
                        final int bestEffortCapacityArg) {
+        this(schedulerArg, fjpArg, mustDeliverCapacityArg, bestEffortCapacityArg, DEFAULT_ERROR_WINDOW_NANOS);
+    }
+
+    /**
+     * @param errorWindowNanosArg simulated time within which a second
+     *                            error thrown from an agent's handlers
+     *                            fails the agent (F-002 R-08); zero
+     *                            means only two errors at the same
+     *                            instant do
+     */
+    public AgentKernel(final Scheduler schedulerArg,
+                       final ForkJoinPool fjpArg,
+                       final int mustDeliverCapacityArg,
+                       final int bestEffortCapacityArg,
+                       final long errorWindowNanosArg) {
         this.scheduler = Objects.requireNonNull(schedulerArg, "scheduler");
         this.fjp = Objects.requireNonNull(fjpArg, "fjp");
         this.mustDeliverCapacity = mustDeliverCapacityArg;
         this.bestEffortCapacity = bestEffortCapacityArg;
+        if (errorWindowNanosArg < 0L) {
+            throw new IllegalArgumentException("errorWindowNanos must not be negative, was: " + errorWindowNanosArg);
+        }
+        this.errorWindowNanos = errorWindowNanosArg;
     }
 
     // ---- KernelHandle (agent-facing API) ----------------------------------
@@ -129,7 +153,8 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
      */
     public void requestStop(final AgentId target, final @Nullable String reason) {
         final AgentSlot slot = agents.get(target);
-        if (slot == null) {
+        if (slot == null || slot.failed) {
+            // A failed agent has had its stop already and takes no further events.
             return;
         }
         transition(slot, LifecycleState.STOPPING);
@@ -148,6 +173,10 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         final AgentSlot slot = agents.get(target);
         if (slot == null) {
             LOG.warn("Dropping event for unknown agent {}: {}", target, event.getClass().getSimpleName());
+            return;
+        }
+        if (slot.failed) {
+            slot.droppedAfterFailure.incrementAndGet();
             return;
         }
         final MpscArrayQueue<Event> lane =
@@ -174,6 +203,18 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         }
     }
 
+    /** Number of errors the agent's handlers have thrown (test/observability use). */
+    public long errorCount(final AgentId target) {
+        final AgentSlot slot = agents.get(target);
+        return slot == null ? 0L : slot.errorCount.get();
+    }
+
+    /** Number of events dropped because they were addressed to the agent after it failed. */
+    public long droppedAfterFailure(final AgentId target) {
+        final AgentSlot slot = agents.get(target);
+        return slot == null ? 0L : slot.droppedAfterFailure.get();
+    }
+
     /** Returns the current per-agent overflow counter value (test/observability use). */
     public long overflowCount(final AgentId target) {
         final AgentSlot slot = agents.get(target);
@@ -197,10 +238,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         }
         if (slot.running.compareAndSet(false, true)) {
             try {
-                AgentDriver.dispatch(slot.agent, event);
-                if (event instanceof StopEvent) {
-                    transition(slot, LifecycleState.STOPPED);
-                }
+                dispatch(slot, event);
                 // After the inline dispatch, drain any events that
                 // arrived while we held the guard (e.g. async producers
                 // racing with the scheduler).
@@ -209,17 +247,8 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
                     if (next == null) {
                         break;
                     }
-                    try {
-                        AgentDriver.dispatch(slot.agent, next);
-                        if (next instanceof StopEvent) {
-                            transition(slot, LifecycleState.STOPPED);
-                        }
-                    } catch (final Throwable t) {
-                        handleHandlerError(slot, next, t);
-                    }
+                    dispatch(slot, next);
                 }
-            } catch (final Throwable t) {
-                handleHandlerError(slot, event, t);
             } finally {
                 slot.running.set(false);
             }
@@ -238,16 +267,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
                 if (event == null) {
                     break;
                 }
-                try {
-                    AgentDriver.dispatch(slot.agent, event);
-                    // Lifecycle housekeeping: after a StopEvent is processed,
-                    // transition to STOPPED.
-                    if (event instanceof StopEvent) {
-                        transition(slot, LifecycleState.STOPPED);
-                    }
-                } catch (final Throwable t) {
-                    handleHandlerError(slot, event, t);
-                }
+                dispatch(slot, event);
             }
         } finally {
             slot.running.set(false);
@@ -257,6 +277,35 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
                 if (slot.running.compareAndSet(false, true)) {
                     fjp.execute(() -> drain(slot));
                 }
+            }
+        }
+    }
+
+    /**
+     * Hand one event to the agent's handler. Called only while holding
+     * the agent's guard. An error the handler throws is caught and
+     * counted, and may fail the agent (F-002 R-08); an event for an
+     * agent that has already failed is dropped.
+     */
+    private void dispatch(final AgentSlot slot, final Event event) {
+        if (slot.failed) {
+            slot.droppedAfterFailure.incrementAndGet();
+            return;
+        }
+        try {
+            AgentDriver.dispatch(slot.agent, event);
+            // Lifecycle housekeeping: after a StopEvent is processed, transition to STOPPED.
+            if (event instanceof StopEvent) {
+                transition(slot, LifecycleState.STOPPED);
+            }
+        } catch (final Throwable t) {
+            if (event instanceof StopEvent) {
+                // Shutdown is not held up by a stop handler that throws: the agent is stopped all the same.
+                slot.errorCount.incrementAndGet();
+                LOG.error("Agent {} threw from its stop handler; stopped regardless", slot.agent.id(), t);
+                transition(slot, LifecycleState.STOPPED);
+            } else {
+                handleHandlerError(slot, event, t);
             }
         }
     }
@@ -279,16 +328,51 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
 
     private void handleErrorDuringStartup(final AgentSlot slot, final String phase, final Throwable t) {
         LOG.error("Agent {} threw during {}; transitioning to FAILED", slot.agent.id(), phase, t);
+        slot.failed = true;
         transition(slot, LifecycleState.FAILED);
     }
 
+    /**
+     * F-002 R-08. One error is logged and the agent carries on. A second
+     * within the window of the one before it, whatever the agent handled
+     * successfully in between, fails the agent. Called only while
+     * holding the agent's guard, so the slot's error fields need no
+     * synchronisation of their own.
+     */
     private void handleHandlerError(final AgentSlot slot, final Event event, final Throwable t) {
-        LOG.error("Agent {} threw handling {}; continuing",
-                slot.agent.id(), event.getClass().getSimpleName(), t);
-        // v1 walking-skeleton does not yet implement the "two-strikes"
-        // FAILED transition from ADR-004 R-08 — the error counter is
-        // collected but the threshold check lands in a later session.
+        final long now = scheduler.currentTime();
+        final String what = event.getClass().getSimpleName() + " at " + now + " ns (" + t + ")";
+        final String previous = slot.lastError;
+        final boolean secondWithinWindow = previous != null && now - slot.lastErrorAt <= errorWindowNanos;
         slot.errorCount.incrementAndGet();
+        slot.lastError = what;
+        slot.lastErrorAt = now;
+        if (!secondWithinWindow) {
+            LOG.error("Agent {} threw handling {}; continuing", slot.agent.id(), event.getClass().getSimpleName(), t);
+            return;
+        }
+        LOG.error("Agent {} failed: two handler errors within {} ns of simulated time. First: {}. Second: {}. "
+                        + "It receives no further events.",
+                slot.agent.id(), errorWindowNanos, previous, what, t);
+        fail(slot);
+    }
+
+    /**
+     * Take a running agent out of service. It is given its stop handler
+     * once, so that it can release what it holds in the world outside —
+     * a trading agent cancels its working orders — and is then {@code
+     * FAILED}: nothing more is delivered to it.
+     */
+    private void fail(final AgentSlot slot) {
+        slot.failed = true;
+        try {
+            AgentDriver.dispatch(slot.agent, new StopEvent(scheduler.currentTime(), FAILURE_STOP_REASON));
+        } catch (final Throwable t) {
+            LOG.error("Agent {} threw from its stop handler while failing; ignored", slot.agent.id(), t);
+        }
+        slot.mustDeliverLane.clear();
+        slot.bestEffortLane.clear();
+        transition(slot, LifecycleState.FAILED);
     }
 
     // ---- Per-agent state record ------------------------------------------
@@ -300,6 +384,12 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         final AtomicBoolean running = new AtomicBoolean();
         final AtomicLong errorCount = new AtomicLong();
         final AtomicLong overflowCount = new AtomicLong();
+        final AtomicLong droppedAfterFailure = new AtomicLong();
+        /** Set once, under the guard, when the agent fails; read by producers on any thread. */
+        volatile boolean failed;
+        /** The latest handler error and its simulated time; touched only under the guard. */
+        @Nullable String lastError;
+        long lastErrorAt;
 
         AgentSlot(final Agent agentArg,
                   final MpscArrayQueue<Event> mustDeliverLaneArg,

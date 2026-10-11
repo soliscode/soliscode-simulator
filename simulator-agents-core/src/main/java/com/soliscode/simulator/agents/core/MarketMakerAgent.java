@@ -116,8 +116,13 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
 
     @Override
     public void onWakeup(final WakeupContext ctx) {
-        requoteAll();
-        scheduleRequote();
+        // The timer is renewed whatever requoting does: an agent that lost its timer to one
+        // error would go quiet for the rest of the run without the kernel ever failing it.
+        try {
+            requoteAll();
+        } finally {
+            scheduleRequote();
+        }
     }
 
     @Override
