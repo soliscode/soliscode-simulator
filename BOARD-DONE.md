@@ -4,6 +4,47 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0040
+
+id: T-0040
+feature: project documentation
+component: CLAUDE.md + docs
+tags: docs, claude-md, cleanup
+blocked-by: []
+created: 2026-10-09
+updated: 2026-10-11
+
+**Rewrite `CLAUDE.md` for this repository**
+
+`CLAUDE.md` tells every session to read files that do not exist and describes a different project's layout; it reads as though it was copied from the market project. T-0037 checked each pointer and changed nothing. Missing: `docs/design/system/constitution.md`, `architecture.md`, `domain-model.md`, `api-contracts.md`; all four files under `docs/design/reference/`; `docs/design/components/`; `docs/design/modules/`; `.ai/_index.md`; `.ai/agents/`; `.claude/commands/`; `.settings/org.eclipse.jdt.core.prefs`. Wrong: ADRs "001–011" (there are ten), features "001–029" (there are nine), the `market-*` module names and the "Planned Module Structure" table (the modules are `simulator-*`), and build commands naming `com.soliscode.MarketApplication` and `market-1.0-SNAPSHOT.jar`.
+
+The rules the file sets for how work is done — task tracking in `BOARD.md`, a branch per task, no unilateral decomposition, the static-analysis gates and prohibited flags, the Mermaid convention — are in use and are not in question.
+
+The first criterion was answered by the user on 2026-10-11: the missing design documents do not exist elsewhere and are to be written from the simulator's design before `CLAUDE.md` is rewritten. That is T-0041, which blocks this task; `CLAUDE.md` should then refer to the documents as written.
+
+Also found in T-0041 and to be covered here: `CLAUDE.md` says code formatting follows Eclipse settings in `.settings/org.eclipse.jdt.core.prefs`, but `.settings/` is git-ignored and holds no formatter settings; and `.ai/templates/tech/`, which the template index describes, is empty. The eight documents written in T-0041 now exist at the paths `CLAUDE.md` names.
+
+Acceptance criteria:
+- [x] Before anything is rewritten, the user is asked whether the missing design documents (constitution, architecture, domain model, API contracts, reference docs) exist elsewhere and should be brought in, or do not exist and should stop being referenced; the answer is recorded in this task
+- [x] Every path `CLAUDE.md` names exists, or the reference is removed
+- [x] The project overview, repository layout, and module table describe this repository: its `simulator-*` modules, what each holds today, and which are still empty
+- [x] The documentation table lists what exists: the ADRs under `docs/design/system/decisions/` and features 001 to 009, with the counts right
+- [x] The navigation rules name documents that exist; "read the constitution and architecture before writing any code" is replaced by a rule that can be followed
+- [x] Build and run commands work as written from the repository root, including how to run the `validate` and `run` commands of F-008
+- [x] The dependency rule in the module section matches the module graph as built (for example, that the agent modules do not depend on the controller)
+- [x] The task-tracking, branching, no-decomposition, static-analysis, and Mermaid sections are kept, changed only where they refer to something that does not exist
+- [x] The Java tooling section is checked against what is installed and usable in this repository, and corrected or removed
+- [x] The empty "Critical Design Constraints" heading is either filled with constraints the code relies on or removed
+- [x] `AGENTS.md`, untracked in the working tree, is not touched unless the user says what it is for
+
+Outcome: `CLAUDE.md` describes this repository. The overview, layout, AI-tooling list, documentation table, navigation rules, build and run commands, and module table are rewritten from what exists; every path the file names resolves. The documentation table lists the eight documents written in T-0041, ADRs 001 to 010, and features 001 to 009. The empty "Critical Design Constraints" heading now carries the isolation rules a change is most likely to break, pointing at `constitution.md` section 7 for the rest. The task-tracking, branching, and no-decomposition sections are unchanged. The static-analysis section is unchanged except its last paragraph, which described an `errorprone.warnings.only` property the root POM does not have; it now describes the `.errorprone` marker and how to count ErrorProne findings. The Mermaid convention is kept, with one line added on marking built against designed.
+
+Java tooling, checked on 2026-10-11: the `LSP` tool and the `jdtls` binary are present, but the language server treats this repository's sources as non-project files. `workspaceSymbol` for `WallClockPacer` found nothing, and `findReferences` on it returned only the two references in its own file, though other modules use it. The section now says cross-file results cannot be relied on and that a text search is required before renaming or removing a symbol, in place of the earlier rule that `findReferences` is mandatory and sufficient. Making the language server import the Maven build was not attempted.
+
+Removed because they do not exist: `.ai/agents/`, `.ai/_index.md`, `.claude/commands/` and the slash commands, `docs/design/components/`, `docs/design/modules/`, the Eclipse formatter settings, the `market-*` module names, `MarketApplication`, and `market-1.0-SNAPSHOT.jar`.
+
+`AGENTS.md` was not touched. It is an untracked copy of the old `CLAUDE.md` addressed to Codex, and has the same wrong content this task removed from `CLAUDE.md`.
+
 ### T-0041
 
 id: T-0041
