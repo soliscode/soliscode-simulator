@@ -16,6 +16,7 @@ import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
@@ -99,6 +100,7 @@ public abstract class TradingAgent extends Agent {
 
     private boolean degradedSinceReady;
     private long sendFailures;
+    private long sendsRefusedWhileStopping;
     private long duplicateFillReports;
     private long untrackedReports;
     private long untrackedFills;
@@ -386,6 +388,16 @@ public abstract class TradingAgent extends Agent {
         return sendFailures;
     }
 
+    /**
+     * Orders and replaces the agent tried to send once it was being
+     * stopped, and so did not. A report on one of its orders can still
+     * reach a stopping agent, and a strategy's reaction to it must not
+     * put new orders into the market.
+     */
+    public final long sendsRefusedWhileStopping() {
+        return sendsRefusedWhileStopping;
+    }
+
     /** Fill reports ignored because they repeated a fill already counted. */
     public final long duplicateFillReports() {
         return duplicateFillReports;
@@ -434,6 +446,10 @@ public abstract class TradingAgent extends Agent {
                                                final TimeInForce timeInForce,
                                                final long quantity,
                                                final long priceTicks) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
         final String symbol = instruments[instrument];
         final ClOrdId id;
         try {
@@ -472,6 +488,10 @@ public abstract class TradingAgent extends Agent {
     protected final boolean replace(final OpenOrder order, final long newQuantity, final long newPriceTicks) {
         final TrackedOrder tracked = workingAndIdle(order);
         if (tracked == null) {
+            return false;
+        }
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
             return false;
         }
         final ClOrdId requestId;
@@ -682,6 +702,13 @@ public abstract class TradingAgent extends Agent {
     }
 
     // ---- internals ---------------------------------------------------------
+
+    /** Whether the kernel is stopping this agent, or has stopped or failed it. Cancels are still allowed then. */
+    private boolean isWindingDown() {
+        final LifecycleState state = state();
+        return state == LifecycleState.STOPPING || state == LifecycleState.STOPPED
+                || state == LifecycleState.FAILED;
+    }
 
     private void applyFill(final @Nullable TrackedOrder order, final ExecutionReportEvent e) {
         final int instrument = indexOf(e.instrument());

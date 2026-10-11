@@ -17,10 +17,12 @@ import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentDriver;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.Event;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.InitContext;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.StartContext;
 import com.soliscode.simulator.agent.api.StopEvent;
 import com.soliscode.simulator.agent.api.WakeupEvent;
@@ -192,6 +194,10 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
             // A failed agent has had its stop already and takes no further events.
             return;
         }
+        if (!slot.stopRequested.compareAndSet(false, true)) {
+            // Asked already: one stop, one onStop.
+            return;
+        }
         transition(slot, LifecycleState.STOPPING);
         enqueue(target, new StopEvent(scheduler.currentTime(), reason));
     }
@@ -212,6 +218,10 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         }
         if (slot.failed) {
             slot.droppedAfterFailure.incrementAndGet();
+            return;
+        }
+        if (isWithheld(slot, event)) {
+            slot.droppedAfterStop.incrementAndGet();
             return;
         }
         if (event.isMustDeliver()) {
@@ -272,6 +282,35 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
     public long errorCount(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot == null ? 0L : slot.errorCount.get();
+    }
+
+    /**
+     * Whether a stop keeps this event from the agent (F-002 R-05). Once
+     * a stop has been requested only the market's reports on the agent's
+     * own orders still reach it, so that fills are counted up to the
+     * moment it stops, along with the stop itself. Once its stop handler
+     * has run, nothing does.
+     */
+    private static boolean isWithheld(final AgentSlot slot, final Event event) {
+        if (slot.stopped) {
+            return true;
+        }
+        if (!slot.stopRequested.get()) {
+            return false;
+        }
+        return !(event instanceof ExecutionReportEvent
+                || event instanceof OrderCancelRejectEvent
+                || event instanceof StopEvent);
+    }
+
+    /**
+     * Number of events kept from the agent because a stop had been
+     * requested or it had stopped. They are dropped without a log line
+     * each.
+     */
+    public long droppedAfterStop(final AgentId target) {
+        final AgentSlot slot = agents.get(target);
+        return slot == null ? 0L : slot.droppedAfterStop.get();
     }
 
     /** Number of events dropped because they were addressed to the agent after it failed. */
@@ -362,10 +401,16 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
             }
             return;
         }
+        // Checked again here: the event may have been queued, or scheduled, before the stop was asked for.
+        if (isWithheld(slot, event)) {
+            slot.droppedAfterStop.incrementAndGet();
+            return;
+        }
         try {
             AgentDriver.dispatch(slot.agent, event);
             // Lifecycle housekeeping: after a StopEvent is processed, transition to STOPPED.
             if (event instanceof StopEvent) {
+                slot.stopped = true;
                 transition(slot, LifecycleState.STOPPED);
             }
         } catch (final Throwable t) {
@@ -373,6 +418,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
                 // Shutdown is not held up by a stop handler that throws: the agent is stopped all the same.
                 slot.errorCount.incrementAndGet();
                 LOG.error("Agent {} threw from its stop handler; stopped regardless", slot.agent.id(), t);
+                slot.stopped = true;
                 transition(slot, LifecycleState.STOPPED);
             } else {
                 handleHandlerError(slot, event, t);
@@ -459,6 +505,11 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         final AtomicLong errorCount = new AtomicLong();
         final AtomicLong overflowCount = new AtomicLong();
         final AtomicLong droppedAfterFailure = new AtomicLong();
+        final AtomicLong droppedAfterStop = new AtomicLong();
+        /** Set by the first request to stop; later requests do nothing. */
+        final AtomicBoolean stopRequested = new AtomicBoolean();
+        /** Set, under the guard, when the agent's stop handler has run; read by producers on any thread. */
+        volatile boolean stopped;
         final AtomicLong backlogHighWater = new AtomicLong();
         final AtomicBoolean backlogWarned = new AtomicBoolean();
         /** Set when a producer fails the agent for its backlog; cleared when the agent's stop handler has run. */

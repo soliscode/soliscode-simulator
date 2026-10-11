@@ -4,6 +4,38 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0043
+
+id: T-0043
+feature: F-002 Agent kernel (AC-07 delivery after stop)
+component: simulator-kernel + docs
+tags: kernel, lifecycle, stop
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-11
+
+**Stop delivering events to an agent once it is stopping or stopped**
+
+F-002 AC-07 says that once an agent is `STOPPING` no `onWakeup`, `onMarketData`, or `onExecutionReport` is invoked, and `onStop` is invoked exactly once. `AgentKernel.dispatch` checks only whether the agent has failed, so events that reach the mailbox after a stop was requested, or after the agent is `STOPPED`, are still handed to its handlers. A stopped market maker therefore still requotes on market data that arrives before its sessions are logged out. Found in T-0041.
+
+Decision, made by the user on 2026-10-11 before work started, on the first criterion: between a stop being requested and the agent's `onStop` running, execution reports and cancel rejects still reach the agent, so that fills are counted in its position. Market data, wakeups, private signals, and session-state events are dropped. A trading agent refuses to send new orders or replaces once it is stopping, so a fill cannot trigger a requote. After `onStop` has run, nothing is delivered.
+
+Acceptance criteria:
+- [x] What an agent receives between a stop being requested and its `onStop` running is decided and recorded: in particular whether execution reports still reach it, so that fills of orders it is about to cancel are counted
+- [x] After `onStop` has run the agent receives nothing: later events, its own pending wakeups included, are dropped and counted without a log line each
+- [x] An agent's own wakeups scheduled before the stop do not run its strategy after the stop is requested
+- [x] `onStop` runs exactly once however many times a stop is requested
+- [x] The run summary of F-008 is still correct: a fill that arrives after the stop request but before logout is reflected in the tally, and whether it is reflected in the agent's position follows the decision above and is stated in F-008
+- [x] Unit tests cover events of each kind arriving while `STOPPING` and after `STOPPED`, a repeated stop request, and a wakeup that falls due after the stop
+- [x] F-002 requirements and design and `domain-model.md` section 6.1 are updated; AC-07 names the test that verifies it
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome: `AgentKernel` records the first request to stop an agent and ignores later ones. From that request, an event is withheld from the agent unless it is an `ExecutionReportEvent`, an `OrderCancelRejectEvent`, or the stop itself, both when it is offered and again when it is dispatched, so that events queued or scheduled before the request are covered. Once `onStop` has run, everything is withheld. Withheld events are counted per agent (`droppedAfterStop`) and not logged. `TradingAgent` refuses a new order or a replace once its lifecycle state is `STOPPING`, `STOPPED`, or `FAILED`, counting each refusal, and can still cancel. `AgentKernelStopTest` (7 tests) and four new agent tests cover it. F-002 R-05 and AC-07, `domain-model.md`, `architecture.md`, F-005, and F-008 are updated.
+
+Consequence, stated in F-008 R-08: a report that arrives after an agent's stop handler has run is not delivered, so a fill that beats the agent's final cancel is in the run summary's fill count and traded quantity and not in the agent's position. A report that arrives after the stop is requested is queued behind the stop, so it too is not delivered.
+
+Verification: the install gate passes with 0 findings. `mvn -pl simulator-integration-test -am verify` passed in two of three runs. The failing run had the same two failures first seen under T-0042, in `TwoInstrumentSmokeTest` and `DeploymentSmokeTest`, both mid-run and so not affected by this task. The user chose on 2026-10-11 to close this task as it stands and to have the flake investigated separately: T-0047.
+
 ### T-0042
 
 id: T-0042

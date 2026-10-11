@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0047
+Next task ID: T-0048
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -8,29 +8,30 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0043
+### T-0047
 
-id: T-0043
-feature: F-002 Agent kernel (AC-07 delivery after stop)
-component: simulator-kernel + docs
-tags: kernel, lifecycle, stop
+id: T-0047
+feature: F-005 Agent behaviours / F-006 Fundamental value (smoke stability)
+component: simulator-agents-core + simulator-integration-test + docs
+tags: flake, market-maker, smoke, price-discovery
 blocked-by: []
 created: 2026-10-11
 updated: 2026-10-11
 
-**Stop delivering events to an agent once it is stopping or stopped**
+**Find and remove the cause of the intermittent price-discovery smoke failures**
 
-F-002 AC-07 says that once an agent is `STOPPING` no `onWakeup`, `onMarketData`, or `onExecutionReport` is invoked, and `onStop` is invoked exactly once. `AgentKernel.dispatch` checks only whether the agent has failed, so events that reach the mailbox after a stop was requested, or after the agent is `STOPPED`, are still handed to its handlers. A stopped market maker therefore still requotes on market data that arrives before its sessions are logged out. Found in T-0041.
+Since the market's jars were reinstalled on 2026-10-11 at 09:29, `mvn -pl simulator-integration-test -am verify` has failed in 3 of 8 full runs, always in the same two tests, and in 0 of 8 runs of those tests on their own. On the previous jars it failed in 0 of about 12 full runs. `TwoInstrumentSmokeTest` fails with the MSFT mid 10 to 11 ticks from its fundamental at sample 22 of 24 (limit 8): the mid sits at 367 and drops to 361 or 362 for one sample just as the fundamental rises past 372. `DeploymentSmokeTest.runsUnderADeploymentOfDefaults` fails on the maker's end position: once long 20 of the instrument that opened cheap, once short 100 of the one that opened dear. Recorded in the Done entries of T-0042 and T-0043, which changed nothing these tests exercise mid-run.
+
+Hypothesis, not confirmed: the market maker shades its quotes against inventory by up to 5 ticks, and with no other quotes in the book takes the last trade as fair value. When it is long and value traders buy at its shaded-down ask, that trade becomes fair value and the next quotes are lower still, until its inventory falls. A drop of 5 or 6 ticks for one sample fits, as does the noisier value trader ending long 260 MSFT in a failing deployment run, which it would buy only well below 370. Timing against the half-second samples would explain why it shows in some runs.
 
 Acceptance criteria:
-- [ ] What an agent receives between a stop being requested and its `onStop` running is decided and recorded: in particular whether execution reports still reach it, so that fills of orders it is about to cancel are counted
-- [ ] After `onStop` has run the agent receives nothing: later events, its own pending wakeups included, are dropped and counted without a log line each
-- [ ] An agent's own wakeups scheduled before the stop do not run its strategy after the stop is requested
-- [ ] `onStop` runs exactly once however many times a stop is requested
-- [ ] The run summary of F-008 is still correct: a fill that arrives after the stop request but before logout is reflected in the tally, and whether it is reflected in the agent's position follows the decision above and is stated in F-008
-- [ ] Unit tests cover events of each kind arriving while `STOPPING` and after `STOPPED`, a repeated stop request, and a wakeup that falls due after the stop
-- [ ] F-002 requirements and design and `domain-model.md` section 6.1 are updated; AC-07 names the test that verifies it
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+- [ ] The failure is reproduced on demand or its rate is measured over enough full runs to compare against: at least 10 on the current code and market
+- [ ] The cause is established from evidence in a failing run (the maker's position, quotes, fair value, and the trades around the failing sample), and the hypothesis above is confirmed or replaced
+- [ ] Whether the change of market jars, the kernel changes of T-0042 and T-0043, or neither altered the rate is established by a comparison in which each actually runs, or it is stated that this could not be determined and why
+- [ ] If the maker's fair value does follow its own shaded trades, that is fixed in the maker, with a unit test that shows fair value no longer drifts when its own quote is the only thing trading, and F-005 is updated
+- [ ] The two smokes assert what price discovery means without depending on a single sample or on which side the maker happens to end: the user is shown the proposed assertions before the tolerance or the assertion is changed
+- [ ] After the fix, 10 consecutive full runs of `mvn -pl simulator-integration-test -am verify` pass
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ### T-0044
 

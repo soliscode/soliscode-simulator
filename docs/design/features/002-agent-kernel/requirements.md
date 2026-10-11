@@ -32,6 +32,16 @@ The producer does not block because the producer is usually the FIX poll thread,
 
 Lifecycle states (kernel-driven): `NEW → INITIALIZING → CONNECTING → SUBSCRIBING → READY ↔ DEGRADED → STOPPING → STOPPED`, plus terminal `FAILED`. Transitions are not callable from agent code; the kernel transitions in response to connector state, scenario lifecycle, and error policy.
 
+**Stopping.** A stop is requested once; later requests do nothing, so `onStop` runs exactly once. From the moment a stop is requested the agent is no longer driven:
+
+- The stop travels through the mailbox, behind whatever is already queued.
+- Of what is queued ahead of it, only reports on the agent's own orders are still delivered: `ExecutionReportEvent` and `OrderCancelRejectEvent`. A fill that reached the agent's mailbox before the stop is therefore counted in its position.
+- Everything else is withheld: market data, wakeups (including ones the agent scheduled earlier that fall due later), private signals, session-state events, subscription failures, market events, and control events. Nothing of these kinds is accepted after the request either.
+- Once `onStop` has run the agent is `STOPPED` and receives nothing at all. A report on one of its orders that arrives after that, such as the confirmation of a cancel it sent in `onStop`, is not delivered.
+- Withheld events are counted per agent and not logged one by one.
+
+A `TradingAgent` also refuses to send a new order or a replace once it is stopping, stopped, or failed, so a fill delivered in that window cannot make a strategy put new orders into the market. It can still cancel. Decided with the user on 2026-10-11 (T-0043).
+
 ### R-06 — Ten overridable handlers; default implementations are no-ops
 
 The `Agent` abstract class exposes ten `onX` handlers per ADR-004 and ADR-006: `onInit`, `onStart`, `onWakeup`, `onMarketData`, `onExecutionReport`, `onSessionState`, `onMarketEvent`, `onPrivateSignal`, `onControl`, `onStop`. Each default implementation is empty (no-op) so a minimal agent overrides only what it needs.
@@ -72,7 +82,7 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 | AC-04 | A must-deliver event is delivered, in order, however many are already waiting: past the lane's nominal capacity nothing is dropped and no producer waits, with one producer or several. A full best-effort lane drops its oldest event and counts it. An agent whose must-deliver backlog passes the ceiling is failed, takes no more memory, and gets its `onStop` once when its handler returns. A flood of execution reports faster than the agent drains them all arrives. | Unit (`AgentKernelBacklogTest`) |
 | AC-05 | A handler throwing once is logged but the agent continues; throwing twice within 10s of simulated time transitions to `FAILED`, whichever handler it is and whatever succeeded in between; twice further apart does not. A failed agent gets its `onStop` once and then nothing: later events, its own wakeups, and a stop request are dropped. | Unit (`AgentKernelFailureTest`) |
 | AC-06 | Multiple producer threads enqueueing to the same agent see exactly-once-or-not-at-all delivery (no lost or duplicated events). | Unit (multi-threaded) |
-| AC-07 | When the kernel is `STOPPING`, no `onWakeup`/`onMarketData`/`onExecutionReport` is invoked; `onStop` is invoked exactly once. | Unit |
+| AC-07 | Once a stop is requested, of what is queued ahead of it only execution reports and cancel rejects reach the agent; events of every other kind, whether queued before the request or arriving after it, and wakeups already scheduled, are withheld and counted. After `onStop` nothing is delivered, order reports included. `onStop` runs exactly once however often a stop is requested. | Unit (`AgentKernelStopTest`) |
 | AC-08 | The default `onStop` of a `TradingAgent` invokes `cancelAllOpenOrders()` exactly once. | Unit (with mock connector) |
 | AC-09 | The 10 handlers are public/protected methods on `Agent` with the documented signatures from ADR-004 + ADR-006. | Compile-time + Unit |
 | AC-10 | A drain task that finds the mailbox empty releases the guard; a producer arriving after release atomically re-arms the guard and submits a new drain task. | Unit (multi-threaded) |

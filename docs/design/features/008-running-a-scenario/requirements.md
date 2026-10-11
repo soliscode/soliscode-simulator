@@ -51,6 +51,8 @@ It then prints its summary and exits 0. After a signal the exit status is still 
 
 The summary gives the scenario id, the simulated time run, and whether the run reached its duration or was stopped. For each agent it gives the session name, population and index, kind, the number of fill reports the market delivered to it, the total quantity of those fills, its final position in each instrument it trades, and `FAILED` if the kernel took it out of service. Fill counts and quantities are taken from the reports as they arrive, independently of the agents' own bookkeeping.
 
+The two can differ by what trades in the last moments of a run. The fill count and traded quantity include every fill report the market delivered until the sessions were logged out. An agent's position includes the fills that reached it before its stop handler ran, and not ones after (F-002 R-05). So an order that fills in the short interval between an agent stopping and its cancel taking effect shows in that agent's traded quantity and not in its position.
+
 ### R-09 — A market maker does not trade with itself
 
 `LiquidityProviderAgent` never sends a quote to a price that would trade with the agent's own orders on the other side of the same instrument, counting each such order at the price the market last confirmed and at the price any replace in flight asks for. When both quotes move the same way, the leading side moves at once and the trailing side stops one tick short of the leading side's standing price, completing on a later requote.
@@ -108,7 +110,7 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 - **A run interrupted while agents are still connecting** — the stop takes effect at the first step. Connecting is not interrupted.
 - **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues and still ends at its duration or on a signal.
 - **An agent that fails** — the kernel takes it out of service after two handler errors within its window (F-002 R-08), having let it cancel its orders, and the run continues with the rest. At the end it counts as stopped, its summary line ends `FAILED`, and its figures are as of when it failed. The exit status is still 0: the run completed.
-- **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out.
+- **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out, and a stopped agent is not told of the confirmations or of a fill that beat its cancel (R-08).
 
 ## Out of Scope (this slice)
 
