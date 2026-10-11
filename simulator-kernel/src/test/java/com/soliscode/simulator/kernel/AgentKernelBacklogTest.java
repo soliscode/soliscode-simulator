@@ -157,20 +157,23 @@ final class AgentKernelBacklogTest {
     }
 
     @Test
-    void aStopRequestedBehindABacklogIsHandledAfterIt() throws InterruptedException {
+    void aStopRequestedBehindABacklogOfOrderReportsIsHandledAfterThem() throws InterruptedException {
         kernel.register(agent);
         agent.hold();
-        final int count = 3 * CAPACITY;
-        for (int i = 0; i < count; i++) {
-            kernel.enqueue(ID, signal(0, i));
-        }
+        kernel.enqueue(ID, signal(0, 0));
         agent.awaitEntered();
+        final int count = 3 * CAPACITY;
+        final ClOrdId order = new ClOrdId("ORDER-1");
+        for (int i = 1; i <= count; i++) {
+            kernel.enqueue(ID, new ExecutionReportEvent(i, order, null, "AAPL", Side.BUY,
+                    ExecType.TRADE, count - i, i, 1L, 100L, null));
+        }
 
         kernel.requestStop(ID, "run-end");
         agent.release();
         settle();
 
-        assertThat(agent.signals).as("everything queued before the stop was delivered first").hasSize(count);
+        assertThat(agent.reports).as("every report queued before the stop was delivered first").hasSize(count);
         assertThat(agent.stops).containsExactly("run-end");
         assertThat(agent.state()).isEqualTo(LifecycleState.STOPPED);
     }
@@ -273,6 +276,7 @@ final class AgentKernelBacklogTest {
 
         final List<PrivateSignal> signals = new CopyOnWriteArrayList<>();
         final List<MarketDataEvent> marketData = new CopyOnWriteArrayList<>();
+        final List<ExecutionReportEvent> reports = new CopyOnWriteArrayList<>();
         final List<@Nullable String> stops = new CopyOnWriteArrayList<>();
         private final CountDownLatch entered = new CountDownLatch(1);
         private volatile @Nullable CountDownLatch gate;
@@ -319,6 +323,11 @@ final class AgentKernelBacklogTest {
         @Override
         public void onMarketData(final MarketDataEvent e) {
             marketData.add(e);
+        }
+
+        @Override
+        public void onExecutionReport(final ExecutionReportEvent e) {
+            reports.add(e);
         }
 
         @Override

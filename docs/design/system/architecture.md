@@ -246,7 +246,7 @@ This section describes the objects that exist during a run and who owns them. **
 | Before registration | `ScenarioRunner` opens every agent's FIX sessions and waits for each connector to report `READY`. Only then is any agent registered. |
 | `AgentKernel.register` | Runs synchronously on the caller's thread: `INITIALIZING`, `onInit`, then `CONNECTING`, `SUBSCRIBING`, and `READY` in immediate succession, then `onStart`. The two middle states are passed through without waiting, because the connector is already up. An agent subscribes to market data itself, from `onStart`. |
 | Running | Events are delivered in the order described in section 6. The kernel never moves an agent to `DEGRADED`, and does not pause delivery when a session drops. The agent learns of a drop from a `SessionStateEvent`, and its connector refuses sends until it recovers. |
-| `requestStop` | `STOPPING`, then a `StopEvent` through the mailbox, `onStop`, then `STOPPED`. |
+| `requestStop` | `STOPPING`, then a `StopEvent` through the mailbox, `onStop`, then `STOPPED`. While `STOPPING`, only execution reports and cancel rejects already queued are still delivered. Once `STOPPED`, nothing is. A repeated request does nothing. |
 | Failure | An error from `onInit` or `onStart` fails the agent at once. Later, a second handler error within the window of the previous one (10 simulated seconds by default) gives the agent its `onStop` once, clears its mailbox, and marks it `FAILED`. Events for a failed agent are counted and dropped. |
 
 This is narrower than the state machine in [ADR-004](decisions/004-agent-architecture.md), which has the kernel drive `CONNECTING` and `SUBSCRIBING` asynchronously and pause delivery in `DEGRADED`. See section 9.

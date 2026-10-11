@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import com.soliscode.simulator.agent.api.AgentDriver;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
@@ -326,5 +327,21 @@ final class MarketMakerAgentTest {
         maker.onSessionState(Events.state(MarketConnectorState.READY));
 
         assertThat(connector.orders()).hasSize(2);
+    }
+
+    @Test
+    void shouldNotRequoteOnAFillThatArrivesWhileItIsBeingStopped() {
+        maker.onStart(new StartContext(kernel));
+        final OpenOrder bid = maker.bidQuote(0);
+        assertThat(bid).isNotNull();
+        connector.clear();
+        AgentDriver.setLifecycleState(maker, LifecycleState.STOPPING);
+
+        // Its whole bid is filled. A running maker would post a new one.
+        maker.onExecutionReport(Events.fill(bid.clOrdId(), Side.BUY, QUOTE_SIZE, 98, QUOTE_SIZE, 0));
+
+        assertThat(maker.position(0)).as("the fill is counted").isEqualTo(QUOTE_SIZE);
+        assertThat(connector.sent()).as("and nothing new goes to the market").isEmpty();
+        assertThat(maker.sendsRefusedWhileStopping()).isPositive();
     }
 }

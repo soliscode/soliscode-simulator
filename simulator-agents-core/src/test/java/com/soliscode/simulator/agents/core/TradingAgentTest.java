@@ -6,9 +6,11 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.soliscode.simulator.agent.api.AgentDriver;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.Side;
@@ -575,5 +577,48 @@ final class TradingAgentTest {
         assertThat(allocated)
                 .as("bytes allocated applying %d fills and %d market-data updates", rounds * 2, rounds)
                 .isLessThan(ALLOCATION_NOISE_BYTES);
+    }
+
+    // ---- stopping ----------------------------------------------------------
+
+    @Test
+    void shouldRefuseNewOrdersAndReplacesOnceItIsBeingStoppedButStillCancel() {
+        final OpenOrder resting = agent.buy(100, 50);
+        assertThat(resting).isNotNull();
+        agent.onExecutionReport(Events.acknowledged(resting.clOrdId(), Side.BUY, 100));
+        connector.clear();
+
+        AgentDriver.setLifecycleState(agent, LifecycleState.STOPPING);
+
+        assertThat(agent.buy(10, 50)).as("no new order from a stopping agent").isNull();
+        assertThat(agent.replaceOrder(resting, 200, 51)).as("and no replace").isFalse();
+        assertThat(agent.sendsRefusedWhileStopping()).isEqualTo(2L);
+        assertThat(agent.sendFailures()).as("refusing is not a connector failure").isZero();
+        assertThat(connector.sent()).isEmpty();
+
+        assertThat(agent.cancelAll()).as("cancelling what it has working is what stopping is for").isEqualTo(1);
+        assertThat(connector.cancels()).hasSize(1);
+    }
+
+    @Test
+    void shouldStillCountAFillThatArrivesWhileItIsBeingStopped() {
+        final OpenOrder resting = agent.buy(100, 50);
+        assertThat(resting).isNotNull();
+        AgentDriver.setLifecycleState(agent, LifecycleState.STOPPING);
+
+        agent.onExecutionReport(Events.fill(resting.clOrdId(), Side.BUY, 40, 50, 40, 60));
+
+        assertThat(agent.position(0)).isEqualTo(40L);
+    }
+
+    @Test
+    void shouldRefuseToSendOnceStoppedOrFailed() {
+        AgentDriver.setLifecycleState(agent, LifecycleState.STOPPED);
+        assertThat(agent.buy(10, 50)).isNull();
+        AgentDriver.setLifecycleState(agent, LifecycleState.FAILED);
+        assertThat(agent.sell(10, 50)).isNull();
+
+        assertThat(agent.sendsRefusedWhileStopping()).isEqualTo(2L);
+        assertThat(connector.sent()).isEmpty();
     }
 }

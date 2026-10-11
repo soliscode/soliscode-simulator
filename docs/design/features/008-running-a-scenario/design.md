@@ -123,6 +123,7 @@ sequenceDiagram
 ## Open Questions
 
 - **The sibling market accepts a logon from a CompID it does not know.** It warns in its own log and the session stays up, so a scenario with more agents than the market has sessions starts normally. The run cannot tell. Whether the market should refuse such a logon is a question for the market project.
+- **Positions can trail the tally at the end.** A stopped agent receives nothing, so a fill that beats its cancel is in the tally and not in its position (R-08). Waiting for cancel confirmations before stopping the agent would close the gap, at the cost of a slower shutdown and a wait that must be bounded.
 - **Cancels are sent, not confirmed, before logout.** An order whose cancel the market has not processed when the session ends stays in the book, since the fixture market does not cancel on disconnect.
 - **The summary reads agent state from the runner's thread.** It does so after every agent has stopped. A report while the run is going needs the state published safely (F-005 open question, ADR-010).
 - **The shutdown hook halts the JVM.** Other shutdown hooks, such as a logging framework's flush, do not run after it.

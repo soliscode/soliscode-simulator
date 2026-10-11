@@ -159,15 +159,15 @@ stateDiagram-v2
 | INITIALIZING → FAILED | `onInit` throws | — | Logged. `onStop` is not called: the agent never started |
 | READY → FAILED | `onStart` throws | — | Logged. `onStop` is not called |
 | READY → FAILED | A handler throws | A previous handler error occurred no more than the error window ago (default 10 simulated seconds) | `onStop` is called once with reason `failed`, both mailbox lanes are cleared, nothing more is delivered |
-| READY → STOPPING | `AgentKernel.requestStop` | Agent has not failed | A `StopEvent` is enqueued |
-| STOPPING → STOPPED | The `StopEvent` is handled | — | `onStop` is called. If it throws, the error is logged and the agent is `STOPPED` all the same |
+| READY → STOPPING | `AgentKernel.requestStop` | Agent has not failed, and no stop has been requested before | A `StopEvent` is enqueued. From here only reports on the agent's own orders are still delivered |
+| STOPPING → STOPPED | The `StopEvent` is handled | — | `onStop` is called. If it throws, the error is logged and the agent is `STOPPED` all the same. From here nothing is delivered |
 
 Points an agent author should know:
 
 - **`CONNECTING` and `SUBSCRIBING` do no work.** In a run, an agent's sessions are logged on before the agent is registered, so by the time `onInit` runs the connector is already `READY`. Agents subscribe to market data from `onStart`.
 - **One handler error is survivable, two close together are not.** The first error is logged and the agent carries on. A second error within the window of the one before fails the agent, whichever handlers threw and whatever succeeded in between. The window runs from the latest error, so errors that keep arriving further apart than the window never fail the agent.
 - **`DEGRADED` is never entered.** The kernel does not couple the agent's lifecycle to its connector. A dropped session shows up as a `SessionStateEvent`, not as a lifecycle change.
-- **Lifecycle state does not gate delivery.** The only state the kernel checks before calling a handler is failure. Events that reach the mailbox while an agent is `STOPPING` or `STOPPED` are still handed to it.
+- **A stop cuts delivery off in two steps.** Once a stop is requested, of what is still queued for the agent only execution reports and cancel rejects are delivered, so that fills are counted. Market data, wakeups, private signals, and the rest are withheld. Once `onStop` has run, nothing is delivered. A second request to stop does nothing. A `TradingAgent` refuses to send a new order or a replace from the moment it is stopping. It can still cancel.
 - **A `TradingAgent` cancels its working orders in `onStop`**, both on an ordinary stop and when the kernel fails it.
 
 Sources: [ADR-004](decisions/004-agent-architecture.md), [F-002](../features/002-agent-kernel/requirements.md) R-05, R-08.
