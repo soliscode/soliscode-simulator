@@ -110,6 +110,7 @@ final class TwoInstrumentSmokeTest {
 
         final double[][] gaps = new double[INSTRUMENTS.size()][SAMPLES];
         final StringBuilder[] paths = {new StringBuilder(), new StringBuilder()};
+        final StringBuilder[] details = {new StringBuilder(), new StringBuilder()};
         for (int sample = 0; sample < SAMPLES; sample++) {
             f.runPaced(SAMPLE_EVERY_NANOS, STEP_NANOS);
             for (int i = 0; i < INSTRUMENTS.size(); i++) {
@@ -117,11 +118,17 @@ final class TwoInstrumentSmokeTest {
                 final double market = mid(maker, i);
                 gaps[i][sample] = market - fundamental;
                 paths[i].append(String.format(" %.1f/%.1f", market, fundamental));
+                // What the maker was doing at this sample, for when a run goes wrong: its position,
+                // the book as it sees it, what it takes as fair, and the last trade.
+                details[i].append(String.format(" [%d pos=%d book=%d/%d fair=%d last=%d]", sample,
+                        maker.position(i), maker.bestBid(i), maker.bestAsk(i), maker.fairValue(i),
+                        maker.lastTradePrice(i)));
             }
         }
         engine.stop();
         for (int i = 0; i < INSTRUMENTS.size(); i++) {
             LOG.info("Two-instrument smoke: {} market/fundamental every 0.5 s:{}", INSTRUMENTS.get(i), paths[i]);
+            LOG.info("Two-instrument smoke: {} maker detail:{}", INSTRUMENTS.get(i), details[i]);
         }
 
         // Settle the books before reading them.
