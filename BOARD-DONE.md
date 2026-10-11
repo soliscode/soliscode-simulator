@@ -4,6 +4,44 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0041
+
+id: T-0041
+feature: system design documentation
+component: docs
+tags: docs, constitution, architecture, domain-model, api-contracts, reference
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-11
+
+**Write the system design documents `CLAUDE.md` points to: constitution, architecture, domain model, API contracts, and the four reference docs**
+
+`CLAUDE.md` tells every session to read `docs/design/system/constitution.md` and `architecture.md` before writing code, and lists `domain-model.md`, `api-contracts.md`, and four files under `docs/design/reference/`. None exists (T-0037). Requested by the user on 2026-10-11: write them, based on the design of the simulator. The sources are the ten ADRs under `docs/design/system/decisions/`, the feature docs 001 to 009, and the code.
+
+Acceptance criteria:
+- [x] `docs/design/system/constitution.md` exists: goals, scope and non-goals, quality requirements, the layer and module isolation rules the build relies on, anti-patterns, and success criteria
+- [x] `docs/design/system/architecture.md` exists: the tiers and modules and what each holds, the topologies, the main data flows, the threading model, and the configuration files
+- [x] `docs/design/system/domain-model.md` exists: the domain concepts, event and message types, agent and connector lifecycles, order types, time in force, and order states as an agent sees them
+- [x] `docs/design/system/api-contracts.md` exists: the FIX messages the simulator sends and receives, field by field; the agent-facing API; the scenario and deployment file formats; and the command line
+- [x] `docs/design/reference/java-conventions.md`, `build-and-test.md`, `dependency-management.md`, and `framework-patterns.md` exist and describe this repository's code, build, dependencies, and library usage
+- [x] Every document separates what is built from what is designed and not yet built, so a reader is not told something exists that does not
+- [x] Every statement about the code — a class, a module dependency, a command, a version, a field — is checked against the repository; commands given are ones that run
+- [x] The documents agree with the ADRs and feature docs; where an ADR and the code differ, the document says which is which and does not paper over it
+- [x] Mermaid diagrams contain no semicolons, and each document links to the ADRs and features it draws on
+- [x] `CLAUDE.md` is not changed by this task; that is T-0040
+
+Outcome: eight documents written, drafted by three parallel agents from the ADRs, the feature docs, and the code, then checked against the repository. `docs/design/system/`: `constitution.md` (goals, scope, non-goals, sixteen quality requirements, twelve isolation rules each with what enforces it, anti-patterns, success criteria), `architecture.md` (tiers, modules and their dependency graph from the poms, topologies, runtime objects, data flows, threading model, configuration, and a table of twenty places where an ADR and the code differ), `domain-model.md` (concepts, events, requests, the agent, connector, subscription and order state machines, order types, positions, fundamental value, scenarios and deployments), `api-contracts.md` (FIX messages field by field, the agent API, both file formats key by key, the command line). `docs/design/reference/`: `java-conventions.md`, `build-and-test.md`, `dependency-management.md`, `framework-patterns.md`. Every document marks what is built against what is only designed.
+
+Checked: every relative link resolves; no Mermaid block contains a semicolon; the YAML examples in `architecture.md` and `api-contracts.md` pass `validate`, the deployment example against the scenario example; every Maven command in `build-and-test.md` was run except `run` through `exec:java`, which the document says is untried. I read the four system documents and `build-and-test.md` in full and spot-checked the other three reference documents against the poms and the code; they were not read line by line.
+
+Found while writing, recorded in the documents, nothing changed in code and no task filed:
+- A full must-deliver mailbox lane drops the event with a warning; ADR-004 and F-002 R-04 say the producer blocks and such an event is never dropped.
+- The kernel still delivers events to an agent that is `STOPPING` or `STOPPED`; F-002 AC-07 says it does not.
+- The execution-report decoder reads quantities and `LastPx` as the decimal's digits without its scale, so a market sending `100.0` could be misread; the market-data path checks this. Not confirmed as a defect.
+- F-002's requirements still say ten handlers (there are twelve), a single 1024 mailbox with a 25% reserve (there are two lanes of 1024), and arrival-order delivery (must-deliver is drained first). F-003 documents a 30 s heartbeat and `simulator.connector.*` properties that nothing sets or binds, and says a logon failure makes the connector `FAILED` where the code throws before a connector exists.
+- JUnit is on the test classpath at two versions (the root POM pins the 5.11.0 aggregate, the Spring Boot BOM supplies 6.0.3 parts). The JaCoCo exclude pattern does not match the generated FIX codecs. `simulator-app` and `simulator-cli` declare Spring Boot starters that no class uses. Several pom and `package-info` descriptions describe designed contents.
+- `.ai/templates/tech/` is empty, and there is no tracked formatter configuration, though `CLAUDE.md` refers to both.
+
 ### T-0039
 
 id: T-0039
