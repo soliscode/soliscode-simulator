@@ -4,6 +4,39 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0044
+
+id: T-0044
+feature: F-003 MarketConnector (execution-report numeric fields)
+component: simulator-connector + docs
+tags: connector, fix, decoding, execution-report
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-13
+
+**Read execution-report quantities and prices with their decimal scale, and reject a report that is not in whole units**
+
+`ArtioInboundSessionHandler` reads `LeavesQty`, `CumQty`, `LastQty`, and `LastPx` from an execution report with `DecimalFloat.value()`, which is the number's digits without its scale. If a market writes `38=100.0` or `31=101.50`, the simulator may read 1000 and 10150. The market-data decoder already checks for this and rejects a fractional price or size. The sibling market sends whole numbers, which is why nothing has failed; whether Artio normalises trailing zeros before the handler sees the value has not been checked. Found in T-0041.
+
+Outcome (2026-10-13): the four fields are now read through `FixDecimals.wholeNumber`, which applies the scale and refuses a non-zero fraction; the market-data decoder, where the check was first written, uses the same method (F-003 R-16, AC-29).
+
+What the decoder yields was measured first, by `ArtioInboundSessionHandlerExecutionReportTest.artioYieldsTheDigitsAndTheScaleAsWritten`, and it is not what the task feared. On Artio 0.177, for each of the four fields: `100`, `100.0`, and `100.00` all decode to `value()` 100 with `scale()` 0, because Artio drops trailing zeros as it decodes; `100.5` decodes to `value()` 1005 with `scale()` 1. So a whole number written with zeros after the point was already read correctly. The defect was the fractional case: a quantity of 100.5 was delivered as 1,005 and a price of 101.50 as 10,150. The table is in the F-003 design, "Execution-report numbers". The handler no longer depends on Artio's normalising, it applies the scale itself.
+
+A report with a fractional value in any of the four is now dropped whole, counted as an inbound decode failure, and logged at ERROR with the raw message, through the handler's existing catch. Two further cases are refused that were delivered before, because the shared method refuses them: a field that is not a number, and a report with no `LeavesQty` or `CumQty`, both of which FIX 4.4 requires. The full integration run delivered every report the market sent: the only refusals in its log are the eight the new unit tests provoke.
+
+Other numeric fields on the order path: there are none to change. The execution report's other fields the connector reads are characters and strings, and an `OrderCancelReject` carries `CxlRejReason` and `CxlRejResponseTo`, an integer and a character.
+
+Tests: 22 in `ArtioInboundSessionHandlerExecutionReportTest`, each field with whole, trailing-zero, and fractional values, reports mixing them, a missing and a non-numeric field. `api-contracts.md` section 2.6, the F-003 requirements and design, and `framework-patterns.md` are updated. Install gate and full `verify` (21 integration tests) pass with 0 findings.
+
+Acceptance criteria:
+- [x] It is established by a test what the decoder yields today for `100`, `100.0`, `100.00`, and `100.5` in each of the four fields, and the result is recorded in the F-003 design
+- [x] A value with a zero fractional part is read as the whole number it is, whatever scale it was written with
+- [x] A value with a non-zero fractional part is not delivered as if it were whole: the report is handled as the market-data path handles one, counted as a decode failure and logged with the raw message, and the F-003 requirements say so
+- [x] The same check is applied to any other inbound numeric field the connector reads on the order path
+- [x] Unit tests cover each field with whole, trailing-zero, and fractional values, and a report mixing them
+- [x] The note in `api-contracts.md` section 2.6 that this path does not check is replaced by what it now does
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0048
 
 id: T-0048

@@ -112,6 +112,16 @@ The engine's and the library's monitoring files are placed there explicitly. Lef
 
 An engine log directory the caller supplies (`BootstrapConfig.engineLogDir`) is the caller's. Artio empties it when the engine starts, and the connector leaves it and its contents in place when it closes. Everything else still goes to the working directory.
 
+### R-16 — Execution-report quantities and prices are whole numbers, or the report is refused
+
+`LeavesQty` (151), `CumQty` (14), `LastQty` (32), and `LastPx` (31) are FIX decimals. The simulator works in whole units and integer ticks (R-07, R-11), so each is read as the whole number it is, whatever scale it was written with: `100`, `100.0`, and `100.00` are the same quantity.
+
+A value with a non-zero fractional part cannot be represented. The report carrying it is not delivered with the value rounded or misread: the whole report is dropped, counted as an inbound decode failure, and logged at ERROR with the raw message. The same happens when one of these fields is not a number, and when `LeavesQty` or `CumQty`, which every execution report must carry, is absent. `LastQty` and `LastPx` may be absent and are then delivered as 0. This is the rule R-11 applies to market-data prices and sizes, and one piece of code applies both.
+
+A dropped report is not recovered: the agent does not learn of that fill or state change, and its record of the order is wrong until a later report for the same order corrects it. The decode-failure count is what shows it happened; the integration tests assert it is zero.
+
+These four are the only decimal fields the connector reads on the order path. An `OrderCancelReject` carries none.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -147,6 +157,7 @@ An engine log directory the caller supplies (`BootstrapConfig.engineLogDir`) is 
 | AC-26 | A subscription the market rejects, or that is still unconfirmed after the allowed requests, produces a `MarketDataSubscriptionFailedEvent` and is not sent or restored again. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 | AC-27 | A subscription sent before the market has acquired the session still takes effect. | Integration (`FirstSubscribeSmokeTest`) |
 | AC-28 | A runtime that is started and closed leaves no working directory, and its Aeron directory, engine logs, and both monitoring files were inside it; a start that fails part-way leaves none either and no poll thread; an engine log directory the caller supplied is still there with its contents after close. However a run ends, the simulator's directories in the temporary folder are as they were before it. | Unit (`ArtioConnectorBootstrapLifecycleTest`), Integration (`ScenarioRunSmokeTest`) |
+| AC-29 | For each of `LeavesQty`, `CumQty`, `LastQty`, and `LastPx`: a whole value and the same value written with trailing zeros are delivered as that number; a value with a non-zero fractional part, a value that is not a number, or a missing `LeavesQty` or `CumQty` drops the report, counts one decode failure, and leaves the handler reading later reports normally. A report mixing whole numbers written different ways is read correctly, and one fractional field among whole ones drops the whole report. | Unit (`ArtioInboundSessionHandlerExecutionReportTest`) |
 
 ## Configuration
 

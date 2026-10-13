@@ -91,13 +91,30 @@ The connector implements Artio's `SessionHandler` interface. On each callback:
 
 `OrderCancelReject` is decoded with the generated `OrderCancelRejectDecoder`. The handler resets `ExecutionReportDecoder` and `OrderCancelRejectDecoder` before every decode: Artio decoders keep optional-field flags across calls, so without the reset an `OrigClOrdID`, `LastQty`, or `Text` from one report would appear on the next report that omits it.
 
+#### Execution-report numbers
+
+`LeavesQty`, `CumQty`, `LastQty`, and `LastPx` come out of the generated decoder as Artio `DecimalFloat`s: digits (`value()`) and a scale. `FixDecimals.wholeNumber` turns one into a `long`, dividing the digits by ten for each place of scale and throwing if a digit it would discard is not zero, or if the field is absent or not a number (R-16). The throw lands in the handler's existing `catch`, which counts the decode failure and logs the raw message at ERROR. `InboundMarketDataDecoder` uses the same method for `MDEntryPx` and `MDEntrySize`, where the check was first written.
+
+What the decoder yields was measured by `ArtioInboundSessionHandlerExecutionReportTest.artioYieldsTheDigitsAndTheScaleAsWritten`, the same for each of the four fields, on Artio 0.177:
+
+| On the wire | `value()` | `scale()` | Read before T-0044 | Read now |
+|-------------|-----------|-----------|--------------------|----------|
+| `100` | 100 | 0 | 100 | 100 |
+| `100.0` | 100 | 0 | 100 | 100 |
+| `100.00` | 100 | 0 | 100 | 100 |
+| `100.5` | 1005 | 1 | 1005 | report refused |
+
+Artio drops trailing zeros as it decodes, so a whole number written with a fractional part of zeros was already read correctly: the handler used `value()` alone, and for scale 0 that is the number. The defect was the fractional case, where a quantity of 100.5 was delivered as 1,005 and a price of 101.50 as 10,150. The handler no longer relies on Artio's normalising: it applies the scale itself, so the result is right whatever a later Artio version does with trailing zeros.
+
+Before T-0044 a report with no `LeavesQty` or `CumQty` was delivered with whatever `value()` gives for an absent field. It is now refused.
+
 #### Market-data decoding
 
 `ArtioInboundSessionHandler` routes 35=W and 35=X to an `InboundMarketDataDecoder`. There is one handler, and so one decoder, per acquired Artio session; all of its state is confined to the library poll thread.
 
 The decoder wraps the generated `MarketDataSnapshotFullRefreshDecoder` and `MarketDataIncrementalRefreshDecoder` and adds the per-instrument books. Decoding runs in three passes so that a bad message cannot corrupt the book:
 
-1. **Read** the Artio decoder (reset first, for the same reason as above) into reusable primitive scratch arrays, one slot per MD entry, walking exactly the number of entries `NoMDEntries` (268) declares. Prices and sizes are converted from `DecimalFloat` to whole numbers here.
+1. **Read** the Artio decoder (reset first, for the same reason as above) into reusable primitive scratch arrays, one slot per MD entry, walking exactly the number of entries `NoMDEntries` (268) declares. Prices and sizes are converted from `DecimalFloat` to whole numbers here, by `FixDecimals.wholeNumber` (see above).
 2. **Validate** the whole message: an instrument is named and is the same wherever it appears, and every bid / offer / trade entry has the type, price, size, and action it needs.
 3. **Apply** to the instrument's book — replace on 35=W, delta on 35=X — and build the event from the result.
 

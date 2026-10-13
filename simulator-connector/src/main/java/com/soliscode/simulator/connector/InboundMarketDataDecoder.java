@@ -11,7 +11,6 @@ import com.soliscode.simulator.agent.api.MarketDataEvent.DepthLevel;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 
-import uk.co.real_logic.artio.fields.DecimalFloat;
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
 
 /**
@@ -140,11 +139,11 @@ final class InboundMarketDataDecoder {
             final int slot = startEntry();
             entryType[slot] = charField(entry.mDEntryType());
             if (entry.hasMDEntryPx()) {
-                entryPrice[slot] = wholeNumber(entry.mDEntryPx(), "MDEntryPx (270)");
+                entryPrice[slot] = FixDecimals.wholeNumber(entry.mDEntryPx(), "MDEntryPx (270)");
                 entryHasPrice[slot] = true;
             }
             if (entry.hasMDEntrySize()) {
-                entrySize[slot] = wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
+                entrySize[slot] = FixDecimals.wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
                 entryHasSize[slot] = true;
             }
             entry = entry.next();
@@ -171,11 +170,11 @@ final class InboundMarketDataDecoder {
             // FIX 4.4 names the instrument inside each 35=X entry.
             onSymbol(entry.symbol(), entry.symbolLength());
             if (entry.hasMDEntryPx()) {
-                entryPrice[slot] = wholeNumber(entry.mDEntryPx(), "MDEntryPx (270)");
+                entryPrice[slot] = FixDecimals.wholeNumber(entry.mDEntryPx(), "MDEntryPx (270)");
                 entryHasPrice[slot] = true;
             }
             if (entry.hasMDEntrySize()) {
-                entrySize[slot] = wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
+                entrySize[slot] = FixDecimals.wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
                 entryHasSize[slot] = true;
             }
             entry = entry.next();
@@ -226,22 +225,6 @@ final class InboundMarketDataDecoder {
 
     private static byte charField(final char value) {
         return value == ARTIO_MISSING_CHAR ? UNSET : (byte) value;
-    }
-
-    /** Convert a FIX decimal to a long, rejecting any non-zero fractional part. */
-    private static long wholeNumber(final DecimalFloat value, final String field) {
-        if (value.isNaNValue()) {
-            throw new IllegalArgumentException(field + " is not numeric");
-        }
-        long unscaled = value.value();
-        for (int i = value.scale(); i > 0; i--) {
-            if (unscaled % 10L != 0L) {
-                throw new IllegalArgumentException(
-                        field + " has a fractional value, which integer ticks cannot represent");
-            }
-            unscaled /= 10L;
-        }
-        return unscaled;
     }
 
     // ---- pass 2: validate --------------------------------------------------
