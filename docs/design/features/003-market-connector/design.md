@@ -150,15 +150,21 @@ Transition triggers:
 
 ### Session lifecycle
 
-`connect()`:
-1. Starts the per-JVM `FixLibrary` on first call (lazy, idempotent).
-2. Creates two `SessionConfiguration`s — `<agentId>.OE` and `<agentId>.MD` — and initiates them via `FixLibrary.initiate(...)`.
-3. Awaits `onSessionLogon` for both. If `simulator.connector.logon.timeout` elapses without both logons, transitions to `FAILED`.
+Creating a connector (`ArtioConnectorBootstrap.createSplitConnector`, `createSharedConnector`):
+1. Starts the Artio runtime on first call (lazy, idempotent). The library is configured with `defaultHeartbeatIntervalInS`, which is the `HeartBtInt` every session it initiates proposes (R-06).
+2. Builds a `SessionConfiguration` for `<agentId>.OE` and initiates it with `FixLibrary.initiate(...)`, waiting on the `Reply` up to the logon timeout. Then the same for `<agentId>.MD`. In shared mode there is one session, named by the agent id.
+3. If a reply does not complete with a session, throws `ArtioInitiationException`. No connector exists yet, so nothing becomes `FAILED` and no event is emitted (R-05).
+4. Wraps each session in an `ArtioSessionSender`, constructs the `ArtioMarketConnector`, registers it under each session id, attaches the reconnector, the subscription-confirmation timer, and the logout timeout, and reports both sessions up, which takes it to `READY`.
 
-`disconnect()`:
+`disconnect()` (R-09):
 1. Transitions state to `STOPPING`.
-2. Calls `Session.requestDisconnect()` on each constituent session — this initiates a FIX `Logout` flow.
-3. Awaits the matching `onSessionDisconnected` callbacks. After both: transitions to `STOPPED`.
+2. For each constituent session: `SessionSender.logout()` if it is logged on, which calls Artio's `Session.startLogout()`, sending the `Logout` and leaving the session awaiting the market's; otherwise `requestDisconnect()`, which closes the connection. If `startLogout` reports the `Logout` was not written, the sender closes the connection itself.
+3. Schedules, on the bootstrap's timer thread, a check after the logout timeout that closes any session still connected and logs a warning naming it.
+4. Returns. The sessions close as the market answers: Artio's poll delivers the market's `Logout`, the connection ends, and `onDisconnect` reports the session down and removes it from the bootstrap's route map. Once neither session is logged on at such a report, the connector is `STOPPED`.
+
+`ArtioConnectorBootstrap.close()` first calls `awaitLogouts`, which polls the route map until it holds no session of a connector that is `STOPPING` or `STOPPED`: a session is in the map until it disconnects, so such an entry is a session still waiting for its answer. It waits at most the logout timeout and half a second, the margin letting the timeout's own close land. Then it stops the poll thread and releases the runtime as before.
+
+`Session.requestDisconnect()`, which the first version used for `disconnect()`, closes the connection without sending anything: the market saw a remote disconnect, never a logout. Against the embedded market the answer to a `Logout` arrives in about 20 ms.
 
 Reconnect (when enabled and a session drops unexpectedly):
 1. Schedule a reconnect attempt at `kernel.currentTime() + backoff`.
@@ -192,7 +198,7 @@ Three kinds of thread use the Artio library:
 Artio supports only one thread at a time on a library and its sessions, and all of a library's sessions share one outbound publication. `ArtioConnectorBootstrap` therefore owns a single `libraryLock` — a fair `ReentrantLock` — and every use of the library or a session holds it:
 
 - the poll loop takes it around each `poll`;
-- `ArtioSessionSender` takes it around `trySend`, `isActive`, and `requestDisconnect`, and encodes inside it, so its pre-allocated encoders are covered too;
+- `ArtioSessionSender` takes it around `trySend`, `isActive`, `isConnected`, `startLogout`, and `requestDisconnect`, and encodes inside it, so its pre-allocated encoders are covered too;
 - `initiate`, the wait on its reply, `isConnected`, and `FixLibrary.close` take it.
 
 The lock is fair so that a sender waits for at most the poll in progress; with an unfair lock a poll loop that releases and immediately re-takes it can starve senders. It is reentrant because `poll` runs inbound handlers, and a handler may send. Inbound handlers only enqueue into the agent's mailbox, which never blocks, so there is no second lock to order against.
@@ -267,9 +273,10 @@ sequenceDiagram
 | Inbound market-data decode fails | Log at WARN, drop the message without applying any of it; the book may lag until the next 35=W | Validation completes before the book is touched, so a bad message cannot leave a half-applied delta. |
 | `MarketDataRequestReject` (35=Y) received | Fail the pending subscription whose latest send includes that `MDReqID`: log at ERROR and deliver a `MarketDataSubscriptionFailedEvent` with reason `REJECTED` to the agent. A reject naming no request the connector is waiting on is ignored. | R-14: a subscription the market refused is not in effect, and the agent is told. |
 | Inbound execution report or cancel reject fails to decode | Log one ERROR line carrying the exception and the raw FIX message (SOH shown as `\|`), drop the message, and count it in `ArtioConnectorBootstrap.inboundDecodeFailures()` | The agent loses that report, so the log line must be enough to diagnose it without a packet capture. The counter covers market-data drops too and lets a test assert that nothing was dropped. |
-| Logon timeout | Transitions to `FAILED`; emits `SessionStateEvent(FAILED)`; further `submit` calls throw | The agent's controller observes the failure via `onSessionState` and can decide whether to terminate the agent or the scenario. |
-| `RejectLogon` from the market | Same as logon timeout — transition to `FAILED` with the reject reason in the event payload | Same rationale. |
-| Reconnect attempts exhausted | Transition to `FAILED` | Bounded retry policy from configuration. |
+| First logon does not complete: timeout, refused connection, or a logon the market rejects | `createSplitConnector` / `createSharedConnector` throws `ArtioInitiationException`. No connector is created, no state changes, no event is emitted. In split mode an order-entry session already logged on stays so until the bootstrap closes | There is no connector yet to carry a state, and no agent registered to receive an event. The caller, `ArtioMarketLink`, reports it and the run starts no agent (R-05). |
+| A logon during a reconnect attempt does not complete | The attempt counts as failed and the next is scheduled after the backoff | R-10. |
+| Reconnect attempts exhausted | Transition to `FAILED`; emits `SessionStateEvent(FAILED)`; further `submit` calls throw. The only way a connector becomes `FAILED` | Bounded retry policy. Attempts are unlimited by default, so by default this does not happen. |
+| The market does not answer a `Logout` within the logout timeout | Log at WARN naming the session and close its connection | R-09: stopping must not wait on a silent market. |
 | A subscription gets no market data, or the market rejects it | Re-send up to the configured number of requests; then, or at once on a reject, log at ERROR, forget the subscription, and deliver `MarketDataSubscriptionFailedEvent` on the must-deliver lane | A request sent just after logon can be lost by the market with no reject, so silence is the only signal. The agent must learn that it is not subscribed. |
 | Market rejects a cancel or replace | Deliver `OrderCancelRejectEvent` on the must-deliver lane | The order is still working; the agent must know its request did not take effect. |
 | Inbound message for unknown `ClOrdId` | Forwarded to the agent as `ExecutionReportEvent` regardless | The agent owns its `ClOrdId` accounting; the connector doesn't second-guess. |

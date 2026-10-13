@@ -44,7 +44,9 @@ Sources: [ADR-003](decisions/003-market-connectivity.md), [F-003](../features/00
 
 The agent id is the session name the deployment assigns (see [5.2](#52-session-names)). The market must be configured to accept those CompIDs.
 
-Session-level messages (Logon, Logout, Heartbeat, TestRequest, ResendRequest, SequenceReset, Reject) and the standard header and trailer are handled by the Artio FIX library. The simulator's code sets only the address, the `SenderCompID`, and the `TargetCompID` of a session, and leaves every other session setting, including the heartbeat interval, at the library's default. The simulator does not persist FIX messages.
+Session-level messages (Logon, Logout, Heartbeat, TestRequest, ResendRequest, SequenceReset, Reject) and the standard header and trailer are written and read by the Artio FIX library. The simulator's code sets the address, the `SenderCompID`, and the `TargetCompID` of a session, and the heartbeat interval it proposes: `HeartBtInt` (108) in the Logon is 30 unless the deployment file's `sessions.heartbeat_interval` says otherwise ([5.1](#51-keys)). Every other session setting is the library's default. The simulator does not persist FIX messages.
+
+A session ends with a Logout (35=5). When a connector is disconnected, at the end of a run or on a stop, each of its sessions sends a Logout and closes when the market's Logout arrives in answer. If none arrives within 5 seconds the connection is closed without it. Before T-0045 the connection was simply closed and no Logout was sent.
 
 In split mode the two sessions are logged on one after the other, order entry first.
 
@@ -315,7 +317,7 @@ public interface KernelHandle {
 | Method | Contract |
 |--------|----------|
 | `currentTime` | Current simulated time in nanoseconds. |
-| `scheduleWakeup` | A `WakeupEvent` for `target` at `currentTime() + delayNanos`, carrying `reasonTag` unchanged. An agent passes its own id. May be called from inside `onWakeup`. There is no cancel. |
+| `scheduleWakeup` | A `WakeupEvent` for `target` at `currentTime() + delayNanos`, carrying `reasonTag` unchanged. An agent passes its own id. Nothing enforces that today: the handle is shared and takes any id, so an agent could schedule a wakeup for another. That is not intended and no agent does it; T-0049 is to make a wakeup self-only. May be called from inside `onWakeup`. There is no cancel. |
 
 ### 3.3 `MarketConnector`
 
@@ -614,6 +616,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `sessions` | mapping | all defaults | |
 | | `market` * | mapping | | |
 | `deployment.sessions` | `mode` | `split` or `shared` | `split` | Two sessions per agent, or one. |
+| | `heartbeat_interval` | duration, whole seconds, `1s` to `3600s` | `30s` | The `HeartBtInt` (108) every session proposes in its Logon. |
 | | `name_pattern` | text | `SIM_AGENT{n}` | Rule for an agent with no name of its own. |
 | | `first_number` | integer >= 0 | 1 | The first agent's `{n}`. |
 | | `names` | list of `{ population, index, name }` | empty | Names for individual agents. `index` is an integer >= 0. |

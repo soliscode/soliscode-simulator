@@ -26,7 +26,22 @@ public interface SessionSender {
     /** Whether the session is currently in the FIX {@code LoggedOn} state. */
     boolean isLoggedOn();
 
-    /** Initiate a graceful FIX {@code Logout} on this session. Idempotent. */
+    /**
+     * Whether the session's connection is open. A session that has sent
+     * a {@code Logout} and is waiting for the reply is connected and not
+     * logged on.
+     */
+    boolean isConnected();
+
+    /**
+     * Send a FIX {@code Logout} (35=5) and leave the session waiting for
+     * the counterparty's. The connection closes when that arrives. If
+     * the {@code Logout} cannot be sent the connection is dropped at
+     * once. Does nothing on a session that is not logged on.
+     */
+    void logout();
+
+    /** Drop the session's connection at once, without a {@code Logout}. Does nothing if it is not connected. */
     void requestDisconnect();
 
     /** Session identity (typically the {@code SenderCompID}). */

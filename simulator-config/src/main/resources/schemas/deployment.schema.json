@@ -17,6 +17,7 @@
           "additionalProperties": false,
           "properties": {
             "mode": { "enum": ["split", "shared"] },
+            "heartbeat_interval": { "type": "string", "minLength": 1 },
             "name_pattern": { "type": "string", "minLength": 1 },
             "first_number": { "type": "integer", "minimum": 0 },
             "names": {

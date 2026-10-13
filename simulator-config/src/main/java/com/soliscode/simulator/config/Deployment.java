@@ -23,6 +23,8 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *                           its file name, or a description
  * @param sessionMode        whether an agent has separate order-entry
  *                           and market-data sessions or one for both
+ * @param heartbeatIntervalSeconds the FIX heartbeat interval every
+ *                           session proposes at logon, in seconds
  * @param market             the market's address
  * @param marketDataRequests how a subscription to several instruments
  *                           is requested
@@ -31,12 +33,17 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
 public record Deployment(
         String source,
         SessionMode sessionMode,
+        int heartbeatIntervalSeconds,
         MarketAddress market,
         MarketDataRequests marketDataRequests,
         SessionNaming naming) {
 
     /** The pattern used when a deployment gives none: {@code SIM_AGENT1}, {@code SIM_AGENT2}, ... */
     public static final String DEFAULT_NAME_PATTERN = "SIM_AGENT{n}";
+    /** The heartbeat interval used when a deployment gives none: the FIX 4.4 convention. */
+    public static final int DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
+    /** The longest heartbeat interval a deployment may ask for. */
+    public static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 3_600;
     /** The CompID assumed for the market when a deployment gives none. */
     public static final String DEFAULT_MARKET_COMP_ID = "MARKET";
 
@@ -46,17 +53,23 @@ public record Deployment(
         Objects.requireNonNull(market, "market");
         Objects.requireNonNull(marketDataRequests, "marketDataRequests");
         Objects.requireNonNull(naming, "naming");
+        if (heartbeatIntervalSeconds < 1 || heartbeatIntervalSeconds > MAX_HEARTBEAT_INTERVAL_SECONDS) {
+            throw new IllegalArgumentException("heartbeatIntervalSeconds must be between 1 and "
+                    + MAX_HEARTBEAT_INTERVAL_SECONDS + ", was: " + heartbeatIntervalSeconds);
+        }
     }
 
     /**
      * A deployment without a file: split sessions to a market at the
-     * given address, agents named by a prefix and a running number.
+     * given address, agents named by a prefix and a running number,
+     * the default heartbeat interval.
      */
     public static Deployment local(final MarketAddress market,
                                    final MarketDataRequests marketDataRequests,
                                    final String sessionPrefix,
                                    final int firstNumber) {
-        return new Deployment("command line", SessionMode.SPLIT, market, marketDataRequests,
+        return new Deployment("command line", SessionMode.SPLIT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS, market,
+                marketDataRequests,
                 new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()));
     }
 

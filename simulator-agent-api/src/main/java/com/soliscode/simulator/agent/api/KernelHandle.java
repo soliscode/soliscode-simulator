@@ -13,9 +13,15 @@ public interface KernelHandle {
     long currentTime();
 
     /**
-     * Schedule a {@link WakeupEvent} for the calling agent at
+     * Schedule a {@link WakeupEvent} for the agent {@code target} at
      * {@code currentTime() + delayNanos}. The {@code reasonTag} is
      * passed through to the wakeup event unchanged.
+     *
+     * <p>An agent passes its own id. Nothing checks that today: the
+     * handle is shared by every agent and takes any id, so one agent
+     * could schedule a wakeup for another. That is not intended, since
+     * agents are meant to affect each other only through the market,
+     * and no agent does it. T-0049 is to make a wakeup self-only.
      */
     void scheduleWakeup(AgentId target, long delayNanos, String reasonTag);
 }

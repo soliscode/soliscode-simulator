@@ -1,37 +1,12 @@
 # Simulator BOARD
 
-Next task ID: T-0049
+Next task ID: T-0050
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
 Status is determined solely by which `## Column` heading a task sits under; there is no separate status field. See [CLAUDE.md](CLAUDE.md) for the full task-tracking and per-task branching rules.
 
 ## Planned
-
-### T-0045
-
-id: T-0045
-feature: F-002 / F-003 (documentation against the code)
-component: docs + simulator-connector
-tags: docs, cleanup, f-002, f-003, heartbeat
-blocked-by: []
-created: 2026-10-11
-updated: 2026-10-11
-
-**Correct what F-002 and F-003 still say that the code does not do, and settle the settings they document that nothing sets**
-
-T-0041 found statements in the two oldest feature docs that contradict the code and each other. F-002: R-06 and AC-09 say ten handlers (there are twelve); R-01 and R-04 describe one mailbox of 1024 with a 25% must-deliver reserve (there are two lanes of 1024 each); R-07 says delivery is in arrival order across kinds, while the design says, and the code does, must-deliver first; the configuration table lists `simulator.agent.mailbox.*` properties bound to nothing. F-003: R-05 and the design's error table say a failed logon moves the connector to `FAILED` with a `SessionStateEvent`, where `ArtioConnectorBootstrap.initiate` throws before a connector exists; R-06, R-09, and the configuration table give a 30 s heartbeat, a 5 s logout timeout, and `simulator.connector.*` properties, none of which the code sets or reads; R-11's last sentence says a subscription reject is not surfaced to the agent, which R-14 and the code contradict. F-004 R-05 still names sessions `AGENT0001` and the fixture file `topology-a/market-config.yml`, and says the fixture has one instrument.
-
-Acceptance criteria:
-- [ ] F-002 R-01, R-04, R-06, R-07, AC-09, and its configuration table say what the kernel does; where T-0042 or T-0043 will change the behaviour, the text says what is true now and points at the task
-- [ ] F-003 R-05 and the design's error table describe a failed first logon as it happens, and say when a connector can be `FAILED`
-- [ ] The heartbeat interval and the logout timeout are decided with the user: either the connector sets them and a deployment or bootstrap setting carries them, or the documents stop promising them and say Artio's defaults apply; whichever is chosen is implemented and tested
-- [ ] Every `simulator.agent.*` and `simulator.connector.*` property the feature docs list is either bound to something a user can set, or the table says it is a constructor default with no file binding, as `architecture.md` section 8.5 does
-- [ ] F-003 R-11 no longer contradicts R-14
-- [ ] F-004 names the sessions, the fixture file, and the instruments that exist
-- [ ] The stale `Agent` javadoc ("ten handlers") and the `KernelHandle.scheduleWakeup` javadoc ("for the calling agent", though it takes any agent id) are corrected, and whether an agent should be able to wake another agent is raised with the user rather than decided silently
-- [ ] `architecture.md` section 9 is updated for each disagreement this task removes
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ### T-0046
 
@@ -56,6 +31,28 @@ Acceptance criteria:
 - [ ] Every module's pom description and `package-info.java` describes what the module holds today, and says "reserved for" where it holds nothing
 - [ ] The comment in `checkstyle.xml` about `///` doc comments matches what the code uses
 - [ ] `dependency-management.md`, `build-and-test.md`, and `architecture.md` section 3 are updated for whatever changed
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+### T-0049
+
+id: T-0049
+feature: F-002 Agent kernel (wakeups)
+component: simulator-agent-api + simulator-kernel + simulator-agents-core + docs
+tags: kernel, agent-api, wakeup, isolation
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-13
+
+**Make a wakeup self-only: an agent cannot schedule one for another agent**
+
+`KernelHandle.scheduleWakeup(AgentId target, long delayNanos, String reasonTag)` takes any agent id, and the handle is one object shared by every agent, so an agent can schedule a wakeup for another. No agent does. The user decided on 2026-10-13, in T-0045, that this is not to be possible: agents are meant to affect each other only through the market. Making it so changes the agent-facing API and every agent kind, which is why it is its own task. T-0045 corrected the javadoc to say what the code does and to point here.
+
+Acceptance criteria:
+- [ ] Agent code has no way to schedule a wakeup for an agent other than itself: either the method loses its `target` parameter and each agent is given a handle of its own, or the kernel refuses a wakeup whose target is not the agent whose handler is running; the choice is recorded with its reason
+- [ ] The kernel and the controller can still schedule what they need to (the fundamental value engine's observations, a stop) without going through the agent-facing method
+- [ ] Every agent kind and every test double of `KernelHandle` is updated, with a text search across `simulator-*/src` for every use before the signature changes
+- [ ] A unit test shows an attempt to wake another agent cannot be written or is refused, and that an agent's own wakeups are unaffected
+- [ ] F-002, `api-contracts.md` section 3, and `constitution.md` section 7 (isolation rules) say that a wakeup is self-only and what enforces it
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ## In Progress

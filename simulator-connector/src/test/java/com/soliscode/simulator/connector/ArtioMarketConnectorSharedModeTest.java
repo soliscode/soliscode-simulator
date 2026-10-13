@@ -85,7 +85,7 @@ final class ArtioMarketConnectorSharedModeTest {
         // Even though the connector internally holds two refs (OE+MD)
         // pointing at the same session, the disconnect path must
         // de-duplicate.
-        assertThat(shared.disconnectRequests()).isEqualTo(1);
+        assertThat(shared.logoutRequests()).as("one Logout on the one session").isEqualTo(1);
         assertThat(connector.state()).isEqualTo(MarketConnectorState.STOPPING);
     }
 

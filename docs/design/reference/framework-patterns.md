@@ -30,7 +30,7 @@ All Artio code is in `simulator-connector`. The rest of the system sees only the
 |-------|------|
 | `ArtioConnectorBootstrap` | One per process. Owns the embedded Aeron `MediaDriver`, the Artio `FixEngine` and `FixLibrary`, the poll thread, the timer thread, and the library lock. Creates connectors |
 | `ArtioMarketConnector` | One per agent. Implements `MarketConnector`. Holds the connector state machine and turns agent requests into `FixOutboundMessage` values. Contains no Artio calls |
-| `SessionSender` | The seam between the two: `send`, `isLoggedOn`, `requestDisconnect`, `compId` |
+| `SessionSender` | The seam between the two: `send`, `isLoggedOn`, `isConnected`, `logout`, `requestDisconnect`, `compId` |
 | `ArtioSessionSender` | The real `SessionSender`. Wraps one Artio `Session` and the generated encoders |
 | `ArtioInboundSessionHandler` | One per Artio session. Artio's `SessionHandler` callback. Decodes inbound messages and hands events to the right connector |
 | `InboundMarketDataDecoder` | Decodes market-data messages and keeps the per-instrument books |
@@ -139,7 +139,7 @@ try {
 ```
 
 `ArtioSessionSender` is handed the same lock at construction and takes it around
-`trySend`, `isActive`, and `requestDisconnect`. Encoding happens inside the lock too, so
+`trySend`, `isActive`, `isConnected`, `startLogout`, and `requestDisconnect`. Encoding happens inside the lock too, so
 the sender's pre-allocated encoders are covered:
 
 ```java

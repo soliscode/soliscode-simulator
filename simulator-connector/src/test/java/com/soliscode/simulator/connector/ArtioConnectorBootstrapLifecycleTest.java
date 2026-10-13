@@ -149,10 +149,8 @@ final class ArtioConnectorBootstrapLifecycleTest {
         final List<String> before = leftInTheTemporaryFolder();
         // A logon timeout of one nanosecond: the library cannot have attached to the engine by
         // then, so the start fails after the driver, engine, library, and poll thread exist.
-        final BootstrapConfig defaults = BootstrapConfig.defaults();
-        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(new BootstrapConfig(
-                null, defaults.pollFragmentLimit(), defaults.idleParkNanos(), 1L, defaults.reconnectPolicy(),
-                defaults.subscriptionConfirmPolicy(), defaults.subscriptionRequestMode()));
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
+                BootstrapConfig.defaults().withLogonTimeoutNanos(1L));
 
         assertThatThrownBy(bootstrap::ensureStarted)
                 .isInstanceOf(IllegalStateException.class)
@@ -170,11 +168,8 @@ final class ArtioConnectorBootstrapLifecycleTest {
     @Test
     void shouldLeaveAnEngineLogDirectoryTheCallerSuppliedInPlace(@TempDir final Path supplied) {
         final Path logs = supplied.resolve("engine-logs");
-        final BootstrapConfig defaults = BootstrapConfig.defaults();
-        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(new BootstrapConfig(
-                logs, defaults.pollFragmentLimit(), defaults.idleParkNanos(), defaults.logonTimeoutNanos(),
-                defaults.reconnectPolicy(), defaults.subscriptionConfirmPolicy(),
-                defaults.subscriptionRequestMode()));
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
+                BootstrapConfig.defaults().withEngineLogDir(logs));
         bootstrap.ensureStarted();
         final Path work = bootstrap.workDirectory();
         assertThat(work).isNotNull();

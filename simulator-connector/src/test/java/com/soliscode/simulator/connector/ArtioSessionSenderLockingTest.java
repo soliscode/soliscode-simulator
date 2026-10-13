@@ -92,6 +92,7 @@ final class ArtioSessionSenderLockingTest {
     @Test
     void shouldHoldLibraryLockWhileRequestingDisconnect() {
         final boolean[] held = new boolean[1];
+        Mockito.when(session.isConnected()).thenReturn(true);
         Mockito.when(session.requestDisconnect()).thenAnswer(invocation -> {
             held[0] = lock.isHeldByCurrentThread();
             return 1L;
@@ -99,6 +100,64 @@ final class ArtioSessionSenderLockingTest {
 
         sender.requestDisconnect();
 
+        assertThat(held[0]).isTrue();
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @Test
+    void shouldNotDisconnectASessionThatIsNotConnected() {
+        Mockito.when(session.isConnected()).thenReturn(false);
+
+        sender.requestDisconnect();
+
+        Mockito.verify(session, Mockito.never()).requestDisconnect();
+    }
+
+    @Test
+    void shouldHoldLibraryLockWhileLoggingOut() {
+        final boolean[] held = new boolean[1];
+        Mockito.when(session.isActive()).thenReturn(true);
+        Mockito.when(session.startLogout()).thenAnswer(invocation -> {
+            held[0] = lock.isHeldByCurrentThread();
+            return 1L;
+        });
+
+        sender.logout();
+
+        assertThat(held[0]).isTrue();
+        assertThat(lock.isLocked()).isFalse();
+        Mockito.verify(session, Mockito.never()).requestDisconnect();
+    }
+
+    @Test
+    void shouldDropTheConnectionWhenTheLogoutCannotBeWritten() {
+        Mockito.when(session.isActive()).thenReturn(true);
+        Mockito.when(session.isConnected()).thenReturn(true);
+        Mockito.when(session.startLogout()).thenReturn(-1L);
+
+        sender.logout();
+
+        Mockito.verify(session).requestDisconnect();
+    }
+
+    @Test
+    void shouldNotLogOutASessionThatIsNotLoggedOn() {
+        Mockito.when(session.isActive()).thenReturn(false);
+
+        sender.logout();
+
+        Mockito.verify(session, Mockito.never()).startLogout();
+    }
+
+    @Test
+    void shouldHoldLibraryLockWhileReadingWhetherItIsConnected() {
+        final boolean[] held = new boolean[1];
+        Mockito.when(session.isConnected()).thenAnswer(invocation -> {
+            held[0] = lock.isHeldByCurrentThread();
+            return true;
+        });
+
+        assertThat(sender.isConnected()).isTrue();
         assertThat(held[0]).isTrue();
         assertThat(lock.isLocked()).isFalse();
     }

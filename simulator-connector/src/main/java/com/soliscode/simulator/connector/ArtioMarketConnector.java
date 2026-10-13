@@ -69,6 +69,7 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
 public final class ArtioMarketConnector implements MarketConnector {
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioMarketConnector.class);
+    private static final long NANOS_PER_MILLI = 1_000_000L;
 
     private final AgentId agentId;
     private final KernelHandle kernel;
@@ -95,6 +96,10 @@ public final class ArtioMarketConnector implements MarketConnector {
     private volatile SubscriptionRequestMode requestMode = SubscriptionRequestMode.PER_INSTRUMENT;
 
     @Nullable private Reconnector reconnector;
+
+    /** Runs the logout timeout; without one, a session whose Logout is never answered stays open. */
+    @Nullable private ReconnectScheduler logoutScheduler;
+    private long logoutTimeoutNanos;
 
     /**
      * Construct a {@link SessionMode#SPLIT}-mode connector with distinct
@@ -175,6 +180,24 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
+     * Bound how long {@link #disconnect} waits for the market to answer
+     * a {@code Logout} (F-003 R-09): a session still connected after
+     * the timeout is dropped. Must be called before {@link
+     * #disconnect}.
+     *
+     * @param schedulerArg runs the timeout, on the same clock as
+     *                     reconnect backoff
+     * @param timeoutNanos how long to wait; positive
+     */
+    public void setLogoutTimeout(final ReconnectScheduler schedulerArg, final long timeoutNanos) {
+        if (timeoutNanos <= 0L) {
+            throw new IllegalArgumentException("logout timeout must be positive, was: " + timeoutNanos);
+        }
+        this.logoutScheduler = Objects.requireNonNull(schedulerArg, "scheduler");
+        this.logoutTimeoutNanos = timeoutNanos;
+    }
+
+    /**
      * Choose how a subscription to several instruments is put on the
      * wire (F-003 R-07). Applies to requests sent from now on,
      * including re-sends and restores of earlier subscriptions.
@@ -235,11 +258,41 @@ public final class ArtioMarketConnector implements MarketConnector {
             return;
         }
         transitionTo(MarketConnectorState.STOPPING);
-        orderEntrySession.requestDisconnect();
-        // In SHARED mode the two references point to the same session;
-        // avoid a redundant disconnect call.
+        // A Logout on each session; the connection closes when the market
+        // answers. A session that is not logged on has nobody to tell and
+        // is simply closed.
+        leave(orderEntrySession);
+        // In SHARED mode the two references point to the same session.
         if (marketDataSession != orderEntrySession) {
-            marketDataSession.requestDisconnect();
+            leave(marketDataSession);
+        }
+        final ReconnectScheduler scheduler = logoutScheduler;
+        if (scheduler != null) {
+            scheduler.scheduleIn(logoutTimeoutNanos, this::dropSessionsStillConnected);
+        }
+    }
+
+    private static void leave(final SessionSender session) {
+        if (session.isLoggedOn()) {
+            session.logout();
+        } else {
+            session.requestDisconnect();
+        }
+    }
+
+    /** The logout timeout: the market did not answer in time, so stop waiting for it. */
+    private void dropSessionsStillConnected() {
+        dropIfStillConnected(orderEntrySession);
+        if (marketDataSession != orderEntrySession) {
+            dropIfStillConnected(marketDataSession);
+        }
+    }
+
+    private void dropIfStillConnected(final SessionSender session) {
+        if (session.isConnected()) {
+            LOG.warn("Connector for agent {}: the market did not answer the Logout on {} within {} ms; "
+                    + "closing the connection", agentId, session.compId(), logoutTimeoutNanos / NANOS_PER_MILLI);
+            session.requestDisconnect();
         }
     }
 

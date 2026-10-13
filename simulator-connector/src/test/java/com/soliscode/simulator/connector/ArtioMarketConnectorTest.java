@@ -268,8 +268,10 @@ final class ArtioMarketConnectorTest {
 
         connector.disconnect();
         assertThat(connector.state()).isEqualTo(MarketConnectorState.STOPPING);
-        assertThat(oe.disconnectRequests()).isEqualTo(1);
-        assertThat(md.disconnectRequests()).isEqualTo(1);
+        assertThat(oe.logoutRequests()).as("a Logout on the order-entry session").isEqualTo(1);
+        assertThat(md.logoutRequests()).as("a Logout on the market-data session").isEqualTo(1);
+        assertThat(oe.disconnectRequests() + md.disconnectRequests())
+                .as("no connection dropped while the market may still answer").isZero();
 
         connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
         connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
@@ -297,6 +299,62 @@ final class ArtioMarketConnectorTest {
         connector.connect();
         // No spam of state events — exactly one transition to CONNECTING.
         assertThat(mailbox.countOf(SessionStateEvent.class)).isEqualTo(1);
+    }
+
+    @Test
+    void shouldDropASessionThatIsNotLoggedOnInsteadOfLoggingItOut() {
+        bringConnectorToReady();
+        // The market-data session has gone; there is nobody to send a Logout to.
+        md.setLoggedOn(false);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+
+        connector.disconnect();
+
+        assertThat(oe.logoutRequests()).isEqualTo(1);
+        assertThat(md.logoutRequests()).as("no Logout on a session that is not logged on").isZero();
+    }
+
+    @Test
+    void shouldDropASessionWhoseLogoutIsNotAnsweredWithinTheTimeout() {
+        final DeterministicScheduler timer = new DeterministicScheduler();
+        connector.setLogoutTimeout(timer, 5_000_000_000L);
+        bringConnectorToReady();
+
+        connector.disconnect();
+        assertThat(timer.pendingCount()).as("the timeout is running").isEqualTo(1);
+        // The market answers on order entry, and its connection closes. Market data hears nothing.
+        oe.requestDisconnect();
+        final int oeDropsBeforeTimeout = oe.disconnectRequests();
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+
+        timer.fireAll();
+
+        assertThat(md.disconnectRequests()).as("the unanswered session is dropped").isEqualTo(1);
+        assertThat(oe.disconnectRequests()).as("the answered one is left alone").isEqualTo(oeDropsBeforeTimeout);
+    }
+
+    @Test
+    void shouldDropNothingAtTheTimeoutWhenEveryLogoutWasAnswered() {
+        final DeterministicScheduler timer = new DeterministicScheduler();
+        connector.setLogoutTimeout(timer, 5_000_000_000L);
+        bringConnectorToReady();
+        connector.disconnect();
+        // Both answered: the stub's way of saying a connection has closed.
+        oe.setLoggedOn(false);
+        md.setLoggedOn(false);
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.STOPPED);
+
+        timer.fireAll();
+
+        assertThat(oe.disconnectRequests() + md.disconnectRequests()).isZero();
+    }
+
+    @Test
+    void shouldRefuseALogoutTimeoutThatIsNotPositive() {
+        assertThatThrownBy(() -> connector.setLogoutTimeout(new DeterministicScheduler(), 0L))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private void bringConnectorToReady() {

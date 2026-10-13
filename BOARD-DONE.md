@@ -4,6 +4,47 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0045
+
+id: T-0045
+feature: F-002 / F-003 (documentation against the code)
+component: docs + simulator-connector
+tags: docs, cleanup, f-002, f-003, heartbeat
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-13
+
+**Correct what F-002 and F-003 still say that the code does not do, and settle the settings they document that nothing sets**
+
+T-0041 found statements in the two oldest feature docs that contradict the code and each other. F-002: R-06 and AC-09 say ten handlers (there are twelve); R-01 and R-04 describe one mailbox of 1024 with a 25% must-deliver reserve (there are two lanes of 1024 each); R-07 says delivery is in arrival order across kinds, while the design says, and the code does, must-deliver first; the configuration table lists `simulator.agent.mailbox.*` properties bound to nothing. F-003: R-05 and the design's error table say a failed logon moves the connector to `FAILED` with a `SessionStateEvent`, where `ArtioConnectorBootstrap.initiate` throws before a connector exists; R-06, R-09, and the configuration table give a 30 s heartbeat, a 5 s logout timeout, and `simulator.connector.*` properties, none of which the code sets or reads; R-11's last sentence says a subscription reject is not surfaced to the agent, which R-14 and the code contradict. F-004 R-05 still names sessions `AGENT0001` and the fixture file `topology-a/market-config.yml`, and says the fixture has one instrument.
+
+Decisions, made by the user on 2026-10-13 before the code was changed. Heartbeat: make it a deployment setting. Logout: the connector sends a Logout and waits for the market's answer, as the documents promised; it was found here that `disconnect()` had never sent one, only dropped the connection, which the task did not know. Wakeups: an agent should not be able to wake another; the javadoc is corrected here and T-0049 is filed to enforce it.
+
+Outcome (2026-10-13):
+
+Heartbeat. `BootstrapConfig.heartbeatIntervalSeconds` (default 30, range 1 to 3600) is passed to Artio as the library's default heartbeat interval, which is the `HeartBtInt` each session proposes in its Logon. A deployment file sets it with `sessions.heartbeat_interval`, a duration that must be a whole number of seconds; the option form of `run` uses the default. `ArtioConnectorBootstrapLogonTest` reads the Logon off a socket and checks tag 108, at the default and at a configured value. Before this the connector set nothing and Artio's 10 s was proposed.
+
+Logout. `ArtioMarketConnector.disconnect()` sends a Logout on each logged-on session (`SessionSender.logout`, Artio's `startLogout`) and returns; a session closes on the market's answer. A session still connected after `BootstrapConfig.logoutTimeoutNanos` (default 5 s) is closed with a warning, as is one whose Logout could not be written. `ArtioConnectorBootstrap.close()` waits for those answers, at most the timeout and half a second, before stopping the poll thread, and `awaitLogouts` offers the same wait; the test fixture uses it before it closes the market. Against the embedded market the answer comes in about 18 ms, and in the full run the market recorded 44 sessions ended by `LOGOUT`, where every one used to be `REMOTE_DISCONNECT`.
+
+Documents. F-002: R-01 (two lanes), R-06 and AC-09 (twelve handlers), R-07 (must-deliver first, arrival order within a lane, wakeups inline), and the configuration table, which now says none of its rows is bound to a file. R-04 had been corrected by T-0042. F-003: R-05 and the design's error table (a failed first logon throws from the factory before a connector exists; a connector is `FAILED` only when reconnect attempts run out, which the default policy never does), R-06, R-09, R-11's last sentence, the configuration table (each row says what sets it, or that nothing but code can), the design's session lifecycle, and new AC-30 and AC-31. F-004: the sessions (`SIM_AGENT1` to `3`), the fixture file (`application-topology-a.yml`), and the two instruments at tick size 1, in the requirements and in the design. F-009 and `api-contracts.md`: the new key, and how a session ends. `architecture.md`: section 8.5 gains the logout timeout and notes the heartbeat's move to the deployment file; in section 9 the delivery-order and handlers rows no longer cite F-002 as repeating the ADR.
+
+Javadoc. `Agent` says twelve handlers. `KernelHandle.scheduleWakeup` says it takes any agent's id, that nothing checks an agent passes its own, that this is not intended, and names T-0049.
+
+Noted and not changed: in split mode, when the market-data logon fails after order entry has logged on, that order-entry session stays logged on until the bootstrap is closed (now stated in F-003 R-05). The market's acceptor logs `Unsupported MsgType=35` for a Logout it then handles; that is in the market.
+
+Install gate and full `verify` (22 integration tests) pass with 0 findings. The run was made with the machine's load average between 12 and 33 from another session's builds.
+
+Acceptance criteria:
+- [x] F-002 R-01, R-04, R-06, R-07, AC-09, and its configuration table say what the kernel does; where T-0042 or T-0043 will change the behaviour, the text says what is true now and points at the task
+- [x] F-003 R-05 and the design's error table describe a failed first logon as it happens, and say when a connector can be `FAILED`
+- [x] The heartbeat interval and the logout timeout are decided with the user: either the connector sets them and a deployment or bootstrap setting carries them, or the documents stop promising them and say Artio's defaults apply; whichever is chosen is implemented and tested
+- [x] Every `simulator.agent.*` and `simulator.connector.*` property the feature docs list is either bound to something a user can set, or the table says it is a constructor default with no file binding, as `architecture.md` section 8.5 does
+- [x] F-003 R-11 no longer contradicts R-14
+- [x] F-004 names the sessions, the fixture file, and the instruments that exist
+- [x] The stale `Agent` javadoc ("ten handlers") and the `KernelHandle.scheduleWakeup` javadoc ("for the calling agent", though it takes any agent id) are corrected, and whether an agent should be able to wake another agent is raised with the user rather than decided silently
+- [x] `architecture.md` section 9 is updated for each disagreement this task removes
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0044
 
 id: T-0044

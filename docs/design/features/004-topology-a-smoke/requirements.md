@@ -30,7 +30,7 @@ TCP ports for the market's order-entry acceptor, market-data acceptor, and drop-
 
 ### R-05 — Session credentials are in the test fixture
 
-The simulator agents log in with `SenderCompID` values derived from the agent IDs (`AGENT0001.OE`, `AGENT0001.MD` in split mode). Those CompIDs are declared in the test fixture YAML under `market.firms[].sessions[]` (for `.OE`) and `market.sessions.list[]` (for `.MD`, session-type `MARKET_DATA`). The market's `PasswordAuthenticator` does not require a password when no hash is registered, so the smoke uses anonymous logon — sufficient for an integration smoke.
+The simulator agents log in with `SenderCompID` values derived from the agent IDs: `SIM_AGENT1.OE` and `SIM_AGENT1.MD` in split mode, and the same for `SIM_AGENT2` and `SIM_AGENT3`. Those CompIDs are declared in the test fixture YAML, `simulator-integration-test/src/test/resources/application-topology-a.yml`, under `market.firms[].sessions[]` (for `.OE`, each agent in a firm of its own) and `market.sessions.list[]` (for `.MD`, session-type `MARKET_DATA`). The fixture lists two instruments, `AAPL` and `MSFT`, with the same trading rules and a tick size of 1; most smokes trade only `AAPL`. The market's `PasswordAuthenticator` does not require a password when no hash is registered, so the smoke uses anonymous logon — sufficient for an integration smoke.
 
 ### R-06 — Async logon polling
 

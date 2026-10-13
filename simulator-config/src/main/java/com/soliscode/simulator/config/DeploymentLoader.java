@@ -32,6 +32,7 @@ public final class DeploymentLoader {
     public static final int SCHEMA_VERSION = 1;
 
     private static final JsonSchema SCHEMA = Documents.schema("deployment.schema.json");
+    private static final long NANOS_PER_SECOND = 1_000_000_000L;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^}]*)}");
     private static final List<String> PLACEHOLDERS = List.of("n", "population", "index");
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]+");
@@ -143,6 +144,7 @@ public final class DeploymentLoader {
         return new Deployment(
                 source,
                 mode,
+                heartbeatSeconds(sessions.path("heartbeat_interval"), problems),
                 new MarketAddress(
                         address.path("host").asText(""),
                         address.path("port_a").asInt(0),
@@ -151,6 +153,32 @@ public final class DeploymentLoader {
                 "combined".equals(market.path("market_data_requests").asText())
                         ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT,
                 new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names));
+    }
+
+    /**
+     * The heartbeat interval in whole seconds. FIX carries it as an
+     * integer number of seconds, so a duration that is not one is
+     * refused, not rounded.
+     */
+    private static int heartbeatSeconds(final JsonNode given, final List<Problem> problems) {
+        if (!given.isTextual()) {
+            return Deployment.DEFAULT_HEARTBEAT_INTERVAL_SECONDS;
+        }
+        final String at = "deployment.sessions.heartbeat_interval";
+        final long nanos = Durations.parseNanos(given.asText());
+        if (nanos < 0L) {
+            problems.add(new Problem(at, "'" + given.asText() + "' is not a duration; write it like 30s or 1m"));
+        } else if (nanos % NANOS_PER_SECOND != 0L) {
+            problems.add(new Problem(at, "'" + given.asText() + "' is not a whole number of seconds, which is all "
+                    + "a FIX heartbeat interval can be"));
+        } else if (nanos < NANOS_PER_SECOND
+                || nanos > Deployment.MAX_HEARTBEAT_INTERVAL_SECONDS * NANOS_PER_SECOND) {
+            problems.add(new Problem(at, "'" + given.asText() + "' is outside 1s to "
+                    + Deployment.MAX_HEARTBEAT_INTERVAL_SECONDS + "s"));
+        } else {
+            return (int) (nanos / NANOS_PER_SECOND);
+        }
+        return Deployment.DEFAULT_HEARTBEAT_INTERVAL_SECONDS;
     }
 
     private static void checkPattern(final String pattern, final List<Problem> problems) {

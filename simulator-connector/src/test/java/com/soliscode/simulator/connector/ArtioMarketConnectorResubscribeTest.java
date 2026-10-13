@@ -230,6 +230,16 @@ final class ArtioMarketConnectorResubscribeTest {
             }
 
             @Override
+            public boolean isConnected() {
+                return md.isConnected();
+            }
+
+            @Override
+            public void logout() {
+                md.logout();
+            }
+
+            @Override
             public void requestDisconnect() {
                 md.requestDisconnect();
             }
