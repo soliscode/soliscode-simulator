@@ -1,0 +1,183 @@
+# Feature 010 — Scenario bundles and orchestration: Requirements
+
+> See [design.md](design.md) for design decisions and approach, and [market-requests.md](market-requests.md) for what this feature needs from the market project.
+
+**Status: Designed.** Nothing in this document is built. It records decisions made with the user on 2026-10-13 and the rules the tasks that build it (T-0054 to T-0060) are to meet. Where the code and this document later disagree, the code and the feature documents of what was built say what exists.
+
+---
+
+## Purpose
+
+Running the simulator today takes a scenario file, a deployment file, a market that someone has already started, and a market configuration written separately that happens to list the same instruments and the same sessions. Nothing ties these together, and a larger scenario makes the gap plain: a market of 100 instruments needs 100 instrument entries on each side that must agree, agent parameters that differ per instrument, and a session entry in the market's configuration for every agent.
+
+This feature makes a scenario one thing that can be started with one command. A **scenario bundle** is a directory of data. An **orchestrator** in the simulator's command line loads a bundle, starts the market it describes, runs the agents against it, reports on the result, and stops both.
+
+The first bundle is **NASDAQ Mini**: the 100 most traded NASDAQ symbols, each trading near its real price with a spread and a volatility typical for it, on a population of fewer than 100 agents. It is the reason for the feature and its first test. The feature is not about it: no code may know its name.
+
+## Rules
+
+### R-01 — A scenario is data, and no code is written for one
+
+A bundle is a directory of files. Everything that distinguishes one scenario from another is in those files. The simulator has no class, branch, constant, or test fixture that exists for a particular scenario, and adding a scenario means adding a directory.
+
+A tool that turns a small source into the files of a bundle would keep to the letter of this rule and is still not the design: a bundle's files are what a person edits, and they are expanded when they are loaded (R-03), so there is no generated copy to fall out of date.
+
+### R-02 — A bundle has a fixed set of files
+
+| File | Holds | Required |
+|------|-------|----------|
+| `scenario.yaml` | What runs: instruments, populations, parameters ([F-007](../007-scenario-configuration/requirements.md), extended by R-03 and R-04) | Yes |
+| `deployment.yaml` | Where and how: sessions, and how the market is reached or started ([F-009](../009-deployment-configuration/requirements.md), extended by R-05) | Yes |
+| `instruments.csv` | The instrument table: one row per instrument, with the figures the scenario's parameters are derived from | When the scenario refers to it |
+| `market.yaml` | Settings for the market that the simulator does not derive: matching, risk limits, market-data depth, and whatever else the market needs to run this scenario | When the deployment launches the market |
+
+The names are fixed, so a bundle needs no manifest. A file in the directory that is none of these, and is not named by one of them, is refused: a misspelt file name must not be silently ignored.
+
+A scenario file and a deployment file that are not in a bundle keep working exactly as they do today.
+
+### R-03 — An instrument table supplies per-instrument figures
+
+`scenario.yaml` may give its instruments as a reference to the table, in place of a list:
+
+```yaml
+instruments:
+  table: instruments.csv
+  tick_size: 0.01
+```
+
+The table is CSV with a header row. `symbol` and `price` are required columns. Any other column is a named figure that parameters may refer to (R-04); NASDAQ Mini's are `daily_volatility_pct`, `spread_bps`, and `adv_shares`. Every instrument in the table is an instrument of the scenario, in the table's order. A row with a missing or non-numeric required figure, a repeated symbol, or a price that is not a whole number of ticks is refused, naming the row.
+
+### R-04 — A parameter may be absolute, relative to price, or taken from the table
+
+Today a population's parameters are one set of numbers in ticks, the same for every instrument it trades. That cannot describe a market in which one symbol trades at $20 and another at $900.
+
+A price-like or size-like parameter may be given in any one of these forms, and giving two forms of the same parameter is refused:
+
+| Form | Example | Meaning for each instrument |
+|------|---------|------------------------------|
+| Absolute, as today | `half_spread_ticks: 2` | The same number of ticks for every instrument |
+| Relative to price | `half_spread_bps: 1.5` | That many basis points of the instrument's price, rounded to whole ticks, and at least one tick |
+| A notional amount | `quote_notional: 25000` | That much value at the instrument's price, rounded to the instrument's lot size, and at least one lot |
+| From the table | `half_spread_bps: { column: spread_bps, times: 0.5 }` | The named column's figure for that instrument, times the factor, then as the form of the key says |
+
+The same forms apply to an instrument's fundamental value. In particular its volatility may be given as a daily percentage, from the table or as a number, and the loader converts it to the per-second volatility in ticks the fundamental process takes ([F-006](../006-fundamental-value/requirements.md)); the design gives the conversion.
+
+Expansion happens when the scenario is loaded, and yields exactly what a scenario written out in full would: per-instrument parameters in ticks and shares. `validate` can print the expanded scenario, so that what will run can be read and compared without running it.
+
+Which parameters of which agent kinds take which forms is fixed by each kind's schema. A form a parameter does not take is refused, as an unknown key is.
+
+### R-05 — A deployment may start the market
+
+`deployment.market` holds either `connect_to`, as today, or `launch`:
+
+```yaml
+market:
+  launch:
+    jar: ../market/market-app/target/market-app-1.0-SNAPSHOT-boot.jar
+    settings: market.yaml
+    ready_timeout: 60s
+```
+
+With `launch`, the orchestrator starts the market as a **separate process** from that jar and reaches it over FIX like any other market. The simulator's isolation rule stands: no market class is on the simulator's classpath ([constitution.md](../../system/constitution.md), L-1). Ports are allocated by the orchestrator unless the deployment fixes them. `connect_to` and `launch` together are refused.
+
+### R-06 — The market's instrument and session lists are derived, not written
+
+The market must be told the instruments it lists and the FIX sessions it accepts. Both are already determined by the bundle: the instruments by the scenario, and the sessions by the scenario's populations and the deployment's naming rule. The orchestrator derives them and writes them into the configuration it starts the market with, together with the pass-through settings of `market.yaml`.
+
+So the two sides cannot disagree about an instrument, a tick size, or a session name. `market.yaml` may not itself list instruments or sessions: a bundle that does is refused, because there would then be two sources for one fact.
+
+What the derived configuration looks like is the market's format, not this project's. It is confined to one class, and a change of the market's format is a change to that class.
+
+### R-07 — `up` runs a bundle from nothing to nothing
+
+`up <bundle>` does, in order:
+
+1. Loads and validates every file of the bundle and checks they fit each other. A bundle that fails is refused with every problem found, and nothing is started.
+2. Expands the scenario (R-03, R-04) and derives the market's configuration (R-06).
+3. If the deployment launches the market: starts it, and waits until its order-entry and market-data ports accept connections, for at most `ready_timeout`.
+4. Runs the scenario as `run` does today ([F-008](../008-running-a-scenario/requirements.md)): to its duration, or until stopped if it gives none.
+5. Writes the report (R-08) while it runs and when it ends.
+6. Stops the agents and logs their sessions out ([F-003 R-09](../003-market-connector/requirements.md)).
+7. Stops the market it started, and waits for it to exit.
+
+Nothing the orchestrator started is left running, however the run ends: its duration, a stop signal, a failed logon, or an error. A market that will not start in time, or that exits while the scenario is running, ends the run with a failure that says so and shows the end of the market's log. A market the orchestrator did not start is never stopped by it.
+
+The market's own output goes to a log file in the run directory, not into the command's output.
+
+### R-08 — A run reports on each instrument
+
+The run today prints fills and positions per agent. To judge whether a market behaved as intended it must report on the market: per instrument, over the run and over each reporting interval,
+
+- trades and traded volume, last price, and volume-weighted average price;
+- the quoted spread, averaged over time, in ticks and in basis points;
+- the size shown at the best bid and offer, averaged over time;
+- realised volatility, from returns at a fixed interval, expressed as a daily figure.
+
+Where the bundle's table gives a target for a figure (`price`, `spread_bps`, `daily_volatility_pct`), the report sets the target beside what was measured.
+
+The report is written to the run directory as CSV, one row per instrument, and a short text summary. A run with no set duration writes it at an interval (default every five minutes) as well as when it ends, so that a standing market can be judged while it stands.
+
+### R-09 — NASDAQ Mini
+
+The first bundle, kept in this repository as an example and a test of the feature:
+
+| Aspect | Decision |
+|--------|----------|
+| Instruments | The 100 most traded NASDAQ symbols. The list and each symbol's figures are a static snapshot, assembled by hand, dated, and marked approximate. It is not fetched and not generated |
+| Prices | In cents: a tick is one cent, and a $230.00 stock trades at 23000 ticks. The connector carries whole ticks only ([F-003 R-07](../003-market-connector/requirements.md)) |
+| Trading | Continuous only. No auctions, no phases, no trading-day schedule |
+| Duration | Open-ended: it runs until stopped |
+| Population | Fewer than 100 agents: a few market makers each quoting every symbol, and value, momentum, and noise traders spread across the symbols. The exact numbers are set after the scale measurement (T-0054) |
+| Must be right | Each symbol's price level and typical spread, and each symbol's volatility |
+| Need only be plausible | Relative activity between symbols, co-movement between symbols, and the finer statistics of returns (fat tails, volatility clustering) |
+
+The last row is a deliberate limit of the first version. The fundamental value of each instrument is independent of the others and has Gaussian increments, so symbols do not move together and returns are tamer than real ones. Whether to enrich the model is decided once the report can measure the difference (T-0059).
+
+## Acceptance Criteria
+
+These are for the tasks that build the feature. None is met today.
+
+| ID | Criterion | Verification |
+|----|-----------|--------------|
+| AC-01 | A bundle directory is loaded and validated as a whole; a missing required file, a stray file, and a file that does not fit another are each refused with the reason. | Unit |
+| AC-02 | A scenario that takes its instruments from a table has every row as an instrument; a bad row is refused naming the row. | Unit |
+| AC-03 | Each parameter form of R-04 expands to the per-instrument value in ticks or shares that the rule gives, including the rounding and the minimums; two forms of one parameter, and a form a parameter does not take, are refused. | Unit |
+| AC-04 | A scenario written with relative parameters and the same scenario written out in full run identically from the same seed. | Unit |
+| AC-05 | `validate` prints the expanded scenario and the derived market configuration without starting anything. | Unit |
+| AC-06 | The derived market configuration lists exactly the scenario's instruments and exactly the sessions the deployment names; a `market.yaml` that lists either is refused. | Unit |
+| AC-07 | `up` on a bundle that launches the market starts it, runs the scenario, and leaves no process and no session behind, when the run reaches its duration, when it is stopped, and when a logon fails. | Integration |
+| AC-08 | A market that does not become ready in time, and one that exits mid-run, each end the run with a failure that names the cause. | Integration |
+| AC-09 | The per-instrument report's figures agree with an independent count of the same run's trades and quotes. | Unit, Integration |
+| AC-10 | NASDAQ Mini starts with `up`, lists 100 instruments, and after a settling period each symbol's price is within a stated band of its table price, and its spread and volatility within stated bands of their targets. The bands are proposed to the user with the first measurements, not chosen in advance. | Integration, run on demand |
+| AC-11 | No production class, test fixture, or schema names NASDAQ Mini or any symbol of it. | Unit (a source scan) |
+
+## Configuration
+
+To be fixed by the tasks. The keys above (`instruments.table`, the `_bps`, `_notional`, and `column` forms, `market.launch`) are the proposal. Every key the code does not implement is refused, as everywhere else in the configuration.
+
+## Edge Cases
+
+- **A price that is not a whole number of ticks** in the table: refused. Rounding a reference price silently would move every figure derived from it.
+- **A relative parameter that rounds to zero** (a spread of 0.4 ticks, a size of 0.3 lots): raised to one tick or one lot, and the expanded scenario shows it. A bundle author who wants to know can read the expansion.
+- **A table column a parameter refers to that the table lacks**: refused, naming the parameter and the column.
+- **`up` on a bundle whose deployment has `connect_to`**: runs against that market and starts and stops none. `up` is then `run` with a bundle and a report.
+- **The orchestrator is killed outright**: the market it started may be left running. A normal stop signal is handled; a kill cannot be. The run directory records the market's process id so that it can be found.
+- **Two bundles started at once** on one machine: each gets its own ports and its own run directory. Session names are per market, so they do not clash.
+- **A market that takes its day from a schedule** and closes: see [market-requests.md](market-requests.md), M-1. Until the market can stay open, an open-ended run ends when the market stops accepting orders, and the report says so.
+
+## Out of Scope (this feature)
+
+- **The trading day**: opening and closing auctions, phases, halts, pre-market and after-hours. No agent kind knows about phases.
+- **Accelerated time.** A run takes as long as the period it simulates.
+- **More than one simulator process**, and the control plane between them (ADR-003 topologies B and C).
+- **Starting the market in containers**, or on another machine.
+- **Correlated fundamentals and realistic return distributions.** Deferred to T-0059.
+- **Relative activity between symbols** as a target. Per-instrument arrival rates can be expressed with R-04 if wanted, and nothing here requires them.
+- **Fetching market data** to build a table.
+- **New agent kinds.** The four that exist are used.
+
+## Dependencies
+
+- [F-003](../003-market-connector/requirements.md), [F-005](../005-agent-behaviours/requirements.md), [F-006](../006-fundamental-value/requirements.md), [F-007](../007-scenario-configuration/requirements.md), [F-008](../008-running-a-scenario/requirements.md), [F-009](../009-deployment-configuration/requirements.md).
+- [ADR-003](../../system/decisions/003-market-connectivity.md) (the managed market) and [ADR-009](../../system/decisions/009-scenario-configuration-model.md) (`market.launch`).
+- The market project, for the items in [market-requests.md](market-requests.md).

@@ -4,6 +4,27 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0053
+
+id: T-0053
+feature: F-010 Scenario bundles (design)
+component: docs
+tags: design, feature-doc, nasdaq-mini, orchestration
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-13
+
+**Design scenario bundles and an orchestrator, for a 100-symbol "NASDAQ Mini" scenario**
+
+The user asked on 2026-10-13 for a simulator configuration, and a matching market configuration, that could simulate NASDAQ for its 100 most traded symbols, and to work out what it would need and where the simulator and the market fall short. In the discussion the user added that there should be no code for a particular scenario: an orchestrator should load the simulator's and the market's configuration for any scenario and start it. The user then asked for a feature document and tasks, and a note for the market project.
+
+Outcome (2026-10-13): Feature 010 is written, marked Designed: `requirements.md` (nine rules, eleven acceptance criteria for the tasks that build it), `design.md` (the twelve decisions the user took and why, where each piece goes, the volatility conversion, a first sketch of the population, the scale risks, open questions), and `market-requests.md` (nine questions and requests for the market project, each saying what was seen, what is needed, and what happens if the answer is no). Tasks T-0054 to T-0060 are filed: measure the scale ceiling, the bundle format and relative parameters, the NASDAQ Mini bundle, the `up` command and market launch, the per-instrument report, the decision on return behaviour, and a logging configuration for the command line. T-0054, T-0055, and T-0060 can start; the others wait on them. `CLAUDE.md`, `AGENTS.md`, and `constitution.md` mention the feature as designed and not built. No code was changed.
+
+Acceptance criteria:
+- [x] Feature 010 has requirements and a design that record every decision the user took and mark the feature as designed, not built
+- [x] What the simulator needs from the market is written as a note the market project can act on
+- [x] Each step of the plan is a filed task with acceptance criteria, blocked where it depends on another
+
 ### T-0049
 
 id: T-0049
