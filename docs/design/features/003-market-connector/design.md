@@ -148,6 +148,23 @@ Reconnect (when enabled and a session drops unexpectedly):
 2. If `FixLibrary.initiate(...)` succeeds and `onSessionLogon` arrives, the affected session is back; the connector re-evaluates aggregate state.
 3. Exponential backoff: `backoff = min(initial-backoff * 2^attempts, max-backoff)`. Reset to initial on successful logon.
 
+### Files on disk
+
+`ArtioConnectorBootstrap.startIfNeeded` creates one working directory with `Files.createTempDirectory("simulator-artio-")` and puts everything under it (R-15):
+
+| Path | What | Set with |
+|------|------|----------|
+| `aeron/` | The embedded media driver's directory | `MediaDriver.Context.aeronDirectoryName` |
+| `engine-logs/` | The engine's sequence-number and session-id files, about 40 MB. Not created when the caller supplies `engineLogDir` | `EngineConfiguration.logFileDir` |
+| `engine-monitoring` | The engine's counters, 4 MB | `EngineConfiguration.monitoringFile` |
+| `library-monitoring` | The library's counters, 4 MB | `LibraryConfiguration.monitoringFile` |
+
+`close()` and a failed start both go through `releaseRuntime`, which stops the poll thread, closes the library, the engine, and the driver, and then removes the directory with Agrona's `IoUtil.delete`. A failure to remove it is logged and does not fail the close. If the poll thread could not be stopped in time it may still have the library's monitoring file mapped; the file is removed under it, which is harmless.
+
+After a failed start the bootstrap can be started again: the fields are cleared and the shutdown flag lowered. The exception is a poll thread that would not stop, which leaves the bootstrap closed, because a second start would run beside it.
+
+Until T-0048 the engine logs went to a temporary directory of their own that nothing removed, and the two monitoring files to Artio's default places. A day of test runs left 1,338 log directories, 52 GB, and filled the disk.
+
 ### Thread model
 
 Three kinds of thread use the Artio library:

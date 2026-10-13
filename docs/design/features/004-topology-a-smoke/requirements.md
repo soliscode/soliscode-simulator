@@ -127,7 +127,7 @@ Every Topology A smoke ends by asserting `ArtioConnectorBootstrap.inboundDecodeF
 - **Port-allocation race**: another process binds the port between the test's `ServerSocket(0)` allocation and the market's bind. Unlikely on a single machine; the test is not retry-resilient to this and treats it as an environment failure.
 - **Logon timeout**: the connector transitions to `FAILED` and the test fails on the `Awaitility.until(...)` assertion about the connector reaching `READY`.
 - **No fill returned**: if the matching engine accepts the order but emits an `ExecType.NEW` `ExecutionReport` (no immediate fill against an empty book), the test still passes — `≥1 ExecutionReport` is the criterion, not `≥1 fill`. Distinguishing the two is a later test.
-- **Aeron directory collision**: the bootstrap uses `Files.createTempDirectory("simulator-aeron-")` so each test invocation has a unique directory. The market's Aeron config in the fixture YAML uses its own default.
+- **Aeron directory collision**: the bootstrap puts its Aeron directory inside its own working directory, `Files.createTempDirectory("simulator-artio-")`, so each test invocation has a unique one, removed when the bootstrap closes (F-003 R-15). The market's Aeron config in the fixture YAML uses its own default.
 - **Teardown order inversion**: closing the bootstrap before the market closes its acceptor can hang Artio's library polling. Documented in R-10; the test enforces the order via try/finally chains.
 
 ## Out of Scope (v1 smoke)

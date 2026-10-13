@@ -104,6 +104,14 @@ A subscription is abandoned when the market rejects it (`MarketDataRequestReject
 
 A first-time subscription that is pending does not affect the connector's state: the agent can trade while it waits. A subscription restored after a reconnect holds the connector `DEGRADED` until it is confirmed or fails (R-10). Both are the same pending subscription inside the connector.
 
+### R-15 — The connector leaves no files behind
+
+The Artio runtime writes to disk: Aeron's directory, the FIX engine's log files, and a monitoring file each for the engine and the library. The connector keeps all of it under one working directory, `simulator-artio-*` in the temporary folder, created when the runtime starts, and removes that directory when the runtime is closed, and when a start fails part-way. A run ended by its duration, by a stop signal, or by a session that could not log on all close the runtime and so remove it. A process killed outright cannot, and leaves its directory.
+
+The engine's and the library's monitoring files are placed there explicitly. Left to Artio's defaults they go to `fix-engine` and a new `fix-library-<id>` directory in the temporary folder, which nothing removes.
+
+An engine log directory the caller supplies (`BootstrapConfig.engineLogDir`) is the caller's. Artio empties it when the engine starts, and the connector leaves it and its contents in place when it closes. Everything else still goes to the working directory.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -138,6 +146,7 @@ A first-time subscription that is pending does not affect the connector's state:
 | AC-25 | A first-time subscription with no market data is re-sent under a new `MDReqID` after the confirmation timeout, and never once confirmed; a multi-instrument subscription goes out as one request per instrument by default or as one request for all in `COMBINED` mode; in both modes each instrument is confirmed separately, only the silent ones are asked for again, a reject fails the whole, and a restore after a reconnect uses the same mode. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 | AC-26 | A subscription the market rejects, or that is still unconfirmed after the allowed requests, produces a `MarketDataSubscriptionFailedEvent` and is not sent or restored again. | Unit (`ArtioMarketConnectorResubscribeTest`) |
 | AC-27 | A subscription sent before the market has acquired the session still takes effect. | Integration (`FirstSubscribeSmokeTest`) |
+| AC-28 | A runtime that is started and closed leaves no working directory, and its Aeron directory, engine logs, and both monitoring files were inside it; a start that fails part-way leaves none either and no poll thread; an engine log directory the caller supplied is still there with its contents after close. However a run ends, the simulator's directories in the temporary folder are as they were before it. | Unit (`ArtioConnectorBootstrapLifecycleTest`), Integration (`ScenarioRunSmokeTest`) |
 
 ## Configuration
 

@@ -45,7 +45,8 @@ The runtime starts on first use, when the first connector is created, and stops 
 `close()`. Start-up, from `ArtioConnectorBootstrap.startIfNeeded`:
 
 ```java
-final Path aeronDir = Files.createTempDirectory("simulator-aeron-");
+final Path work = Files.createTempDirectory("simulator-artio-");
+final Path aeronDir = work.resolve("aeron");
 final MediaDriver.Context driverCtx = new MediaDriver.Context()
         .aeronDirectoryName(aeronDir.toString())
         .threadingMode(ThreadingMode.SHARED)
@@ -54,13 +55,18 @@ final MediaDriver.Context driverCtx = new MediaDriver.Context()
 mediaDriver = MediaDriver.launchEmbedded(driverCtx);
 ```
 
+Everything the runtime writes is under that one working directory, which `close()` and a
+failed start remove (F-003 R-15). Set a file location on an Artio or Aeron configuration
+only to a path inside it.
+
 Then the engine and the library, both on the `aeron:ipc` channel and both pointed at the
 driver's directory:
 
 | Setting | Value | Why |
 |---------|-------|-----|
 | `libraryAeronChannel` / `libraryAeronChannels` | `aeron:ipc` | Engine and library are in the same process |
-| `logFileDir` | `BootstrapConfig.engineLogDir`, or a fresh temporary directory | Nothing persists between runs |
+| `logFileDir` | `BootstrapConfig.engineLogDir`, or `engine-logs` in the working directory | Nothing persists between runs |
+| `monitoringFile` (engine and library) | `engine-monitoring` and `library-monitoring` in the working directory | Artio's defaults are `fix-engine` and a new `fix-library-<id>` directory in the temporary folder, which nothing removes |
 | `logInboundMessages`, `logOutboundMessages` | `false` | Without message logging Artio does not start an Aeron Archive client, which would need configuration the simulator does not carry |
 | `deleteLogFileDirOnStart` | `true` | Start clean |
 | `lookupDefaultAcceptorfixDictionary` | `true` | Uses the bundled FIX 4.4 dictionary from `artio-session-codecs`, which avoids "No FIX Dictionary specified" at engine start |
@@ -73,7 +79,7 @@ returning, because `initiate` throws until the library has attached to the engin
 
 | Field | Default |
 |-------|---------|
-| `engineLogDir` | `null`, meaning a temporary directory |
+| `engineLogDir` | `null`, meaning the bootstrap's working directory, removed on close |
 | `pollFragmentLimit` | 10 |
 | `idleParkNanos` | 1 ms |
 | `logonTimeoutNanos` | 10 s |

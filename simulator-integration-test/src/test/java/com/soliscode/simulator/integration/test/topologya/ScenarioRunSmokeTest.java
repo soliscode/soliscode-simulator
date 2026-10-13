@@ -8,9 +8,11 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -45,16 +47,33 @@ final class ScenarioRunSmokeTest {
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
 
+    /// The simulator's directories in the temporary folder before the test ran.
+    private List<String> directoriesBefore = List.of();
+
     @BeforeEach
-    void startMarket() {
+    void startMarket() throws IOException {
+        directoriesBefore = simulatorDirectories();
         fixture = TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults());
     }
 
     @AfterEach
-    void stopMarket() {
+    void stopMarket() throws IOException {
         final TopologyAFixture f = fixture;
         if (f != null) {
             f.close();
+        }
+        // However the run ended (its duration, a stop, a logon that failed, no market at all),
+        // the connector removed what it wrote (T-0048).
+        assertThat(simulatorDirectories()).as("the simulator's directories in the temporary folder")
+                .isEqualTo(directoriesBefore);
+    }
+
+    private static List<String> simulatorDirectories() throws IOException {
+        try (Stream<Path> entries = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return entries.map(entry -> entry.getFileName().toString())
+                    .filter(name -> name.startsWith("simulator-artio-") || name.startsWith("simulator-aeron-"))
+                    .sorted()
+                    .toList();
         }
     }
 
