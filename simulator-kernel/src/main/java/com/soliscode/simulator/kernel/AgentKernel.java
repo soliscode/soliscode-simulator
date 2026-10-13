@@ -41,7 +41,7 @@ import com.soliscode.simulator.agent.api.WakeupEvent;
  * ceiling is failed (F-002 R-04). The {@code LatencyApplier} of
  * ADR-008 is not built.
  */
-public final class AgentKernel implements KernelHandle, MailboxSink {
+public final class AgentKernel implements MailboxSink {
 
     /** Default mailbox capacity per lane. Total per-agent capacity is 2x this. */
     public static final int DEFAULT_LANE_CAPACITY = 1024;
@@ -122,14 +122,31 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         this.mustDeliverCeiling = mustDeliverCeilingArg;
     }
 
-    // ---- KernelHandle (agent-facing API) ----------------------------------
+    // ---- Time and wakeups -------------------------------------------------
 
-    @Override
+    /** Current simulated nanosecond timestamp. */
     public long currentTime() {
         return scheduler.currentTime();
     }
 
-    @Override
+    /**
+     * The handle through which the agent {@code agent} reaches the
+     * kernel: the time, and wakeups for that agent and no other. An
+     * agent is given its own when it is registered. A connector made
+     * for an agent before the agent is registered takes the same
+     * handle, for the time.
+     */
+    public KernelHandle handleFor(final AgentId agent) {
+        Objects.requireNonNull(agent, "agent");
+        return new AgentHandle(agent);
+    }
+
+    /**
+     * Schedule a {@link WakeupEvent} for any agent. This is the
+     * kernel's own method, for whoever runs the kernel. It is not on
+     * {@link KernelHandle}, and agent code, which holds only its own
+     * handle and never the kernel, cannot reach it (F-002 R-10).
+     */
     public void scheduleWakeup(final AgentId target, final long delayNanos, final String reasonTag) {
         final long when = scheduler.currentTime() + delayNanos;
         // Scheduled wakeups dispatch *synchronously on the scheduler
@@ -153,7 +170,8 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
      */
     public void register(final Agent agent) {
         Objects.requireNonNull(agent, "agent");
-        AgentDriver.wireKernel(agent, this);
+        final KernelHandle handle = handleFor(agent.id());
+        AgentDriver.wireKernel(agent, handle);
         final AgentSlot slot = new AgentSlot(
                 agent,
                 new MpscUnboundedArrayQueue<>(mustDeliverCapacity),
@@ -165,7 +183,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         // Walking-skeleton lifecycle drive — synchronous for v1.
         transition(slot, LifecycleState.INITIALIZING);
         try {
-            agent.onInit(new InitContext(this));
+            agent.onInit(new InitContext(handle));
         } catch (final Throwable t) {
             handleErrorDuringStartup(slot, "onInit", t);
             return;
@@ -177,7 +195,7 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
         transition(slot, LifecycleState.SUBSCRIBING);
         transition(slot, LifecycleState.READY);
         try {
-            agent.onStart(new StartContext(this));
+            agent.onStart(new StartContext(handle));
         } catch (final Throwable t) {
             handleErrorDuringStartup(slot, "onStart", t);
         }
@@ -496,6 +514,25 @@ public final class AgentKernel implements KernelHandle, MailboxSink {
     }
 
     // ---- Per-agent state record ------------------------------------------
+
+    /** One agent's view of the kernel: the time, and wakeups for itself. */
+    private final class AgentHandle implements KernelHandle {
+        private final AgentId owner;
+
+        AgentHandle(final AgentId ownerArg) {
+            this.owner = ownerArg;
+        }
+
+        @Override
+        public long currentTime() {
+            return scheduler.currentTime();
+        }
+
+        @Override
+        public void scheduleWakeup(final long delayNanos, final String reasonTag) {
+            AgentKernel.this.scheduleWakeup(owner, delayNanos, reasonTag);
+        }
+    }
 
     private static final class AgentSlot {
         final Agent agent;

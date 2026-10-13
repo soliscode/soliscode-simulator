@@ -4,6 +4,42 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0049
+
+id: T-0049
+feature: F-002 Agent kernel (wakeups)
+component: simulator-agent-api + simulator-kernel + simulator-agents-core + docs
+tags: kernel, agent-api, wakeup, isolation
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-13
+
+**Make a wakeup self-only: an agent cannot schedule one for another agent**
+
+`KernelHandle.scheduleWakeup(AgentId target, long delayNanos, String reasonTag)` takes any agent id, and the handle is one object shared by every agent, so an agent can schedule a wakeup for another. No agent does. The user decided on 2026-10-13, in T-0045, that this is not to be possible: agents are meant to affect each other only through the market. Making it so changes the agent-facing API and every agent kind, which is why it is its own task. T-0045 corrected the javadoc to say what the code does and to point here.
+
+Outcome (2026-10-13): a wakeup aimed at another agent can no longer be written.
+
+The choice and its reason. Of the two ways the first criterion allows, the first was taken: `KernelHandle.scheduleWakeup` lost its `target` parameter, and each agent is given a handle of its own, a small object inside the kernel that holds the agent's id (`AgentKernel.handleFor`). `AgentKernel` no longer implements `KernelHandle`, so the agent never holds the kernel. Having the kernel refuse a foreign target was not taken: the kernel cannot always tell who is calling, since a wakeup may be scheduled from a thread that is in no handler, the mistake would be found only at run time, and a method that asks for a target invites one.
+
+What the kernel and the controller need. `AgentKernel` keeps its own `scheduleWakeup(target, delay, reasonTag)` for whoever runs the kernel; it is not on the agent-facing interface. The fundamental value engine never used the agent-facing method: it schedules on its own `SimulationClock`. A stop goes through `requestStop`, as before.
+
+Every use, found by text search across `simulator-*/src` before the signature changed: the two agent bases that schedule wakeups (`LiquidityTakerAgent`, `MarketMakerAgent`), the two test doubles (`FakeKernel`, `FakeKernelHandle`), the kernel's tests, and the two places that passed the whole kernel where a handle is wanted, `ScenarioRunner` and `TopologyAFixture`, which now pass the agent's own handle to its connector.
+
+Tests: `AgentKernelWakeupTest`, six tests. An agent's wakeups reach it and no other agent; every handle an agent is shown is one and the same and not another agent's; no method of `KernelHandle` takes an agent id and the kernel is not a `KernelHandle`; a handle wakes its own agent whoever calls it; the kernel's own method still wakes any agent.
+
+Documents: F-002 R-09 and AC-11, `api-contracts.md` section 3.2, `constitution.md` L-5 with what enforces it, `architecture.md`, and a bullet in the "Critical Design Constraints" of `CLAUDE.md` and `AGENTS.md`.
+
+Install gate and full `verify` (22 integration tests) pass with 0 findings.
+
+Acceptance criteria:
+- [x] Agent code has no way to schedule a wakeup for an agent other than itself: either the method loses its `target` parameter and each agent is given a handle of its own, or the kernel refuses a wakeup whose target is not the agent whose handler is running; the choice is recorded with its reason
+- [x] The kernel and the controller can still schedule what they need to (the fundamental value engine's observations, a stop) without going through the agent-facing method
+- [x] Every agent kind and every test double of `KernelHandle` is updated, with a text search across `simulator-*/src` for every use before the signature changes
+- [x] A unit test shows an attempt to wake another agent cannot be written or is refused, and that an agent's own wakeups are unaffected
+- [x] F-002, `api-contracts.md` section 3, and `constitution.md` section 7 (isolation rules) say that a wakeup is self-only and what enforces it
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0046
 
 id: T-0046

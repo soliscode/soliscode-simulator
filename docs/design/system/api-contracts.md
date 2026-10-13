@@ -310,14 +310,16 @@ Contract:
 ```java
 public interface KernelHandle {
     long currentTime();
-    void scheduleWakeup(AgentId target, long delayNanos, String reasonTag);
+    void scheduleWakeup(long delayNanos, String reasonTag);
 }
 ```
+
+Each agent has a handle of its own: `kernel()` and every context give an agent the same one, and it is not another agent's. A wakeup is self-only. The method takes no agent, no method of the interface takes an agent id, and the agent never holds the kernel itself, so agent code has no way to schedule a wakeup for another agent ([F-002 R-09](../features/002-agent-kernel/requirements.md)). Code that runs the kernel gets an agent's handle from `AgentKernel.handleFor(agentId)`, which is what a connector is given for its timestamps.
 
 | Method | Contract |
 |--------|----------|
 | `currentTime` | Current simulated time in nanoseconds. |
-| `scheduleWakeup` | A `WakeupEvent` for `target` at `currentTime() + delayNanos`, carrying `reasonTag` unchanged. An agent passes its own id. Nothing enforces that today: the handle is shared and takes any id, so an agent could schedule a wakeup for another. That is not intended and no agent does it; T-0049 is to make a wakeup self-only. May be called from inside `onWakeup`. There is no cancel. |
+| `scheduleWakeup` | A `WakeupEvent` for the agent the handle belongs to, at `currentTime() + delayNanos`, carrying `reasonTag` unchanged. May be called from inside `onWakeup`. There is no cancel. |
 
 ### 3.3 `MarketConnector`
 

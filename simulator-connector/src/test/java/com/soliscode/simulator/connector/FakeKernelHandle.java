@@ -1,6 +1,5 @@
 package com.soliscode.simulator.connector;
 
-import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
 
 /**
@@ -22,7 +21,7 @@ final class FakeKernelHandle implements KernelHandle {
     }
 
     @Override
-    public void scheduleWakeup(final AgentId target, final long delayNanos, final String reasonTag) {
+    public void scheduleWakeup(final long delayNanos, final String reasonTag) {
         throw new UnsupportedOperationException("scheduleWakeup not used by connector tests");
     }
 

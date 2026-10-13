@@ -70,7 +70,15 @@ Notifying the controller of a failure is not implemented; there is no controller
 
 ### R-09 — Wakeup self-scheduling: the agent's primary mechanism for proactive action
 
-The kernel provides `kernel.scheduleWakeup(agentId, delay, reasonTag)` to agent code. This enqueues a `WakeupEvent` into the agent's mailbox at `currentTime() + delay`. Agents that follow Poisson arrival patterns (e.g. `NoiseAgent`) self-schedule by drawing the next inter-arrival from an exponential distribution and calling `scheduleWakeup`.
+The kernel provides `kernel().scheduleWakeup(delay, reasonTag)` to agent code. The agent receives a `WakeupEvent` at `currentTime() + delay` (R-07 says how it is delivered). Agents that follow Poisson arrival patterns (e.g. `NoiseAgent`) self-schedule by drawing the next inter-arrival from an exponential distribution and calling `scheduleWakeup`.
+
+**A wakeup is self-only.** An agent can schedule a wakeup for itself and for no other agent. Agents are meant to affect each other only through the market, and a wakeup aimed at another agent would be a second way. It is made impossible, not merely refused:
+
+- Each agent is given a `KernelHandle` of its own when it is registered: the one `kernel()` returns and the one in every context. The handle knows whose it is.
+- `KernelHandle.scheduleWakeup` takes a delay and a tag and no agent, so there is nothing to pass that could name another agent. No method of `KernelHandle` takes an agent id.
+- The agent never holds the `AgentKernel` itself, which is not a `KernelHandle`. The kernel has its own `scheduleWakeup(target, delay, reasonTag)`, for whoever runs the kernel, and agent code cannot reach it.
+
+Until T-0049 there was one handle, the kernel itself, shared by every agent, and its `scheduleWakeup` took any agent's id. The other way considered was to keep that signature and have the kernel refuse a wakeup whose target is not the agent whose handler is running. It was not taken: the kernel cannot always tell who is calling (a wakeup may be scheduled from a thread that is in no handler), the mistake would be found only at run time, and an API that asks for a target invites one.
 
 ### R-10 — `onStop` cancels resting orders by default
 
@@ -90,6 +98,7 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 | AC-08 | The default `onStop` of a `TradingAgent` invokes `cancelAllOpenOrders()` exactly once. | Unit (with mock connector) |
 | AC-09 | The 12 handlers of R-06 are public methods on `Agent` with no-op defaults. | Compile-time + Unit |
 | AC-10 | A drain task that finds the mailbox empty releases the guard; a producer arriving after release atomically re-arms the guard and submits a new drain task. | Unit (multi-threaded) |
+| AC-11 | A wakeup an agent schedules reaches that agent and no other; every handle an agent is given, in each context and from the base class, is one and the same and is not another agent's; no method of `KernelHandle` takes an agent id and the kernel is not a `KernelHandle`; the kernel's own method can still wake any agent. | Unit (`AgentKernelWakeupTest`) |
 
 ## Configuration
 

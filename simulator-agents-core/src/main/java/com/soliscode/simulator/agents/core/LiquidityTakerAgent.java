@@ -64,7 +64,7 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
     protected final void scheduleNextArrival() {
         final double seconds = -Math.log(1.0 - rng.nextDouble()) / arrivalRateHz;
         final long delayNanos = Math.max(1L, (long) (seconds * NANOS_PER_SECOND));
-        kernel().scheduleWakeup(id(), delayNanos, ARRIVAL_TAG);
+        kernel().scheduleWakeup(delayNanos, ARRIVAL_TAG);
     }
 
     /**

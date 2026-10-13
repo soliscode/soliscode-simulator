@@ -231,10 +231,10 @@ This section describes the objects that exist during a run and who owns them. **
 | `DefaultScheduler` | 1 | `ScenarioRunner` | A priority queue of tasks ordered by simulated time, then by insertion order. `runUntil(t)` runs every task due by `t` on the calling thread and sets the time to `t`. It has no notion of real time. |
 | `WallClockPacer` | 1 | `ScenarioRunner` | Calls `runUntil` in steps (50 ms of simulated time by default) and parks until the wall clock has covered the same span. |
 | `ForkJoinPool` | 1, two threads by default | `ScenarioRunner` | Runs mailbox drains. |
-| `AgentKernel` | 1 | `ScenarioRunner` | Holds a slot per agent: two queues (a must-deliver lane that grows past its nominal 1024 entries, and a best-effort lane bounded at 1024), a guard flag, and error and backlog counters. Implements `KernelHandle` and `MailboxSink`. |
+| `AgentKernel` | 1 | `ScenarioRunner` | Holds a slot per agent: two queues (a must-deliver lane that grows past its nominal 1024 entries, and a best-effort lane bounded at 1024), a guard flag, and error and backlog counters. Implements `MailboxSink`, and hands each agent a `KernelHandle` of its own (`handleFor`). |
 | `FillTally` | 1 | `ScenarioRunner` | A `MailboxSink` that wraps the kernel and counts each agent's fills from the raw reports, for the run summary. |
 | `FundamentalEngine` | 1 | `LocalScenario` | One Ornstein-Uhlenbeck process per instrument that declares one, and the list of observation subscriptions. Runs on a `SimulationClock`, which in one process is an adapter over the scheduler. |
-| Agents | One per population member | `ScenarioAgents` | Each holds its `MarketConnector` and, once registered, its `KernelHandle`. |
+| Agents | One per population member | `ScenarioAgents` | Each holds its `MarketConnector` and, once registered, its own `KernelHandle`. |
 | `ArtioConnectorBootstrap` | 1 | `ArtioMarketLink` | The Artio runtime. Starts on first use. |
 | `ArtioMarketConnector` | 1 per agent | The bootstrap | One or two FIX sessions, the connector state machine, pending and active subscriptions, a `Reconnector`. |
 

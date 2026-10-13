@@ -102,14 +102,14 @@ final class AgentKernelSmokeTest {
 
         @Override
         public void onStart(final StartContext ctx) {
-            kernel().scheduleWakeup(id(), 100 * ONE_MS_NS, "first");
+            kernel().scheduleWakeup(100 * ONE_MS_NS, "first");
         }
 
         @Override
         public void onWakeup(final WakeupContext ctx) {
             wakeupsHandled.incrementAndGet();
             observedTimes.add(ctx.simulatedTime());
-            kernel().scheduleWakeup(id(), 100 * ONE_MS_NS, "next");
+            kernel().scheduleWakeup(100 * ONE_MS_NS, "next");
         }
 
         @Override

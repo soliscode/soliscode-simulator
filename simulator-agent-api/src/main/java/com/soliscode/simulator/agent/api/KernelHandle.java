@@ -1,8 +1,9 @@
 package com.soliscode.simulator.agent.api;
 
 /**
- * The kernel surface exposed to agent code. Passed inside contexts and
- * also stored on the {@link Agent} base class for convenience.
+ * The kernel surface exposed to agent code. Each agent has a handle of
+ * its own, passed inside contexts and also stored on the {@link Agent}
+ * base class for convenience.
  *
  * <p>Intentionally narrow: agents may query simulated time and request
  * future wakeups. Outbound trading actions go through the
@@ -13,15 +14,14 @@ public interface KernelHandle {
     long currentTime();
 
     /**
-     * Schedule a {@link WakeupEvent} for the agent {@code target} at
-     * {@code currentTime() + delayNanos}. The {@code reasonTag} is
-     * passed through to the wakeup event unchanged.
+     * Schedule a {@link WakeupEvent} for the agent this handle belongs
+     * to, at {@code currentTime() + delayNanos}. The {@code reasonTag}
+     * is passed through to the wakeup event unchanged.
      *
-     * <p>An agent passes its own id. Nothing checks that today: the
-     * handle is shared by every agent and takes any id, so one agent
-     * could schedule a wakeup for another. That is not intended, since
-     * agents are meant to affect each other only through the market,
-     * and no agent does it. T-0049 is to make a wakeup self-only.
+     * <p>A wakeup is self-only. Each agent is given a handle of its
+     * own, and the method takes no agent to wake, so agent code has no
+     * way to schedule a wakeup for another agent: agents affect each
+     * other only through the market (T-0049).
      */
-    void scheduleWakeup(AgentId target, long delayNanos, String reasonTag);
+    void scheduleWakeup(long delayNanos, String reasonTag);
 }

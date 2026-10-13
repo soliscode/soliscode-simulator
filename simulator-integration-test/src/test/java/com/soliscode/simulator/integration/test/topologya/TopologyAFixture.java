@@ -386,11 +386,12 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     private ArtioMarketConnector openConnector(final String agentId) {
-        // AgentKernel is the KernelHandle (for inbound timestamps). Inbound
-        // events go to its mailboxes through the ledger, which totals the
-        // fills on the way past.
+        // The connector takes the agent's own kernel handle, for inbound
+        // timestamps. Inbound events go to the kernel's mailboxes through the
+        // ledger, which totals the fills on the way past.
+        final AgentId id = new AgentId(agentId);
         final ArtioMarketConnector c = bootstrap.createSplitConnector(
-                new AgentId(agentId), kernel, ledger,
+                id, kernel.handleFor(id), ledger,
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID));
         // createSplitConnector returns once both logons are complete. Checked

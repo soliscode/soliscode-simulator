@@ -130,7 +130,7 @@ final class AgentKernelStopTest {
         final RecordingAgent ticking = new RecordingAgent(ID) {
             @Override
             public void onWakeup(final WakeupContext ctx) {
-                ctx.kernel().scheduleWakeup(id(), SECOND, "tick");
+                ctx.kernel().scheduleWakeup(SECOND, "tick");
                 super.onWakeup(ctx);
             }
         };
