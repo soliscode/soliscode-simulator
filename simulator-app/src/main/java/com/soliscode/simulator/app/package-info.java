@@ -1,11 +1,16 @@
 /**
- * Agent-process entry point. The Spring Boot application is deferred to
- * a later session.
+ * Running a scenario in one process (F-008).
  *
- * <p>Wires kernel, connector, agent SPI, metrics, and config-loading into
- * a runnable JVM. In Topology A, also embeds the {@code market-app} via
- * Spring (ADR-003). So far it holds {@link
- * com.soliscode.simulator.app.LocalScenario}, which assembles a loaded
- * scenario's fundamental engine and agents in one process (F-007).
+ * <p>{@link com.soliscode.simulator.app.LocalScenario} assembles a
+ * loaded scenario's fundamental engine and agents. {@link
+ * com.soliscode.simulator.app.ScenarioRunner} connects them to a market
+ * through a {@link com.soliscode.simulator.app.MarketLink}, runs them
+ * paced to the wall clock, stops them, and returns a {@link
+ * com.soliscode.simulator.app.RunSummary}. {@link
+ * com.soliscode.simulator.app.ArtioMarketLink} is the link over FIX.
+ *
+ * <p>Plain Java. The Spring Boot application of ADR-003 is not built,
+ * and the market is not embedded here: only the integration tests start
+ * one in their own JVM.
  */
 package com.soliscode.simulator.app;

@@ -1,9 +1,5 @@
 /**
- * Control-plane SBE schemas. Deferred to a later session.
- *
- * <p>Scenario broadcast, clock advance, MarketEvent, PrivateSignal,
- * ControlEvent, and metrics-snapshot stream schemas; SBE-generated
- * codecs under {@code target/generated-sources/sbe/}. Per ADRs 003, 007,
- * 008, 009, 010.
+ * Reserved for the control-plane message schemas of ADR-003, ADR-007,
+ * ADR-008, ADR-009, and ADR-010. Nothing is here yet.
  */
 package com.soliscode.simulator.control;

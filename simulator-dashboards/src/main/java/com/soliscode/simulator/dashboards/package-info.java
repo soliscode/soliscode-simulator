@@ -1,8 +1,4 @@
 /**
- * Grafana dashboards. Deferred to a later session.
- *
- * <p>Dashboard JSON files under {@code src/main/resources/grafana/} and a
- * test that verifies every panel's {@code expr} references a metric
- * known to the master metric catalogue. Per ADR-010.
+ * Reserved for the Grafana dashboards of ADR-010. Nothing is here yet.
  */
 package com.soliscode.simulator.dashboards;

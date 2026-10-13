@@ -100,7 +100,7 @@ graph TD
 | `simulator-connector` | Implemented | FIX connectivity over Artio. Generates the FIX codecs. |
 | `simulator-config` | Implemented | Scenario and deployment YAML loaders and their JSON Schemas. |
 | `simulator-controller` | Partly implemented | The fundamental-value engine. The rest of the controller is not written. |
-| `simulator-app` | Partly implemented | Runs a scenario in one process (`ScenarioRunner`, `LocalScenario`). It declares Spring Boot starters but contains no Spring application. |
+| `simulator-app` | Partly implemented | Runs a scenario in one process (`ScenarioRunner`, `LocalScenario`). It declares Spring Boot starters, kept by decision for logging and for the application the ADRs intend, but contains no Spring application. |
 | `simulator-cli` | Implemented | `SimulatorCli` with `validate` and `run`. |
 | `simulator-control` | Placeholder | `package-info.java` only. Meant for control-plane SBE schemas. |
 | `simulator-metrics` | Placeholder | `package-info.java` only. |
@@ -145,8 +145,7 @@ An IDE needs `target/generated-sources/codec` on the source path. Run
 `mvn -pl simulator-connector -am generate-sources` or any full build first if the IDE
 reports the `codec` package missing.
 
-There is no SBE code generation today. The root POM manages an `sbe-tool` version and the
-JaCoCo configuration excludes `**/codec/sbe/generated/**`, but no module has SBE schemas.
+There is no SBE code generation, and no module has SBE schemas.
 
 ## Static-analysis gates
 
@@ -358,9 +357,14 @@ fail on coverage. `simulator-dashboards` and `simulator-integration-test` set
 `jacoco.check.skip` to `true`. Passing `-Djacoco.check.skip=true` skips the check
 everywhere.
 
-The JaCoCo exclude pattern is `**/codec/sbe/generated/**`. It does not match the generated
-FIX codecs, which are in `.../connector/codec/`, so those are included in the connector's
-coverage figures.
+The generated FIX codecs are not in the connector's coverage figures: its report analyses
+23 classes, all hand-written, of the 1,191 the module compiles. Two things keep them out.
+Artio marks every generated class with an annotation named `Generated`, and JaCoCo leaves
+out any class so annotated. And the root POM excludes
+`com/soliscode/simulator/connector/codec/**` outright, so they stay out if the annotation
+ever goes. Until T-0046 the exclude pattern was `**/codec/sbe/generated/**`, which matched
+nothing; the annotation alone was doing the work, and this document wrongly said the
+codecs were being counted.
 
 ## Running the command-line tool
 
@@ -423,7 +427,6 @@ Example scenario and deployment files are in
 | `InaccessibleObjectException` or `IllegalAccessError` from Agrona, Aeron, or Artio in a test | The module's Surefire `argLine` lacks an `--add-opens` or `--add-exports` | Copy the flags from `simulator-connector` or `simulator-integration-test` |
 | The IDE cannot find `com.soliscode.simulator.connector.codec` | Generated sources are not checked in | Build the connector once and add `target/generated-sources/codec` as a source root |
 | A stale upstream class in a single-module build | `-pl <module>` without `-am` uses the upstream jars in `~/.m2` | Add `-am`, or install the upstream module first |
-| JUnit artifacts on the test classpath are at two versions | The root POM pins the `junit-jupiter` aggregate while the Spring Boot BOM manages the API and engine | See [dependency-management.md](dependency-management.md#known-wrinkles) |
 
 ## What the build does not have
 

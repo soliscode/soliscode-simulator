@@ -13,7 +13,7 @@
     <artifactId>simulator-agents-core</artifactId>
     <packaging>jar</packaging>
 
-    <description>Built-in agent kinds: TradingAgent base, LiquidityProviderAgent / LiquidityTakerAgent / ExecutionAlgoAgent behavioural bases, and the eleven concrete starter kinds (NoiseAgent, ZeroIntelligenceAgent, ValueAgent, MomentumAgent, MeanReversionAgent, InformedAgent, NewsTraderAgent, MarketMakerAgent, TwapAgent, VwapAgent, PovAgent, IcebergAgent). Per ADR-005.</description>
+    <description>TradingAgent and its bases LiquidityProviderAgent and LiquidityTakerAgent, the four agent kinds built so far (MarketMakerAgent, MomentumAgent, NoiseAgent, ValueAgent), and ScenarioAgents, which builds them from a scenario. Per ADR-005, which describes more kinds than exist.</description>
 
     <dependencies>
         <dependency>

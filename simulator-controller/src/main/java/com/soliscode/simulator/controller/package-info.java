@@ -1,10 +1,12 @@
 /**
- * Simulation controller process.
+ * The simulation controller, of which the fundamental value is built.
  *
- * <p>Implemented: {@link com.soliscode.simulator.controller.FundamentalEngine}
- * (ADR-006, F-006). Deferred to later sessions: {@code EventTimeline} (ADR-007,
- * lazy/live per the T-0010 amendment), {@code AgentRegistry}, {@code
- * MarketLauncher} (ADR-003 managed mode), and the scenario-report
- * aggregator (ADR-010 incl. T-0011 checkpoint-report amendment).
+ * <p>{@link com.soliscode.simulator.controller.FundamentalEngine} runs
+ * the fundamental value process of each instrument and sends agents
+ * their private observations of it, and {@code ScenarioFundamentals}
+ * builds one from a loaded scenario (ADR-006, F-006, F-007).
+ *
+ * <p>Not built: the event timeline (ADR-007), the agent registry, the
+ * market launcher (ADR-003), and report aggregation (ADR-010).
  */
 package com.soliscode.simulator.controller;

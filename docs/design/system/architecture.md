@@ -82,7 +82,7 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | `simulator-cli` | `SimulatorCli`, with the `validate` and `run` commands. The only `main` method in the repository. | **Built**. `report` and `stitch` from the `pom.xml` description are **Designed**. |
 | `simulator-integration-test` | End-to-end tests. `TopologyAFixture` boots the market's `MarketApplication` inside the test JVM with the `topology-a` profile, on free ports, and connects agents to it over loopback. Nine test classes build on it or drive the CLI against it. | **Built** |
 
-Several `pom.xml` descriptions and `package-info.java` comments still describe the designed contents (for example "eleven concrete starter kinds", "SpscArrayQueue", "LatencyApplier"). Trust this table and the source files over those descriptions.
+Each module's `pom.xml` description and `package-info.java` says what the module holds today, and says "reserved for" where it holds nothing (T-0046). Keep them so when a module gains or loses something.
 
 ### 3.2 Module dependencies
 
@@ -161,7 +161,8 @@ Versions are properties in the root `pom.xml`.
 | JCTools | 4.0.5 | `simulator-kernel` | The mailbox lanes: `MpscUnboundedArrayQueue` and `MpscArrayQueue`. |
 | Jackson (YAML) and networknt `json-schema-validator` 1.5.2 | Jackson from the Spring Boot BOM | `simulator-config` | Parsing and validating configuration. |
 | Spring Boot | 4.1.1 | Declared by `simulator-app` and `simulator-cli`, used only by `simulator-integration-test` to boot the market | Version alignment with the market. |
-| LMAX Disruptor 3.4.4, SBE 1.37.1, Micrometer, Commons Math, Commons CSV | managed in the root `pom.xml` | Disruptor and SBE: no module. The others: declared by the empty `simulator-metrics` and `simulator-report`. | **Designed** uses only. |
+| Micrometer, Commons Math, Commons CSV | managed in the root `pom.xml` or the Spring Boot BOM | Declared by the empty `simulator-metrics` and `simulator-report`. | **Designed** uses only. |
+| LMAX Disruptor, SBE | not in the build | The ADRs give them roles (inbound routing, the control plane). Their entries were removed from the root `pom.xml` in T-0046. An SBE jar is still on the classpath, brought by Artio. | **Designed** uses only. |
 
 ## 4. Deployment topologies
 
@@ -533,7 +534,7 @@ The ADRs are proposals and were written before the code. This table lists each p
 
 | Topic | The ADR says | The code does | Where to look |
 |-------|--------------|---------------|---------------|
-| Inbound routing | An LMAX Disruptor carries inbound FIX events from Artio to agent mailboxes ([ADR-002](decisions/002-concurrency%20model.md), [ADR-004](decisions/004-agent-architecture.md)). | No Disruptor. The Artio poll thread decodes and enqueues directly. The Disruptor version is managed in the root `pom.xml` and no module uses it. | `ArtioInboundSessionHandler`, `AgentKernel.enqueue` |
+| Inbound routing | An LMAX Disruptor carries inbound FIX events from Artio to agent mailboxes ([ADR-002](decisions/002-concurrency%20model.md), [ADR-004](decisions/004-agent-architecture.md)). | No Disruptor. The Artio poll thread decodes and enqueues directly. The Disruptor is not in the build. | `ArtioInboundSessionHandler`, `AgentKernel.enqueue` |
 | Mailbox structure | One single-producer ring buffer per agent, default 1024 entries, with 25% reserved for must-deliver events ([ADR-004](decisions/004-agent-architecture.md)). | Two multi-producer queues per agent: a must-deliver lane that grows past a nominal 1024 entries (`MpscUnboundedArrayQueue`) and a best-effort lane bounded at 1024 (`MpscArrayQueue`). The feature design explains why: there are several producers ([F-002 design](../features/002-agent-kernel/design.md)). | `AgentKernel` |
 | Delivery order | Events are delivered in arrival order across kinds, with no priority lane ([ADR-004](decisions/004-agent-architecture.md)). | A drain empties the must-deliver lane before taking from the best-effort lane. An execution report can overtake market data that arrived before it. [F-002 design](../features/002-agent-kernel/design.md) states this choice. | `AgentKernel.poll` |
 | Must-deliver overflow | The producer blocks. A must-deliver event is never dropped ([ADR-004](decisions/004-agent-architecture.md)). | The event is never dropped and the producer never blocks: the lane grows, and an agent whose backlog passes a ceiling is failed. Blocking would deadlock the poll thread, which holds the library lock, against an agent waiting for that lock to send ([F-002 R-04 and design](../features/002-agent-kernel/design.md)). | `AgentKernel.enqueue` |

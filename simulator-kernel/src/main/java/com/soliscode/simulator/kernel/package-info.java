@@ -1,15 +1,19 @@
 /**
- * Per-agent-process kernel.
+ * The agent kernel.
  *
- * <p>Hosts the discrete-event scheduler, per-agent mailbox over JCTools
- * {@code SpscArrayQueue}, the {@link java.util.concurrent.ForkJoinPool}-
- * based agent execution with per-agent {@link
- * java.util.concurrent.atomic.AtomicBoolean} guards, the agent lifecycle
- * controller, and the {@code LatencyApplier} that enforces per-{@code
- * parity_group} delivery timing.
+ * <p>{@code DefaultScheduler} keeps simulated time and runs scheduled
+ * tasks in order. {@code AgentKernel} gives each agent a mailbox of two
+ * JCTools multi-producer queues, a must-deliver lane that grows and a
+ * bounded best-effort lane, hands an agent one event at a time under a
+ * per-agent {@link java.util.concurrent.atomic.AtomicBoolean} guard on
+ * a {@link java.util.concurrent.ForkJoinPool}, drives the lifecycle,
+ * and fails an agent whose handlers keep throwing or that stops
+ * draining. {@code WallClockPacer} advances simulated time in step with
+ * the wall clock.
  *
- * <p>Per ADR-001 (DES time model), ADR-002 (concurrency model), ADR-004
- * (agent base class + mailbox contract), and ADR-008 (latency model).
+ * <p>Per ADR-001, ADR-002, and ADR-004, with the differences listed in
+ * {@code architecture.md} section 9. The latency model of ADR-008 is
+ * not built.
  */
 @NullMarked
 package com.soliscode.simulator.kernel;

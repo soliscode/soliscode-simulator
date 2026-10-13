@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-metrics</artifactId>
     <packaging>jar</packaging>
-    <description>SimulatorAeronRegistry (Micrometer MeterRegistry that publishes snapshots over the Aeron control plane), per-process Prometheus integration. Per ADR-010. Implementation deferred to later sessions.</description>
+    <description>Reserved for the metrics of ADR-010. Holds nothing yet but a package description.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>
         <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId></dependency>
