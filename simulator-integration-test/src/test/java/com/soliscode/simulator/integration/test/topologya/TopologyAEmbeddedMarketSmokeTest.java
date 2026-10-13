@@ -18,11 +18,13 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agents.core.NoiseAgent;
+import com.soliscode.simulator.connector.ArtioMarketConnector;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -64,6 +66,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class TopologyAEmbeddedMarketSmokeTest {
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAEmbeddedMarketSmokeTest.class);
+    /// Under the connector's logout timeout of five seconds.
+    private static final long WITHIN_LOGOUT_TIMEOUT_NANOS = 4_000_000_000L;
 
     private static final String INSTRUMENT = TopologyAFixture.INSTRUMENT;
     private static final long ORDER_QTY = 100L;
@@ -110,6 +114,34 @@ final class TopologyAEmbeddedMarketSmokeTest {
                         List.of(INSTRUMENT), MD_DEPTH, /* includeTrades */ true, /* incremental */ true));
         fixture().register(agent1);
         fixture().register(agent2);
+    }
+
+    /**
+     * F-003 R-09: disconnecting sends a Logout on each session, the
+     * market answers, and the sessions close on that answer. The wait
+     * allowed here is shorter than the connector's logout timeout, so a
+     * session closed in time was closed by the market's answer and not
+     * by the timeout.
+     */
+    @Test
+    void disconnectLogsOutAndTheMarketAnswers() {
+        final TopologyAFixture f = fixture();
+        final ArtioMarketConnector connector = f.connector1();
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+
+        final long started = System.nanoTime();
+        connector.disconnect();
+        final boolean closed = f.awaitLogouts(WITHIN_LOGOUT_TIMEOUT_NANOS);
+        final long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        LOG.info("Logout smoke: both sessions closed={} after {} ms", closed, tookMillis);
+
+        assertThat(closed).as("both sessions closed before the logout timeout, after %d ms", tookMillis).isTrue();
+        Awaitility.await("connector stopped")
+                .atMost(5, TimeUnit.SECONDS)
+                .pollInterval(20, TimeUnit.MILLISECONDS)
+                .until(() -> connector.state() == MarketConnectorState.STOPPED);
+        assertThat(f.dropSessionFromMarket(TopologyAFixture.AGENT1_ID + ".OE"))
+                .as("the market has no order-entry session of ours left").isFalse();
     }
 
     @Test

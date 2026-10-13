@@ -45,9 +45,9 @@ The fourth piece is the smoke test itself, plus the market-app integration plumb
 | How does the test give the market a different port each run? | `DynamicPropertyRegistry` is not used (the test doesn't extend a Spring base class); instead, the test allocates ports first, then constructs a `Map<String, Object>` of property overrides and passes them via `SpringApplicationBuilder.properties(...)`. | Avoids depending on `@SpringBootTest` / `@DynamicPropertySource` machinery — the test stands alone. Property names match the market's `application-topology-a.yml` schema (`market.order-entry.port`, `market.market-data.port`, `market.drop-copy.port`). |
 | Topology A profile or topology-a profile? | `topology-a` — the market's profile name uses a hyphen and that matches the `spring.profiles.group.topology-a` declaration in `application.yml`. | One source of truth: whatever the market declares is what the simulator activates. |
 | Bcrypt password or anonymous logon? | Anonymous logon. The market's `PasswordAuthenticator.authenticate(senderCompId, plaintextPassword)` returns `true` when no hash is registered for that `SenderCompID`. The fixture YAML does not register any. | Bcrypt round-trip is unnecessary noise for a connectivity smoke; the password layer is exercised separately in market-side tests. |
-| What instrument does the NoiseAgent trade? | `AAPL` (instrument id 1, tick-size 10000 per the topology-a fixture). | Matches the market's smallest test instrument. The agent's `Order.limitPriceTicks` is a wire-level integer; the smoke uses a sensible mid-market value (`5_000_000` ticks). |
+| What instrument does the NoiseAgent trade? | `AAPL` (instrument id 1, tick size 1 in the fixture). The fixture also lists `MSFT` (id 2), with the same rules, for the two-instrument smokes. | The agent's `Order.limitPriceTicks` is a wire-level integer, and with a tick size of 1 a price in ticks is the price on the wire. The first version of the fixture copied the market's tick size of 10000 and priced orders at `5_000_000`. |
 | Test runs how long? | `Awaitility.atMost(10, SECONDS).pollInterval(100, MILLISECONDS)` between events; total wall-clock budget per test method ~30 s including market boot. | Market boot is the long pole. A 10 s logon ceiling plus a 10 s "first ER" ceiling plus 10 s teardown matches the market's own `TopologyASystemTest` cadence. |
-| Where do test fixtures live? | `simulator-integration-test/src/test/resources/topology-a/market-config.yml`. | Mirrors the market's own naming. Loaded with `spring.config.location=...`. |
+| Where do test fixtures live? | `simulator-integration-test/src/test/resources/application-topology-a.yml`. | At the root of the test classpath under the profile's own name, so Spring loads it on top of the market's bundled `application.yml` when the `topology-a` profile is active. The first plan was a file `topology-a/market-config.yml` named through `spring.config.location`, which replaces the market's configuration instead of adding to it. |
 
 ## Implementation Approach
 
@@ -69,8 +69,8 @@ simulator-integration-test/
 ├── src/test/java/com/soliscode/simulator/integration/test/topologya/
 │   ├── TopologyAEmbeddedMarketSmokeTest.java        (NEW)
 │   └── FreePort.java                                (NEW — free-port allocator helper)
-└── src/test/resources/topology-a/
-    └── market-config.yml                            (NEW — minimal market fixture)
+└── src/test/resources/
+    └── application-topology-a.yml                   (NEW — minimal market fixture)
 ```
 
 ### Bootstrap polling thread + inbound dispatch
@@ -231,13 +231,12 @@ final class TopologyAEmbeddedMarketSmokeTest {
         final int dcPort = FreePort.allocate();
         marketContext = new SpringApplicationBuilder(MarketApplication.class)
                 .profiles("topology-a")
-                .properties(Map.of(
-                        "spring.config.location", "classpath:topology-a/market-config.yml",
-                        "market.order-entry.port", oePort,
-                        "market.market-data.port", mdPort,
-                        "market.drop-copy.port", dcPort))
                 .web(WebApplicationType.NONE)
-                .run();
+                // application-topology-a.yml is loaded by the profile. Ports go in as
+                // command-line arguments, which outrank the profile file.
+                .run("--market.order-entry.port=" + oePort,
+                     "--market.market-data.port=" + mdPort,
+                     "--market.drop-copy.port=" + dcPort);
 
         // Wait for OE acceptor to bind.
         Awaitility.await().atMost(15, SECONDS).until(() -> portIsOpen("127.0.0.1", oePort));
@@ -348,12 +347,12 @@ Both reports must also carry `LeavesQty=0`: a cancelled order has nothing left w
 
 ### Fixture YAML shape
 
-`simulator-integration-test/src/test/resources/topology-a/market-config.yml` is a minimal copy of the market's own `application-topology-a.yml` with:
+`simulator-integration-test/src/test/resources/application-topology-a.yml` is a minimal copy of the market's own `application-topology-a.yml` with:
 
-- `market.firms[]` adding a "Simulator Firm" with `target-comp-id: SIM_AGENT1.OE`
-- `market.sessions.list[]` adding `target-comp-id: SIM_AGENT1.MD` of session-type `MARKET_DATA`
+- `market.firms[]` holding three firms, one for each of `SIM_AGENT1.OE`, `SIM_AGENT2.OE`, and `SIM_AGENT3.OE`
+- `market.sessions.list[]` holding `SIM_AGENT1.MD`, `SIM_AGENT2.MD`, and `SIM_AGENT3.MD`, of session-type `MARKET_DATA`
 - The standard topology-a defaults (in-memory store, persistence off, metrics off, ports set to `0` then overridden by Spring properties)
-- One AAPL instrument
+- Two instruments, `AAPL` (id 1) and `MSFT` (id 2), with a tick size of 1
 - `market.market-data.incremental.enabled: true`, so an `MDUpdateType=1` subscription is accepted
 - Three agents, `SIM_AGENT1` to `SIM_AGENT3`, each with an order-entry session in its own firm and a market-data session
 

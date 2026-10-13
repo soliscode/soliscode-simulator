@@ -60,6 +60,7 @@ final class DeploymentLoaderTest {
 
         assertThat(deployment.source()).isEqualTo("minimal.yaml");
         assertThat(deployment.sessionMode()).isEqualTo(SessionMode.SPLIT);
+        assertThat(deployment.heartbeatIntervalSeconds()).as("the FIX 4.4 convention").isEqualTo(30);
         assertThat(deployment.market()).isEqualTo(new MarketAddress("market.local", 9876, 9877, "MARKET"));
         assertThat(deployment.marketDataRequests()).isEqualTo(MarketDataRequests.PER_INSTRUMENT);
         assertThat(deployment.naming().pattern()).isEqualTo("SIM_AGENT{n}");
@@ -75,6 +76,7 @@ final class DeploymentLoaderTest {
                   topology: A
                   sessions:
                     mode: split
+                    heartbeat_interval: 10s
                     name_pattern: "DESK-{population}-{index}"
                     first_number: 10
                     names:
@@ -85,6 +87,7 @@ final class DeploymentLoaderTest {
                 """);
 
         assertThat(deployment.market()).isEqualTo(new MarketAddress("10.0.0.7", 1, 65_535, "VENUE"));
+        assertThat(deployment.heartbeatIntervalSeconds()).isEqualTo(10);
         assertThat(deployment.marketDataRequests()).isEqualTo(MarketDataRequests.COMBINED);
         assertThat(deployment.naming().pattern()).isEqualTo("DESK-{population}-{index}");
         assertThat(deployment.naming().firstNumber()).isEqualTo(10);
@@ -133,6 +136,39 @@ final class DeploymentLoaderTest {
                     assertThat(p.location()).isEqualTo("schema_version");
                     assertThat(p.message()).contains("unsupported schema_version 2");
                 });
+    }
+
+    @Test
+    void shouldReadTheHeartbeatIntervalAsWholeSeconds() {
+        assertThat(withHeartbeat("1s").heartbeatIntervalSeconds()).isEqualTo(1);
+        assertThat(withHeartbeat("45s").heartbeatIntervalSeconds()).isEqualTo(45);
+        assertThat(withHeartbeat("2m").heartbeatIntervalSeconds()).isEqualTo(120);
+        assertThat(withHeartbeat("1m30s").heartbeatIntervalSeconds()).isEqualTo(90);
+        assertThat(withHeartbeat("1h").heartbeatIntervalSeconds()).isEqualTo(3_600);
+        assertThat(withHeartbeat("5000ms").heartbeatIntervalSeconds()).as("five whole seconds").isEqualTo(5);
+    }
+
+    @Test
+    void shouldRefuseAHeartbeatIntervalFixCannotCarry() {
+        for (final String bad : List.of("soon", "30", "1500ms", "0s", "500ms", "2h")) {
+            assertThat(problemsOf(MINIMAL.replace("deployment:\n",
+                    "deployment:\n  sessions: { heartbeat_interval: \"" + bad + "\" }\n")))
+                    .as("heartbeat_interval: %s", bad)
+                    .singleElement().satisfies(p -> {
+                        assertThat(p.location()).isEqualTo("deployment.sessions.heartbeat_interval");
+                        assertThat(p.message()).contains(bad);
+                    });
+        }
+        assertThat(problemsOf(MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions: { heartbeat_interval: 30 }\n")))
+                .as("a bare number has no unit")
+                .singleElement().satisfies(p -> assertThat(p.location())
+                        .isEqualTo("deployment.sessions.heartbeat_interval"));
+    }
+
+    private static Deployment withHeartbeat(final String interval) {
+        return DeploymentLoader.parse("heartbeat.yaml", MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions: { heartbeat_interval: " + interval + " }\n"));
     }
 
     @Test

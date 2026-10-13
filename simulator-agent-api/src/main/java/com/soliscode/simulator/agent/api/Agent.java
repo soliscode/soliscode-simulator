@@ -7,7 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Base class for every agent in the simulator. Concrete agent kinds
- * override one or more of the ten {@code onX} handlers; default
+ * override one or more of the twelve {@code onX} handlers; default
  * implementations are no-ops so a minimal agent overrides only what it
  * needs.
  *

@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.SessionMode;
 
 import io.aeron.driver.MediaDriver;
@@ -96,10 +97,17 @@ import uk.co.real_logic.artio.session.Session;
  */
 public final class ArtioConnectorBootstrap implements AutoCloseable {
 
+    /** The heartbeat interval proposed at logon unless configured: the FIX 4.4 convention. */
+    public static final int DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
+    /** How long a {@code Logout} waits for its answer unless configured. */
+    public static final long DEFAULT_LOGOUT_TIMEOUT_NANOS = 5_000_000_000L;
+
     private static final Logger LOG = LoggerFactory.getLogger(ArtioConnectorBootstrap.class);
 
     private static final long POLL_JOIN_TIMEOUT_MS = 2_000L;
     private static final long POLL_PARK_NANOS = 1_000_000L;
+    private static final long LOGOUT_WAIT_MARGIN_NANOS = 500_000_000L;
+    private static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 3_600;
 
     private final BootstrapConfig config;
     private final AtomicBoolean started = new AtomicBoolean();
@@ -229,10 +237,45 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return;
         }
         LOG.info("Shutting down ArtioConnectorBootstrap");
+        // Sessions that were asked to log out get their answer before the poll
+        // thread that would read it is stopped. Each is dropped by its own
+        // timeout if the market stays silent; the margin lets that land.
+        if (isPollThreadAlive()) {
+            final boolean unused = awaitLogouts(config.logoutTimeoutNanos + LOGOUT_WAIT_MARGIN_NANOS);
+        }
         // Taken so a close cannot interleave with a start in progress.
         synchronized (lifecycleMonitor) {
             final boolean unused = releaseRuntime();
         }
+    }
+
+    /**
+     * Wait until every session of a connector that has been asked to
+     * {@link ArtioMarketConnector#disconnect disconnect} has closed:
+     * the market answered its {@code Logout}, or its logout timeout
+     * dropped it. Sessions of connectors that were not asked to
+     * disconnect are not waited for.
+     *
+     * @param timeoutNanos how long to wait at most
+     * @return {@code true} if none is still open
+     */
+    public boolean awaitLogouts(final long timeoutNanos) {
+        final long deadline = System.nanoTime() + timeoutNanos;
+        while (isAnyLeavingSessionOpen() && System.nanoTime() - deadline < 0L) {
+            LockSupport.parkNanos(POLL_PARK_NANOS);
+        }
+        return !isAnyLeavingSessionOpen();
+    }
+
+    /** A session is in the route map until it disconnects, so an entry of a stopping connector is one still open. */
+    private boolean isAnyLeavingSessionOpen() {
+        for (final ArtioMarketConnector connector : connectorBySessionId.values()) {
+            final MarketConnectorState state = connector.state();
+            if (state == MarketConnectorState.STOPPING || state == MarketConnectorState.STOPPED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -420,6 +463,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                         id -> connectorBySessionId.remove(id),
                                         inboundDecodeFailures::increment));
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
+                // The HeartBtInt (108) each session proposes in its Logon.
+                libCfg.defaultHeartbeatIntervalInS(config.heartbeatIntervalSeconds);
                 // Its default is a new fix-library-* directory in the temporary folder for
                 // each library, never removed.
                 libCfg.monitoringFile(work.resolve("library-monitoring").toString());
@@ -506,6 +551,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private void attachReconnector(final ArtioMarketConnector connector, final List<SessionLink> links) {
         connector.setSubscriptionConfirmation(this::scheduleOnTimer, config.subscriptionConfirmPolicy);
         connector.setSubscriptionRequestMode(config.subscriptionRequestMode);
+        connector.setLogoutTimeout(this::scheduleOnTimer, config.logoutTimeoutNanos);
         final ReconnectPolicy policy = config.reconnectPolicy;
         if (policy == null) {
             return;
@@ -664,6 +710,12 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param subscriptionRequestMode whether a subscription to several
      *                        instruments is one request each or one for
      *                        all (F-003 R-07)
+     * @param heartbeatIntervalSeconds the {@code HeartBtInt} (108) each
+     *                        session proposes in its Logon, 1 to 3600
+     *                        (F-003 R-06)
+     * @param logoutTimeoutNanos how long a session that sent a
+     *                        {@code Logout} waits for the market's
+     *                        before its connection is dropped (F-003 R-09)
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
@@ -672,7 +724,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             long logonTimeoutNanos,
             @Nullable ReconnectPolicy reconnectPolicy,
             SubscriptionConfirmPolicy subscriptionConfirmPolicy,
-            SubscriptionRequestMode subscriptionRequestMode) {
+            SubscriptionRequestMode subscriptionRequestMode,
+            int heartbeatIntervalSeconds,
+            long logoutTimeoutNanos) {
 
         public BootstrapConfig {
             if (engineLogDir != null) {
@@ -696,36 +750,77 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 throw new IllegalArgumentException(
                         "logonTimeoutNanos must be positive, was: " + logonTimeoutNanos);
             }
+            if (heartbeatIntervalSeconds < 1 || heartbeatIntervalSeconds > MAX_HEARTBEAT_INTERVAL_SECONDS) {
+                throw new IllegalArgumentException("heartbeatIntervalSeconds must be between 1 and "
+                        + MAX_HEARTBEAT_INTERVAL_SECONDS + ", was: " + heartbeatIntervalSeconds);
+            }
+            if (logoutTimeoutNanos <= 0L) {
+                throw new IllegalArgumentException(
+                        "logoutTimeoutNanos must be positive, was: " + logoutTimeoutNanos);
+            }
         }
 
         /**
          * Default configuration: no log dir override, fragmentLimit=10,
          * idle-park=1 ms, logon timeout=10 s, reconnect enabled with
          * {@link ReconnectPolicy#defaults()}, one subscription request
-         * per instrument. Honors F-003 R-05, R-07, R-10 + F-004 R-06.
+         * per instrument, a heartbeat interval of 30 s, a logout timeout
+         * of 5 s. Honors F-003 R-05, R-06, R-07, R-09, R-10 + F-004 R-06.
          */
         public static BootstrapConfig defaults() {
             return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
                     ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults(),
-                    SubscriptionRequestMode.PER_INSTRUMENT);
+                    SubscriptionRequestMode.PER_INSTRUMENT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+                    DEFAULT_LOGOUT_TIMEOUT_NANOS);
+        }
+
+        /** This configuration with a different heartbeat interval, proposed as {@code HeartBtInt} at logon. */
+        public BootstrapConfig withHeartbeatIntervalSeconds(final int seconds) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode, seconds,
+                    logoutTimeoutNanos);
+        }
+
+        /** This configuration with a different wait for the market's answer to a {@code Logout}. */
+        public BootstrapConfig withLogoutTimeoutNanos(final long nanos) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, nanos);
+        }
+
+        /** This configuration with a different wait for a logon to complete. */
+        public BootstrapConfig withLogonTimeoutNanos(final long nanos) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, nanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos);
+        }
+
+        /** This configuration with the engine's log files in a directory of the caller's. */
+        public BootstrapConfig withEngineLogDir(final Path directory) {
+            return new BootstrapConfig(directory, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos);
         }
 
         /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    policy, subscriptionConfirmPolicy, subscriptionRequestMode);
+                    policy, subscriptionConfirmPolicy, subscriptionRequestMode, heartbeatIntervalSeconds,
+                    logoutTimeoutNanos);
         }
 
         /** This configuration with a different subscription-confirmation policy. */
         public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, policy, subscriptionRequestMode);
+                    reconnectPolicy, policy, subscriptionRequestMode, heartbeatIntervalSeconds,
+                    logoutTimeoutNanos);
         }
 
         /** This configuration with a different subscription request mode. */
         public BootstrapConfig withSubscriptionRequestMode(final SubscriptionRequestMode mode) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, mode);
+                    reconnectPolicy, subscriptionConfirmPolicy, mode, heartbeatIntervalSeconds,
+                    logoutTimeoutNanos);
         }
     }
 }

@@ -68,6 +68,7 @@ final class TopologyAFixture implements AutoCloseable {
     /// moment the market's own `VenueTestClock` uses.
     private static final String MARKET_CLOCK_START = "2026-01-05T12:00:00Z";
     private static final String MARKET_COMP_ID = "MARKET";
+    private static final long LOGOUT_WAIT_NANOS = 6_000_000_000L;
     private static final String LOOPBACK = "127.0.0.1";
 
     private final ConfigurableApplicationContext marketContext;
@@ -305,6 +306,15 @@ final class TopologyAFixture implements AutoCloseable {
      * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
      * @return {@code true} if the market had an active session to drop
      */
+    /**
+     * Wait for every session of a connector that was asked to disconnect to close.
+     *
+     * @return {@code true} if all closed within the time
+     */
+    boolean awaitLogouts(final long timeoutNanos) {
+        return bootstrap.awaitLogouts(timeoutNanos);
+    }
+
     boolean dropSessionFromMarket(final String clientCompId) {
         return marketContext.getBean(ArtioMarketAcceptor.class)
                 .disconnectSession(MARKET_COMP_ID, clientCompId, "simulator reconnect smoke");
@@ -366,6 +376,10 @@ final class TopologyAFixture implements AutoCloseable {
         if (c3 != null) {
             closeQuietly("connector3 disconnect", c3::disconnect);
         }
+        // Each connector has sent its Logouts; let the market answer them before it is closed.
+        closeQuietly("await logouts", () -> {
+            final boolean unused = bootstrap.awaitLogouts(LOGOUT_WAIT_NANOS);
+        });
         closeQuietly("market context", marketContext::close);
         closeQuietly("bootstrap", bootstrap::close);
         fjp.shutdownNow();

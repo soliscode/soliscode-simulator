@@ -40,11 +40,19 @@ State changes are pushed to the agent as `SessionStateEvent`s carrying the new a
 
 ### R-05 — Logon is initiated by the connector
 
-When `connect()` is invoked, the connector issues a FIX `Logon` (35=A) on each constituent session via Artio's initiator API. The connector waits up to `simulator.connector.logon.timeout` (default `10s`) for a `Logon` response from the market. On success, the session transitions to `LOGGED_ON`. On timeout or `RejectLogon`, the connector transitions to `FAILED` and the agent's `SessionStateEvent` carries the failure detail.
+The sessions are logged on before the connector exists. `ArtioConnectorBootstrap.createSplitConnector` (or `createSharedConnector`) initiates each session through Artio's initiator API, which sends the FIX `Logon` (35=A), and waits up to the logon timeout (default `10s`) for each to complete, order entry first. Only when every session is logged on is the `ArtioMarketConnector` created; it is then driven to `READY`, and `connect()` on it only records that.
+
+**A first logon that fails** (no answer within the timeout, a refused connection, a logon the market rejects) throws `ArtioInitiationException` from the factory method. No connector is created, so there is no connector state and no `SessionStateEvent`: the caller learns of it from the exception. `ArtioMarketLink` turns it into a `ScenarioRunException` naming the agent's sessions, and the `run` command then starts no agent and exits with a failure ([F-008](../008-running-a-scenario/requirements.md)). In split mode an order-entry session that had logged on before the market-data logon failed is not closed at that moment. It stays logged on until the bootstrap is closed, which logs it out.
+
+**A connector becomes `FAILED`** in one way only: its reconnect attempts are exhausted after a session dropped (R-10). With the default policy the attempts are unlimited, so by default a connector never becomes `FAILED`.
 
 ### R-06 — Heartbeats are managed by Artio
 
-The connector does not implement heartbeat logic itself. Artio's `Session.HeartbtInt` and built-in timer wheel handle heartbeat dispatch and watchdog. The connector configures the heartbeat interval per session at connect time (default `30s` per FIX 4.4 convention), passing the value through to Artio.
+The connector does not implement heartbeat logic itself. Artio sends the heartbeats and test requests and watches for a silent counterparty.
+
+The connector sets one thing: the interval every session proposes as `HeartBtInt` (108) in its Logon. It is `BootstrapConfig.heartbeatIntervalSeconds`, default 30 s, the FIX 4.4 convention, and applies to every session of the bootstrap, so to every agent in the run. A deployment file sets it with `sessions.heartbeat_interval` ([F-009](../009-deployment-configuration/requirements.md)); the option form of the `run` command uses the default. It must be a whole number of seconds from 1 to 3600, since FIX carries it as an integer. What interval the session then runs at is the market's to say: the market used in the tests answers with its own configured value.
+
+Before T-0045 the connector set nothing, and Artio's default of 10 s was proposed, whatever this rule said.
 
 ### R-07 — Submit / cancel / subscribe semantics
 
@@ -62,7 +70,15 @@ Every inbound FIX message that affects the agent (`ExecutionReport`, `MarketData
 
 ### R-09 — Disconnect / stop semantics
 
-`disconnect()` initiates a graceful FIX `Logout` (35=5) on each constituent session, waits up to `simulator.connector.logout.timeout` (default `5s`) for the counterparty `Logout`, then closes the session. The aggregate state transitions through `STOPPING` → `STOPPED`. After `STOPPED`, `submit` / `cancel` / `subscribe` throw `ConnectorNotReadyException`.
+`disconnect()` moves the connector to `STOPPING` and sends a FIX `Logout` (35=5) on each constituent session that is logged on. It returns at once; it does not wait. A session closes when the market's `Logout` arrives in answer. A session that is not logged on has nobody to tell and its connection is simply closed.
+
+If the market has not answered within the logout timeout (`BootstrapConfig.logoutTimeoutNanos`, default `5s`), the connector stops waiting and closes that session's connection, logging a warning that names the session. If the `Logout` could not be written at all, the connection is closed at once.
+
+The connector is `STOPPED` once its sessions are no longer logged on. From `STOPPING` on, `submit` / `cancel` / `subscribe` throw `ConnectorNotReadyException`, and a session that closes is not reconnected.
+
+Closing the bootstrap waits for these logouts first: `ArtioConnectorBootstrap.close()` waits, for at most the logout timeout and half a second more, until every session of a connector that was asked to disconnect has closed, and only then stops the thread that would read the market's answers. `awaitLogouts` does the same wait for a caller that needs it before closing something else. Sessions of a connector that was never asked to disconnect are not waited for, and are closed with the runtime.
+
+Before T-0045 `disconnect()` dropped the connection without a `Logout`, and the market recorded a remote disconnect, whatever this rule said. A market may treat the two differently, cancelling a session's orders on a dropped connection and not on a logout.
 
 ### R-10 — Reconnect is opt-in via configuration
 
@@ -80,7 +96,7 @@ The messages are read with the generated FIX 4.4 decoders. A 35=W names its inst
 
 `priceTicks` follows the outbound convention of R-07: it is the wire-level integer price. A wire price with a non-zero fractional part cannot be represented and makes the message malformed.
 
-A malformed market-data message is logged at WARN and dropped without being applied, so it never leaves a half-updated book. The book may then lag the market until the next 35=W replaces it. A `MarketDataRequestReject` (35=Y) is logged at WARN and is not surfaced to the agent.
+A malformed market-data message is logged at WARN and dropped without being applied, so it never leaves a half-updated book. The book may then lag the market until the next 35=W replaces it. A `MarketDataRequestReject` (35=Y) is not market data and is not handled here: it fails the subscription it answers, and the agent is told (R-14).
 
 ### R-12 — Cancel and replace outcomes are correlated to the original order
 
@@ -145,7 +161,7 @@ These four are the only decimal fields the connector reads on the order path. An
 | AC-16 | Cancel and replace confirmations, including pending states, are delivered as `ExecutionReportEvent`s with the request's `ClOrdId` and the original order's `origClOrdId`, as carried on the wire. | Unit (`ArtioCancelReplaceFlowTest`) |
 | AC-17 | An inbound `OrderCancelReject` is delivered as an `OrderCancelRejectEvent` identifying the request, the targeted order, and whether a cancel or a replace was rejected. | Unit (`ArtioCancelReplaceFlowTest`) |
 
-| AC-18 | Every session call (`trySend`, `isActive`, `requestDisconnect`) is made holding the library lock, and no class outside the lock's two owners calls `trySend` or `FixLibrary.poll`. | Unit (`ArtioSessionSenderLockingTest`) |
+| AC-18 | Every session call (`trySend`, `isActive`, `isConnected`, `startLogout`, `requestDisconnect`) is made holding the library lock, and no class outside the lock's two owners calls `trySend` or `FixLibrary.poll`. | Unit (`ArtioSessionSenderLockingTest`) |
 | AC-19 | A transport exception during any outbound call reaches the caller as `ConnectorNotReadyException` with the original as cause. | Unit (`ArtioMarketConnectorTest`) |
 | AC-20 | Two threads submitting concurrently through separate connectors, against the running poll thread, complete without any failure other than back-pressure. | Integration (`ConcurrentSendStressTest`) |
 | AC-21 | A live order-entry session dropped by the market is re-established by the connector within its reconnect policy, and carries orders again. | Integration (`ReconnectSmokeTest`) |
@@ -158,22 +174,26 @@ These four are the only decimal fields the connector reads on the order path. An
 | AC-27 | A subscription sent before the market has acquired the session still takes effect. | Integration (`FirstSubscribeSmokeTest`) |
 | AC-28 | A runtime that is started and closed leaves no working directory, and its Aeron directory, engine logs, and both monitoring files were inside it; a start that fails part-way leaves none either and no poll thread; an engine log directory the caller supplied is still there with its contents after close. However a run ends, the simulator's directories in the temporary folder are as they were before it. | Unit (`ArtioConnectorBootstrapLifecycleTest`), Integration (`ScenarioRunSmokeTest`) |
 | AC-29 | For each of `LeavesQty`, `CumQty`, `LastQty`, and `LastPx`: a whole value and the same value written with trailing zeros are delivered as that number; a value with a non-zero fractional part, a value that is not a number, or a missing `LeavesQty` or `CumQty` drops the report, counts one decode failure, and leaves the handler reading later reports normally. A report mixing whole numbers written different ways is read correctly, and one fractional field among whole ones drops the whole report. | Unit (`ArtioInboundSessionHandlerExecutionReportTest`) |
+| AC-30 | Each session's Logon carries the configured `HeartBtInt`, 30 by default; an interval outside 1 to 3600 seconds is refused. | Unit (`ArtioConnectorBootstrapLogonTest`) |
+| AC-31 | `disconnect()` sends a `Logout` on each logged-on session and drops no connection; a session that is not logged on is closed without one; a session still connected when the logout timeout passes is dropped, and one whose `Logout` was answered is left alone. Against the market, both sessions of a disconnected connector close on the market's answer, well inside the timeout, and the market has no session of the agent's left. | Unit (`ArtioMarketConnectorTest`, `ArtioSessionSenderLockingTest`), Integration (`TopologyAEmbeddedMarketSmokeTest`) |
 
 ## Configuration
+
+The names in the first column are labels, not keys anyone can write: nothing reads a property of that name. Each row says what does set the value. Where it says "no file binding" the value is a default of `BootstrapConfig`, `ReconnectPolicy`, or `SubscriptionConfirmPolicy` that only code constructing the bootstrap can change, as in [architecture.md, section 8.5](../../system/architecture.md#85-settings-that-are-not-in-any-file); `ArtioMarketLink`, which the `run` command uses, takes the defaults except where a row names a deployment key.
 
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
 | `simulator.connector.sessions.mode` | `split` / `shared` | `split` | Session topology per ADR-003. Chosen by which connector the bootstrap is asked for, and from a deployment file's `sessions.mode` ([F-009](../009-deployment-configuration/requirements.md)). |
-| `simulator.connector.logon.timeout` | duration | `10s` | Time to wait for `Logon` response. |
-| `simulator.connector.logout.timeout` | duration | `5s` | Time to wait for `Logout` ack. |
-| `simulator.connector.heartbeat-interval` | duration | `30s` | FIX `HeartBtInt` tag-108 value, negotiated at logon. |
-| `simulator.connector.reconnect.enabled` | bool | `true` | Whether to auto-reconnect on unexpected disconnect. |
-| `simulator.connector.reconnect.initial-backoff` | duration | `1s` | First backoff between reconnect attempts. |
-| `simulator.connector.reconnect.max-backoff` | duration | `30s` | Cap on exponential backoff. |
-| `simulator.connector.reconnect.max-attempts` | int ≥ 0 | `0` | `0` means unlimited; any positive value sets a hard cap before `FAILED`. |
-| `simulator.connector.subscription.confirm-timeout` | duration | `2s` | How long to wait for market data after a subscription request before sending it again. |
-| `simulator.connector.subscription.max-requests` | int ≥ 1 | `3` | Requests per subscription, the first included, before it is reported as failed. |
-| `simulator.connector.subscription.request-mode` | `per-instrument` / `combined` | `per-instrument` | Whether a subscription to several instruments is one request each or one for all. Set through `BootstrapConfig.withSubscriptionRequestMode`, and by the `run` command's `--md-requests`. |
+| `simulator.connector.logon.timeout` | duration | `10s` | Time to wait for each logon to complete (R-05). `BootstrapConfig.logonTimeoutNanos`; no file binding. |
+| `simulator.connector.logout.timeout` | duration | `5s` | Time to wait for the market's answer to a `Logout` before the connection is closed (R-09). `BootstrapConfig.logoutTimeoutNanos`; no file binding. |
+| `simulator.connector.heartbeat-interval` | whole seconds, 1 to 3600 | `30s` | The `HeartBtInt` (108) each session proposes at logon (R-06). `BootstrapConfig.heartbeatIntervalSeconds`, and a deployment file's `sessions.heartbeat_interval`. |
+| `simulator.connector.reconnect.enabled` | bool | `true` | Whether to auto-reconnect on unexpected disconnect. A `null` `BootstrapConfig.reconnectPolicy` disables it; no file binding. |
+| `simulator.connector.reconnect.initial-backoff` | duration | `1s` | First backoff between reconnect attempts. `ReconnectPolicy`; no file binding. |
+| `simulator.connector.reconnect.max-backoff` | duration | `30s` | Cap on exponential backoff. `ReconnectPolicy`; no file binding. |
+| `simulator.connector.reconnect.max-attempts` | int ≥ 0 | `0` | `0` means unlimited; any positive value sets a hard cap before `FAILED`. `ReconnectPolicy`; no file binding. |
+| `simulator.connector.subscription.confirm-timeout` | duration | `2s` | How long to wait for market data after a subscription request before sending it again. `SubscriptionConfirmPolicy`; no file binding. |
+| `simulator.connector.subscription.max-requests` | int ≥ 1 | `3` | Requests per subscription, the first included, before it is reported as failed. `SubscriptionConfirmPolicy`; no file binding. |
+| `simulator.connector.subscription.request-mode` | `per-instrument` / `combined` | `per-instrument` | Whether a subscription to several instruments is one request each or one for all. Set through `BootstrapConfig.withSubscriptionRequestMode`, by the `run` command's `--md-requests`, and by a deployment file's `market.market_data_requests`. |
 
 ## Edge Cases
 

@@ -22,6 +22,8 @@ A deployment is a YAML mapping with two required keys: `schema_version`, which m
 
 `deployment.sessions.mode` is `split` (the default) or `shared` (ADR-003).
 
+`deployment.sessions.heartbeat_interval` is the FIX heartbeat interval every session proposes at logon ([F-003 R-06](../003-market-connector/requirements.md)), written as a duration: `30s`, `1m`. The default is `30s`. FIX carries the interval as a whole number of seconds, so a value that is not one (`1500ms`) is refused, not rounded, as is one outside `1s` to `3600s`, a bare number with no unit, and text that is not a duration. The option form of the `run` command has no option for it and uses the default.
+
 - In `split` mode each agent has an order-entry session to `port_a` and a market-data session to `port_b`, named with the agent's name followed by `.OE` and `.MD`. `port_b` is required.
 - In `shared` mode each agent has one session, to `port_a`, named with the agent's name, carrying both. `port_b` must not be given.
 
@@ -84,6 +86,7 @@ The deployment file. Keys marked * are required.
 | top level | `schema_version` * | `1`. |
 | `deployment` | `topology` | `A`, the default and the only value accepted. |
 | `deployment.sessions` | `mode` | `split` (default) or `shared`. |
+| | `heartbeat_interval` | The FIX heartbeat interval proposed at logon, a duration in whole seconds from `1s` to `3600s`; default `30s`. |
 | | `name_pattern` | Default `SIM_AGENT{n}`. Placeholders `{n}`, `{population}`, `{index}`. |
 | | `first_number` | The first agent's `{n}`; default 1. |
 | | `names` | List of `{ population, index, name }`. |

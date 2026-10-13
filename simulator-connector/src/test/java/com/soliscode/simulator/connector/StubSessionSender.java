@@ -18,6 +18,8 @@ final class StubSessionSender implements SessionSender {
     private boolean accepts = true;
     @Nullable private RuntimeException sendFailure;
     private int disconnectRequests;
+    private int logoutRequests;
+    private boolean connected;
 
     StubSessionSender(final String compIdArg) {
         this.compId = compIdArg;
@@ -42,9 +44,22 @@ final class StubSessionSender implements SessionSender {
     }
 
     @Override
+    public boolean isConnected() {
+        return connected;
+    }
+
+    /** As a session that has sent its Logout: no longer logged on, still connected until told otherwise. */
+    @Override
+    public void logout() {
+        logoutRequests++;
+        loggedOn = false;
+    }
+
+    @Override
     public void requestDisconnect() {
         disconnectRequests++;
         loggedOn = false;
+        connected = false;
     }
 
     @Override
@@ -52,8 +67,10 @@ final class StubSessionSender implements SessionSender {
         return compId;
     }
 
+    /** Logged on implies connected; logging off here is the market closing the session, so not connected. */
     void setLoggedOn(final boolean loggedOnArg) {
         this.loggedOn = loggedOnArg;
+        this.connected = loggedOnArg;
     }
 
     /** Make every subsequent {@link #send} throw, as a failing transport would. */
@@ -71,5 +88,9 @@ final class StubSessionSender implements SessionSender {
 
     int disconnectRequests() {
         return disconnectRequests;
+    }
+
+    int logoutRequests() {
+        return logoutRequests;
     }
 }

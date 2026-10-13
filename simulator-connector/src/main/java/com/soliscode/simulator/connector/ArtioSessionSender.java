@@ -145,10 +145,39 @@ public final class ArtioSessionSender implements SessionSender {
     }
 
     @Override
+    public boolean isConnected() {
+        libraryLock.lock();
+        try {
+            return session.isConnected();
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
+    @Override
+    public void logout() {
+        libraryLock.lock();
+        try {
+            if (!session.isActive()) {
+                return;
+            }
+            // A negative position means the Logout was not written. Nothing will answer it,
+            // so the session is closed the blunt way.
+            if (session.startLogout() < 0L && session.isConnected()) {
+                session.requestDisconnect();
+            }
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
+    @Override
     public void requestDisconnect() {
         libraryLock.lock();
         try {
-            session.requestDisconnect();
+            if (session.isConnected()) {
+                session.requestDisconnect();
+            }
         } finally {
             libraryLock.unlock();
         }

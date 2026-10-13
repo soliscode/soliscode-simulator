@@ -37,7 +37,8 @@ public final class ArtioMarketLink implements MarketLink {
     private ArtioMarketLink(final Address addressArg) {
         this.address = addressArg;
         this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
-                .withSubscriptionRequestMode(addressArg.subscriptionRequests()));
+                .withSubscriptionRequestMode(addressArg.subscriptionRequests())
+                .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds()));
     }
 
     /**
@@ -112,9 +113,12 @@ public final class ArtioMarketLink implements MarketLink {
      * @param subscriptionRequests whether it is sent one market-data
      *                       request per instrument or one for all
      * @param sessionMode    whether each agent has two sessions or one
+     * @param heartbeatIntervalSeconds the FIX heartbeat interval each
+     *                       session proposes at logon
      */
     public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
-                          SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode) {
+                          SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode,
+                          int heartbeatIntervalSeconds) {
 
         public Address {
             Objects.requireNonNull(host, "host");
@@ -123,13 +127,21 @@ public final class ArtioMarketLink implements MarketLink {
             Objects.requireNonNull(sessionMode, "sessionMode");
         }
 
+        /** An address with the default heartbeat interval. */
+        public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
+                       final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
+                       final SessionMode sessionModeArg) {
+            this(hostArg, orderEntryPortArg, marketDataPortArg, marketCompIdArg, subscriptionRequestsArg,
+                    sessionModeArg, Deployment.DEFAULT_HEARTBEAT_INTERVAL_SECONDS);
+        }
+
         /** The address a deployment gives. */
         public static Address of(final Deployment deployment) {
             final Deployment.MarketAddress market = deployment.market();
             return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
                     deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
                             ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
-                    deployment.sessionMode());
+                    deployment.sessionMode(), deployment.heartbeatIntervalSeconds());
         }
     }
 }
