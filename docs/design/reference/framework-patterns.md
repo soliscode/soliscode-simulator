@@ -254,10 +254,13 @@ erDecoder.decode(asciiBuffer, offset, length);
 
 - **Always `reset()` before `decode()`.** This was a real bug: without the reset, an
   `OrigClOrdID` from one execution report appeared on the next report that omitted it.
-- **Check `hasX()` before reading an optional field**: `d.hasLastQty() ? d.lastQty().value() : 0L`.
+- **Check `hasX()` before reading an optional field**:
+  `d.hasLastQty() ? FixDecimals.wholeNumber(d.lastQty(), "LastQty (32)") : 0L`.
 - **Strings are `char[]` plus a length**: `new String(d.clOrdID(), 0, d.clOrdIDLength())`.
-- **Decimals are `DecimalFloat`.** `InboundMarketDataDecoder.wholeNumber` converts one to
-  a `long` and rejects any non-zero fraction as malformed.
+- **Decimals are `DecimalFloat`: digits and a scale.** Never read `value()` alone as the
+  number: `100.5` has `value()` 1005. `FixDecimals.wholeNumber` converts one to a `long`,
+  applying the scale, and throws on a non-zero fraction, on a field that is absent, and on
+  one that is not a number. Every inbound decimal goes through it.
 - **Never let an exception escape the callback.** Each decode is wrapped in
   `catch (final RuntimeException e)`. A message that fails to decode is counted, logged
   with its raw text (SOH shown as `|`), and dropped. `inboundDecodeFailures()` exposes the

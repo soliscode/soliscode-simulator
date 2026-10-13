@@ -158,7 +158,7 @@ Fields the dictionary marks as required that the simulator does not read: `Order
 
 A fill's size is taken from the increase in `CumQty`, not from `LastQty`, so `CumQty` and `LeavesQty` must be correct on every fill report. `LastPx` is the price the fill is booked at.
 
-The quantities and `LastPx` are expected to be whole numbers. The execution-report path does not check for a fractional part, unlike the market-data path.
+The quantities and `LastPx` must be whole numbers, and may be written with a fractional part of zeros: `100`, `100.0`, and `100.00` are all read as 100. A report in which `LeavesQty`, `CumQty`, `LastQty`, or `LastPx` has a non-zero fractional part, is not a number, or (for the two required ones, `LeavesQty` and `CumQty`) is missing is not delivered: it is counted as an inbound decode failure and logged at ERROR with the raw message, as the market-data path does with a fractional price or size (F-003 R-16). The agent then never hears of that report, so its view of the order may be wrong until a later report corrects it.
 
 ### 2.7 OrderCancelReject (35=9), In
 

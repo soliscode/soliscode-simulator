@@ -8,29 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0044
-
-id: T-0044
-feature: F-003 MarketConnector (execution-report numeric fields)
-component: simulator-connector + docs
-tags: connector, fix, decoding, execution-report
-blocked-by: []
-created: 2026-10-11
-updated: 2026-10-11
-
-**Read execution-report quantities and prices with their decimal scale, and reject a report that is not in whole units**
-
-`ArtioInboundSessionHandler` reads `LeavesQty`, `CumQty`, `LastQty`, and `LastPx` from an execution report with `DecimalFloat.value()`, which is the number's digits without its scale. If a market writes `38=100.0` or `31=101.50`, the simulator may read 1000 and 10150. The market-data decoder already checks for this and rejects a fractional price or size. The sibling market sends whole numbers, which is why nothing has failed; whether Artio normalises trailing zeros before the handler sees the value has not been checked. Found in T-0041.
-
-Acceptance criteria:
-- [ ] It is established by a test what the decoder yields today for `100`, `100.0`, `100.00`, and `100.5` in each of the four fields, and the result is recorded in the F-003 design
-- [ ] A value with a zero fractional part is read as the whole number it is, whatever scale it was written with
-- [ ] A value with a non-zero fractional part is not delivered as if it were whole: the report is handled as the market-data path handles one, counted as a decode failure and logged with the raw message, and the F-003 requirements say so
-- [ ] The same check is applied to any other inbound numeric field the connector reads on the order path
-- [ ] Unit tests cover each field with whole, trailing-zero, and fractional values, and a report mixing them
-- [ ] The note in `api-contracts.md` section 2.6 that this path does not check is replaced by what it now does
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0045
 
 id: T-0045

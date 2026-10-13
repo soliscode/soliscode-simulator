@@ -270,10 +270,12 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final String instrument = extractString(d.symbol(), d.symbolLength());
         final Side side = Side.fromWire(d.side());
         final ExecType execType = ExecType.fromWire(d.execType());
-        final long leavesQty = d.leavesQty().value();
-        final long cumQty = d.cumQty().value();
-        final long lastQty = d.hasLastQty() ? d.lastQty().value() : 0L;
-        final long lastPriceTicks = d.hasLastPx() ? d.lastPx().value() : 0L;
+        // Each is a FIX decimal, digits and a scale: 100, 100.0, and 100.00 are one quantity. A
+        // fractional one fails the whole report, which is then counted and logged, not delivered.
+        final long leavesQty = FixDecimals.wholeNumber(d.leavesQty(), "LeavesQty (151)");
+        final long cumQty = FixDecimals.wholeNumber(d.cumQty(), "CumQty (14)");
+        final long lastQty = d.hasLastQty() ? FixDecimals.wholeNumber(d.lastQty(), "LastQty (32)") : 0L;
+        final long lastPriceTicks = d.hasLastPx() ? FixDecimals.wholeNumber(d.lastPx(), "LastPx (31)") : 0L;
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
 
         return new ExecutionReportEvent(
