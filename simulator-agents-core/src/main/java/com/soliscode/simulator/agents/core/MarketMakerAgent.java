@@ -1,5 +1,6 @@
 package com.soliscode.simulator.agents.core;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,7 +27,8 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  *       not the agent's own; failing that, the last trade; failing
  *       that, the configured reference price. Leaving its own quotes
  *       out matters: a maker that marked to its own skewed quotes
- *       would chase itself.</li>
+ *       would chase itself. For the same reason a last trade at one of
+ *       its own quotes is read with the skew taken back out.</li>
  *   <li><b>Skew</b> shifts both quotes against the position — lower
  *       when long, to sell it down; higher when short.</li>
  *   <li><b>Quotes</b> go at fair value minus and plus the half spread,
@@ -45,6 +47,11 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     private final Parameters[] parameters;
     private final long requoteIntervalNanos;
     private final int marketDataDepth;
+    /** The inventory skew built into each instrument's current quotes. */
+    private final long[] quotedSkew;
+    /** The price of the agent's latest fill in each instrument, and that price with the skew taken back out. */
+    private final long[] ownFillPrice;
+    private final long[] ownFillUnshaded;
     private long requotes;
 
     /** A market maker in one instrument. */
@@ -89,6 +96,10 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         }
         this.requoteIntervalNanos = interval;
         this.marketDataDepth = depth;
+        this.quotedSkew = new long[parameters.length];
+        this.ownFillPrice = new long[parameters.length];
+        this.ownFillUnshaded = new long[parameters.length];
+        Arrays.fill(ownFillPrice, NO_PRICE);
     }
 
     /** Number of times the agent has recomputed a quote. */
@@ -96,7 +107,18 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         return requotes;
     }
 
-    /** The price the agent currently takes as fair for the instrument. */
+    /**
+     * The price the agent currently takes as fair for the instrument.
+     *
+     * <p>When the last trade is all there is to go on, a trade at one of
+     * the agent's own quotes is read with the inventory skew taken back
+     * out. The quote was shaded away from fair value by that skew, so
+     * its price says where the agent was willing to trade, not what the
+     * instrument is worth. Without the correction a long maker, whose
+     * ask is shaded below fair value, would lower its fair value every
+     * time a buyer lifted that ask, and so chase its own quotes down
+     * while being bought from.
+     */
     public final long fairValue(final int instrument) {
         final long bid = externalBestBid(instrument);
         final long ask = externalBestAsk(instrument);
@@ -104,7 +126,18 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
             return (bid + ask) / 2L;
         }
         final long last = lastTradePrice(instrument);
-        return last != NO_PRICE ? last : parameters[instrument].referencePriceTicks();
+        if (last == NO_PRICE) {
+            return parameters[instrument].referencePriceTicks();
+        }
+        if (last == ownFillPrice[instrument]) {
+            return ownFillUnshaded[instrument];
+        }
+        if (workingQuantityAt(instrument, Side.BUY, last) > 0L
+                || workingQuantityAt(instrument, Side.SELL, last) > 0L) {
+            // The print is at a price the agent is quoting, and the fill report has not come yet.
+            return last + quotedSkew[instrument];
+        }
+        return last;
     }
 
     @Override
@@ -139,6 +172,9 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
                           final long quantity,
                           final long priceTicks,
                           final @Nullable OpenOrder order) {
+        // Before requoting: the skew still held is the one the filled quote was priced with.
+        ownFillPrice[instrument] = priceTicks;
+        ownFillUnshaded[instrument] = priceTicks + quotedSkew[instrument];
         requote(instrument);
     }
 
@@ -182,6 +218,7 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         final long bidQuantity = bid < 1L || position >= p.maxPosition() ? 0L : p.quoteSize();
         final long askQuantity = position <= -p.maxPosition() ? 0L : p.quoteSize();
         quote(instrument, bid, bidQuantity, ask, askQuantity);
+        quotedSkew[instrument] = skew;
     }
 
     private void scheduleRequote() {

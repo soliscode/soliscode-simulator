@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.LongStream;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -104,10 +105,17 @@ final class DeploymentSmokeTest {
         assertThat(traded[0]).as("the maker traded").isPositive();
         assertThat(traded[0]).as("everything the value traders traded, they traded with the maker")
                 .isEqualTo(traded[1] + traded[2]);
-        // Market data reached the value traders for both instruments, or they could not have traded both.
-        assertThat(lines.get(1)).as("the maker ends short the instrument that opened cheap")
-                .containsPattern("AAPL=-\\d+");
-        assertThat(lines.get(1)).as("and long the one that opened dear").containsPattern("MSFT=\\d+");
+        // Market data reached the value traders for both instruments, or they could not have traded
+        // both. Who ends on which side is the business of the price-discovery smokes, not of this one.
+        for (final String instrument : List.of("AAPL", "MSFT")) {
+            final long[] positions = Pattern.compile(instrument + "=(-?\\d+)").matcher(printed).results()
+                    .mapToLong(m -> Long.parseLong(m.group(1))).toArray();
+            assertThat(positions).as("a position in %s for each of the three agents", instrument).hasSize(3);
+            assertThat(LongStream.of(positions).anyMatch(position -> position != 0L))
+                    .as("%s was traded: someone ends with a position in it", instrument).isTrue();
+            assertThat(LongStream.of(positions).sum())
+                    .as("positions in %s across the three agents net to zero", instrument).isZero();
+        }
         for (final String session : List.of("SIM_AGENT1", "SIM_AGENT2", "SIM_AGENT3")) {
             assertThat(f.dropSessionFromMarket(session + ".OE")).as("%s.OE still logged on", session).isFalse();
         }

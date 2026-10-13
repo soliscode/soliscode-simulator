@@ -1,37 +1,12 @@
 # Simulator BOARD
 
-Next task ID: T-0048
+Next task ID: T-0049
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
 Status is determined solely by which `## Column` heading a task sits under; there is no separate status field. See [CLAUDE.md](CLAUDE.md) for the full task-tracking and per-task branching rules.
 
 ## Planned
-
-### T-0047
-
-id: T-0047
-feature: F-005 Agent behaviours / F-006 Fundamental value (smoke stability)
-component: simulator-agents-core + simulator-integration-test + docs
-tags: flake, market-maker, smoke, price-discovery
-blocked-by: []
-created: 2026-10-11
-updated: 2026-10-11
-
-**Find and remove the cause of the intermittent price-discovery smoke failures**
-
-Since the market's jars were reinstalled on 2026-10-11 at 09:29, `mvn -pl simulator-integration-test -am verify` has failed in 3 of 8 full runs, always in the same two tests, and in 0 of 8 runs of those tests on their own. On the previous jars it failed in 0 of about 12 full runs. `TwoInstrumentSmokeTest` fails with the MSFT mid 10 to 11 ticks from its fundamental at sample 22 of 24 (limit 8): the mid sits at 367 and drops to 361 or 362 for one sample just as the fundamental rises past 372. `DeploymentSmokeTest.runsUnderADeploymentOfDefaults` fails on the maker's end position: once long 20 of the instrument that opened cheap, once short 100 of the one that opened dear. Recorded in the Done entries of T-0042 and T-0043, which changed nothing these tests exercise mid-run.
-
-Hypothesis, not confirmed: the market maker shades its quotes against inventory by up to 5 ticks, and with no other quotes in the book takes the last trade as fair value. When it is long and value traders buy at its shaded-down ask, that trade becomes fair value and the next quotes are lower still, until its inventory falls. A drop of 5 or 6 ticks for one sample fits, as does the noisier value trader ending long 260 MSFT in a failing deployment run, which it would buy only well below 370. Timing against the half-second samples would explain why it shows in some runs.
-
-Acceptance criteria:
-- [ ] The failure is reproduced on demand or its rate is measured over enough full runs to compare against: at least 10 on the current code and market
-- [ ] The cause is established from evidence in a failing run (the maker's position, quotes, fair value, and the trades around the failing sample), and the hypothesis above is confirmed or replaced
-- [ ] Whether the change of market jars, the kernel changes of T-0042 and T-0043, or neither altered the rate is established by a comparison in which each actually runs, or it is stated that this could not be determined and why
-- [ ] If the maker's fair value does follow its own shaded trades, that is fixed in the maker, with a unit test that shows fair value no longer drifts when its own quote is the only thing trading, and F-005 is updated
-- [ ] The two smokes assert what price discovery means without depending on a single sample or on which side the maker happens to end: the user is shown the proposed assertions before the tolerance or the assertion is changed
-- [ ] After the fix, 10 consecutive full runs of `mvn -pl simulator-integration-test -am verify` pass
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ### T-0044
 
@@ -106,9 +81,33 @@ Acceptance criteria:
 - [ ] `dependency-management.md`, `build-and-test.md`, and `architecture.md` section 3 are updated for whatever changed
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-## In Progress
+### T-0048
 
-_(empty)_
+id: T-0048
+feature: F-003 FIX connector
+component: simulator-connector + simulator-integration-test + docs
+tags: connector, artio, temp-files, disk, leak
+blocked-by: []
+created: 2026-10-12
+updated: 2026-10-12
+
+**Stop the connector leaving an Artio log directory behind every time it starts**
+
+`ArtioConnectorBootstrap.startIfNeeded` creates a temporary directory `simulator-artio-*` for Artio's engine log files whenever `BootstrapConfig.engineLogDir` is not set, which is every run today, and nothing removes it. Each is about 40 MB (`sequence_numbers_sent`, `sequence_numbers_received`, `session_id_buffer`, `fixp_id_buffer`, `recording_coordinator`, `metadata`). The Aeron directory beside it is removed, through `dirDeleteOnShutdown`, apart from a few stragglers. Found during T-0047 on 2026-10-11: one day of test runs left 1,338 of these directories, 52 GB, in the user's temp folder, the disk filled, and builds and tests began failing for reasons that had nothing to do with the code. This is in production code, so every `run` of the simulator leaks one as well.
+
+About 5 GB of `fix-library*` directories and 6 GB of `aeron-*` directories were in the same folder, dated 2026-10-07 to 2026-10-11. The `aeron-*` ones are named as the market names its own (`aeron-market-` is the nearest match found in `../market`). Who creates `fix-library*` was not traced.
+
+Acceptance criteria:
+- [ ] A connector that created its own engine log directory removes it when it is closed, including when start fails part-way and when the process is stopped by the stop signal
+- [ ] A directory the caller supplied through `engineLogDir` is left in place, and F-003 says which case does which
+- [ ] The Aeron directory the connector creates is removed in the same cases, and the few `simulator-aeron-*` stragglers seen are explained or fixed
+- [ ] A test starts and closes a bootstrap and asserts that no `simulator-artio-*` or `simulator-aeron-*` directory it created remains, and another that a failed start leaves none
+- [ ] Who creates the `fix-library*` and `aeron-*` directories is established: what the simulator or its test fixture creates is cleaned up here, and what the market creates is reported to the user for the market project, not changed from this repository
+- [ ] After one full `mvn -pl simulator-integration-test -am verify`, the temp folder holds no more directories created by the simulator than before the run, measured and recorded in the task's outcome
+- [ ] `build-and-test.md` records the pitfall and how to clear directories left by earlier builds
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+## In Progress
 
 ## Blocked
 

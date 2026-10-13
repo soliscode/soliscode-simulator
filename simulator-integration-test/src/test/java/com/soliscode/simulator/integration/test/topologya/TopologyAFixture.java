@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
@@ -62,6 +63,10 @@ final class TopologyAFixture implements AutoCloseable {
     static final int AGENT1_FIRM_ID = 10;
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
+    /// What the embedded market's clock reads when the market starts: a Monday, mid-session
+    /// in UTC and hours from every boundary of the market's default trading schedule. The same
+    /// moment the market's own `VenueTestClock` uses.
+    private static final String MARKET_CLOCK_START = "2026-01-05T12:00:00Z";
     private static final String MARKET_COMP_ID = "MARKET";
     private static final String LOOPBACK = "127.0.0.1";
 
@@ -166,7 +171,13 @@ final class TopologyAFixture implements AutoCloseable {
                 "--spring.main.banner-mode=off",
                 "--market.order-entry.port=" + oePort,
                 "--market.market-data.port=" + mdPort,
-                "--market.drop-copy.port=" + dcPort));
+                "--market.drop-copy.port=" + dcPort,
+                // The market acts by the time of day: started outside its trading hours it closes
+                // every instrument and runs the end of day, and every order is refused. So it is
+                // given a clock that reads a fixed moment inside a trading day when it starts and
+                // runs at real speed from there, as the market's own system tests are.
+                "--market.clock.start=" + MARKET_CLOCK_START,
+                "--market.clock.anchor=" + Instant.now()));
         args.addAll(List.of(extra));
         return args.toArray(String[]::new);
     }

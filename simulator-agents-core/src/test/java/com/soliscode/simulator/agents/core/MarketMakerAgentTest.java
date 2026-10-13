@@ -344,4 +344,159 @@ final class MarketMakerAgentTest {
         assertThat(connector.sent()).as("and nothing new goes to the market").isEmpty();
         assertThat(maker.sendsRefusedWhileStopping()).isPositive();
     }
+
+    // ---- fair value when its own quotes are the only ones trading ----------
+
+    @Test
+    void buyersLiftingAShadedAskShouldRaiseFairValueNotLowerIt() {
+        final Solo solo = makerHolding(500L);
+        final long fairBefore = solo.maker.fairValue(0);
+        final OpenOrder ask = solo.maker.askQuote(0);
+        assertThat(ask).isNotNull();
+        assertThat(ask.priceTicks()).as("long 500: the ask is shaded five ticks down, below fair value")
+                .isEqualTo(fairBefore + HALF_SPREAD - 5L);
+
+        // Three buyers in turn lift the maker's ask. Each time the trade prints and the maker requotes.
+        long previous = fairBefore;
+        for (int buyer = 0; buyer < 3; buyer++) {
+            solo.tradeAt(Side.SELL, 40L);
+            assertThat(solo.maker.fairValue(0)).as("fair value after buyer %d", buyer + 1)
+                    .isEqualTo(previous + HALF_SPREAD);
+            previous = solo.maker.fairValue(0);
+        }
+    }
+
+    @Test
+    void sellersHittingAShadedBidShouldLowerFairValueByTheHalfSpreadOnly() {
+        final Solo solo = makerHolding(-500L);
+        final long fairBefore = solo.maker.fairValue(0);
+        final OpenOrder bid = solo.maker.bidQuote(0);
+        assertThat(bid).isNotNull();
+        assertThat(bid.priceTicks()).as("short 500: the bid is shaded five ticks up, above fair value")
+                .isEqualTo(fairBefore - HALF_SPREAD + 5L);
+
+        solo.tradeAt(Side.BUY, 40L);
+
+        assertThat(solo.maker.fairValue(0)).isEqualTo(fairBefore - HALF_SPREAD);
+    }
+
+    @Test
+    void theTradePrintMayArriveBeforeTheFillReportWithTheSameResult() {
+        final Solo solo = makerHolding(500L);
+        final long fairBefore = solo.maker.fairValue(0);
+        final OpenOrder ask = solo.maker.askQuote(0);
+        assertThat(ask).isNotNull();
+        final long price = ask.priceTicks();
+        final ClOrdId id = ask.clOrdId();
+        final long cum = ask.cumQty();
+        final long leaves = ask.leavesQty();
+
+        // The market-data session is ahead of the order-entry session this time.
+        solo.maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {price, leaves - 40}, price, 40));
+        assertThat(solo.maker.fairValue(0)).as("already unshaded: the print is at its own ask")
+                .isEqualTo(fairBefore + HALF_SPREAD);
+        solo.confirmEverythingSent();
+        solo.maker.onExecutionReport(Events.fill(id, Side.SELL, 40, price, cum + 40, leaves - 40));
+
+        assertThat(solo.maker.fairValue(0)).isEqualTo(fairBefore + HALF_SPREAD);
+    }
+
+    @Test
+    void aTradeBetweenOthersIsTakenAsItIs() {
+        final Solo solo = makerHolding(500L);
+
+        // A print at a price the maker has no order at and was not filled at.
+        solo.maker.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {}, 120, 10));
+
+        assertThat(solo.maker.fairValue(0)).isEqualTo(120L);
+    }
+
+    /**
+     * A maker alone in the market, holding the given position, with both quotes resting
+     * and confirmed around a fair value of 100 that it learned from a trade between others.
+     */
+    private Solo makerHolding(final long position) {
+        final FakeConnector own = new FakeConnector("MM" + position);
+        final MarketMakerAgent m = new MarketMakerAgent(new AgentId("MM" + position), own, Events.AAPL,
+                new MarketMakerAgent.Parameters(REFERENCE, HALF_SPREAD, QUOTE_SIZE, 100L, 1L, 5L,
+                        5_000L, REQUOTE_INTERVAL, 5));
+        AgentDriver.wireKernel(m, kernel);
+        final Solo solo = new Solo(m, own);
+        m.onStart(new StartContext(kernel));
+        solo.confirmEverythingSent();
+        // Build the position with one fill of the right quote.
+        final boolean buy = position > 0L;
+        final OpenOrder quote = buy ? m.bidQuote(0) : m.askQuote(0);
+        assertThat(quote).isNotNull();
+        m.onExecutionReport(Events.fill(quote.clOrdId(), buy ? Side.BUY : Side.SELL, Math.abs(position),
+                quote.priceTicks(), Math.abs(position), 0));
+        solo.confirmEverythingSent();
+        // Others then trade at 100 with nobody else quoting: that is what the maker has to go on.
+        m.onMarketData(Events.bookWithTrade(new long[] {}, new long[] {}, REFERENCE, 10));
+        solo.confirmEverythingSent();
+        assertThat(m.position(0)).isEqualTo(position);
+        assertThat(m.fairValue(0)).isEqualTo(REFERENCE);
+        return solo;
+    }
+
+    /** One maker with its own connector, and the market's side of the conversation played by hand. */
+    private static final class Solo {
+
+        private final MarketMakerAgent maker;
+        private final FakeConnector connector;
+        private int confirmed;
+
+        Solo(final MarketMakerAgent makerArg, final FakeConnector connectorArg) {
+            this.maker = makerArg;
+            this.connector = connectorArg;
+        }
+
+        /** Have the market accept every new order and replace the maker has sent and not had answered. */
+        void confirmEverythingSent() {
+            // Confirming can make the maker send more, so the list is re-read each time round.
+            while (confirmed < connector.sent().size()) {
+                final FakeConnector.Sent sent = connector.sent().get(confirmed++);
+                if (sent.order() != null) {
+                    maker.onExecutionReport(Events.acknowledged(sent.id(), sent.order().side(),
+                            sent.order().quantity()));
+                } else if (sent.replace() != null) {
+                    final long filled = filledSoFar(sent.replace().origClOrdId());
+                    maker.onExecutionReport(Events.replaced(sent.id(), sent.replace().origClOrdId(),
+                            sent.replace().side(), sent.replace().quantity() - filled));
+                }
+            }
+        }
+
+        /** Someone trades {@code quantity} against the maker's quote on {@code makerSide}. */
+        void tradeAt(final Side makerSide, final long quantity) {
+            final OpenOrder quote = makerSide == Side.SELL ? maker.askQuote(0) : maker.bidQuote(0);
+            assertThat(quote).isNotNull();
+            final long price = quote.priceTicks();
+            maker.onExecutionReport(Events.fill(quote.clOrdId(), makerSide, quantity, price,
+                    quote.cumQty() + quantity, quote.leavesQty() - quantity));
+            confirmEverythingSent();
+            // The print, with the book showing only the maker's own quotes. The market publishes the
+            // book again each time the maker moves a quote, so this repeats until the maker is still.
+            int sentBefore;
+            do {
+                sentBefore = connector.sent().size();
+                final OpenOrder bid = maker.bidQuote(0);
+                final OpenOrder ask = maker.askQuote(0);
+                maker.onMarketData(Events.bookWithTrade(
+                        bid == null ? new long[] {} : new long[] {bid.priceTicks(), bid.leavesQty()},
+                        ask == null ? new long[] {} : new long[] {ask.priceTicks(), ask.leavesQty()},
+                        price, quantity));
+                confirmEverythingSent();
+            } while (connector.sent().size() > sentBefore);
+        }
+
+        private long filledSoFar(final ClOrdId orderId) {
+            for (int i = 0; i < maker.openOrderCount(); i++) {
+                if (maker.openOrder(i).clOrdId().equals(orderId)) {
+                    return maker.openOrder(i).cumQty();
+                }
+            }
+            return 0L;
+        }
+    }
 }

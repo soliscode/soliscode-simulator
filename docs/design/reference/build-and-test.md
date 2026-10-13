@@ -321,7 +321,10 @@ does the embedding:
    from this module's test resources on top of the market's own configuration. Ports are
    passed as command-line arguments (`--market.order-entry.port=...`), because
    command-line arguments outrank the profile file.
-4. Opens the market for trading through its `MarketStateManager` bean and waits with
+4. Opens the market for trading through its `MarketStateManager` bean. The market is started
+   with `--market.clock.start=2026-01-05T12:00:00Z` and `--market.clock.anchor=<now>`, so its
+   clock reads a fixed moment inside a trading day and runs at real speed from there, and
+   the tests do not depend on the time of day they run at. Then waits with
    Awaitility until both ports accept connections.
 5. Creates an `ArtioConnectorBootstrap`, an `AgentKernel` on a `DefaultScheduler`, and
    split-mode connectors for the agents, waiting for each to reach `READY`.
@@ -414,6 +417,7 @@ Example scenario and deployment files are in
 | Integration tests cannot resolve `market-app` or market classes | The sibling market's jars are not in `~/.m2` | Install the market project from `../market` |
 | The embedded market fails at Spring context start-up | The market's Spring Boot version differs from this build's `spring.boot.version` | Make the root POM's `spring.boot.version` match the market's, and check the `spring.autoconfigure.exclude` class names in `application-topology-a.yml`. This happened when the market moved from Boot 3 to Boot 4 |
 | Integration tests behave differently after pulling the market project | The market jars in `~/.m2` are snapshots, so whatever was last installed is what runs | Reinstall the market, then re-run |
+| Every integration test that sends an order fails, and the log shows `Instrument not available for trading: CL` or `Order type not permitted in current market phase: PRE_OPEN` | The market acts by the time of day: started outside trading hours it closes the instruments and runs the end of day | `TopologyAFixture` gives the market a fixed clock (`market.clock.start`, `market.clock.anchor`). Check that those two arguments are still passed and that the market still reads them |
 | A port is already in use in an integration test | `FreePort` releases the port before the market binds it, so another process can take it in between | Re-run. Treated as an environment failure |
 | `InaccessibleObjectException` or `IllegalAccessError` from Agrona, Aeron, or Artio in a test | The module's Surefire `argLine` lacks an `--add-opens` or `--add-exports` | Copy the flags from `simulator-connector` or `simulator-integration-test` |
 | The IDE cannot find `com.soliscode.simulator.connector.codec` | Generated sources are not checked in | Build the connector once and add `target/generated-sources/codec` as a source root |
