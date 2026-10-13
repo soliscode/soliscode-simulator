@@ -82,6 +82,7 @@ Applying an execution report, a cancel reject, or a market-data update to `Tradi
 Posts a two-sided quote in each of its instruments, each independently:
 
 - Fair value is the mid of the best bid and ask that are not its own; failing that the last trade; failing that a configured reference price.
+- A last trade at one of its own quotes is read with the inventory skew taken back out. The quote was shaded away from fair value by the skew, so the price it traded at says where the maker was willing to trade, not what the instrument is worth. A buyer lifting the maker's ask therefore raises its fair value by the half spread, and a seller hitting its bid lowers it by the half spread, whatever the maker's position.
 - Each quote sits a configured half spread from fair value, shifted against the position: lower when long, higher when short, by a configured amount per lot up to a cap.
 - A quote never crosses another participant's quote.
 - The side that would take the position past a configured limit is withdrawn.
@@ -106,7 +107,7 @@ On each arrival, samples the market price of each instrument into a short and a 
 | AC-05 | Out-of-order reports are handled as R-06 requires: fill under a pending request's id, fill before a replace confirmation, fill before a replace refusal, "too late" reject before the fill. | Unit (`TradingAgentTest`) |
 | AC-06 | After a reconnect every working order is cancelled; a confirmed cancel and a rejected one both close their order; a replayed fill is not double-counted. | Unit (`TradingAgentTest`) |
 | AC-07 | Applying fills and market data allocates nothing in steady state, and a closed order's entry is reused. | Unit (`TradingAgentTest`) |
-| AC-08 | The market maker quotes around the reference price, follows the market, ignores its own quotes when finding fair value, skews against inventory, restores a partly filled quote, withdraws a side at its limit, and does not cross another quote. | Unit (`MarketMakerAgentTest`) |
+| AC-08 | The market maker quotes around the reference price, follows the market, ignores its own quotes when finding fair value, skews against inventory, restores a partly filled quote, withdraws a side at its limit, and does not cross another quote. When it is alone in the market and holding a position, a trade at its shaded quote moves its fair value by the half spread in the direction of the trade, whether the trade print or the fill report reaches it first, and a trade between others is taken at its price. | Unit (`MarketMakerAgentTest`) |
 | AC-09 | The momentum agent does not trade before its long window fills, buys on a rising price, sells on a falling one, does nothing on a flat one, and respects its position limit. | Unit (`MomentumAgentTest`) |
 | AC-10 | A market maker, a momentum agent, and a noise agent trade on the embedded market: a two-sided book forms, trades occur, each agent's tracked position equals the fills the market reported to it, and the three positions net to zero. | Integration (`AgentBehavioursSmokeTest`) |
 | AC-11 | The existing Topology A smokes pass unchanged with `NoiseAgent` on the new base. | Integration (`TopologyAEmbeddedMarketSmokeTest`) |
@@ -139,7 +140,7 @@ Each kind takes its parameters as a record, one per instrument (R-02a). [F-007](
 - **Fill for an order the agent is not tracking** — applied to the position using the report's own fill quantity, and counted as an untracked fill. Not expected in normal running.
 - **Late report for a finished order** — a replace confirmation that arrives after the replaced order has filled refers to an order no longer tracked. It is counted as an untracked report and changes nothing.
 - **No price to act on** — a momentum agent with no quote and no trade to sample skips the sample; one with a signal but no opposite quote sends nothing. A market maker with nothing to go on quotes around its reference price.
-- **One side of the book is only the maker's own quote** — fair value falls back to the last trade, then the reference price.
+- **One side of the book is only the maker's own quote** — fair value falls back to the last trade, read without the maker's own skew if the trade was at its quote (R-11), then the reference price.
 - **Agent stopped** — `TradingAgent.onStop` cancels the agent's working orders. From the moment the kernel begins stopping an agent it refuses to send a new order or a replace, and counts each refusal, so that a fill delivered while it stops cannot make its strategy trade (F-002 R-05). The same handler runs when the kernel fails the agent (F-002 R-08).
 - **A wakeup that throws** — every built-in kind schedules its next wakeup whether or not the current one throws. Otherwise one error would leave the agent with no timer: silent for the rest of the run, and never failed by the kernel, which needs a second error to act.
 

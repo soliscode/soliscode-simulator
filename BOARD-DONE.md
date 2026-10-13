@@ -4,6 +4,45 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0047
+
+id: T-0047
+feature: F-005 Agent behaviours / F-006 Fundamental value (smoke stability)
+component: simulator-agents-core + simulator-integration-test + docs
+tags: flake, market-maker, smoke, price-discovery
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-13
+
+**Find and remove the cause of the intermittent price-discovery smoke failures**
+
+Since the market's jars were reinstalled on 2026-10-11 at 09:29, `mvn -pl simulator-integration-test -am verify` has failed in 3 of 8 full runs, always in the same two tests, and in 0 of 8 runs of those tests on their own. On the previous jars it failed in 0 of about 12 full runs. `TwoInstrumentSmokeTest` fails with the MSFT mid 10 to 11 ticks from its fundamental at sample 22 of 24 (limit 8): the mid sits at 367 and drops to 361 or 362 for one sample just as the fundamental rises past 372. `DeploymentSmokeTest.runsUnderADeploymentOfDefaults` fails on the maker's end position: once long 20 of the instrument that opened cheap, once short 100 of the one that opened dear. Recorded in the Done entries of T-0042 and T-0043, which changed nothing these tests exercise mid-run.
+
+Hypothesis, not confirmed: the market maker shades its quotes against inventory by up to 5 ticks, and with no other quotes in the book takes the last trade as fair value. When it is long and value traders buy at its shaded-down ask, that trade becomes fair value and the next quotes are lower still, until its inventory falls. A drop of 5 or 6 ticks for one sample fits, as does the noisier value trader ending long 260 MSFT in a failing deployment run, which it would buy only well below 370. Timing against the half-second samples would explain why it shows in some runs.
+
+Outcome (2026-10-13): the hypothesis is confirmed and the cause is fixed in the maker.
+
+Cause, from a failing run with the per-sample diagnostics added for this task: at sample 21 the maker was long 600 `MSFT`, quoting 365/369 with fair value 372 against a fundamental of 372.4. By sample 22 value traders had bought 240 from it, its fair value was 364, equal to the last trade, and it quoted 359/363: being bought from lowered its price while the fundamental rose. `MarketMakerAgent.fairValue`, when it falls back to the last trade, now reads a trade at its own quote with the inventory skew taken back out (F-005 R-11, AC-08, and the design note "Reading its own trades"); four unit tests in `MarketMakerAgentTest` cover it, three of which fail on the old code. A second mechanism was considered, the maker taking its own just-replaced quotes for another participant's between the replace report and the next market data. No run showed it and nothing was changed for it.
+
+Rates, full `verify` runs, counting only runs that nothing outside disturbed: current code without the fix, 4 price-discovery failures in 9 runs (and 2 in 6 more whose logs were lost, see below); the code before T-0042 and T-0043 (`e715290`), 4 in 11; current code with the fix and the old assertions, 0 in 11. So the kernel changes of T-0042 and T-0043 did not alter the rate. Whether the change of market jars on 2026-10-11 did could not be determined: the earlier jars no longer exist, and the market project is not to be rebuilt at an old commit from here. The cause is in the simulator and does not need a market change to explain it; a change in the market's timing may have made it show more often.
+
+Assertions, as the user chose on 2026-10-12: `TwoInstrumentSmokeTest` asks that the median distance from the fundamental over the settled samples be at most 8 ticks and that no sample be more than 16 away, in place of every sample within 8; `DeploymentSmokeTest` asks, for each instrument, that some agent ends with a position and that the three positions net to zero, in place of the sign of the maker's end position. After the fix the worst settled sample in the final ten runs was 3.7 ticks.
+
+After the fix, ten consecutive runs of `mvn -pl simulator-integration-test -am verify` passed (21 integration tests each, 0 ErrorProne findings), on 2026-10-13 between 08:55 and 09:48, during which the market's jars were reinstalled twice. The install gate passes with 0 findings.
+
+Three things outside the task's list got in the way and are recorded here. (1) The connector leaves a 40 MB Artio directory in the temp folder at every start; a day of runs filled the disk, the first measurement was lost, and T-0048 was filed. The measurement script deleted them after each run. (2) The market, changed during the task (its T-0238 and T-0242), now acts by the time of day: started outside trading hours it closes the instruments and runs the end of day, and every integration test that sends an order fails. `TopologyAFixture` now starts the market on a fixed clock inside a trading day (`market.clock.start`, `market.clock.anchor`), as the market's own system tests do; a Saturday clock was shown to break a smoke, so the setting is honoured. `build-and-test.md` records it. (3) Seen once each and not looked into: `FirstSubscribeSmokeTest` failing its own precondition ("market had already acquired the MD session"), `ReconnectSmokeTest` erroring twice and `AgentKernelBacklogTest.anAgentWhoseBacklogPassesTheCeilingIsFailedAndTakesNoMoreMemory` failing once while the disk was filling, and two runs killed from outside.
+
+A side effect of the fix: the maker no longer talks its own price down as it is traded against, so it gives up less per trade and ends the smokes with about twice the inventory (800 to 1,100 shares against about 500), while the quoted mid ends closer to the fundamental.
+
+Acceptance criteria:
+- [x] The failure is reproduced on demand or its rate is measured over enough full runs to compare against: at least 10 on the current code and market
+- [x] The cause is established from evidence in a failing run (the maker's position, quotes, fair value, and the trades around the failing sample), and the hypothesis above is confirmed or replaced
+- [x] Whether the change of market jars, the kernel changes of T-0042 and T-0043, or neither altered the rate is established by a comparison in which each actually runs, or it is stated that this could not be determined and why
+- [x] If the maker's fair value does follow its own shaded trades, that is fixed in the maker, with a unit test that shows fair value no longer drifts when its own quote is the only thing trading, and F-005 is updated
+- [x] The two smokes assert what price discovery means without depending on a single sample or on which side the maker happens to end: the user is shown the proposed assertions before the tolerance or the assertion is changed
+- [x] After the fix, 10 consecutive full runs of `mvn -pl simulator-integration-test -am verify` pass
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0043
 
 id: T-0043

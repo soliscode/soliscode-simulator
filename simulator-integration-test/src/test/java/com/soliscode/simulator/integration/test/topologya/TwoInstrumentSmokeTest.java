@@ -1,5 +1,6 @@
 package com.soliscode.simulator.integration.test.topologya;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -32,8 +33,9 @@ import static org.assertj.core.api.Assertions.within;
  * other. Everything is built from {@code scenarios/two-instruments.yaml}
  * (F-007), which gives each instrument its own starting price.
  *
- * <p>The test asserts that each market settles at its own fundamental,
- * and that every agent's position in each instrument matches the
+ * <p>The test asserts that each market settles at its own fundamental
+ * (the median of the later samples is close to it and none is far from
+ * it), and that every agent's position in each instrument matches the
  * {@link FillLedger}.
  */
 final class TwoInstrumentSmokeTest {
@@ -53,8 +55,12 @@ final class TwoInstrumentSmokeTest {
     /// Samples from this one on must show both markets settled.
     private static final int SETTLED_FROM_SAMPLE = 14;
     /// How far a market's mid may sit from its fundamental once settled, as in the
-    /// single-instrument smoke.
+    /// single-instrument smoke. It is asked of the median of the settled samples, so that no
+    /// one sample decides the test.
     private static final double SETTLED_TOLERANCE_TICKS = 8.0;
+    /// How far any one settled sample may be from the fundamental. A market that leaves and
+    /// does not come back fails on the median, one that runs away fails here.
+    private static final double STRAY_SAMPLE_LIMIT_TICKS = 16.0;
 
     @Nullable private TopologyAFixture fixture;
 
@@ -162,12 +168,18 @@ final class TwoInstrumentSmokeTest {
         assertThat(gaps[1][0]).as("the second market starts well above its fundamental")
                 .isGreaterThan(SETTLED_TOLERANCE_TICKS);
         for (int i = 0; i < INSTRUMENTS.size(); i++) {
+            final double[] settled = new double[SAMPLES - SETTLED_FROM_SAMPLE];
             for (int sample = SETTLED_FROM_SAMPLE; sample < SAMPLES; sample++) {
+                settled[sample - SETTLED_FROM_SAMPLE] = Math.abs(gaps[i][sample]);
                 assertThat(Math.abs(gaps[i][sample]))
                         .as("%s: gap between market and fundamental at sample %d of:%s",
                                 INSTRUMENTS.get(i), sample, paths[i])
-                        .isLessThanOrEqualTo(SETTLED_TOLERANCE_TICKS);
+                        .isLessThanOrEqualTo(STRAY_SAMPLE_LIMIT_TICKS);
             }
+            assertThat(median(settled))
+                    .as("%s: median gap between market and fundamental from sample %d on, of:%s",
+                            INSTRUMENTS.get(i), SETTLED_FROM_SAMPLE, paths[i])
+                    .isLessThanOrEqualTo(SETTLED_TOLERANCE_TICKS);
         }
         assertThat(mid(maker, 1) - mid(maker, 0)).as("the two markets are at different levels")
                 .isGreaterThan(200.0);
@@ -200,6 +212,13 @@ final class TwoInstrumentSmokeTest {
             }
         }
         return true;
+    }
+
+    private static double median(final double[] values) {
+        final double[] sorted = values.clone();
+        Arrays.sort(sorted);
+        final int middle = sorted.length / 2;
+        return sorted.length % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2.0;
     }
 
     private static boolean isQuoted(final TradingAgent agent, final int instrument) {
