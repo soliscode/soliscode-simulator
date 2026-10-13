@@ -1,9 +1,8 @@
 /**
- * End-to-end integration tests. Deferred to a later session.
- *
- * <p>Topology A smoke (simulator JVM embedding the market-app via Spring),
- * parity-violation gates from ADR-008, and per-feature end-to-end
- * smokes. Real Java classes live under {@code src/test/java/}; this
- * placeholder exists so the module compiles in early sessions.
+ * Placeholder so the module has a main source root. The module's
+ * content is its tests, under {@code src/test/java}: end-to-end smokes
+ * that run agents over real FIX sessions against the sibling market
+ * started inside the test JVM (F-004). The parity gates of ADR-008 are
+ * not built.
  */
 package com.soliscode.simulator.integration.test;

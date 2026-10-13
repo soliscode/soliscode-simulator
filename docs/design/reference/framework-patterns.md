@@ -14,7 +14,7 @@ Related: [dependency-management.md](dependency-management.md) for versions,
 | [JCTools](#jctools) | `simulator-kernel` | Agent mailboxes |
 | [Jackson YAML and JSON Schema](#jackson-yaml-and-json-schema) | `simulator-config` | Loading scenario and deployment files |
 | [SLF4J](#slf4j-logging) | Kernel, agents, connector, app | Logging |
-| [JUnit 5, AssertJ, Awaitility, Mockito](#test-libraries) | Tests | Testing |
+| [JUnit 6, AssertJ, Awaitility, Mockito](#test-libraries) | Tests | Testing |
 | [Spring Boot](#spring-boot) | `simulator-integration-test` only | Booting the embedded market |
 
 ## Artio and Aeron
@@ -487,7 +487,8 @@ use a logger.
 
 **Backends.** No module ships a logging configuration file. Tests in the kernel, agents,
 connector, and integration-test modules get `slf4j-simple` at test scope. The
-command-line tool gets Logback, which arrives through `spring-boot-starter`.
+command-line tool gets Logback, which arrives through `spring-boot-starter`; that is why
+the starter is kept, though nothing uses Spring.
 `simulator-agent-api` and `simulator-config` do not log at all, and
 `simulator-agent-api` has no logging dependency.
 
@@ -496,7 +497,9 @@ command-line tool gets Logback, which arrives through `spring-boot-starter`.
 Conventions for naming and structure are in
 [java-conventions.md](java-conventions.md#tests). This section is about the libraries.
 
-### JUnit 5
+### JUnit
+
+Version 6.0.3 throughout ([dependency-management.md](dependency-management.md#junits-version)).
 
 Plain Jupiter: `@Test`, `@BeforeEach`, `@AfterEach`, and parameterised tests where one
 check applies to several inputs.

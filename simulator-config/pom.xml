@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-config</artifactId>
     <packaging>jar</packaging>
-    <description>JSON Schemas, Jackson YAML parsing, scenario + deployment configuration validation. Per ADR-009. The scenario file is implemented (F-007); deployment configuration is deferred.</description>
+    <description>Scenario and Deployment, their loaders (Jackson YAML, JSON Schema validation), and the schemas. Per ADR-009, of which F-007 and F-009 say what is implemented.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>

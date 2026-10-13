@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-integration-test</artifactId>
     <packaging>jar</packaging>
-    <description>End-to-end integration tests against the simulator stack. Includes Topology A smoke (simulator JVM embedding the market) and per-channel parity-violation gates from ADR-008.</description>
+    <description>End-to-end tests that run agents over real FIX sessions against the sibling market, started inside the test JVM. The parity gates of ADR-008 are not built.</description>
     <properties>
         <jacoco.check.skip>true</jacoco.check.skip>
     </properties>

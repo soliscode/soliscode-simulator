@@ -1,7 +1,7 @@
 /**
- * Operator tooling. Deferred to a later session.
- *
- * <p>{@code validate}, {@code run}, {@code report}, {@code stitch}
- * subcommands. Per ADR-009.
+ * The command line: {@link com.soliscode.simulator.cli.SimulatorCli}
+ * with the {@code validate} and {@code run} commands (F-008, F-009).
+ * The {@code report} and {@code stitch} commands of ADR-009 are not
+ * built.
  */
 package com.soliscode.simulator.cli;

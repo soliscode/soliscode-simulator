@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-report</artifactId>
     <packaging>jar</packaging>
-    <description>Post-run report generator: ZIP bundle with metadata.json, scenario_resolved.yaml, report.json (stylised-fact statistics), per-metric CSVs, alarms.json, events.csv. Bounded and ongoing-mode checkpoint forms. Per ADR-010 (incl. T-0011 amendment).</description>
+    <description>Reserved for the per-run report of ADR-010. Holds nothing yet but a package description.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>

@@ -2,7 +2,7 @@
 
 ## Summary
 
-A single JUnit 5 + Spring Boot + Awaitility smoke test in `simulator-integration-test` that drives the first real end-to-end FIX 4.4 round-trip between the simulator's Artio initiator and the market application's QuickFIX/J acceptor — both running inside the test JVM. The test exists to close the structural gap that F-003 (T-0015 / T-0016 / T-0017) explicitly deferred: until now, the connector code has been exercised only against `StubSessionSender`. This is where the real Artio runtime, the real wire format, the real session-layer authentication, and the real matching engine first meet.
+A single JUnit + Spring Boot + Awaitility smoke test in `simulator-integration-test` that drives the first real end-to-end FIX 4.4 round-trip between the simulator's Artio initiator and the market application's QuickFIX/J acceptor — both running inside the test JVM. The test exists to close the structural gap that F-003 (T-0015 / T-0016 / T-0017) explicitly deferred: until now, the connector code has been exercised only against `StubSessionSender`. This is where the real Artio runtime, the real wire format, the real session-layer authentication, and the real matching engine first meet.
 
 To make the smoke pass, three structural pieces land here that F-003 left unfilled:
 

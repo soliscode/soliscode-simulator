@@ -13,7 +13,7 @@
     <artifactId>simulator-api</artifactId>
     <packaging>jar</packaging>
 
-    <description>Shared cross-tier domain types and primitive enums. Annotation-free; no framework dependencies.</description>
+    <description>Reserved for shared cross-tier domain types. Holds nothing yet but a package description: the types agents and the kernel share are in simulator-agent-api.</description>
 
     <dependencies>
         <dependency>

@@ -1,15 +1,18 @@
 /**
- * Public agent SPI.
+ * The agent programming interface.
  *
- * <p>Hosts the {@link com.soliscode.simulator.agent.api.Agent} abstract
- * class, the lifecycle state machine, the event types delivered to agent
- * handlers, the context types passed alongside each handler, and the
+ * <p>Holds the {@link com.soliscode.simulator.agent.api.Agent} base
+ * class with its twelve handlers, the lifecycle states, the events
+ * delivered to the handlers, the contexts passed with them, and the
+ * interfaces an agent acts through: {@link
+ * com.soliscode.simulator.agent.api.MarketConnector} and {@link
+ * com.soliscode.simulator.agent.api.KernelHandle}. Producers of events
+ * deliver through {@link com.soliscode.simulator.agent.api.MailboxSink}.
+ *
+ * <p>Per ADR-004 and ADR-006. Plain Java with no Spring dependency. The
  * {@code AgentFactory} {@link java.util.ServiceLoader} interface that
- * registers concrete agent kinds.
- *
- * <p>Per ADR-004 (Agent Architecture) and ADR-006 (the {@code
- * onPrivateSignal} handler extension). Annotation-free Java; no Spring
- * dependency — user-supplied agent kinds depend on this module only.
+ * ADR-004 describes is not built: the kinds are an enum in {@code
+ * simulator-config}.
  */
 @NullMarked
 package com.soliscode.simulator.agent.api;

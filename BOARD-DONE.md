@@ -4,6 +4,51 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0046
+
+id: T-0046
+feature: build
+component: pom.xml + module poms + package-info
+tags: build, dependencies, junit, jacoco, cleanup
+blocked-by: []
+created: 2026-10-11
+updated: 2026-10-13
+
+**Tidy the build: one JUnit version, a coverage exclusion that matches the generated codecs, no unused starters, and descriptions that describe**
+
+T-0041 found, while documenting the build: JUnit is on the test classpath at two versions, because the root POM pins the `junit-jupiter` aggregate at 5.11.0 while the Spring Boot BOM supplies the API, engine, and params at 6.0.3; `slf4j.version`, `log4j2.version`, and `chronicle.queue.version` are properties with no `dependencyManagement` entry, so they pin nothing; the JaCoCo exclude pattern `**/codec/sbe/generated/**` does not match the generated FIX codecs under `.../connector/codec/`, so generated code counts toward the connector's coverage; `simulator-app` and `simulator-cli` declare Spring Boot starters that no class imports; LMAX Disruptor and `sbe-tool` are version-managed and used by no module; and several pom descriptions and `package-info.java` files describe designed contents ("eleven concrete starter kinds", `SpscArrayQueue`, `LatencyApplier`, `report` and `stitch` commands, parity-violation gates, "deployment configuration deferred").
+
+Decisions, made by the user on 2026-10-13, asked one at a time. Spring Boot starters: keep them, with the reason in each pom. Disruptor and `sbe-tool`: remove both. JUnit: 6.0.3, pinned in this build. SBE's version, asked when the removal turned out to change it: let it follow Artio.
+
+Outcome (2026-10-13):
+
+JUnit. The root POM imports `org.junit:junit-bom` at `junit.version` 6.0.3 ahead of the Spring Boot BOM, and the separate `junit-jupiter` pin is gone. Every JUnit artifact on every module's test classpath is at 6.0.3, where the aggregate had been at 5.11.0 and the rest at 6.0.3. `dependency-management.md` has a section on it.
+
+Version properties. `chronicle.queue.version`, `log4j2.version`, and `slf4j.version` are removed: they had no managed entry and pinned nothing. Every property left in the root POM is used.
+
+Disruptor and SBE. The properties, the managed entries, and the `sbe-tool` plugin entry are removed. Removing the SBE entry had an effect the task did not foresee: no module declares `sbe-tool`, but Artio brings it in, and the entry had held that jar at 1.37.1, the market's version. It now resolves to 1.38.1, the version Artio 0.177 asks for. The user chose to leave it so; `dependency-management.md` records it as the one place the simulator's Artio stack is not at the market's version. Resolved versions across all modules were compared before and after: those two, JUnit's aggregate and `sbe-tool`, are the only changes.
+
+Coverage exclusion. The premise was wrong. The generated FIX codecs were never in the connector's coverage figures: its report analyses 23 classes, all hand-written, of 1,191, before this task and after. Artio marks each generated class with an annotation named `Generated`, and JaCoCo leaves such classes out. The old pattern, `**/codec/sbe/generated/**`, matched nothing and did not need to. It is replaced by `com/soliscode/simulator/connector/codec/**`, which does match, so the codecs stay out if the annotation goes, and `build-and-test.md`, which had said they were counted, is corrected. Coverage figures did not move.
+
+Starters. Kept in `simulator-app` and `simulator-cli`, each with a comment: they supply SLF4J and Logback, which the command-line tool prints through, and are the starting point for the Spring application the ADRs intend. What `run` prints is unchanged.
+
+Descriptions. All fourteen pom descriptions and twelve `package-info.java` comments now say what the module holds today, with "reserved for" on the five empty modules and "not built" on what an ADR describes and the code lacks. The `checkstyle.xml` comment on Javadoc rules says what the code uses: Javadoc on almost every type, `///` in seven files.
+
+Documents: `dependency-management.md`, `build-and-test.md`, `architecture.md` section 3 and one row of section 9, `framework-patterns.md`.
+
+Install gate and full `verify` (22 integration tests) pass with 0 findings.
+
+Acceptance criteria:
+- [x] Every JUnit artifact on every module's test classpath is at one version, chosen deliberately, and `dependency-management.md` records which and why
+- [x] Each version property in the root POM either pins something or is removed; the three that pin nothing are resolved one way or the other
+- [x] The JaCoCo exclusion matches the generated FIX codecs, and a module's coverage report no longer includes them
+- [x] The Spring Boot starters in `simulator-app` and `simulator-cli` are removed if nothing needs them, with logging for the command-line tool still working, or kept with the reason written in the pom; the user is asked first if removing them changes what the `run` command prints
+- [x] Dependencies that are version-managed and unused (Disruptor, `sbe-tool`) are either removed or marked in the root POM as reserved for a named ADR
+- [x] Every module's pom description and `package-info.java` describes what the module holds today, and says "reserved for" where it holds nothing
+- [x] The comment in `checkstyle.xml` about `///` doc comments matches what the code uses
+- [x] `dependency-management.md`, `build-and-test.md`, and `architecture.md` section 3 are updated for whatever changed
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0045
 
 id: T-0045

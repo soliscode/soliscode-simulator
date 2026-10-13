@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-controller</artifactId>
     <packaging>jar</packaging>
-    <description>Simulation controller process: FundamentalEngine (ADR-006), EventTimeline (ADR-007), AgentRegistry, MarketLauncher (ADR-003 managed mode), scenario report aggregator (ADR-010). FundamentalEngine is implemented (F-006); the rest is deferred.</description>
+    <description>FundamentalEngine and ScenarioFundamentals: the fundamental value process and its private observations (ADR-006, F-006). The rest of the controller (event timeline, agent registry, market launcher, report aggregation) is not built.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>

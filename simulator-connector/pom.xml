@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-connector</artifactId>
     <packaging>jar</packaging>
-    <description>Artio-backed MarketConnector implementation: one FixLibrary per agent process hosting all sessions; per-agent OE+MD session pairs in split mode or single session in shared mode. Per ADR-003.</description>
+    <description>The FIX 4.4 MarketConnector over Artio: one FixLibrary hosting every agent's sessions, an order-entry and a market-data session per agent in split mode or one session in shared mode, encoding and decoding, reconnect, and subscriptions. Generates the FIX codecs at build time. Per ADR-003.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>org.agrona</groupId><artifactId>agrona</artifactId></dependency>

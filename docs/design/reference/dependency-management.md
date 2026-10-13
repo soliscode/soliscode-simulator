@@ -30,7 +30,8 @@ Two rules follow from this arrangement:
   auto-configuration, which the embedded market relies on.
 - **A property alone does nothing.** The root POM imports the BOM, it does not inherit
   from `spring-boot-starter-parent`, so setting a property such as `slf4j.version` does
-  not change what the BOM manages. Only a `dependencyManagement` entry does.
+  not change what the BOM manages. Only a `dependencyManagement` entry does, or a BOM
+  imported ahead of Spring Boot's, which is how JUnit is pinned.
 
 The versions are meant to track the market project's. A comment in the root POM says
 they are "pinned in lockstep with the market project's dependency-management table".
@@ -51,7 +52,7 @@ classpath of the most recent build, as recorded in the Surefire reports.
 | networknt JSON Schema validator | `com.networknt:json-schema-validator` | 1.5.2 | `simulator-config` | Validating configuration files against the schemas in `src/main/resources/schemas` |
 | SLF4J API | `org.slf4j:slf4j-api` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`. `simulator-app` uses it without declaring it | The logging API for all hand-written code |
 | JSpecify | `org.jspecify:jspecify` | 1.0.0 | Every module except `simulator-dashboards` and `simulator-integration-test` | `@Nullable` and `@NullMarked`, read by NullAway |
-| Spring Boot | `org.springframework.boot:spring-boot-starter`, `spring-boot-starter-actuator` | 4.1.1 | `simulator-app` (both), `simulator-cli` (`spring-boot-starter`) | Declared for a Spring Boot application that has not been written. No class in either module imports Spring. The starter does supply the logging backend the command-line tool runs with |
+| Spring Boot | `org.springframework.boot:spring-boot-starter`, `spring-boot-starter-actuator` | 4.1.1 | `simulator-app` (both), `simulator-cli` (`spring-boot-starter`) | Kept by decision in T-0046, with the reason in each POM. No class in either module imports Spring. The starter supplies SLF4J and Logback, the logging backend the command-line tool prints through, and the two are the starting point for the Spring Boot application and actuator surface the ADRs intend |
 | Micrometer | `io.micrometer:micrometer-core`, `micrometer-registry-prometheus` | From the Boot BOM (1.17.1) | `simulator-metrics` (placeholder) | Declared for metrics that have not been written ([ADR-010](../system/decisions/010-observability.md)). No code uses it |
 | Apache Commons Math | `org.apache.commons:commons-math3` | 3.6.1 | `simulator-report` (placeholder) | Declared for report statistics that have not been written. No code uses it |
 | Apache Commons CSV | `org.apache.commons:commons-csv` | 1.11.0 | `simulator-report` (placeholder) | Declared for report output that has not been written. No code uses it |
@@ -64,7 +65,7 @@ command-line classpaths even though nothing calls them.
 
 | Library | Coordinates | Version | Declared by | Why |
 |---------|-------------|---------|-------------|-----|
-| JUnit Jupiter | `org.junit.jupiter:junit-jupiter` | 5.11.0 pinned for the aggregate artifact. See [Known wrinkles](#known-wrinkles) | Every module except `simulator-control`, `simulator-metrics`, `simulator-report` | Test framework, including parameterised tests and `@TempDir` |
+| JUnit Jupiter | `org.junit.jupiter:junit-jupiter` | 6.0.3, for every JUnit artifact, from the JUnit BOM imported in the root POM. See [JUnit's version](#junits-version) | Every module except `simulator-control`, `simulator-metrics`, `simulator-report` | Test framework, including parameterised tests and `@TempDir` |
 | AssertJ | `org.assertj:assertj-core` | 3.26.3 | The same modules | All assertions |
 | Mockito | `org.mockito:mockito-core` | 5.13.0 | `simulator-connector` | Mocking Artio's `Session` class |
 | Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
@@ -84,13 +85,8 @@ that nobody assumes they are in play.
 
 | Entry | Kind | Status |
 |-------|------|--------|
-| `com.lmax:disruptor` 3.4.4 | `dependencyManagement` | No module declares it |
-| `uk.co.real-logic:sbe-tool` 1.37.1 | `dependencyManagement` and a `pluginManagement` entry | No module declares it and there are no SBE schemas. The jar is on the connector's classpath only because Artio depends on it |
 | `io.aeron:aeron-client`, `aeron-driver` 1.51.0 | `dependencyManagement` | No module declares them. The entries still fix the version of the Aeron jars that arrive through Artio |
 | `com.google.errorprone:error_prone_annotations` 2.39.0 | `dependencyManagement` | No module declares it |
-| `chronicle.queue.version` 5.25ea3 | Property only | No `dependencyManagement` entry and no use in this build. A Chronicle Queue jar does appear on the integration-test classpath, brought by the market |
-| `log4j2.version` 2.23.1 | Property only | No `dependencyManagement` entry and no use |
-| `slf4j.version` 2.0.13 | Property only | No `dependencyManagement` entry. SLF4J's version comes from the Boot BOM, and the jars resolved are 2.0.18 |
 | `maven-failsafe-plugin` 3.5.0 | `pluginManagement` | No module applies it |
 | `maven-jar-plugin` 3.4.2 | `pluginManagement` | Fixes the version of the default jar packaging. No module configures it |
 | `spring-boot-maven-plugin` | `pluginManagement` | No module applies it, so no executable jar is built |
@@ -160,16 +156,38 @@ happened in the move from Boot 3.5 to 4.1 recorded in
 Micrometer and Jackson unpinned so the BOM manages them, and update the
 `spring.autoconfigure.exclude` class names in `application-topology-a.yml`.
 
+## JUnit's version
+
+Every JUnit artifact, on every module's test classpath, is at 6.0.3. The root POM imports
+`org.junit:junit-bom` at `junit.version` ahead of the Spring Boot BOM; between two imported
+BOMs the earlier one decides, so JUnit's version is stated in this build and does not move
+when `spring.boot.version` does.
+
+6.0.3 was chosen in T-0046 because it is what the tests were already running on. Before,
+the root POM pinned only the `junit-jupiter` aggregate, at 5.11.0, while the API, engine,
+params, and platform artifacts came from the Spring Boot BOM at 6.0.3: two versions on one
+classpath, with the engine at the newer. To change JUnit's version, change `junit.version`
+and nothing else.
+
+## Removed in T-0046
+
+| Entry | Why it went |
+|-------|-------------|
+| `com.lmax:disruptor` 3.4.4 (property and managed entry) | No module used it, and the code does not route inbound events through a Disruptor ([architecture.md, section 9](../system/architecture.md#9-where-the-adrs-and-the-code-differ)). It comes back with a feature that needs it |
+| `uk.co.real-logic:sbe-tool` 1.37.1 (property, managed entry, plugin entry) | No module declared it and there are no SBE schemas. See [Known wrinkles](#known-wrinkles) for what the managed entry had been doing |
+| `chronicle.queue.version`, `log4j2.version`, `slf4j.version` | Properties with no managed entry: they pinned nothing. SLF4J and Logback are managed by the Spring Boot BOM |
+
+Resolved versions across every module were compared before and after: two changed, the
+`junit-jupiter` aggregate (5.11.0 to 6.0.3) and `sbe-tool` (1.37.1 to 1.38.1).
+
 ## Known wrinkles
 
-- **JUnit is at two versions.** The root POM pins `org.junit.jupiter:junit-jupiter` at
-  5.11.0, but that artifact is only an aggregate. The API, engine, and params artifacts it
-  pulls in are managed by the Spring Boot BOM, and the Surefire reports show them resolved
-  at 6.0.3. Tests pass in this state. To make it consistent, either remove the
-  `junit-jupiter` pin and let the BOM manage it, or import the JUnit BOM at the wanted
-  version ahead of the Boot BOM.
-- **`slf4j.version` and `log4j2.version` look like pins and are not.** See
-  [Managed but not used](#managed-but-not-used).
+- **SBE is not pinned and differs from the market's.** No module declares `sbe-tool`. The
+  jar arrives through Artio, at the version Artio 0.177 asks for, 1.38.1. The market
+  project pins 1.37.1, and until T-0046 a managed entry here held the jar at that version
+  too. The entry was removed by decision, so this is the one place where the simulator's
+  Artio stack is not at the market's version. If an SBE or Artio fault ever appears only
+  on the simulator's side, restore the pin first.
 - **Two logging backends on the integration-test classpath.** `slf4j-simple` is declared
   there, and Logback arrives through the Spring Boot starters. SLF4J picks one and warns
   about the other.

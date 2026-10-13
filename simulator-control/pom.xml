@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-control</artifactId>
     <packaging>jar</packaging>
-    <description>SBE schemas for the control plane: scenario broadcast, clock advance, MarketEvent, PrivateSignal, ControlEvent, and metrics snapshot streams. Generated codecs under target/generated-sources/sbe/. Per ADR-003, ADR-007, ADR-008, ADR-009, ADR-010. Schemas deferred to a later session.</description>
+    <description>Reserved for the control-plane message schemas of ADR-003, ADR-007, ADR-008, ADR-009, and ADR-010. Holds nothing yet but a package description.</description>
     <dependencies>
         <dependency><groupId>org.agrona</groupId><artifactId>agrona</artifactId></dependency>
         <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>

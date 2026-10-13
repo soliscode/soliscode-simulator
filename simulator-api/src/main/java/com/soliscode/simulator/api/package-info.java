@@ -1,10 +1,6 @@
 /**
- * Shared cross-tier domain types and primitive enums.
- *
- * <p>This module is annotation-free Java with no framework dependencies.
- * Everything here is either a value type, an interface, or an enum that
- * other modules — kernel, agent SPI, connector, controller — depend on.
- *
- * <p>See {@code docs/design/system/decisions/} for the design ADRs.
+ * Reserved for shared cross-tier domain types. Nothing is here yet: the
+ * types the kernel, the agents, and the connector share are in
+ * {@code simulator-agent-api}.
  */
 package com.soliscode.simulator.api;

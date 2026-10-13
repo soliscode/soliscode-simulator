@@ -419,13 +419,16 @@
         <module name="UpperEll"/>
 
         <!-- =================================================================
-             JAVADOC RULES (disabled — project uses /// markdown doc comments)
+             JAVADOC RULES (none enabled)
              ================================================================= -->
 
-        <!-- All Javadoc rules below are disabled because the project has migrated
-             from /** Javadoc */ to /// markdown doc comments (JEP 467).
-             Checkstyle 10.17.0 does not yet recognize /// syntax. Re-enable
-             these rules once Checkstyle adds JEP 467 support. -->
+        <!-- No Javadoc rule is enabled. This file came from the market project,
+             which writes /// markdown doc comments (JEP 467) and switched the
+             rules off because Checkstyle did not read them. This project writes
+             /** Javadoc */ on almost every type, with /// in a handful of places,
+             mostly on fields. Javadoc rules could be enabled here once the ///
+             comments are converted or the Checkstyle in use (13.4.2) is shown to
+             read them. -->
 
 
     </module>

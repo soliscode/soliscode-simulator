@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-dashboards</artifactId>
     <packaging>jar</packaging>
-    <description>Grafana dashboard JSON files and a dashboard-vs-metric-catalogue verification test. Per ADR-010.</description>
+    <description>Reserved for the Grafana dashboards of ADR-010. Holds nothing yet but a package description.</description>
     <properties>
         <jacoco.check.skip>true</jacoco.check.skip>
     </properties>

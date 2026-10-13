@@ -40,15 +40,15 @@
              together; mismatched versions cause silent data corruption. -->
         <spring.boot.version>4.1.1</spring.boot.version>
         <jctools.version>4.0.5</jctools.version>
-        <sbe.version>1.37.1</sbe.version>
         <agrona.version>2.4.0</agrona.version>
         <aeron.version>1.51.0</aeron.version>
         <artio.version>0.177</artio.version>
-        <chronicle.queue.version>5.25ea3</chronicle.queue.version>
-        <log4j2.version>2.23.1</log4j2.version>
-        <slf4j.version>2.0.13</slf4j.version>
-        <lmax.disruptor.version>3.4.4</lmax.disruptor.version>
-        <junit.version>5.11.0</junit.version>
+        <!-- JUnit is pinned here, through its own BOM imported ahead of Spring
+             Boot's, so that every JUnit artifact is at this one version and it
+             does not move when spring.boot.version does. Chosen in T-0046: it is
+             the version the tests were already running on. SLF4J and Logback
+             are not pinned: the Spring Boot BOM manages them. -->
+        <junit.version>6.0.3</junit.version>
         <assertj.version>3.26.3</assertj.version>
         <mockito.version>5.13.0</mockito.version>
         <networknt.jsonschema.version>1.5.2</networknt.jsonschema.version>
@@ -75,7 +75,20 @@
 
     <dependencyManagement>
         <dependencies>
-            <!-- Spring Boot BOM -->
+            <!-- JUnit BOM. First, because between two imported BOMs the earlier
+                 one decides a version. -->
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>${junit.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring Boot BOM. No production class uses Spring; the BOM is here
+                 for the versions of Jackson, SLF4J, and Logback, and because the
+                 integration tests start the sibling market, a Spring Boot
+                 application, inside the test JVM. -->
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
@@ -146,28 +159,22 @@
                 <version>${project.version}</version>
             </dependency>
 
-            <!-- JCTools — per-agent SPSC mailbox ring buffers (ADR-004). -->
+            <!-- JCTools — the two multi-producer queues of each agent's mailbox (F-002). -->
             <dependency>
                 <groupId>org.jctools</groupId>
                 <artifactId>jctools-core</artifactId>
                 <version>${jctools.version}</version>
             </dependency>
 
-            <!-- LMAX Disruptor — inbound FIX-event routing in agent processes (ADR-002). -->
-            <dependency>
-                <groupId>com.lmax</groupId>
-                <artifactId>disruptor</artifactId>
-                <version>${lmax.disruptor.version}</version>
-            </dependency>
-
-            <!-- Agrona — DirectBuffer + low-allocation primitives (transitively required by SBE, Aeron, Artio). -->
+            <!-- Agrona — DirectBuffer + low-allocation primitives (transitively required by Aeron and Artio). -->
             <dependency>
                 <groupId>org.agrona</groupId>
                 <artifactId>agrona</artifactId>
                 <version>${agrona.version}</version>
             </dependency>
 
-            <!-- Aeron — control-plane transport between controller and agent processes (ADR-008). -->
+            <!-- Aeron — no module declares it. Artio brings it in, and these entries
+                 hold the version it resolves to in step with Artio and Agrona. -->
             <dependency>
                 <groupId>io.aeron</groupId>
                 <artifactId>aeron-client</artifactId>
@@ -177,13 +184,6 @@
                 <groupId>io.aeron</groupId>
                 <artifactId>aeron-driver</artifactId>
                 <version>${aeron.version}</version>
-            </dependency>
-
-            <!-- SBE — control-plane schemas + metrics streams (ADR-003, ADR-008, ADR-010). -->
-            <dependency>
-                <groupId>uk.co.real-logic</groupId>
-                <artifactId>sbe-tool</artifactId>
-                <version>${sbe.version}</version>
             </dependency>
 
             <!-- Artio — FIX engine for agent → market connectivity (ADR-003). Pinned in lockstep with Aeron. -->
@@ -231,13 +231,7 @@
                 <version>${commons.csv.version}</version>
             </dependency>
 
-            <!-- Test scope -->
-            <dependency>
-                <groupId>org.junit.jupiter</groupId>
-                <artifactId>junit-jupiter</artifactId>
-                <version>${junit.version}</version>
-                <scope>test</scope>
-            </dependency>
+            <!-- Test scope. JUnit's versions come from its BOM, above. -->
             <dependency>
                 <groupId>org.assertj</groupId>
                 <artifactId>assertj-core</artifactId>
@@ -307,7 +301,12 @@
                     <version>${jacoco.version}</version>
                     <configuration>
                         <excludes>
-                            <exclude>**/codec/sbe/generated/**</exclude>
+                            <!-- The FIX codecs simulator-connector generates at build
+                                 time. Generated code is not ours to cover. JaCoCo
+                                 already leaves them out, because Artio marks each
+                                 with an annotation named Generated; this says so
+                                 outright and holds if that annotation ever goes. -->
+                            <exclude>com/soliscode/simulator/connector/codec/**</exclude>
                         </excludes>
                     </configuration>
                     <executions>
@@ -360,11 +359,6 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-jar-plugin</artifactId>
                     <version>${maven.jar.plugin.version}</version>
-                </plugin>
-                <plugin>
-                    <groupId>uk.co.real-logic</groupId>
-                    <artifactId>sbe-tool</artifactId>
-                    <version>${sbe.version}</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
