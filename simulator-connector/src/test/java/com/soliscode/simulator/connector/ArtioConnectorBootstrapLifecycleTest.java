@@ -1,9 +1,15 @@
 package com.soliscode.simulator.connector;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.locks.LockSupport;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.BootstrapConfig;
 
@@ -15,7 +21,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Lifecycle tests for {@link ArtioConnectorBootstrap} (T-0024). They
  * start the real embedded MediaDriver, FixEngine, and FixLibrary — no
  * FIX counterparty is needed — and check that shutdown stops the poll
- * thread without it ever failing.
+ * thread without it ever failing, and that nothing the runtime wrote
+ * is left on disk afterwards (T-0048).
  */
 final class ArtioConnectorBootstrapLifecycleTest {
 
@@ -112,5 +119,86 @@ final class ArtioConnectorBootstrapLifecycleTest {
         }
         assertThat(bootstrap.isPollThreadAlive()).as("poll thread exited after the lock was released").isFalse();
         assertThat(bootstrap.pollFailure()).isNull();
+    }
+
+    @Test
+    void shouldKeepEverythingItWritesInOneDirectoryAndRemoveItOnClose() throws IOException {
+        final List<String> before = leftInTheTemporaryFolder();
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(BootstrapConfig.defaults());
+        assertThat(bootstrap.workDirectory()).as("no directory before the first start").isNull();
+
+        bootstrap.ensureStarted();
+
+        final Path work = bootstrap.workDirectory();
+        assertThat(work).isNotNull().isDirectory();
+        assertThat(work.getFileName().toString()).startsWith("simulator-artio-");
+        assertThat(work.resolve("aeron")).as("Aeron directory").isDirectory();
+        assertThat(work.resolve("engine-logs")).as("engine log directory").isDirectory();
+        assertThat(work.resolve("engine-monitoring")).as("engine monitoring file").isRegularFile();
+        assertThat(work.resolve("library-monitoring")).as("library monitoring file").isRegularFile();
+
+        bootstrap.close();
+
+        assertThat(work).as("working directory after close").doesNotExist();
+        assertThat(leftInTheTemporaryFolder()).as("the simulator's directories in the temporary folder")
+                .isEqualTo(before);
+    }
+
+    @Test
+    void shouldLeaveNothingBehindWhenStartFails() throws IOException {
+        final List<String> before = leftInTheTemporaryFolder();
+        // A logon timeout of one nanosecond: the library cannot have attached to the engine by
+        // then, so the start fails after the driver, engine, library, and poll thread exist.
+        final BootstrapConfig defaults = BootstrapConfig.defaults();
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(new BootstrapConfig(
+                null, defaults.pollFragmentLimit(), defaults.idleParkNanos(), 1L, defaults.reconnectPolicy(),
+                defaults.subscriptionConfirmPolicy(), defaults.subscriptionRequestMode()));
+
+        assertThatThrownBy(bootstrap::ensureStarted)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Failed to start");
+
+        final Path work = bootstrap.workDirectory();
+        assertThat(work).as("the start got as far as creating its directory").isNotNull();
+        assertThat(work).as("working directory after a failed start").doesNotExist();
+        assertThat(bootstrap.isPollThreadAlive()).as("poll thread after a failed start").isFalse();
+        assertThat(leftInTheTemporaryFolder()).as("the simulator's directories in the temporary folder")
+                .isEqualTo(before);
+        assertThatCode(bootstrap::close).doesNotThrowAnyException();
+    }
+
+    @Test
+    void shouldLeaveAnEngineLogDirectoryTheCallerSuppliedInPlace(@TempDir final Path supplied) {
+        final Path logs = supplied.resolve("engine-logs");
+        final BootstrapConfig defaults = BootstrapConfig.defaults();
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(new BootstrapConfig(
+                logs, defaults.pollFragmentLimit(), defaults.idleParkNanos(), defaults.logonTimeoutNanos(),
+                defaults.reconnectPolicy(), defaults.subscriptionConfirmPolicy(),
+                defaults.subscriptionRequestMode()));
+        bootstrap.ensureStarted();
+        final Path work = bootstrap.workDirectory();
+        assertThat(work).isNotNull();
+        assertThat(work.resolve("engine-logs")).as("no log directory of its own").doesNotExist();
+        assertThat(logs).as("the engine writes where it was told").isNotEmptyDirectory();
+
+        bootstrap.close();
+
+        assertThat(logs).as("the caller's directory after close").isNotEmptyDirectory();
+        assertThat(work).as("working directory after close").doesNotExist();
+    }
+
+    /**
+     * The simulator's own directories in the temporary folder. Artio's default monitoring
+     * directories are not counted: other processes on the machine create those too, so their
+     * number says nothing here. That the bootstrap does not use them is shown by its monitoring
+     * files being in its working directory.
+     */
+    private static List<String> leftInTheTemporaryFolder() throws IOException {
+        try (Stream<Path> entries = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return entries.map(entry -> entry.getFileName().toString())
+                    .filter(name -> name.startsWith("simulator-artio-") || name.startsWith("simulator-aeron-"))
+                    .sorted()
+                    .toList();
+        }
     }
 }

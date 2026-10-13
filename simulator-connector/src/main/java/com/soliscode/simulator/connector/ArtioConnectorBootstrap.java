@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 
+import org.agrona.IoUtil;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,6 +83,16 @@ import uk.co.real_logic.artio.session.Session;
  * terminated is the library closed, so no poll can run on a closed
  * library. The thread is never interrupted: an interrupt landing
  * inside {@code poll} would surface as a poll failure. See T-0024.
+ *
+ * <p>Files (T-0048): everything the runtime writes goes under one
+ * working directory, {@code simulator-artio-*} in the temporary folder,
+ * created at start: the Aeron directory, the engine's log files, and
+ * the engine's and the library's monitoring files. Left to their
+ * defaults the last two land in directories of their own beside it,
+ * which nothing removes. The working directory is removed by {@link
+ * #close} and when a start fails. An engine log directory supplied
+ * through {@link BootstrapConfig} is the caller's: Artio empties it at
+ * start, and it is left in place afterwards.
  */
 public final class ArtioConnectorBootstrap implements AutoCloseable {
 
@@ -111,6 +122,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     /** Guards start against close; held for the whole of either. */
     private final Object lifecycleMonitor = new Object();
 
+    /** The directory holding everything the runtime writes; kept after it is removed, for tests. */
+    @Nullable private volatile Path workDirectory;
     @Nullable private MediaDriver mediaDriver;
     @Nullable private FixEngine fixEngine;
     @Nullable private volatile FixLibrary fixLibrary;
@@ -199,8 +212,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     /**
      * Stop the poll thread, then close the FixLibrary, FixEngine, and
-     * MediaDriver. Idempotent, and safe to call on a bootstrap that
-     * was never started or whose start failed part-way.
+     * MediaDriver, and remove the working directory. Idempotent, and
+     * safe to call on a bootstrap that was never started or whose
+     * start failed part-way.
      *
      * <p>If the poll thread does not stop within the join timeout, this
      * method does not close the library — closing it under a thread
@@ -217,20 +231,50 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         LOG.info("Shutting down ArtioConnectorBootstrap");
         // Taken so a close cannot interleave with a start in progress.
         synchronized (lifecycleMonitor) {
-            shutdownRequested.set(true);
-            // No reconnect attempt may start, or keep waiting on a logon,
-            // once the poll thread that would complete it is going away.
-            final ScheduledExecutorService executor = timerExecutor;
-            if (executor != null) {
-                executor.shutdownNow();
-            }
-            final boolean pollThreadStopped = stopPollThread();
-            connectorBySessionId.clear();
-            if (pollThreadStopped) {
-                closeLibrary();
-            }
-            closeQuietly("FixEngine", fixEngine);
-            closeQuietly("MediaDriver", mediaDriver);
+            final boolean unused = releaseRuntime();
+        }
+    }
+
+    /**
+     * Stop and close whatever of the runtime exists, and remove the
+     * working directory. Called with {@code lifecycleMonitor} held.
+     *
+     * @return {@code true} if the poll thread has stopped, so nothing
+     *         of the runtime is still in use
+     */
+    private boolean releaseRuntime() {
+        shutdownRequested.set(true);
+        // No reconnect attempt may start, or keep waiting on a logon,
+        // once the poll thread that would complete it is going away.
+        final ScheduledExecutorService executor = timerExecutor;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
+        final boolean pollThreadStopped = stopPollThread();
+        connectorBySessionId.clear();
+        if (pollThreadStopped) {
+            closeLibrary();
+        }
+        closeQuietly("FixEngine", fixEngine);
+        closeQuietly("MediaDriver", mediaDriver);
+        removeWorkDirectory();
+        return pollThreadStopped;
+    }
+
+    /**
+     * Remove the working directory and everything in it. A poll thread
+     * that outlived the shutdown may still have the library's
+     * monitoring file mapped; removing the file under it is harmless.
+     */
+    private void removeWorkDirectory() {
+        final Path work = workDirectory;
+        if (work == null) {
+            return;
+        }
+        try {
+            IoUtil.delete(work.toFile(), false);
+        } catch (final RuntimeException e) {
+            LOG.warn("Could not remove the Artio working directory {}", work, e);
         }
     }
 
@@ -298,6 +342,14 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         return pollFailure;
     }
 
+    /**
+     * The working directory of the latest start, whether or not it
+     * still exists, or {@code null} if the bootstrap was never started.
+     */
+    @Nullable Path workDirectory() {
+        return workDirectory;
+    }
+
     /** The lock serialising all use of the FixLibrary; exposed for tests. */
     ReentrantLock libraryLock() {
         return libraryLock;
@@ -324,7 +376,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private void startIfNeeded() {
         if (started.compareAndSet(false, true)) {
             try {
-                final Path aeronDir = Files.createTempDirectory("simulator-aeron-");
+                final Path work = Files.createTempDirectory("simulator-artio-");
+                workDirectory = work;
+                final Path aeronDir = work.resolve("aeron");
                 final MediaDriver.Context driverCtx = new MediaDriver.Context()
                         .aeronDirectoryName(aeronDir.toString())
                         .threadingMode(ThreadingMode.SHARED)
@@ -338,7 +392,11 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 engineCfg.logFileDir(
                                 config.engineLogDir != null
                                         ? config.engineLogDir.toString()
-                                        : Files.createTempDirectory("simulator-artio-").toString())
+                                        : work.resolve("engine-logs").toString())
+                        // Its default is a directory in the temporary folder shared by every
+                        // engine on the machine, and never removed.
+                        .monitoringFile(work.resolve("engine-monitoring").toString());
+                engineCfg
                         // In-memory store mode — disable inbound/outbound
                         // message persistence so Artio does not initialise
                         // an AeronArchive client (which requires extra
@@ -362,6 +420,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                         id -> connectorBySessionId.remove(id),
                                         inboundDecodeFailures::increment));
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
+                // Its default is a new fix-library-* directory in the temporary folder for
+                // each library, never removed.
+                libCfg.monitoringFile(work.resolve("library-monitoring").toString());
                 fixLibrary = FixLibrary.connect(libCfg);
 
                 timerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -391,10 +452,32 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                     + Duration.ofNanos(config.logonTimeoutNanos));
                 }
             } catch (final Throwable t) {
-                started.set(false);
+                releaseFailedStart();
                 throw new IllegalStateException("Failed to start Artio runtime", t);
             }
         }
+    }
+
+    /**
+     * Give back what a start that failed part-way had created, so a
+     * failed start leaves no thread, no open runtime, and no files.
+     * The bootstrap may then be started again, unless the poll thread
+     * could not be stopped, in which case it is left closed.
+     */
+    private void releaseFailedStart() {
+        final boolean pollThreadStopped = releaseRuntime();
+        if (!pollThreadStopped) {
+            closed.set(true);
+            return;
+        }
+        mediaDriver = null;
+        fixEngine = null;
+        fixLibrary = null;
+        pollThread = null;
+        timerExecutor = null;
+        libraryClosed.set(false);
+        shutdownRequested.set(false);
+        started.set(false);
     }
 
     private void pollLoop() {

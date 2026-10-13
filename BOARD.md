@@ -81,32 +81,6 @@ Acceptance criteria:
 - [ ] `dependency-management.md`, `build-and-test.md`, and `architecture.md` section 3 are updated for whatever changed
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0048
-
-id: T-0048
-feature: F-003 FIX connector
-component: simulator-connector + simulator-integration-test + docs
-tags: connector, artio, temp-files, disk, leak
-blocked-by: []
-created: 2026-10-12
-updated: 2026-10-12
-
-**Stop the connector leaving an Artio log directory behind every time it starts**
-
-`ArtioConnectorBootstrap.startIfNeeded` creates a temporary directory `simulator-artio-*` for Artio's engine log files whenever `BootstrapConfig.engineLogDir` is not set, which is every run today, and nothing removes it. Each is about 40 MB (`sequence_numbers_sent`, `sequence_numbers_received`, `session_id_buffer`, `fixp_id_buffer`, `recording_coordinator`, `metadata`). The Aeron directory beside it is removed, through `dirDeleteOnShutdown`, apart from a few stragglers. Found during T-0047 on 2026-10-11: one day of test runs left 1,338 of these directories, 52 GB, in the user's temp folder, the disk filled, and builds and tests began failing for reasons that had nothing to do with the code. This is in production code, so every `run` of the simulator leaks one as well.
-
-About 5 GB of `fix-library*` directories and 6 GB of `aeron-*` directories were in the same folder, dated 2026-10-07 to 2026-10-11. The `aeron-*` ones are named as the market names its own (`aeron-market-` is the nearest match found in `../market`). Who creates `fix-library*` was not traced.
-
-Acceptance criteria:
-- [ ] A connector that created its own engine log directory removes it when it is closed, including when start fails part-way and when the process is stopped by the stop signal
-- [ ] A directory the caller supplied through `engineLogDir` is left in place, and F-003 says which case does which
-- [ ] The Aeron directory the connector creates is removed in the same cases, and the few `simulator-aeron-*` stragglers seen are explained or fixed
-- [ ] A test starts and closes a bootstrap and asserts that no `simulator-artio-*` or `simulator-aeron-*` directory it created remains, and another that a failed start leaves none
-- [ ] Who creates the `fix-library*` and `aeron-*` directories is established: what the simulator or its test fixture creates is cleaned up here, and what the market creates is reported to the user for the market project, not changed from this repository
-- [ ] After one full `mvn -pl simulator-integration-test -am verify`, the temp folder holds no more directories created by the simulator than before the run, measured and recorded in the task's outcome
-- [ ] `build-and-test.md` records the pitfall and how to clear directories left by earlier builds
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ## In Progress
 
 ## Blocked

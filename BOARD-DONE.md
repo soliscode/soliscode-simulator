@@ -4,6 +4,42 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0048
+
+id: T-0048
+feature: F-003 FIX connector
+component: simulator-connector + simulator-integration-test + docs
+tags: connector, artio, temp-files, disk, leak
+blocked-by: []
+created: 2026-10-12
+updated: 2026-10-13
+
+**Stop the connector leaving an Artio log directory behind every time it starts**
+
+`ArtioConnectorBootstrap.startIfNeeded` creates a temporary directory `simulator-artio-*` for Artio's engine log files whenever `BootstrapConfig.engineLogDir` is not set, which is every run today, and nothing removes it. Each is about 40 MB (`sequence_numbers_sent`, `sequence_numbers_received`, `session_id_buffer`, `fixp_id_buffer`, `recording_coordinator`, `metadata`). The Aeron directory beside it is removed, through `dirDeleteOnShutdown`, apart from a few stragglers. Found during T-0047 on 2026-10-11: one day of test runs left 1,338 of these directories, 52 GB, in the user's temp folder, the disk filled, and builds and tests began failing for reasons that had nothing to do with the code. This is in production code, so every `run` of the simulator leaks one as well.
+
+About 5 GB of `fix-library*` directories and 6 GB of `aeron-*` directories were in the same folder, dated 2026-10-07 to 2026-10-11. The `aeron-*` ones are named as the market names its own (`aeron-market-` is the nearest match found in `../market`). Who creates `fix-library*` was not traced.
+
+Outcome (2026-10-13): the connector now keeps everything the Artio runtime writes under one working directory, `simulator-artio-*`, and removes it on `close()` and when a start fails (F-003 R-15, AC-28). That is the Aeron directory, the engine's logs, and the engine's and the library's monitoring files. The last two were a second leak found here: left to Artio's defaults the library wrote a 4 MB file in a new `fix-library-<id>` directory at every start, and the engine wrote to a `fix-engine` directory shared by every engine on the machine. A directory supplied through `engineLogDir` is left in place with its contents; Artio empties it at start, as it did before. A failed start now also stops the poll thread and closes the driver, engine, and library, which it did not, and the bootstrap can be started again afterwards unless the poll thread would not stop.
+
+The stop signal needs nothing of its own: a run ended by its duration, by a stop, or by a failed logon closes the bootstrap through `ArtioMarketLink.close`, and `ScenarioRunSmokeTest` now checks after every one of its tests that the simulator's directories in the temporary folder are as they were. A process killed outright cannot clean up. That is where the few `simulator-aeron-*` stragglers came from: runs killed during T-0047, when Aeron's own delete-on-shutdown could not run. The Aeron directory is now inside the working directory, so a killed run leaves one directory, not two.
+
+Measured across one full `mvn -pl simulator-integration-test -am verify` (21 integration tests passed): before and after, `simulator-artio-*` 0 and 0, `simulator-aeron-*` 0 and 0, `fix-library-*` 1,608 and 1,608, `artio-engine*` 848 and 848, `artio-session*` 320 and 320, `aeron-market*` 55 and 55. Before the fix one such run left about 62 `simulator-artio-*` directories, 2.5 GB.
+
+Who creates the others: `artio-engine-*`, `artio-session-*`, and `aeron-market-*` are named in the market's `ArtioInfrastructureConfiguration` and `MdSbeConfiguration`. `fix-library-*` is Artio's default for any library that sets no monitoring file: the simulator's did not until now, and neither do the market's `SessionArtioLibraryConfiguration` and `MdArtioLibraryConfiguration` nor its test clients. The market embedded in this build's tests left none of any of these in the measured run, so what is in the temporary folder comes from the market project's own builds and tests and from simulator runs before this fix. On 2026-10-13 that was about 40 GB: `fix-library-*` 6.3 GB, `artio-engine*` 13 GB, `artio-session*` 13 GB, `aeron-market*` 2.5 GB, `aeron-evanbergstrom*` 4.8 GB. Reported to the user for the market project; nothing in `../market` was changed and none of those directories was deleted.
+
+Install gate: 0 Checkstyle, ErrorProne, or NullAway findings.
+
+Acceptance criteria:
+- [x] A connector that created its own engine log directory removes it when it is closed, including when start fails part-way and when the process is stopped by the stop signal
+- [x] A directory the caller supplied through `engineLogDir` is left in place, and F-003 says which case does which
+- [x] The Aeron directory the connector creates is removed in the same cases, and the few `simulator-aeron-*` stragglers seen are explained or fixed
+- [x] A test starts and closes a bootstrap and asserts that no `simulator-artio-*` or `simulator-aeron-*` directory it created remains, and another that a failed start leaves none
+- [x] Who creates the `fix-library*` and `aeron-*` directories is established: what the simulator or its test fixture creates is cleaned up here, and what the market creates is reported to the user for the market project, not changed from this repository
+- [x] After one full `mvn -pl simulator-integration-test -am verify`, the temp folder holds no more directories created by the simulator than before the run, measured and recorded in the task's outcome
+- [x] `build-and-test.md` records the pitfall and how to clear directories left by earlier builds
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0047
 
 id: T-0047
