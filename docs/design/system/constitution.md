@@ -81,6 +81,7 @@ None of the following has code. Modules reserved for some of it exist and hold o
 
 | Capability | ADR | Reserved module |
 |------------|-----|-----------------|
+| Scenario bundles: a scenario as a directory of data, parameters relative to each instrument's price, an orchestrator that starts the market as a separate process, and a per-instrument report. This one has a feature document and filed tasks, not only an ADR | [003](decisions/003-market-connectivity.md), [009](decisions/009-scenario-configuration-model.md), [F-010](../features/010-scenario-bundles/requirements.md) | `simulator-report` (empty) for the report |
 | Topology B and C, any multi-process run, placing agents across processes | [002](decisions/002-concurrency%20model.md), [003](decisions/003-market-connectivity.md), [009](decisions/009-scenario-configuration-model.md) | none |
 | A separate controller process, and the Aeron control plane between it and agent processes | [002](decisions/002-concurrency%20model.md), [008](decisions/008-information-model.md) | `simulator-control` (empty) |
 | Control events (halt, resume, reload) and the controller admin API | [009](decisions/009-scenario-configuration-model.md) | `simulator-control` (empty) |

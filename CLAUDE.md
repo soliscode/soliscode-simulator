@@ -44,7 +44,7 @@ docs/design/
     constitution.md, architecture.md, domain-model.md, api-contracts.md
     decisions/       — ADRs 001–010
   reference/         — Java conventions, build and test, dependencies, library usage
-  features/          — features 001–009, each with requirements.md and design.md
+  features/          — features 001–010, each with requirements.md and design.md
 ```
 
 Key files:
@@ -60,7 +60,7 @@ Key files:
 | [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
 | [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
 | [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–009: `requirements.md` and `design.md` each. These describe what is built |
+| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is designed and not built, and says so at its head |
 
 ### Navigation Rules
 
