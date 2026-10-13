@@ -222,7 +222,7 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     }
 
     private void scheduleRequote() {
-        kernel().scheduleWakeup(id(), requoteIntervalNanos, REQUOTE_TAG);
+        kernel().scheduleWakeup(requoteIntervalNanos, REQUOTE_TAG);
     }
 
     /**

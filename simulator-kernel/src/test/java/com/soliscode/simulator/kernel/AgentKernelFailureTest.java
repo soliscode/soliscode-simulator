@@ -160,7 +160,7 @@ final class AgentKernelFailureTest {
         final FaultyAgent ticking = new FaultyAgent(ID) {
             @Override
             public void onWakeup(final WakeupContext ctx) {
-                ctx.kernel().scheduleWakeup(id(), SECOND, "tick");
+                ctx.kernel().scheduleWakeup(SECOND, "tick");
                 super.onWakeup(ctx);
             }
         };

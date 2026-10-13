@@ -28,7 +28,7 @@ Wraps the F-001 scheduler with per-agent mailboxes (JCTools `MpscArrayQueue`), p
 | How are the two tiers implemented? | Two separate JCTools queues per agent — one MPSC for must-deliver, one MPSC for best-effort | Implementing a two-tier policy on a single ring buffer is doable but complex; two queues with a reserved-capacity check at the must-deliver insertion site is much simpler and the per-event overhead is negligible. Trade-off: two queue.poll() calls per drained event (must-deliver first, then best-effort if empty). |
 | What's the drain order across tiers? | Must-deliver first, then best-effort, repeated until both empty | Ensures fills, session state changes, and market events are not starved by a flood of market-data updates. |
 | How is per-event dispatch wired? | Sealed `Event` interface with concrete subclasses; agent's `accept(Event)` does an `instanceof` dispatch to the right handler | Sealed types + pattern matching in Java 25 give compile-time exhaustiveness. Avoids reflection. |
-| Where does `currentTime()` come from inside a handler? | A `KernelHandle` passed as part of each event's context, or callable from the agent base class | The agent should not statically depend on the kernel; the context-passing keeps the test harness clean. |
+| Where does `currentTime()` come from inside a handler? | A `KernelHandle` passed as part of each event's context, or callable from the agent base class. Each agent has its own handle (`AgentKernel.handleFor`), a small object holding the agent's id, so that a wakeup scheduled through it can only be that agent's (R-09) | The agent should not statically depend on the kernel; the context-passing keeps the test harness clean. |
 | How is the smoke test (session 1) wired without a real connector? | A `SyntheticEventSource` test helper schedules synthetic wakeups into the kernel + delivers synthetic events into the mailbox directly | Bypasses the Disruptor + connector for v1. The session-1 smoke test uses this; later sessions replace with the real connector. |
 
 ## Implementation Approach
@@ -96,6 +96,8 @@ public final class AgentKernel {
         }
     }
 
+    // The kernel's own method. Agent code reaches it only through its own handle,
+    // AgentHandle.scheduleWakeup(delay, reasonTag), which supplies the agent's id (R-09).
     public void scheduleWakeup(AgentId target, long delay, String reasonTag) {
         long when = scheduler.currentTime() + delay;
         scheduler.scheduleAt(when, () -> enqueue(target, new WakeupEvent(when, reasonTag)));

@@ -268,6 +268,7 @@ The isolation rules in full, with what enforces each, are in [`constitution.md` 
 - **The simulator reaches the market only over FIX, through `MarketConnector`.** No module but `simulator-integration-test` depends on a market artifact, and that one only at test scope.
 - **The agent modules never depend on `simulator-controller`.** `simulator-agent-api` and `simulator-agents-core` must have no route to the fundamental value engine; a test fails if the dependency appears. `simulator-app` is the only production module that depends on both sides.
 - **Nothing calls an agent's handlers except the kernel.** Producers deliver through `MailboxSink.enqueue`. Agent state has no locks because one event is handled at a time.
+- **An agent reaches the kernel only through its own `KernelHandle`, and can wake only itself.** `KernelHandle.scheduleWakeup` takes no agent, and agent code is never given the `AgentKernel`. Do not add a method to `KernelHandle` that takes an agent id; a test fails if one appears.
 - **Every use of Artio holds the library lock.** Only `ArtioConnectorBootstrap` and `ArtioSessionSender` may call `trySend` or `FixLibrary.poll`; a test fails otherwise.
 - **Agent code sees no Artio or Aeron types.** Those belong to `simulator-connector`.
 - **A scenario file says what runs, a deployment file says where.** Hosts, ports, session names, and topology never go in a scenario.

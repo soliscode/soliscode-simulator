@@ -88,7 +88,7 @@ public final class ScenarioRunner {
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), tally,
                     (population, index) -> {
                         final AgentId id = new AgentId(names.get(next[0]++));
-                        final MarketConnector connector = link.open(id, kernel, tally);
+                        final MarketConnector connector = link.open(id, kernel.handleFor(id), tally);
                         connectors.add(connector);
                         return connector;
                     });
