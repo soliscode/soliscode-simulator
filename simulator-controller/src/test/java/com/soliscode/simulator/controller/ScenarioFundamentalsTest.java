@@ -91,9 +91,9 @@ final class ScenarioFundamentalsTest {
         final Scenario scenario = scenario(", seed: 11");
         final FundamentalEngine engine = engine(scenario);
 
-        assertThat(ScenarioFundamentals.subscribe(engine, scenario.population("makers"), new AgentId("MM")))
+        assertThat(ScenarioFundamentals.subscribe(engine, scenario.population("makers"), 0, new AgentId("MM")))
                 .as("a market maker is not told the value").isZero();
-        assertThat(ScenarioFundamentals.subscribe(engine, scenario.population("value_traders"), VALUE_TRADER))
+        assertThat(ScenarioFundamentals.subscribe(engine, scenario.population("value_traders"), 0, VALUE_TRADER))
                 .isEqualTo(2);
         clock.advanceSeconds(1.0);
 

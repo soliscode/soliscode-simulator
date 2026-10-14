@@ -17,6 +17,7 @@ import com.soliscode.simulator.agents.core.NoiseAgent;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.app.LocalScenario;
 import com.soliscode.simulator.config.KindParameters;
+import com.soliscode.simulator.config.Scenario;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,8 +74,9 @@ final class AgentBehavioursSmokeTest {
         final MarketMakerAgent maker = scenario.agent("market_maker", 0, MarketMakerAgent.class);
         final MomentumAgent momentum = scenario.agent("momentum", 0, MomentumAgent.class);
         final NoiseAgent noise = scenario.agent("noise", 0, NoiseAgent.class);
-        final long momentumMaxPosition =
-                ((KindParameters.Momentum) scenario.scenario().population("momentum").parameters()).maxPosition();
+        final Scenario.PopulationSpec momentumPopulation = scenario.scenario().population("momentum");
+        final long momentumMaxPosition = ((KindParameters.Momentum) momentumPopulation.parameters())
+                .instrument(momentumPopulation.instruments().get(0)).maxPosition();
 
         // The maker first, so there are quotes for the takers to trade against.
         f.register(maker);

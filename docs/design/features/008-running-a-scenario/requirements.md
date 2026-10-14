@@ -14,6 +14,8 @@ A scenario file describes a run (F-007), but until this feature only a test coul
 
 `simulator validate <scenario.yaml>` loads the file as F-007 specifies. If it is valid it prints one line saying so, with the scenario's id and its counts of instruments, agents, and populations, and exits 0. If not, it prints every problem with its place and exits 1. It opens no connection.
 
+Given a directory, `validate` loads it as a scenario bundle ([F-010](../010-scenario-bundles/requirements.md) R-02), and prints a line for the bundle and one for each of its files. With `--expand`, which `validate` alone takes, those lines are printed as YAML comments and are followed by the scenario written out in full (F-007 R-12), so that the output loads as a scenario; a population with `instruments_per_agent` is followed by comment lines giving each agent's instruments. The exact output is in [api-contracts.md](../../system/api-contracts.md) section 6.4.
+
 ### R-02 — `run` runs a scenario against a market that is already up
 
 `simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>` loads and validates the file, then connects to the market at that address. It does not start the market. An invalid scenario is refused as `validate` refuses it, before anything is connected.
@@ -64,6 +66,7 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 | ID | Criterion | Verified by |
 |----|-----------|-------------|
 | AC-01 | `validate` prints that a valid scenario is valid and exits 0; prints every problem of an invalid one and exits 1; reports an unreadable file; and never connects. | Unit (`SimulatorCliTest`) |
+| AC-16 | `validate` reads a bundle directory and reports every problem in it; with `--expand` it prints the scenario written out in full, which loads as an equal scenario; a bundle given with a second file, or to `run`, is a usage error. | Unit (`SimulatorCliTest`) |
 | AC-02 | `run` dials the host, ports, and CompID it was given, with the CompID defaulted; it does not dial for an invalid scenario. | Unit (`SimulatorCliTest`) |
 | AC-03 | A wrong command line — no command, unknown command or option, missing or repeated option, missing or out-of-range value, wrong number of files — prints what is wrong and the usage, and exits 2. | Unit (`SimulatorCliTest`) |
 | AC-04 | The pacer covers a duration in steps, runs tasks at their simulated times, keeps step with the wall clock, does not wait for a step that overran, stops at the next step when asked, and continues from where the scheduler is. | Unit (`WallClockPacerTest`) |

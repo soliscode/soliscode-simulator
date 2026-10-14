@@ -1,5 +1,6 @@
 package com.soliscode.simulator.controller;
 
+import java.util.List;
 import java.util.Objects;
 
 import com.soliscode.simulator.agent.api.AgentId;
@@ -45,24 +46,27 @@ public final class ScenarioFundamentals {
 
     /**
      * Start one agent's private observations, as its population
-     * declares them: every instrument the population trades, at the
-     * population's noise and rate. Does nothing for a population whose
-     * kind is not told the value.
+     * declares them: every instrument the agent trades, at the noise its
+     * population gives for each and the population's rate. Does nothing
+     * for a population whose kind is not told the value.
      *
+     * @param index the agent's index in its population, from zero
      * @return the number of subscriptions made
      */
     public static int subscribe(final FundamentalEngine engine,
                                 final PopulationSpec population,
+                                final int index,
                                 final AgentId agent) {
         Objects.requireNonNull(engine, "engine");
         Objects.requireNonNull(agent, "agent");
         if (!(population.parameters() instanceof KindParameters.Value value)) {
             return 0;
         }
-        for (final String instrument : population.instruments()) {
-            engine.subscribe(agent, instrument, value.observationNoiseTicks().get(instrument),
+        final List<String> instruments = population.instrumentsOf(index);
+        for (final String instrument : instruments) {
+            engine.subscribe(agent, instrument, value.instrument(instrument).observationNoiseTicks(),
                     value.observationRateHz());
         }
-        return population.instruments().size();
+        return instruments.size();
     }
 }

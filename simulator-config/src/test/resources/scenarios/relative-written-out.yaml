@@ -1,0 +1,71 @@
+# bundles/relative/scenario.yaml written out in full by hand: every figure in ticks and shares,
+# worked out from the table and the relative forms as F-010 R-04 gives. Loading both must give equal scenarios.
+schema_version: 1
+scenario:
+  id: relative
+  description: Every relative and table form, on three instruments at different prices
+  duration: 30s
+  seed: 7
+instruments:
+  - id: AAA
+    asset_class: EQUITY
+    tick_size: 0.01
+    lot_size: 10
+    starting_price: 230.00
+    fundamental: { kappa: 0.001, sigma_s: 0.023, reflection: NONE }           # 23000 ticks x 1 bp
+  - id: BBB
+    asset_class: EQUITY
+    tick_size: 0.01
+    lot_size: 10
+    starting_price: 20.05
+    fundamental: { kappa: 0.001, sigma_s: 0.006015, reflection: NONE }        # 2005 ticks x 3 bp
+  - id: CCC
+    asset_class: EQUITY
+    tick_size: 0.01
+    lot_size: 10
+    starting_price: 900.50
+    fundamental: { r_bar: 900.50, kappa: 0.001, sigma_s: 0.1801, initial_value: 900.5, reflection: NONE }
+populations:
+  makers:
+    kind: MarketMakerAgent
+    count: 2
+    instruments: [AAA, BBB, CCC]
+    parameters:
+      half_spread_ticks: { per_instrument: { AAA: 5, BBB: 2, CCC: 9 } }       # 4.6, 2.005, 9.005 rounded
+      quote_size: { per_instrument: { AAA: 110, BBB: 1250, CCC: 30 } }         # 25000 / price, to lots of 10
+      inventory_limit: { per_instrument: { AAA: 4350, BBB: 49880, CCC: 1110 } }
+      skew_lot_size: { per_instrument: { AAA: 110, BBB: 1250, CCC: 30 } }      # the default: quote_size
+      max_skew_ticks: { per_instrument: { AAA: 5, BBB: 2, CCC: 9 } }           # the default: half spread
+      requote_interval: 250ms
+  value_traders:
+    kind: ValueAgent
+    count: 3
+    instruments: ALL
+    instruments_per_agent: 2
+    parameters:
+      threshold_ticks: { per_instrument: { AAA: 11.5, BBB: 1.0025, CCC: 45.025 } }
+      order_size: { per_instrument: { AAA: 40, BBB: 500, CCC: 10 } }
+      max_position: { per_instrument: { AAA: 870, BBB: 9980, CCC: 220 } }
+      wakeup_rate_hz: 2
+    private_signal:
+      sigma_n: { per_instrument: { AAA: 0.23, BBB: 0.02005, CCC: 0.9005 } }
+      observation_rate_hz: 1
+  momentum:
+    kind: MomentumAgent
+    count: 1
+    instruments: EXPLICIT([AAA, CCC])
+    parameters:
+      short_window: 3
+      long_window: 8
+      order_size: 100
+      max_position: { per_instrument: { AAA: 2170, CCC: 560 } }
+      wakeup_rate_hz: 1
+  noise:
+    kind: NoiseAgent
+    count: 3
+    instruments: ALL
+    parameters:
+      wakeup_rate_hz: 1
+      order_size: { per_instrument: { AAA: 20, BBB: 250, CCC: 10 } }
+      order_type: LIMIT
+      limit_price: { per_instrument: { AAA: 230, BBB: 20.05, CCC: 900.5 } }

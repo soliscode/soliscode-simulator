@@ -4,6 +4,44 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0055
+
+id: T-0055
+feature: F-010 Scenario bundles (format)
+component: simulator-config + simulator-agents-core + simulator-cli + docs
+tags: config, scenario, bundle, parameters
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-14
+
+**Bundles, the instrument table, and parameters relative to price**
+
+F-010 R-01 to R-04. A scenario today lists its instruments in the file and gives each population one set of parameters in ticks for every instrument. This task adds the bundle directory and its validation, an instrument table the scenario can take its instruments from, and parameter forms that are relative to an instrument's price or read from its table row, expanded per instrument when the scenario is loaded. The agent kinds already take parameters per instrument and do not change. It does not start a market: `up` and `market.launch` are T-0057.
+
+Outcome (2026-10-14): a scenario may take its instruments from a CSV table and give every per-instrument parameter as ticks or shares, in basis points of price, as a notional amount, per instrument, or read from a table column, expanded on loading to the per-instrument values the agents already took. A bundle directory is loaded and checked as a whole, and `validate` reads one and with `--expand` prints the scenario written out in full, in a form that loads back to an equal `Scenario`.
+
+Two decisions were the user's. Subsets: `instruments_per_agent: k`, even consecutive windows starting at `floor(i × n / count)` and wrapping round, chosen over a seeded random sample and groups by column. The written-out form: `{ per_instrument: { SYMBOL: value } }`. Both are recorded in F-010.
+
+The model changed: each `KindParameters` record now holds a per-instrument record (`MarketMaker.Quoting`, `Sizing`, `Noise.Orders`, `Value.Trading`) beside the agent-wide settings, `InstrumentSpec` gained `lotSize`, and `PopulationSpec` gained `instrumentsPerAgent` and `instrumentsOf(index)`. `ScenarioAgents` and `ScenarioFundamentals.subscribe` use each agent's window. The agents themselves did not change. New in `simulator-config`: `InstrumentTable` and `Forms` (package-private), `ScenarioWriter`, `Bundle`, `BundleLoader`, `BundleException`, and `schemas/agents/forms.schema.json`. For the expansion to load back equal, numbers with a fraction are now read as `BigDecimal` and prices are divided by the tick size in decimal. Binary division was off in the last digit for some prices (`0.07 / 0.01` gives 7.000000000000001). No existing scenario's values changed, and every test scenario file is unchanged.
+
+One regression was found and fixed during the task: a fundamental block without `initial_value` briefly started at `r_bar` instead of the starting price, caught by `ScenarioFundamentalsTest`. `market.yaml` is checked to be a YAML mapping and is otherwise not read until T-0057. `run` does not take a bundle; `up` will.
+
+Tests: `ScenarioFormsTest` (23), `BundleLoaderTest` (9), and new cases in `ScenarioAgentsTest`, `LocalScenarioTest`, and `SimulatorCliTest`. AC-04 is shown three ways: a bundle and the same scenario written out by hand are equal; agents built from a relative scenario and from its hand-written twin send the same orders and ask for the same wakeups from one seed; and value traders get the same observations. The writer's output loads back equal for every test scenario.
+
+Install gate passes with 0 ErrorProne findings. The first `verify` failed in all 22 integration tests because the embedded market would not start: a `MatchException` in the market's `FixSpecRejectCodeMapper`, from a half-installed set of market jars. Another session was building the market at the time, with `market-api` reinstalled before `market-app`. Once its installs were done, `verify` passed: 22 integration tests, with the scale test skipped as designed. T-0056, T-0057, and T-0058 move to Planned.
+
+Acceptance criteria:
+- [x] A bundle directory is loaded as a whole (`scenario.yaml`, `deployment.yaml`, and `instruments.csv` and `market.yaml` when used); a missing required file, a stray file, and files that do not fit each other are refused with every problem found (F-010 R-02, AC-01)
+- [x] `instruments: { table: … }` takes every row of the table as an instrument; a bad row, a repeated symbol, a missing column, and a price that is not a whole number of ticks are refused naming the row (R-03, AC-02)
+- [x] Each parameter form of R-04 (absolute, basis points of price, notional, table column with a factor) is implemented for every parameter of every agent kind that the rule can sensibly apply to, with the rounding and the one-tick and one-lot minimums; which parameters take which forms is in the kinds' schemas and in F-010's configuration section; two forms of one parameter and a form a parameter does not take are refused (AC-03)
+- [x] An instrument's fundamental value takes the same forms, including volatility as a daily percentage converted as the F-010 design gives, with the session length settable
+- [x] A population can be assigned to subsets of the table's instruments without writing them out one by one, so that many traders can each take a different, overlapping part of 100 symbols; the way of saying so is proposed to the user before it is built
+- [x] A scenario written with relative and table forms and the same scenario written out in full produce equal `Scenario` values and run identically from the same seed (AC-04)
+- [x] `validate` accepts a bundle directory and can print the expanded scenario (AC-05, the scenario half)
+- [x] Scenario and deployment files outside a bundle load exactly as before; every existing test scenario is unchanged and still passes
+- [x] F-007 and F-009 requirements and `api-contracts.md` sections 4 and 5 describe the additions, and F-010 is marked built for the rules this task delivers
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0063
 
 id: T-0063

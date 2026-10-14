@@ -95,8 +95,10 @@ public final class LocalScenario {
      */
     public int startObservations(final String population) {
         int subscriptions = 0;
-        for (final TradingAgent agent : agents(population)) {
-            subscriptions += ScenarioFundamentals.subscribe(fundamentals, scenario.population(population), agent.id());
+        final List<TradingAgent> agents = agents(population);
+        for (int index = 0; index < agents.size(); index++) {
+            subscriptions += ScenarioFundamentals.subscribe(fundamentals, scenario.population(population), index,
+                    agents.get(index).id());
         }
         return subscriptions;
     }

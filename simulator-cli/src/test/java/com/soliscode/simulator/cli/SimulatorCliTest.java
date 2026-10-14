@@ -22,6 +22,8 @@ import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.config.BundleLoader;
+import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -257,6 +259,105 @@ final class SimulatorCliTest {
         assertUsage("--session-prefix cannot be given with a deployment file", "run", valid.toString(), deployment,
                 "--session-prefix", "X");
         assertThat(dialled).isEmpty();
+    }
+
+    // ---- bundles (F-010) ---------------------------------------------------
+
+    @Test
+    void validateShouldReadADirectoryAsABundle() throws IOException {
+        final Path bundle = bundle();
+
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_OK);
+
+        assertThat(text(out)).isEqualTo(bundle + ": a valid bundle\n"
+                + "  scenario.yaml: scenario cli-bundle, 2 instrument(s), 2 agent(s) in 1 population(s), "
+                + "instruments from instruments.csv\n"
+                + "  deployment.yaml: fits the scenario (split sessions to VENUE at market.local:9876 and :9877; "
+                + "sessions DESK1, DESK2)\n"
+                + "  market.yaml: a mapping, kept for the market when the simulator starts one (not built: the "
+                + "deployment connects to a market already running)\n");
+        assertThat(text(err)).isEmpty();
+        assertThat(dialled).isEmpty();
+    }
+
+    @Test
+    void validateShouldListEveryProblemInABundle() throws IOException {
+        final Path bundle = bundle();
+        Files.writeString(bundle.resolve("instruments.csv"), "symbol,price,spread_bps\nAAA,1.005,1\nBBB,2.00,1\n");
+        Files.writeString(bundle.resolve("readme.txt"), "");
+
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+
+        assertThat(text(err)).startsWith(bundle + ": 2 problems")
+                .contains("scenario.yaml: instruments.table: instruments.csv line 2 (AAA): the price 1.005")
+                .contains("readme.txt: not a bundle file");
+        assertThat(text(out)).isEmpty();
+    }
+
+    @Test
+    void expandShouldPrintTheScenarioWrittenOutInFullAsYamlThatLoads() throws IOException {
+        final Path bundle = bundle();
+
+        assertThat(execute("validate", bundle.toString(), "--expand")).isEqualTo(SimulatorCli.EXIT_OK);
+
+        final String printed = text(out);
+        assertThat(printed).startsWith("# " + bundle + ": a valid bundle\n")
+                .contains("half_spread_ticks:\n        per_instrument:\n          AAA: 5\n          BBB: 2\n")
+                .contains("# makers: each agent's instruments\n#   0: AAA\n#   1: BBB\n");
+        final Path expanded = Files.writeString(directory.resolve("expanded.yaml"), printed);
+        assertThat(ScenarioLoader.load(expanded)).isEqualTo(BundleLoader.load(bundle).scenario());
+    }
+
+    @Test
+    void expandShouldWorkOnAScenarioFileToo() {
+        assertThat(execute("validate", valid.toString(), "--expand")).isEqualTo(SimulatorCli.EXIT_OK);
+
+        assertThat(text(out)).startsWith("# " + valid + ": valid (scenario cli-test, 1 instrument(s), 3 agent(s) "
+                + "in 1 population(s))\nschema_version: 1\n");
+    }
+
+    @Test
+    void aBundleShouldBeGivenAloneAndOnlyToValidate() throws IOException {
+        final Path bundle = bundle();
+
+        assertUsage("a bundle holds its own deployment.yaml; give the directory alone",
+                "validate", bundle.toString(), "other.yaml");
+        assertUsage("run takes a scenario file; a bundle directory can be validated, and is run by up, which is "
+                + "not built yet", "run", bundle.toString());
+        assertUsage("unknown option for run: --expand", "run", valid.toString(), "--expand");
+        assertThat(dialled).isEmpty();
+    }
+
+    /** A bundle of two instruments from a table, with relative parameters and one agent on each. */
+    private Path bundle() throws IOException {
+        final Path bundle = Files.createDirectories(directory.resolve("bundle"));
+        Files.writeString(bundle.resolve("scenario.yaml"), """
+                schema_version: 1
+                scenario: { id: cli-bundle, duration: 1s }
+                instruments: { table: instruments.csv, tick_size: 0.01 }
+                populations:
+                  makers:
+                    kind: MarketMakerAgent
+                    count: 2
+                    instruments: ALL
+                    instruments_per_agent: 1
+                    parameters:
+                      half_spread_bps: { column: spread_bps }
+                      quote_notional: 10000
+                      inventory_limit_notional: 1000000
+                """);
+        Files.writeString(bundle.resolve("instruments.csv"), "symbol,price,spread_bps\nAAA,200.00,2.5\n"
+                + "BBB,50.00,4\n");
+        Files.writeString(bundle.resolve("deployment.yaml"), """
+                schema_version: 1
+                deployment:
+                  topology: A
+                  sessions: { name_pattern: "DESK{n}" }
+                  market:
+                    connect_to: { host: market.local, port_a: 9876, port_b: 9877, comp_id: VENUE }
+                """);
+        Files.writeString(bundle.resolve("market.yaml"), "matching: { order-state-pool-size: 100000 }\n");
+        return bundle;
     }
 
     // ---- the command line --------------------------------------------------

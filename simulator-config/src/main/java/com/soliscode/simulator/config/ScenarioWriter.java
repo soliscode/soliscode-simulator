@@ -1,0 +1,190 @@
+package com.soliscode.simulator.config;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamWriteFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import com.soliscode.simulator.config.KindParameters.MarketMaker.Quoting;
+import com.soliscode.simulator.config.Scenario.FundamentalSpec;
+import com.soliscode.simulator.config.Scenario.InstrumentSpec;
+import com.soliscode.simulator.config.Scenario.PopulationSpec;
+
+/**
+ * Writes a loaded scenario out in full (F-010 R-04): every instrument
+ * listed, and every parameter as a number, or as {@code per_instrument}
+ * where instruments differ, with nothing left relative to a price or
+ * read from a table. It is what {@code validate} prints, so that what
+ * will run can be read without running it, and loading what it writes
+ * gives a {@link Scenario} equal to the one written.
+ */
+public final class ScenarioWriter {
+
+    private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
+    private static final ObjectMapper YAML = new ObjectMapper(YAMLFactory.builder()
+            .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
+            .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
+            .enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+            .build());
+
+    private ScenarioWriter() { }
+
+    /** The scenario as {@code scenario.yaml} text, written out in full. */
+    public static String write(final Scenario scenario) {
+        Objects.requireNonNull(scenario, "scenario");
+        final ObjectNode root = NODES.objectNode();
+        root.put("schema_version", ScenarioLoader.SCHEMA_VERSION);
+        final ObjectNode header = root.putObject("scenario");
+        header.put("id", scenario.id());
+        if (scenario.description() != null) {
+            header.put("description", scenario.description());
+        }
+        final Long duration = scenario.durationNanos();
+        header.put("duration", duration == null ? "ongoing" : Durations.format(duration));
+        header.put("time_mode", scenario.timeMode().name());
+        if (scenario.seed() != null) {
+            header.put("seed", scenario.seed());
+        }
+        final ArrayNode instruments = root.putArray("instruments");
+        for (final InstrumentSpec instrument : scenario.instruments()) {
+            instruments.add(instrument(instrument));
+        }
+        final ObjectNode populations = root.putObject("populations");
+        for (final PopulationSpec population : scenario.populations()) {
+            populations.set(population.name(), population(scenario, population));
+        }
+        try {
+            return YAML.writeValueAsString(root);
+        } catch (final JsonProcessingException e) {
+            throw new IllegalStateException("cannot write scenario " + scenario.id(), e);
+        }
+    }
+
+    private static ObjectNode instrument(final InstrumentSpec instrument) {
+        final double tick = instrument.tickSize();
+        final ObjectNode node = NODES.objectNode();
+        node.put("id", instrument.id());
+        if (instrument.assetClass() != null) {
+            node.put("asset_class", instrument.assetClass());
+        }
+        node.put("tick_size", BigDecimal.valueOf(tick));
+        node.put("lot_size", instrument.lotSize());
+        node.put("starting_price", Forms.toPrice(instrument.startingPriceTicks(), tick));
+        final FundamentalSpec process = instrument.fundamental();
+        if (process != null) {
+            final ObjectNode fundamental = node.putObject("fundamental");
+            fundamental.put("r_bar", Forms.toPrice(process.meanTicks(), tick));
+            fundamental.put("kappa", process.reversionPerSecond());
+            fundamental.put("sigma_s", Forms.toPrice(process.volatilityTicks(), tick));
+            fundamental.put("initial_value", Forms.toPrice(process.initialValueTicks(), tick));
+            fundamental.put("reflection", process.floorAtZero() ? "NON_NEGATIVE" : "NONE");
+        }
+        return node;
+    }
+
+    private static ObjectNode population(final Scenario scenario, final PopulationSpec population) {
+        final ObjectNode node = NODES.objectNode();
+        node.put("kind", population.kind().scenarioName());
+        node.put("count", population.count());
+        final ArrayNode instruments = node.putArray("instruments");
+        population.instruments().forEach(instruments::add);
+        if (population.instrumentsPerAgent() > 0) {
+            node.put("instruments_per_agent", population.instrumentsPerAgent());
+        }
+        node.putObject("market_data").put("depth", population.marketDataDepth());
+        final ObjectNode p = node.putObject("parameters");
+        final List<String> symbols = population.instruments();
+        switch (population.parameters()) {
+            case KindParameters.MarketMaker m -> {
+                final Function<String, Quoting> q = m::instrument;
+                put(p, "half_spread_ticks", symbols, s -> q.apply(s).halfSpreadTicks());
+                put(p, "quote_size", symbols, s -> q.apply(s).quoteSize());
+                put(p, "inventory_limit", symbols, s -> q.apply(s).inventoryLimit());
+                put(p, "skew_lot_size", symbols, s -> q.apply(s).skewLotSize());
+                put(p, "skew_ticks_per_lot", symbols, s -> q.apply(s).skewTicksPerLot());
+                put(p, "max_skew_ticks", symbols, s -> q.apply(s).maxSkewTicks());
+                p.put("requote_interval", Durations.format(m.requoteIntervalNanos()));
+                final ObjectNode reference = NODES.objectNode();
+                for (final String symbol : symbols) {
+                    final InstrumentSpec instrument = scenario.instrument(symbol);
+                    final long ticks = q.apply(symbol).referencePriceTicks();
+                    if (ticks != instrument.startingPriceTicks()) {
+                        reference.put(symbol, Forms.toPrice(ticks, instrument.tickSize()));
+                    }
+                }
+                if (!reference.isEmpty()) {
+                    p.set("reference_prices", reference);
+                }
+            }
+            case KindParameters.Momentum m -> {
+                p.put("short_window", m.shortWindow());
+                p.put("long_window", m.longWindow());
+                put(p, "order_size", symbols, s -> m.instrument(s).orderSize());
+                put(p, "max_position", symbols, s -> m.instrument(s).maxPosition());
+                p.put("wakeup_rate_hz", m.wakeupRateHz());
+            }
+            case KindParameters.Noise n -> {
+                p.put("wakeup_rate_hz", n.wakeupRateHz());
+                put(p, "order_size", symbols, s -> n.instrument(s).orderSize());
+                p.put("order_type", n.marketOrders() ? "MARKET" : "LIMIT");
+                if (!n.marketOrders()) {
+                    put(p, "limit_price", symbols, s -> Forms.toPrice(n.instrument(s).limitPriceTicks(),
+                            scenario.instrument(s).tickSize()));
+                }
+                if (n.stopAfterWakeups() > 0L) {
+                    p.put("stop_after_wakeups", n.stopAfterWakeups());
+                }
+            }
+            case KindParameters.Value v -> {
+                put(p, "threshold_ticks", symbols, s -> v.instrument(s).thresholdTicks());
+                put(p, "order_size", symbols, s -> v.instrument(s).orderSize());
+                put(p, "max_position", symbols, s -> v.instrument(s).maxPosition());
+                p.put("wakeup_rate_hz", v.wakeupRateHz());
+                final ObjectNode signal = node.putObject("private_signal");
+                put(signal, "sigma_n", symbols, s -> Forms.toPrice(v.instrument(s).observationNoiseTicks(),
+                        scenario.instrument(s).tickSize()));
+                signal.put("observation_rate_hz", v.observationRateHz());
+            }
+        }
+        return node;
+    }
+
+    /** One number if every instrument has the same value, else {@code per_instrument}. */
+    private static void put(final ObjectNode parent, final String key, final List<String> symbols,
+                            final Function<String, Object> value) {
+        if (symbols.isEmpty()) {
+            return;
+        }
+        final Object first = value.apply(symbols.get(0));
+        boolean same = true;
+        for (final String symbol : symbols) {
+            same &= value.apply(symbol).equals(first);
+        }
+        if (same) {
+            parent.set(key, number(first));
+            return;
+        }
+        final ObjectNode each = parent.putObject(key).putObject(Forms.PER_INSTRUMENT);
+        for (final String symbol : symbols) {
+            each.set(symbol, number(value.apply(symbol)));
+        }
+    }
+
+    private static JsonNode number(final Object value) {
+        return switch (value) {
+            case Long l -> NODES.numberNode(l);
+            case Double d -> NODES.numberNode(d);
+            case BigDecimal b -> NODES.numberNode(b);
+            default -> throw new IllegalArgumentException("not a number: " + value);
+        };
+    }
+}

@@ -2,13 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MomentumAgent parameters",
   "type": "object",
-  "required": ["short_window", "long_window", "order_size", "max_position", "wakeup_rate_hz"],
+  "required": ["short_window", "long_window", "wakeup_rate_hz"],
   "additionalProperties": false,
   "properties": {
     "short_window": { "type": "integer", "minimum": 1 },
     "long_window": { "type": "integer", "minimum": 2 },
-    "order_size": { "type": "integer", "minimum": 1 },
-    "max_position": { "type": "integer", "minimum": 1 },
+    "order_size": { "$ref": "forms.schema.json#/$defs/shares" },
+    "order_notional": { "$ref": "forms.schema.json#/$defs/positive" },
+    "max_position": { "$ref": "forms.schema.json#/$defs/shares" },
+    "max_position_notional": { "$ref": "forms.schema.json#/$defs/positive" },
     "wakeup_rate_hz": { "type": "number", "exclusiveMinimum": 0 }
   }
 }

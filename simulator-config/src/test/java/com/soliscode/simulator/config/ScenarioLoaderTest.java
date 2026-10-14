@@ -71,7 +71,7 @@ final class ScenarioLoaderTest {
         assertThat(noise.count()).isEqualTo(10);
         assertThat(noise.instruments()).containsExactly("TEST");
         assertThat(noise.parameters()).isEqualTo(new KindParameters.Noise(
-                1.0, 1L, true, Map.of("TEST", 10_000L), 0L));
+                1.0, true, 0L, Map.of("TEST", new KindParameters.Noise.Orders(1L, 10_000L))));
     }
 
     @Test
@@ -95,21 +95,24 @@ final class ScenarioLoaderTest {
         final PopulationSpec makers = scenario.population("makers");
         assertThat(makers.instruments()).as("ALL, in catalogue order").containsExactly("AAPL", "MSFT");
         assertThat(makers.marketDataDepth()).isEqualTo(5);
-        assertThat(makers.parameters()).isEqualTo(new KindParameters.MarketMaker(
-                Map.of("AAPL", 100L, "MSFT", 400L), 2L, 100L, 100L, 1L, 2L, 5_000L, 100_000_000L));
+        assertThat(makers.parameters()).isEqualTo(new KindParameters.MarketMaker(100_000_000L, Map.of(
+                "AAPL", new KindParameters.MarketMaker.Quoting(100L, 2L, 100L, 100L, 1L, 2L, 5_000L),
+                "MSFT", new KindParameters.MarketMaker.Quoting(400L, 2L, 100L, 100L, 1L, 2L, 5_000L))));
 
         final PopulationSpec value = scenario.population("value_traders");
         assertThat(value.instruments()).as("as listed").containsExactly("MSFT", "AAPL");
         assertThat(value.marketDataDepth()).as("depth 0 is best bid and offer: one level").isEqualTo(1);
         final KindParameters.Value valueParameters = (KindParameters.Value) value.parameters();
-        assertThat(valueParameters.observationNoiseTicks().get("AAPL")).isEqualTo(2.0);
-        assertThat(valueParameters.observationNoiseTicks().get("MSFT")).as("2.0 / 0.05").isEqualTo(40.0);
+        assertThat(valueParameters.instrument("AAPL").observationNoiseTicks()).isEqualTo(2.0);
+        assertThat(valueParameters.instrument("MSFT").observationNoiseTicks()).as("2.0 / 0.05").isEqualTo(40.0);
         assertThat(valueParameters.observationRateHz()).isEqualTo(5.0);
 
         assertThat(scenario.population("momentum").parameters())
-                .isEqualTo(new KindParameters.Momentum(3, 8, 30L, 300L, 10.0));
-        assertThat(scenario.population("noise").parameters()).isEqualTo(new KindParameters.Noise(
-                0.5, 10L, false, Map.of("AAPL", 100L, "MSFT", 400L), 20L));
+                .isEqualTo(new KindParameters.Momentum(3, 8, 10.0,
+                        Map.of("AAPL", new KindParameters.Sizing(30L, 300L))));
+        assertThat(scenario.population("noise").parameters()).isEqualTo(new KindParameters.Noise(0.5, false, 20L,
+                Map.of("AAPL", new KindParameters.Noise.Orders(10L, 100L),
+                        "MSFT", new KindParameters.Noise.Orders(10L, 400L))));
     }
 
     @Test
@@ -136,8 +139,8 @@ final class ScenarioLoaderTest {
         assertThat(process).isNotNull();
         assertThat(process.initialValueTicks()).isEqualTo(100.0);
         assertThat(process.meanTicks()).as("with no r_bar the value reverts to where it started").isEqualTo(100.0);
-        assertThat(((KindParameters.MarketMaker) scenario.population("makers").parameters()).referencePriceTicks())
-                .containsEntry("AAPL", 100L);
+        assertThat(((KindParameters.MarketMaker) scenario.population("makers").parameters())
+                .instrument("AAPL").referencePriceTicks()).isEqualTo(100L);
     }
 
     @Test
@@ -157,8 +160,8 @@ final class ScenarioLoaderTest {
         assertThat(process.initialValueTicks()).isEqualTo(125.0);
         assertThat(process.meanTicks()).isEqualTo(130.0);
         assertThat(scenario.instrument("AAPL").startingPriceTicks()).isEqualTo(100L);
-        assertThat(((KindParameters.MarketMaker) scenario.population("makers").parameters()).referencePriceTicks())
-                .containsEntry("AAPL", 90L);
+        assertThat(((KindParameters.MarketMaker) scenario.population("makers").parameters())
+                .instrument("AAPL").referencePriceTicks()).isEqualTo(90L);
     }
 
     @Test

@@ -426,7 +426,7 @@ Source: [F-005](../features/005-agent-behaviours/requirements.md).
 
 Says **what runs**. The authority is the JSON Schema (Draft 2020-12) at [`simulator-config/src/main/resources/schemas/scenario.schema.json`](../../../simulator-config/src/main/resources/schemas/scenario.schema.json), the four per-kind schemas beside it under `agents/`, and the further checks in `ScenarioLoader`.
 
-Sources: [ADR-009](decisions/009-scenario-configuration-model.md), [F-007](../features/007-scenario-configuration/requirements.md).
+Sources: [ADR-009](decisions/009-scenario-configuration-model.md), [F-007](../features/007-scenario-configuration/requirements.md), [F-010](../features/010-scenario-bundles/requirements.md) R-03 and R-04.
 
 Unknown keys are refused throughout, including inside `parameters`. A repeated mapping key is invalid YAML. Keys marked * are required.
 
@@ -436,7 +436,7 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 |-----|------|---------|
 | `schema_version` * | `1` | Any other value is refused. |
 | `scenario` * | mapping | The header, [4.2](#42-scenario). |
-| `instruments` * | list, at least one | [4.3](#43-instruments). |
+| `instruments` * | list, at least one, or a table | [4.3](#43-instruments), or from a table, [4.9](#49-instrument-tables). |
 | `populations` * | mapping, at least one entry | Population name to population, [4.4](#44-populations). |
 | `events`, `event_generators`, `controls` | list | Accepted only when empty. |
 
@@ -457,6 +457,7 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | `id` * | text | | Symbol. Unique in the scenario. |
 | `asset_class` | text | none | Recorded only. |
 | `tick_size` | number > 0 | 1 | Price of one tick. Every price for this instrument is divided by it. |
+| `lot_size` | integer >= 1 | 1 | The step a size given as a notional amount is rounded to ([4.8](#48-parameter-forms)). |
 | `starting_price` | number > 0 | `fundamental.r_bar` | A whole, positive number of ticks. Required unless `fundamental.r_bar` is given. |
 | `fundamental` | mapping | no process | The fundamental value process, below. |
 
@@ -465,10 +466,15 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `kappa` * | number >= 0 | | Mean reversion per second of simulated time. |
-| `sigma_s` * | number >= 0 | | Volatility, in price units. |
+| `sigma_s` | number >= 0 | | Volatility per square root of a second, in price units. |
+| `sigma_s_bps` | number >= 0 | | The same, in basis points of the starting price. |
+| `daily_volatility_pct` | number >= 0 | | Volatility over a session, in percent of the starting price, converted to `sigma_s` as `P × (v / 100) / sqrt(T)`, with `P` the starting price in ticks and `T` the session in seconds. |
+| `session_length` | duration | `6h30m` | `T` above. Only with `daily_volatility_pct`. |
 | `r_bar` | number | the starting price | Long-term mean, in price units. |
 | `initial_value` | number | the starting price | Value at the start, in price units. |
 | `reflection` | `NON_NEGATIVE` or `NONE` | `NON_NEGATIVE` | Whether the value is reflected at zero. With `NON_NEGATIVE`, a negative `r_bar` or `initial_value` is refused. |
+
+Exactly one of `sigma_s`, `sigma_s_bps`, and `daily_volatility_pct` is required. Every key but `reflection` and `session_length` also takes the `per_instrument` and `column` forms of [4.8](#48-parameter-forms).
 
 ### 4.4 `populations`
 
@@ -479,53 +485,56 @@ Each entry's key is the population's name.
 | `kind` * | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent` | | The agent kind. |
 | `count` * | integer >= 1 | | Number of agents. |
 | `instruments` * | `ALL`, `EXPLICIT([A, B])`, or a list of ids | | What the population trades. Every id must be declared, and none twice. `ALL` is the catalogue in file order. |
+| `instruments_per_agent` | integer >= 1 | all of them | Each agent trades this many of the population's instruments: agent `i` of `count` takes that many consecutive instruments from position `floor(i × n / count)` of the `n`, wrapping round. `count × instruments_per_agent` must cover the `n`, and it may not exceed `n`. Refused for `NoiseAgent`, whose agents are dealt one instrument each. |
 | `parameters` * | mapping | | The kind's settings, below. |
 | `private_signal` | mapping | | `ValueAgent` only, and required for it. |
 | `market_data` | mapping | | `depth`: integer 0 to 10, default 5. 0 is treated as 1. |
 
+A parameter with a second key in its row may be given by either key, not both; see [4.8](#48-parameter-forms) for what the relative keys mean and for the `per_instrument` and `column` forms every such key takes. A parameter with a single key in its row takes one number for the whole population.
+
 `MarketMakerAgent` parameters:
 
-| Key | Type | Default | Meaning |
-|-----|------|---------|---------|
-| `half_spread_ticks` * | integer >= 1 | | Distance from fair value to each quote. |
-| `quote_size` * | integer >= 1 | | Size shown on each side. |
-| `inventory_limit` * | integer >= 1 | | Position beyond which the side that adds to it is withdrawn. |
-| `skew_lot_size` | integer >= 1 | `quote_size` | Position that earns one step of skew. |
-| `skew_ticks_per_lot` | integer >= 0 | 1 | Ticks of skew per lot. |
-| `max_skew_ticks` | integer >= 0 | `half_spread_ticks` | Cap on the skew. |
-| `requote_interval` | duration | `100ms` | Simulated time between periodic requotes. |
-| `reference_prices` | mapping of instrument id to number > 0 | each instrument's starting price | Price to quote around before the market offers one. Whole ticks. Only for instruments the population trades. |
+| Key | Relative key | Type | Default | Meaning |
+|-----|--------------|------|---------|---------|
+| `half_spread_ticks` * | `half_spread_bps` | integer >= 1 | | Distance from fair value to each quote. |
+| `quote_size` * | `quote_notional` | integer >= 1 | | Size shown on each side. |
+| `inventory_limit` * | `inventory_limit_notional` | integer >= 1 | | Position beyond which the side that adds to it is withdrawn. |
+| `skew_lot_size` | `skew_lot_notional` | integer >= 1 | `quote_size` | Position that earns one step of skew. |
+| `skew_ticks_per_lot` | `skew_bps_per_lot` | integer >= 0 | 1 | Ticks of skew per lot. |
+| `max_skew_ticks` | `max_skew_bps` | integer >= 0 | `half_spread_ticks` | Cap on the skew. |
+| `requote_interval` | | duration | `100ms` | Simulated time between periodic requotes. |
+| `reference_prices` | | mapping of instrument id to number > 0 | each instrument's starting price | Price to quote around before the market offers one. Whole ticks. Only for instruments the population trades. |
 
 `MomentumAgent` parameters:
 
-| Key | Type | Meaning |
-|-----|------|---------|
-| `short_window` * | integer >= 1 | Samples in the short moving average. |
-| `long_window` * | integer >= 2 | Samples in the long one. Must be greater than `short_window`. |
-| `order_size` * | integer >= 1 | Size of each order. |
-| `max_position` * | integer >= 1 | Largest position to build. At least `order_size`. |
-| `wakeup_rate_hz` * | number > 0 | Mean arrivals per simulated second. |
+| Key | Relative key | Type | Meaning |
+|-----|--------------|------|---------|
+| `short_window` * | | integer >= 1 | Samples in the short moving average. |
+| `long_window` * | | integer >= 2 | Samples in the long one. Must be greater than `short_window`. |
+| `order_size` * | `order_notional` | integer >= 1 | Size of each order. |
+| `max_position` * | `max_position_notional` | integer >= 1 | Largest position to build. At least `order_size` in every instrument. |
+| `wakeup_rate_hz` * | | number > 0 | Mean arrivals per simulated second. |
 
 `NoiseAgent` parameters:
 
-| Key | Type | Default | Meaning |
-|-----|------|---------|---------|
-| `wakeup_rate_hz` * | number > 0 | | Mean arrivals per simulated second. |
-| `order_size` * | integer >= 1 | | Size of each order. |
-| `order_type` | `MARKET` or `LIMIT` | `MARKET` | |
-| `limit_price` | number > 0 | the instrument's starting price | Only with `order_type: LIMIT`. Whole ticks. |
-| `stop_after_wakeups` | integer >= 0 | 0 | Arrivals after which the agent stops trading. 0 is never. |
+| Key | Relative key | Type | Default | Meaning |
+|-----|--------------|------|---------|---------|
+| `wakeup_rate_hz` * | | number > 0 | | Mean arrivals per simulated second. |
+| `order_size` * | `order_notional` | integer >= 1 | | Size of each order. |
+| `order_type` | | `MARKET` or `LIMIT` | `MARKET` | |
+| `limit_price` | | number > 0 | the instrument's starting price | Only with `order_type: LIMIT`. Whole ticks. Takes the `per_instrument` and `column` forms. |
+| `stop_after_wakeups` | | integer >= 0 | 0 | Arrivals after which the agent stops trading. 0 is never. |
 
 `ValueAgent` parameters and `private_signal`:
 
-| Block | Key | Type | Meaning |
-|-------|-----|------|---------|
-| `parameters` | `threshold_ticks` * | number >= 0 | How far the market must be from the estimate before the agent trades. |
-| | `order_size` * | integer >= 1 | Size of each order. |
-| | `max_position` * | integer >= 1 | Largest position to build. At least `order_size`. |
-| | `wakeup_rate_hz` * | number > 0 | Mean arrivals per simulated second. |
-| `private_signal` | `sigma_n` * | number >= 0 | Standard deviation of the observation noise, in price units. |
-| | `observation_rate_hz` * | number > 0 | Observations per simulated second. |
+| Block | Key | Relative key | Type | Meaning |
+|-------|-----|--------------|------|---------|
+| `parameters` | `threshold_ticks` * | `threshold_bps` | number >= 0 | How far the market must be from the estimate before the agent trades. Need not be whole. |
+| | `order_size` * | `order_notional` | integer >= 1 | Size of each order. |
+| | `max_position` * | `max_position_notional` | integer >= 1 | Largest position to build. At least `order_size` in every instrument. |
+| | `wakeup_rate_hz` * | | number > 0 | Mean arrivals per simulated second. |
+| `private_signal` | `sigma_n` * | `sigma_n_bps` | number >= 0 | Standard deviation of the observation noise, in price units. |
+| | `observation_rate_hz` * | | number > 0 | Observations per simulated second. |
 
 Every instrument a `ValueAgent` population trades must have a `fundamental` block.
 
@@ -543,8 +552,9 @@ One or more parts written without spaces, each a number and a unit: `100ms`, `30
 | `reference_prices` values | Yes |
 | `limit_price` | Yes |
 | `private_signal.sigma_n` | No |
+| A table's `price` column | Yes |
 
-Keys whose names end in `_ticks` are already in ticks.
+Keys whose names end in `_ticks` are already in ticks. A price is divided by the tick size in decimal, as written, so that `230.00` at a tick of `0.01` is exactly 23000 ticks.
 
 ### 4.7 Example
 
@@ -600,6 +610,53 @@ populations:
 
 It declares ten agents, in this order: `makers[0..1]`, `value_traders[0..2]`, `momentum[0]`, `noise[0..3]`. MSFT's starting price of 20.00 at a tick of 0.05 is 400 ticks.
 
+### 4.8 Parameter forms
+
+A parameter in a "Relative key" column, and the keys of `fundamental`, may differ from one instrument to the next. Each is expanded when the scenario is loaded to one value per instrument, in ticks or shares, so that what runs is the same as a scenario written out with those values ([F-010](../features/010-scenario-bundles/requirements.md) R-04).
+
+| Key ends in | Unit of the value | For each instrument, with price `P` in ticks |
+|-------------|-------------------|----------------------------------------------|
+| `_ticks`, or a size with no suffix | ticks, or shares | the value |
+| `_bps` | basis points of price | `P × value / 10 000` ticks |
+| `_notional` | an amount of money | `value / (P × tick_size)` shares |
+| `_pct` | percent | as the key says (`daily_volatility_pct`, [4.3](#43-instruments)) |
+| none, a price (`sigma_n`, `limit_price`, `r_bar`, `initial_value`, `sigma_s`) | price units | `value / tick_size` ticks |
+
+Each key's value may be written in three ways:
+
+| Form | Example | Meaning |
+|------|---------|---------|
+| A number | `half_spread_bps: 1.5` | The same value for every instrument. |
+| `per_instrument` | `half_spread_ticks: { per_instrument: { AAPL: 3, MSFT: 5 } }` | A value for each instrument the population trades: every one, and no other. |
+| `column` | `half_spread_bps: { column: spread_bps, times: 0.5 }` | The instrument's figure in that column of the table ([4.9](#49-instrument-tables)), times `times` (default 1). Only when the instruments come from a table. |
+
+Rounding applies to a value that is computed: from `_bps`, `_notional`, or a `column`. A whole number of ticks is rounded to the nearest tick and is at least the parameter's minimum (one tick, or zero for the skew settings). A size is rounded to the nearest multiple of the instrument's `lot_size`, and is at least one lot. A number written in the file is not rounded, and must already be whole where the parameter is. `threshold_ticks`, `sigma_n`, and the fundamental's figures need not be whole and are not rounded.
+
+Two keys of one parameter, a `column` without a table, a column the table lacks, a row whose figure in the column is not a number, and a `per_instrument` that misses or adds an instrument are each refused, naming the parameter, and the row where there is one. A form on a parameter that takes one number for the population, such as `wakeup_rate_hz: { column: x }`, is refused.
+
+### 4.9 Instrument tables
+
+`instruments` may name a CSV file in place of a list. Every row of the table is an instrument of the scenario, in the table's order.
+
+```yaml
+instruments:
+  table: instruments.csv          # read from beside the scenario file
+  tick_size: 0.01
+  lot_size: 1
+  asset_class: EQUITY
+  fundamental: { kappa: 0.0001, daily_volatility_pct: { column: daily_volatility_pct } }
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `table` * | file name | | The CSV file, relative to the scenario file's directory. A scenario given as text, not read from a file, cannot have one. |
+| `tick_size`, `lot_size`, `asset_class` | as in [4.3](#43-instruments) | as in 4.3 | The same for every instrument of the table. |
+| `fundamental` | mapping, as in [4.3](#43-instruments) | no process | One block for every instrument, its values relative to each instrument's price or read from its row. |
+
+The file has a header row. `symbol` and `price` are required columns: `symbol` is the instrument's id, and `price` its starting price, a whole number of ticks. Every other column is a figure a parameter may read with `column`, and need not be a number unless one does. Blank lines and lines starting with `#` are ignored, so the file can say where its figures came from. A field may be in double quotes, and a quote inside one is written twice.
+
+A missing header or required column, a row with the wrong number of fields, a repeated symbol, a row with no symbol, and a price that is not a number or not a whole number of ticks are each refused, naming the line.
+
 ## 5. `deployment.yaml`
 
 Says **where it runs**. The authority is [`simulator-config/src/main/resources/schemas/deployment.schema.json`](../../../simulator-config/src/main/resources/schemas/deployment.schema.json) and the further checks in `DeploymentLoader` and `Deployment.sessionNames`.
@@ -649,7 +706,11 @@ A name, and a pattern once its placeholders are filled, may contain only letters
 
 A deployment is checked against the scenario it is paired with, and refused if `names` mentions a population the scenario lacks or an index beyond its count, if one agent is named twice, or if two agents would end up with the same name.
 
-### 5.3 Example
+### 5.3 In a bundle
+
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others.
+
+### 5.4 Example
 
 For a market on the local machine whose sessions are `DESK1.OE`, `DESK1.MD`, and so on, with one market maker on a session of its own name. It fits the scenario in [4.7](#47-example), whose market-maker population is called `makers` (adapted from [F-009](../features/009-deployment-configuration/requirements.md)):
 
@@ -681,7 +742,8 @@ Sources: [F-008](../features/008-running-a-scenario/requirements.md), [F-009](..
 ### 6.1 Commands
 
 ```
-simulator validate <scenario.yaml> [<deployment.yaml>]
+simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
+simulator validate <bundle directory> [--expand]
 simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
 simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
               [--market-comp-id <id>] [--session-prefix <text>] [--first-session <n>]
@@ -692,10 +754,11 @@ simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
 |---------|------|
 | `validate <scenario>` | Loads the scenario and reports every problem. Connects to nothing. |
 | `validate <scenario> <deployment>` | Loads both, reports problems in both together, and checks that the deployment fits the scenario. Connects to nothing. |
+| `validate <bundle directory>` | Loads a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02): every file of it, checked against each other, with every problem in every file reported together. Connects to nothing. |
 | `run <scenario> <deployment>` | Runs the scenario against the market the deployment names. |
 | `run <scenario> --host ... --oe-port ... --md-port ...` | Runs the scenario with split sessions to the given address, agents named by prefix and running number. |
 
-`validate` takes no options. `run` takes one or two files, and the options that describe a market cannot be combined with a deployment file.
+`validate` takes one option, `--expand`, which also prints the scenario written out in full ([6.4](#64-output)). A bundle directory is given alone. `run` takes one or two files, not a bundle, and the options that describe a market cannot be combined with a deployment file. A bundle is to be run by `up`, which is designed ([F-010](../features/010-scenario-bundles/requirements.md) R-07) and not built.
 
 ### 6.2 Options of `run`
 
@@ -733,6 +796,19 @@ Each option takes one value and may be given once.
 ```
 
 The second line appears only with a deployment file, and names `port b` only in split mode.
+
+For a bundle:
+
+```
+<directory>: a valid bundle
+  scenario.yaml: scenario <id>, <n> instrument(s), <n> agent(s) in <n> population(s)[, instruments from <table>]
+  deployment.yaml: fits the scenario (<mode> sessions to ...; sessions <name>, <name>, ...)
+  market.yaml: a mapping, kept for the market when the simulator starts one (not built: ...)
+```
+
+The last line appears only if the bundle has a `market.yaml`.
+
+With `--expand`, the same lines are printed as YAML comments, each starting `# `, followed by the scenario written out in full: every instrument listed with its prices, and every parameter in ticks and shares, as one number where every instrument has the same value and as `per_instrument` where they differ, with no relative or table form left. Loading what is printed gives a scenario equal to the one validated. A population with `instruments_per_agent` is followed by comment lines listing each agent's instruments.
 
 `run`, on completion, prints one line for the run and one per agent:
 
@@ -773,7 +849,7 @@ where the place is a path of keys and list indices such as `populations.makers.p
 | Java API | Session dropped | `SessionStateEvent` with `DEGRADED`, then `READY` when restored | Sends are refused in between. `TradingAgent` cancels its orders on return to `READY`. |
 | Java API | A handler throws | Logged. Twice within 10 simulated seconds fails the agent. | Fix the agent. |
 | Wire | Inbound message cannot be decoded | Logged, counted, dropped | Check the market's output against section 2. |
-| Files | Invalid scenario or deployment | Every problem listed with its place, exit 1 | Fix the file. |
+| Files | Invalid scenario, deployment, instrument table, or bundle | Every problem listed with its file and place, exit 1 | Fix the file. |
 | Shell | Wrong command line | Message and usage, exit 2 | |
 
 ### 7.2 Versioning
@@ -801,5 +877,7 @@ No migration or deprecation policy exists yet.
 | User-supplied kinds through an `AgentFactory` service, with their own parameter schemas | [ADR-004](decisions/004-agent-architecture.md), [ADR-009](decisions/009-scenario-configuration-model.md) | No such interface. The four parameter schemas are files in `simulator-config`. |
 | `time_mode: ACCELERATED` | [ADR-001](decisions/001-time-model.md) | Validates. `run` refuses it. |
 | Deployment `topology: B` / `C`, `controller`, `processes`, `market.launch`, TLS | [ADR-003](decisions/003-market-connectivity.md), [ADR-009](decisions/009-scenario-configuration-model.md) | Refused. |
+| The `up` command, starting the market from a bundle, and a bundle's `market.yaml` being given to it | [F-010](../features/010-scenario-bundles/requirements.md) R-05 to R-07 | Not built. A bundle's `market.yaml` is checked to be a YAML mapping and not otherwise read. |
+| The per-instrument report | [F-010](../features/010-scenario-bundles/requirements.md) R-08 | Not built. |
 | Connector settings in a file (logon timeout, reconnect policy, subscription confirmation) | [F-003](../features/003-market-connector/requirements.md) Configuration | The values are fixed defaults in code: 10 s logon, 1 s to 30 s unlimited reconnect, 2 s and 3 requests. No file or option sets them. |
 | Report files and metrics | [ADR-010](decisions/010-observability.md) | The run summary is printed only. |

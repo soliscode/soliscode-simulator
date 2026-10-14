@@ -1,5 +1,6 @@
 package com.soliscode.simulator.config;
 
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,7 +18,20 @@ final class Durations {
             "h", 3_600_000_000_000L,
             "d", 86_400_000_000_000L);
 
+    private static final List<String> LARGEST_FIRST = List.of("d", "h", "m", "s", "ms", "us", "ns");
+
     private Durations() { }
+
+    /** A positive duration in the largest unit it is a whole number of, e.g. {@code 90s} or {@code 250ms}. */
+    static String format(final long nanos) {
+        for (final String unit : LARGEST_FIRST) {
+            final long per = NANOS_PER_UNIT.get(unit);
+            if (nanos % per == 0L) {
+                return nanos / per + unit;
+            }
+        }
+        return nanos + "ns";
+    }
 
     /**
      * The duration in nanoseconds: one or more number-and-unit parts

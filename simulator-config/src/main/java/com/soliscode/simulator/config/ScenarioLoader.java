@@ -31,7 +31,9 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *       module, and</li>
  *   <li>check what a schema cannot — that the instruments a population
  *       names exist, that prices are whole numbers of ticks — while
- *       applying defaults and converting prices to ticks.</li>
+ *       applying defaults, reading the instrument table if the scenario
+ *       takes its instruments from one, and expanding every parameter
+ *       to a value in ticks or shares for each instrument (F-010).</li>
  * </ol>
  *
  * <p>The second and third steps both run even when the second finds
@@ -42,9 +44,13 @@ public final class ScenarioLoader {
     /** The {@code schema_version} this loader reads. */
     public static final int SCHEMA_VERSION = 1;
 
+    /** The session length a daily volatility is spread over unless the scenario says otherwise: 6h30m. */
+    static final String DEFAULT_SESSION_LENGTH = "6h30m";
+
     private static final int DEFAULT_MARKET_DATA_DEPTH = 5;
     private static final String DEFAULT_REQUOTE_INTERVAL = "100ms";
-    private static final double WHOLE_TICK_TOLERANCE = 1e-9;
+    private static final double NANOS_PER_SECOND = 1e9;
+    private static final double PERCENT = 100.0;
     private static final Pattern EXPLICIT_SELECTOR = Pattern.compile("EXPLICIT\\(\\[(.*)]\\)");
     private static final Pattern FUNCTION_SELECTOR = Pattern.compile("([A-Z_]+)\\(.*\\)");
 
@@ -53,23 +59,25 @@ public final class ScenarioLoader {
     private ScenarioLoader() { }
 
     /**
-     * Load a scenario from a file.
+     * Load a scenario from a file. An instrument table it names is read
+     * from beside it.
      *
      * @throws ScenarioException if the file cannot be read or is not a
      *                           valid scenario
      */
     public static Scenario load(final Path file) {
-        Objects.requireNonNull(file, "file");
-        final List<Problem> problems = new ArrayList<>();
-        final String yaml = Documents.read(file, problems);
-        if (yaml == null) {
-            throw new ScenarioException(file.toString(), problems);
+        final Result result = read(file);
+        final Scenario scenario = result.scenario();
+        if (scenario == null) {
+            throw new ScenarioException(file.toString(), result.problems());
         }
-        return parse(file.toString(), yaml);
+        return scenario;
     }
 
     /**
-     * Load a scenario from YAML text.
+     * Load a scenario from YAML text. A scenario read this way cannot
+     * take its instruments from a table, which has no place to be read
+     * from.
      *
      * @param source what to call the text in error messages, e.g. a
      *               file or resource name
@@ -78,23 +86,43 @@ public final class ScenarioLoader {
     public static Scenario parse(final String source, final String yaml) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(yaml, "yaml");
+        final Result result = resolve(yaml, null);
+        final Scenario scenario = result.scenario();
+        if (scenario == null) {
+            throw new ScenarioException(source, result.problems());
+        }
+        return scenario;
+    }
+
+    /** Read a scenario file, keeping the problems rather than throwing them. */
+    static Result read(final Path file) {
+        Objects.requireNonNull(file, "file");
+        final List<Problem> problems = new ArrayList<>();
+        final String yaml = Documents.read(file, problems);
+        if (yaml == null) {
+            return new Result(null, problems, null);
+        }
+        final Path directory = file.toAbsolutePath().getParent();
+        return resolve(yaml, directory);
+    }
+
+    private static Result resolve(final String yaml, final @Nullable Path directory) {
         final List<Problem> problems = new ArrayList<>();
         final JsonNode root = Documents.readTree(yaml, problems);
         if (root == null) {
-            throw new ScenarioException(source, problems);
+            return new Result(null, problems, null);
         }
         if (!root.isObject()) {
-            throw new ScenarioException(source, List.of(new Problem("",
-                    "a scenario is a mapping with schema_version, scenario, instruments, and populations")));
+            problems.add(new Problem("",
+                    "a scenario is a mapping with schema_version, scenario, instruments, and populations"));
+            return new Result(null, problems, null);
         }
         for (final ValidationMessage message : SCHEMA.validate(root)) {
             problems.add(describe(message, root));
         }
-        final Scenario scenario = new Resolver(root, problems).resolve();
-        if (!problems.isEmpty()) {
-            throw new ScenarioException(source, problems);
-        }
-        return scenario;
+        final Resolver resolver = new Resolver(root, problems, directory);
+        final Scenario scenario = resolver.resolve();
+        return new Result(problems.isEmpty() ? scenario : null, List.copyOf(problems), resolver.tableFile);
     }
 
     /** A schema finding, in this loader's words where the validator's own are obscure. */
@@ -111,8 +139,24 @@ public final class ScenarioLoader {
             }
             return new Problem(location, "unknown agent kind; the kinds are " + String.join(", ", known));
         }
+        final JsonNode node = message.getInstanceNode();
+        if ("type".equals(keyword) && node != null && node.isObject()
+                && (node.has(Forms.PER_INSTRUMENT) || node.has(Forms.COLUMN))) {
+            return new Problem(location, "takes one value for the whole population; it has no "
+                    + Forms.PER_INSTRUMENT + " or " + Forms.COLUMN + " form");
+        }
         return Documents.problemOf(message);
     }
+
+    /**
+     * What reading a scenario file gave.
+     *
+     * @param scenario  the scenario, or {@code null} if there were problems
+     * @param problems  every problem found
+     * @param tableFile the instrument table the scenario names, resolved,
+     *                  whether or not it could be read
+     */
+    record Result(@Nullable Scenario scenario, List<Problem> problems, @Nullable Path tableFile) { }
 
     /**
      * The third step. It reads the tree leniently — a node of the wrong
@@ -123,11 +167,17 @@ public final class ScenarioLoader {
 
         private final JsonNode root;
         private final List<Problem> problems;
+        private final @Nullable Path directory;
         private final Map<String, InstrumentSpec> instruments = new LinkedHashMap<>();
+        private @Nullable InstrumentTable table;
+        private @Nullable Path tableFile;
+        private Forms forms;
 
-        Resolver(final JsonNode rootArg, final List<Problem> problemsArg) {
+        Resolver(final JsonNode rootArg, final List<Problem> problemsArg, final @Nullable Path directoryArg) {
             this.root = rootArg;
             this.problems = problemsArg;
+            this.directory = directoryArg;
+            this.forms = new Forms(null, problemsArg);
         }
 
         Scenario resolve() {
@@ -138,7 +188,12 @@ public final class ScenarioLoader {
             if (timeMode == TimeMode.ACCELERATED && duration == null) {
                 problem("scenario.duration", "an ACCELERATED scenario needs a bounded duration, not ongoing");
             }
-            resolveInstruments();
+            final JsonNode list = root.path("instruments");
+            if (list.isObject()) {
+                resolveTable(list);
+            } else {
+                resolveInstruments(list);
+            }
             final List<PopulationSpec> populations = resolvePopulations();
             final JsonNode seed = header.path("seed");
             return new Scenario(
@@ -165,10 +220,9 @@ public final class ScenarioLoader {
             return nanos;
         }
 
-        // ---- instruments ---------------------------------------------------
+        // ---- instruments, as a list ----------------------------------------
 
-        private void resolveInstruments() {
-            final JsonNode list = root.path("instruments");
+        private void resolveInstruments(final JsonNode list) {
             final Map<String, Integer> firstSeen = new LinkedHashMap<>();
             for (int i = 0; i < list.size(); i++) {
                 final JsonNode node = list.get(i);
@@ -189,6 +243,7 @@ public final class ScenarioLoader {
 
         private InstrumentSpec instrument(final String id, final JsonNode node, final String at) {
             final double tick = positive(node.path("tick_size"), 1.0);
+            final long lot = Math.max(1L, node.path("lot_size").asLong(1L));
             final JsonNode process = node.path("fundamental");
             final Double startingPrice = number(node.path("starting_price"));
             final Double mean = number(process.path("r_bar"));
@@ -200,26 +255,151 @@ public final class ScenarioLoader {
             } else {
                 problem(at, "instrument " + id + " needs a starting_price, or a fundamental.r_bar to take it from");
             }
-            FundamentalSpec fundamental = null;
-            if (process.isObject()) {
-                final double meanTicks = mean != null ? mean / tick : startTicks;
-                final Double initial = number(process.path("initial_value"));
-                final double initialTicks = initial != null ? initial / tick : startTicks;
-                final boolean floor = !"NONE".equals(process.path("reflection").asText());
+            final String assetClass = node.path("asset_class").isTextual() ? node.path("asset_class").asText() : null;
+            final InstrumentSpec bare = new InstrumentSpec(id, assetClass, tick, lot, startTicks, null);
+            if (!process.isObject()) {
+                return bare;
+            }
+            final FundamentalSpec fundamental = fundamentals(process, at + ".fundamental", List.of(bare))
+                    .get(id);
+            return new InstrumentSpec(id, assetClass, tick, lot, startTicks, fundamental);
+        }
+
+        // ---- instruments, from a table -------------------------------------
+
+        private void resolveTable(final JsonNode spec) {
+            final String at = "instruments.table";
+            final JsonNode name = spec.path("table");
+            if (!name.isTextual()) {
+                return;
+            }
+            if (directory == null) {
+                problem(at, "a scenario given as text cannot read a table; load it from a file");
+                return;
+            }
+            final Path file = directory.resolve(name.asText()).normalize();
+            tableFile = file;
+            final List<Problem> unread = new ArrayList<>();
+            final String text = Documents.read(file, unread);
+            if (text == null) {
+                problem(at, name.asText() + " " + unread.get(0).message());
+                return;
+            }
+            final InstrumentTable read = InstrumentTable.parse(name.asText(), text, at, problems);
+            table = read;
+            forms = new Forms(read, problems);
+            final double tick = positive(spec.path("tick_size"), 1.0);
+            final long lot = Math.max(1L, spec.path("lot_size").asLong(1L));
+            final String assetClass = spec.path("asset_class").isTextual() ? spec.path("asset_class").asText() : null;
+            final List<InstrumentSpec> bare = new ArrayList<>();
+            for (final InstrumentTable.Row row : read.rows()) {
+                final Double price = row.number(InstrumentTable.PRICE);
+                final String where = read.name() + " line " + row.line() + " (" + row.symbol() + "): ";
+                if (price == null) {
+                    problem(at, where + "price is not a number: '"
+                            + row.figures().getOrDefault(InstrumentTable.PRICE, "") + "'");
+                    continue;
+                }
+                final double ticks = Forms.toTicks(price, tick);
+                if (ticks < 1.0 || !Forms.isWhole(ticks)) {
+                    problem(at, where + "the price " + price + " is not a positive whole number of ticks of " + tick);
+                    continue;
+                }
+                bare.add(new InstrumentSpec(row.symbol(), assetClass, tick, lot, Math.round(ticks), null));
+            }
+            final JsonNode process = spec.path("fundamental");
+            final Map<String, FundamentalSpec> fundamentals = process.isObject()
+                    ? fundamentals(process, "instruments.fundamental", bare)
+                    : Map.of();
+            for (final InstrumentSpec instrument : bare) {
+                instruments.put(instrument.id(), new InstrumentSpec(instrument.id(), assetClass, tick, lot,
+                        instrument.startingPriceTicks(), fundamentals.get(instrument.id())));
+            }
+        }
+
+        // ---- fundamental value ---------------------------------------------
+
+        /**
+         * The fundamental process of each instrument, from one block: an
+         * instrument's own, or the table's, which applies to every row.
+         */
+        private Map<String, FundamentalSpec> fundamentals(final JsonNode process, final String at,
+                                                          final List<InstrumentSpec> of) {
+            final Map<String, Long> start = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                start.put(instrument.id(), instrument.startingPriceTicks());
+            }
+            final Map<String, Double> mean = forms.priceTicks(process, at, "r_bar", null, of,
+                    s -> (double) start.get(s), true);
+            final Map<String, Double> initial = forms.priceTicks(process, at, "initial_value", null, of,
+                    s -> (double) start.get(s), true);
+            final Map<String, Double> kappa = forms.number(process, at, "kappa", of);
+            final Map<String, Double> sigma = volatility(process, at, of);
+            final boolean floor = !"NONE".equals(process.path("reflection").asText());
+            final Map<String, FundamentalSpec> result = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                final String id = instrument.id();
+                final double meanTicks = mean.get(id);
+                final double initialTicks = initial.get(id);
                 if (floor && (meanTicks < 0.0 || initialTicks < 0.0)) {
-                    problem(at + ".fundamental", "a process with reflection NON_NEGATIVE cannot have a negative "
+                    problem(at, "a process with reflection NON_NEGATIVE cannot have a negative "
                             + "r_bar or initial_value; set reflection: NONE for a value that may go negative");
                 }
-                fundamental = new FundamentalSpec(
-                        meanTicks,
-                        Math.max(0.0, process.path("kappa").asDouble(0.0)),
-                        Math.max(0.0, process.path("sigma_s").asDouble(0.0)) / tick,
-                        initialTicks,
-                        floor);
+                final Double reversion = kappa == null ? null : kappa.get(id);
+                if (reversion != null && reversion < 0.0) {
+                    problem(at + ".kappa", "the value " + reversion + " for " + id + " is negative");
+                }
+                result.put(id, new FundamentalSpec(meanTicks,
+                        reversion == null ? 0.0 : Math.max(0.0, reversion),
+                        sigma.get(id), initialTicks, floor));
             }
-            final JsonNode assetClass = node.path("asset_class");
-            return new InstrumentSpec(id, assetClass.isTextual() ? assetClass.asText() : null,
-                    tick, startTicks, fundamental);
+            return result;
+        }
+
+        /**
+         * Volatility in ticks per square root of a second: {@code sigma_s}
+         * as a price, {@code sigma_s_bps} of the price, or {@code
+         * daily_volatility_pct} spread over {@code session_length} as the
+         * F-010 design gives: {@code P × (v / 100) / sqrt(T)}.
+         */
+        private Map<String, Double> volatility(final JsonNode process, final String at,
+                                               final List<InstrumentSpec> of) {
+            final String key = forms.chosen(process, at, "sigma_s", "sigma_s_bps", "daily_volatility_pct");
+            final boolean isDaily = "daily_volatility_pct".equals(key);
+            final JsonNode length = process.path("session_length");
+            double sessionSeconds = Durations.parseNanos(DEFAULT_SESSION_LENGTH) / NANOS_PER_SECOND;
+            if (!length.isMissingNode() && !isDaily) {
+                problem(at + ".session_length", "session_length is used only with daily_volatility_pct");
+            } else if (length.isTextual()) {
+                final long nanos = Durations.parseNanos(length.asText());
+                if (nanos <= 0L) {
+                    problem(at + ".session_length", "'" + length.asText() + "' is not a duration; write e.g. 6h30m");
+                } else {
+                    sessionSeconds = nanos / NANOS_PER_SECOND;
+                }
+            }
+            if (key == null) {
+                problem(at, "needs sigma_s, sigma_s_bps, or daily_volatility_pct");
+                final Map<String, Double> none = new LinkedHashMap<>();
+                of.forEach(instrument -> none.put(instrument.id(), 0.0));
+                return none;
+            }
+            if (!isDaily) {
+                return forms.priceTicks(process, at, "sigma_s", "sigma_s_bps", of, s -> 0.0, false);
+            }
+            final Map<String, Double> percent = forms.number(process, at, key, of);
+            final double rootT = Math.sqrt(sessionSeconds);
+            final Map<String, Double> result = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                final Double daily = percent == null ? null : percent.get(instrument.id());
+                if (daily != null && daily < 0.0) {
+                    problem(at + "." + key, "the value " + daily + " for " + instrument.id() + " is negative");
+                }
+                result.put(instrument.id(), daily == null || daily < 0.0
+                        ? 0.0
+                        : instrument.startingPriceTicks() * (daily / PERCENT) / rootT);
+            }
+            return result;
         }
 
         // ---- populations ---------------------------------------------------
@@ -242,18 +422,54 @@ public final class ScenarioLoader {
                 if (kind != AgentKind.VALUE && !node.path("private_signal").isMissingNode()) {
                     problem(at + ".private_signal", "only a ValueAgent population takes private_signal");
                 }
+                final int count = Math.max(1, node.path("count").asInt(1));
+                final int perAgent = perAgent(node, kind, count, traded.size(), at);
+                final List<InstrumentSpec> specs = new ArrayList<>();
+                for (final String id : traded) {
+                    specs.add(instruments.get(id));
+                }
                 final JsonNode parameters = node.path("parameters");
+                final String in = at + ".parameters";
                 final KindParameters resolved = switch (kind) {
-                    case MARKET_MAKER -> marketMaker(parameters, traded, at + ".parameters");
-                    case MOMENTUM -> momentum(parameters, at + ".parameters");
-                    case NOISE -> noise(parameters, traded, at + ".parameters");
-                    case VALUE -> value(parameters, node.path("private_signal"), traded, at);
+                    case MARKET_MAKER -> marketMaker(parameters, specs, in);
+                    case MOMENTUM -> momentum(parameters, specs, in);
+                    case NOISE -> noise(parameters, specs, in);
+                    case VALUE -> value(parameters, node.path("private_signal"), specs, at);
                 };
                 final int depth = node.path("market_data").path("depth").asInt(DEFAULT_MARKET_DATA_DEPTH);
-                populations.add(new PopulationSpec(field.getKey(), kind, Math.max(1, node.path("count").asInt(1)),
-                        traded, resolved, Math.max(1, depth)));
+                populations.add(new PopulationSpec(field.getKey(), kind, count, traded, perAgent, resolved,
+                        Math.max(1, depth)));
             }
             return populations;
+        }
+
+        /** {@code instruments_per_agent}, checked, or {@code 0} when every agent trades them all. */
+        private int perAgent(final JsonNode node, final AgentKind kind, final int count, final int traded,
+                             final String at) {
+            final JsonNode given = node.path("instruments_per_agent");
+            if (!given.isInt() || given.asInt() < 1) {
+                return 0;
+            }
+            final int perAgent = given.asInt();
+            final String where = at + ".instruments_per_agent";
+            if (kind == AgentKind.NOISE) {
+                problem(where, "a NoiseAgent trades one instrument, and a population's instruments are already "
+                        + "dealt out one to each agent");
+                return 0;
+            }
+            if (traded == 0) {
+                return 0;
+            }
+            if (perAgent > traded) {
+                problem(where, perAgent + " is more than the population's " + traded + " instrument(s)");
+                return 0;
+            }
+            if ((long) perAgent * count < traded) {
+                problem(where, count + " agent(s) trading " + perAgent + " each cover only " + perAgent * count
+                        + " of the population's " + traded + " instruments; raise either, or list fewer instruments");
+                return 0;
+            }
+            return perAgent;
         }
 
         /** {@code ALL}, {@code EXPLICIT([A, B])}, or a YAML list of ids; unknown and repeated ids are problems. */
@@ -301,98 +517,130 @@ public final class ScenarioLoader {
             return traded;
         }
 
-        private KindParameters marketMaker(final JsonNode p, final List<String> traded, final String at) {
+        private KindParameters marketMaker(final JsonNode p, final List<InstrumentSpec> traded, final String at) {
             final Map<String, Long> reference = new LinkedHashMap<>();
-            for (final String id : traded) {
-                reference.put(id, instruments.get(id).startingPriceTicks());
+            final List<String> symbols = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                reference.put(instrument.id(), instrument.startingPriceTicks());
+                symbols.add(instrument.id());
             }
             final Iterator<Map.Entry<String, JsonNode>> overrides = p.path("reference_prices").fields();
             while (overrides.hasNext()) {
                 final Map.Entry<String, JsonNode> override = overrides.next();
                 final String where = at + ".reference_prices." + override.getKey();
                 final Double price = number(override.getValue());
-                if (!traded.contains(override.getKey())) {
+                if (!symbols.contains(override.getKey())) {
                     problem(where, "the population does not trade instrument " + override.getKey());
                 } else if (price != null) {
                     reference.put(override.getKey(),
                             wholeTicks(price, instruments.get(override.getKey()).tickSize(), where));
                 }
             }
-            final long halfSpread = p.path("half_spread_ticks").asLong(1L);
-            final long quoteSize = p.path("quote_size").asLong(1L);
+            final Map<String, Long> halfSpread = forms.wholeTicks(p, at, "half_spread_ticks", "half_spread_bps",
+                    traded, 1L, null);
+            final Map<String, Long> quoteSize = forms.shares(p, at, "quote_size", "quote_notional", traded, null);
+            final Map<String, Long> inventory = forms.shares(p, at, "inventory_limit", "inventory_limit_notional",
+                    traded, null);
+            final Map<String, Long> skewLot = forms.shares(p, at, "skew_lot_size", "skew_lot_notional", traded,
+                    quoteSize::get);
+            final Map<String, Long> skewPerLot = forms.wholeTicks(p, at, "skew_ticks_per_lot", "skew_bps_per_lot",
+                    traded, 0L, s -> 1L);
+            final Map<String, Long> maxSkew = forms.wholeTicks(p, at, "max_skew_ticks", "max_skew_bps",
+                    traded, 0L, halfSpread::get);
             final String interval = p.path("requote_interval").asText(DEFAULT_REQUOTE_INTERVAL);
             long intervalNanos = Durations.parseNanos(interval);
             if (intervalNanos <= 0L) {
                 problem(at + ".requote_interval", "'" + interval + "' is not a duration; write e.g. 100ms or 1s");
                 intervalNanos = 1L;
             }
-            return new KindParameters.MarketMaker(
-                    reference,
-                    halfSpread,
-                    quoteSize,
-                    p.path("skew_lot_size").asLong(quoteSize),
-                    p.path("skew_ticks_per_lot").asLong(1L),
-                    p.path("max_skew_ticks").asLong(halfSpread),
-                    p.path("inventory_limit").asLong(1L),
-                    intervalNanos);
+            final Map<String, KindParameters.MarketMaker.Quoting> each = new LinkedHashMap<>();
+            for (final String id : symbols) {
+                each.put(id, new KindParameters.MarketMaker.Quoting(reference.get(id), halfSpread.get(id),
+                        quoteSize.get(id), skewLot.get(id), skewPerLot.get(id), maxSkew.get(id), inventory.get(id)));
+            }
+            return new KindParameters.MarketMaker(intervalNanos, each);
         }
 
-        private KindParameters momentum(final JsonNode p, final String at) {
+        private KindParameters momentum(final JsonNode p, final List<InstrumentSpec> traded, final String at) {
             final int shortWindow = p.path("short_window").asInt(1);
             final int longWindow = p.path("long_window").asInt(2);
             if (p.path("short_window").isInt() && p.path("long_window").isInt() && longWindow <= shortWindow) {
                 problem(at + ".long_window", "long_window must be greater than short_window");
             }
-            return new KindParameters.Momentum(shortWindow, longWindow, orderSize(p, at),
-                    p.path("max_position").asLong(1L), p.path("wakeup_rate_hz").asDouble(1.0));
+            return new KindParameters.Momentum(shortWindow, longWindow, p.path("wakeup_rate_hz").asDouble(1.0),
+                    sizing(p, traded, at));
         }
 
-        private KindParameters noise(final JsonNode p, final List<String> traded, final String at) {
+        private KindParameters noise(final JsonNode p, final List<InstrumentSpec> traded, final String at) {
             final boolean market = !"LIMIT".equals(p.path("order_type").asText());
-            final Double limit = number(p.path("limit_price"));
-            if (market && limit != null) {
+            if (market && Forms.given(p, "limit_price")) {
                 problem(at + ".limit_price", "limit_price applies only with order_type: LIMIT");
             }
-            final Map<String, Long> limits = new LinkedHashMap<>();
-            for (final String id : traded) {
-                final InstrumentSpec instrument = instruments.get(id);
-                limits.put(id, limit == null || market
+            final Map<String, Long> size = forms.shares(p, at, "order_size", "order_notional", traded, null);
+            final Map<String, Double> limit = market ? null : forms.number(p, at, "limit_price", traded);
+            final Map<String, KindParameters.Noise.Orders> each = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : traded) {
+                final Double price = limit == null ? null : limit.get(instrument.id());
+                final long limitTicks = price == null
                         ? instrument.startingPriceTicks()
-                        : wholeTicks(limit, instrument.tickSize(), at + ".limit_price"));
+                        : wholeTicks(price, instrument.tickSize(), at + ".limit_price");
+                each.put(instrument.id(), new KindParameters.Noise.Orders(size.get(instrument.id()), limitTicks));
             }
-            return new KindParameters.Noise(p.path("wakeup_rate_hz").asDouble(1.0), p.path("order_size").asLong(1L),
-                    market, limits, p.path("stop_after_wakeups").asLong(0L));
+            return new KindParameters.Noise(p.path("wakeup_rate_hz").asDouble(1.0), market,
+                    p.path("stop_after_wakeups").asLong(0L), each);
         }
 
-        private KindParameters value(final JsonNode p, final JsonNode signal, final List<String> traded,
+        private KindParameters value(final JsonNode p, final JsonNode signal, final List<InstrumentSpec> traded,
                                      final String at) {
-            final double noise = Math.max(0.0, signal.path("sigma_n").asDouble(0.0));
-            final Map<String, Double> noiseTicks = new LinkedHashMap<>();
-            for (final String id : traded) {
-                final InstrumentSpec instrument = instruments.get(id);
+            for (final InstrumentSpec instrument : traded) {
                 if (instrument.fundamental() == null) {
                     problem(at + ".instruments", "a ValueAgent trades on fundamental value, and instrument "
-                            + id + " has no fundamental block");
+                            + instrument.id() + " has no fundamental block");
                 }
-                noiseTicks.put(id, noise / instrument.tickSize());
             }
-            return new KindParameters.Value(
-                    Math.max(0.0, p.path("threshold_ticks").asDouble(0.0)),
-                    orderSize(p, at + ".parameters"),
-                    p.path("max_position").asLong(1L),
-                    p.path("wakeup_rate_hz").asDouble(1.0),
-                    noiseTicks,
-                    signal.path("observation_rate_hz").asDouble(1.0));
+            final String in = at + ".parameters";
+            final Map<String, Double> threshold = forms.fractionalTicks(p, in, "threshold_ticks", "threshold_bps",
+                    traded, s -> 0.0);
+            if (!Forms.given(p, "threshold_ticks") && !Forms.given(p, "threshold_bps")) {
+                problem(in, "needs threshold_ticks or threshold_bps");
+            }
+            final String signalAt = at + ".private_signal";
+            final Map<String, Double> noise = forms.priceTicks(signal, signalAt, "sigma_n", "sigma_n_bps", traded,
+                    s -> 0.0, false);
+            if (signal.isObject() && !Forms.given(signal, "sigma_n") && !Forms.given(signal, "sigma_n_bps")) {
+                problem(signalAt, "needs sigma_n or sigma_n_bps");
+            }
+            final Map<String, KindParameters.Sizing> sizing = sizing(p, traded, in);
+            final Map<String, KindParameters.Value.Trading> each = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                each.put(id, new KindParameters.Value.Trading(threshold.get(id), sizing.get(id).orderSize(),
+                        sizing.get(id).maxPosition(), noise.get(id)));
+            }
+            return new KindParameters.Value(p.path("wakeup_rate_hz").asDouble(1.0),
+                    signal.path("observation_rate_hz").asDouble(1.0), each);
         }
 
-        /** {@code order_size}, checked against {@code max_position} where both are given. */
-        private long orderSize(final JsonNode p, final String at) {
-            final long size = p.path("order_size").asLong(1L);
-            if (p.path("order_size").isIntegralNumber() && p.path("max_position").isIntegralNumber()
-                    && p.path("max_position").asLong() < size) {
-                problem(at + ".max_position", "max_position must be at least order_size");
+        /** {@code order_size} and {@code max_position}, the second at least the first in every instrument. */
+        private Map<String, KindParameters.Sizing> sizing(final JsonNode p, final List<InstrumentSpec> traded,
+                                                          final String at) {
+            final Map<String, Long> size = forms.shares(p, at, "order_size", "order_notional", traded, null);
+            final Map<String, Long> limit = forms.shares(p, at, "max_position", "max_position_notional", traded,
+                    null);
+            final Map<String, KindParameters.Sizing> each = new LinkedHashMap<>();
+            final List<String> shortOf = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                if (limit.get(id) < size.get(id)) {
+                    shortOf.add(id + " (" + limit.get(id) + " < " + size.get(id) + ")");
+                }
+                each.put(id, new KindParameters.Sizing(size.get(id), limit.get(id)));
             }
-            return size;
+            if (!shortOf.isEmpty()) {
+                problem(at + ".max_position", "max_position must be at least order_size; it is not for "
+                        + String.join(", ", shortOf));
+            }
+            return each;
         }
 
         // ---- values --------------------------------------------------------
@@ -407,13 +655,12 @@ public final class ScenarioLoader {
 
         /** A price as a whole, positive number of ticks; anything else is a problem and counts as one tick. */
         private long wholeTicks(final double price, final double tick, final String at) {
-            final double ticks = price / tick;
-            final long whole = Math.round(ticks);
-            if (whole < 1L || Math.abs(ticks - whole) > WHOLE_TICK_TOLERANCE * Math.max(1.0, Math.abs(ticks))) {
+            final double ticks = Forms.toTicks(price, tick);
+            if (ticks < 1.0 || !Forms.isWhole(ticks)) {
                 problem(at, "the price " + price + " is not a positive whole number of ticks of " + tick);
                 return 1L;
             }
-            return whole;
+            return Math.round(ticks);
         }
 
         private void problem(final String location, final String message) {
