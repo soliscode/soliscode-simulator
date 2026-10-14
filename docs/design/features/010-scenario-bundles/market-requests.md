@@ -19,6 +19,22 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-9 A stable build to run against | Request | Reliable testing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 
+## Configuration requested
+
+The simulator reaches the market only through the configuration file it starts the market with ([F-010 R-06](requirements.md#r-06--the-markets-instrument-and-session-lists-are-derived-not-written)), so what the market makes configurable a scenario bundle's `market.yaml` can set, and what it does not, no scenario can change. Seven of the items above are best answered by a setting. The names below are suggestions; some of these may already exist under other names, which was not checked.
+
+| Item | Setting asked for | What a scenario could then say |
+|------|-------------------|--------------------------------|
+| M-1 | A trading-schedule mode with no daily cycle, such as `market.trading-schedule.mode: continuous`, in which every instrument trades continuously from start to stop with no auctions, no close, and no end of day | "This market trades continuously until it is stopped." NASDAQ Mini cannot run open-ended without it |
+| M-6 | An explicit scope for the resting-order limit, such as `market.pre-trade.max-resting-orders-scope: session \| firm \| venue` | A market maker's 200 quotes are not counted against other participants. Reporting a count refusal as a count refusal, not as exposure, is a fix and is asked for separately |
+| M-5 | A configured maximum of market-data sessions and of instrument subscriptions, answered with a `MarketDataRequestReject` (35=Y) when reached; and a conflation policy, such as `market.market-data.conflation: none \| per-instrument` with an interval | The market refuses a subscription it will not serve, so the simulator can tell the agent at once, and a scenario chooses between every update and fewer, fresher ones |
+| M-4 | Instrument price bounds (`min-price`, `max-price`) in the same units as wire prices, or a stated price scale per instrument | A bundle writes price bounds from its instrument table without knowing the market's internal scale |
+| M-3 | A readiness signal that works with the web server off: a file written, or a log line, once the acceptors are bound and the market-data engine is serving, at a configured path | The orchestrator waits for the market to be ready, not for its ports to open, which happens before market data is served |
+| M-8 | A base directory for the market's Artio and Aeron working files, all removed on shutdown | One market run leaves nothing behind, and the orchestrator can put the files in its run directory |
+| M-10 | A configurable Aeron driver timeout, for development | A development machine can sleep without the market aborting, while a production configuration keeps the strict default |
+
+M-7 (session messages logged as unsupported) could be hidden by a logger level, but the request is that they not be logged as unsupported at all. M-2 and M-9 are not configuration.
+
 ## M-1 — A market that stays open
 
 **Seen.** Since the market's T-0238 and T-0242, a market started outside its trading hours puts every instrument in the state its schedule gives for that moment and runs the end of day: instruments are `CLOSED` or in `PRE_OPEN`, and every order is refused ("Instrument not available for trading", "Order type not permitted in current market phase: PRE_OPEN"). The simulator's tests met this on 2026-10-12 and now start the market on a fixed clock inside a trading day (`market.clock.start`, `market.clock.anchor`), as the market's own system tests do. `market.trading-schedule` describes one daily sequence: pre-open, opening auction, continuous trading, closing auction, post-close. Reading `TradingScheduleProperties`, no setting was found that removes the sequence.
