@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0061
+Next task ID: T-0063
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -74,31 +74,6 @@ Acceptance criteria:
 - [ ] After any change, 10 consecutive full runs pass
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0054
-
-id: T-0054
-feature: F-010 Scenario bundles (scale)
-component: simulator-integration-test + simulator-app + docs
-tags: scale, measurement, nasdaq-mini, performance
-blocked-by: []
-created: 2026-10-13
-updated: 2026-10-13
-
-**Measure how many instruments and agents one simulator process and one market sustain**
-
-Nothing has been run past three agents on two instruments. F-010 plans about 85 agents on 100 instruments in one process against one market, and its design lists where that may break: a market maker quoting 100 symbols, about 1,200 market-data subscriptions, one Artio library with one poll thread and one lock for every session, two kernel threads, and the market's own limits. This task finds the ceiling before the NASDAQ Mini bundle's numbers are fixed (T-0056). It uses a throwaway configuration written for the measurement, against the market embedded as the integration tests embed it, since the launcher (T-0057) does not exist yet. The measurement harness is general: it takes the numbers of instruments and agents as inputs and names no scenario.
-
-Acceptance criteria:
-- [ ] A harness runs N instruments and a given mix of the four agent kinds against the embedded market for a set time, generating the market's instrument and session entries for the run, and is driven by parameters, with no scenario's name in it
-- [ ] It is run at steps up to at least 100 instruments and 100 agents, or to the point where it stops working, and for each step records: messages sent and received per second, the largest must-deliver backlog and best-effort drops per agent, inbound decode failures, time the library lock is held or waited for, CPU and heap of the JVM, and whether every agent stayed logged on
-- [ ] The first thing that breaks at each step is identified from evidence, on the simulator's side or the market's, and it is said which
-- [ ] A market maker quoting every instrument is measured on its own: its message rate at the default requote interval, and the interval and settings at which it and the market keep up
-- [ ] Limits of the market's that were hit are listed with the setting that governs each, for `market-requests.md` and for the bundle's `market.yaml`
-- [ ] Simulator settings that had to change are listed. Where one has no way to be set from a scenario, a deployment, or the command line (kernel threads, lane capacities), that is recorded as a gap, and a task is filed for it if NASDAQ Mini needs it
-- [ ] The results are written into the F-010 design, replacing its "Scale" section's guesses, with the machine and the market build they were taken on
-- [ ] The user is told the ceiling found and asked to confirm or change the population of F-010 before T-0056 fixes it
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0055
 
 id: T-0055
@@ -145,6 +120,50 @@ Acceptance criteria:
 - [ ] The level can be raised without rebuilding, by an option or a system property, and the way is documented
 - [ ] The integration tests' assertions on what `run` prints still hold, and one asserts that standard output holds the summary and nothing else
 - [ ] `CLAUDE.md`, `AGENTS.md`, `build-and-test.md`, and F-008 say that `run` has been run from the command line and how; the note that only `validate` has is removed
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+### T-0061
+
+id: T-0061
+feature: F-005 Agent behaviours (order tracking)
+component: simulator-agents-core
+tags: bug, market-maker, order-tracker, concurrency
+blocked-by: []
+created: 2026-10-14
+updated: 2026-10-14
+
+**Find why a market maker's order tracker held an empty slot, and fix it**
+
+Found by T-0054's scale measurement, twice in about 20 runs, both with 84 or more agents on 100 instruments: a `MarketMakerAgent` threw a `NullPointerException` while requoting after market data, once in `TradingAgent.bestWorkingPrice` and once in `workingQuantityAt` (through `LiquidityProviderAgent.externalBestBid` and `MarketMakerAgent.fairValue`), because `OrderTracker.openAt(i)` returned `null` for an index below `openCount()`. The tracker keeps open orders in an array and fills a removed order's slot with the last one, so a null inside the count means the array and the count disagree. Two explanations fit and neither is established: the tracker was used from two threads at once, which the kernel's one-event-at-a-time guarantee should prevent, or an order was removed twice, or removed and its slot reused, by a sequence of reports that arrives at scale (a fill completing an order racing a replace or a cancel, which the measurement saw thousands of as "Order already terminal"). The kernel counted the error and the agent carried on; a second within ten simulated seconds would have failed it. The logs of both occurrences are in the T-0054 scratch measurements and may be gone; the harness reproduces the load.
+
+Acceptance criteria:
+- [ ] The cause is established from evidence: a reproduction, by the scale harness or by a unit test that drives the tracker through the sequence of reports seen at scale, or the order of events around a failure in a log
+- [ ] If it is a sequence of reports, `OrderTracker` handles it so that an order is removed once and the array and the count always agree, with a unit test of that sequence; if it is two threads, the path by which a handler ran concurrently is found and closed in the kernel or the agent, with a test
+- [ ] An assertion or check that would have caught the inconsistency where it arose, not later in a reader, is added if it costs nothing on the normal path, or the reason not to is recorded
+- [ ] The scale harness is run at 100 instruments and 84 agents at least five times with no handler error from this cause
+- [ ] F-005 is updated if the tracker's contract changes
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+### T-0062
+
+id: T-0062
+feature: F-002 Agent kernel / F-003 MarketConnector (throughput)
+component: simulator-kernel + simulator-connector + simulator-app + docs
+tags: scale, scheduler, wall-clock, library-lock, performance
+blocked-by: []
+created: 2026-10-14
+updated: 2026-10-14
+
+**Keep simulated time in step with the wall clock when agents are busier**
+
+Found by T-0054. With 84 agents on 100 instruments, traders waking twice a second kept simulated time in step with the wall clock. Waking five times a second, 45 simulated seconds took 87 wall seconds; with four kernel threads in place of two, 55. Sends took longer (mean about 0.9 ms, slowest over 200 ms), more threads waited for the Artio library lock, and the scheduler thread used little processor time: it was waiting. Wakeups run inline on the scheduler thread, and an agent that sends from a wakeup takes the one library lock that the poll thread holds while it decodes and delivers market data for every session. Nothing reports that a run has fallen behind. The kernel's thread count and its lane capacities cannot be set from a scenario, a deployment, or the command line; more threads did not help here. NASDAQ Mini as first sized (about 85 agents waking twice a second) is within what works, so this is not needed for it; it bounds anything busier.
+
+Acceptance criteria:
+- [ ] Where the time goes when the run falls behind is established by measurement: how long the poll thread holds the library lock per poll and per message, how long sends wait for it, how much of the scheduler thread's time is spent in handlers and how much waiting, and whether the market or the simulator is the slower side
+- [ ] A run that falls behind the wall clock says so: the runner logs it once it is behind by more than a set margin, and the run summary reports by how much, so that a slow run is never mistaken for a normal one
+- [ ] The change that lets the 84-agent, 100-instrument run keep up with traders waking five times a second is found and made, or it is shown that the limit is the market's and recorded for the market project; the user is asked before any change to how wakeups are dispatched (inline on the scheduler thread, F-002 R-07) or to the one-lock design of the connector (F-003)
+- [ ] Whether the kernel's thread count needs a setting a user can reach is decided from the measurement, and if so it is added to the deployment file or the command line
+- [ ] The scale harness of T-0054 is used to show the result, and the F-010 design's Scale section is updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ## In Progress

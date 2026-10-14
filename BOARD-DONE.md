@@ -4,6 +4,41 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0054
+
+id: T-0054
+feature: F-010 Scenario bundles (scale)
+component: simulator-integration-test + simulator-app + docs
+tags: scale, measurement, nasdaq-mini, performance
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-14
+
+**Measure how many instruments and agents one simulator process and one market sustain**
+
+Nothing has been run past three agents on two instruments. F-010 plans about 85 agents on 100 instruments in one process against one market, and its design lists where that may break: a market maker quoting 100 symbols, about 1,200 market-data subscriptions, one Artio library with one poll thread and one lock for every session, two kernel threads, and the market's own limits. This task finds the ceiling before the NASDAQ Mini bundle's numbers are fixed (T-0056). It uses a throwaway configuration written for the measurement, against the market embedded as the integration tests embed it, since the launcher (T-0057) does not exist yet. The measurement harness is general: it takes the numbers of instruments and agents as inputs and names no scenario.
+
+Outcome (2026-10-14): the ceiling on the development machine, under heavy load from another session throughout, is about 150 agents on 100 instruments with traders waking twice a second, set by the market's market-data delivery. The user confirmed that NASDAQ Mini is to be built around the F-010 sketch, about 85 agents at 2 Hz, which ran healthy twice.
+
+The harness is `ScaleMeasurementTest` with `ScaleRun`, `ScaleConfigFiles`, `ScaleHarness`, and `ScaleResult` in `simulator-integration-test`. It runs only when `scale.run` is set (it is skipped in the normal build), takes the numbers of instruments and of each kind of agent and the settings under test from `scale.*` system properties, names no scenario, generates the market's instruments, firms, sessions, and limits as a Spring profile laid over the fixture's and the scenario as YAML, wires the simulator side itself so that agents and kernel threads are the run's to choose, and appends a row a run to `target/scale/results.csv`. One production addition supports it: `ArtioConnectorBootstrap.libraryLockQueueLength()`, a read-only count of threads waiting for the library lock.
+
+About twenty runs from 2 to 100 instruments and from 3 to 200 agents, and a maker on its own at three requote intervals. In order of what broke first: the market's resting-order limit (512 in the test settings) from 50 instruments, which acts across sessions and is reported as "Open exposure limit exceeded"; the market's inbound queue (128) at 100 instruments; the market's `max-price`, which is not in wire units; then market data, which the market stopped delivering at 200 agents (about 2,300 subscriptions) on 100 instruments, while 150 agents and 200 agents on 2 instruments were served. On the simulator's side no agent fell behind, dropped an event, or lost a session in any run with traders at 2 Hz; with traders at 5 Hz simulated time fell to about half the wall clock's pace, the first limit on this side, filed as T-0062. A market maker threw a `NullPointerException` from its order tracker twice at scale, filed as T-0061. A maker's message rate (about 270 to 340 a second on 100 instruments) does not depend on its requote interval, because it requotes on every market-data update.
+
+Four runs were lost overnight to the machine sleeping (the market's Aeron guard aborted the process on waking) and were repeated; the harness script now holds sleep off. The results, the machine, and the market build are in the F-010 design's Scale section. The market's side of the findings is in `market-requests.md` (M-4, M-5, M-6, and a new M-10). No kernel or connector setting had to change for the confirmed population; that the kernel's thread count and lane capacities cannot be set from configuration is recorded in T-0062.
+
+Install gate passes with 0 findings; full `verify` passes, 22 integration tests and the scale test skipped as designed.
+
+Acceptance criteria:
+- [x] A harness runs N instruments and a given mix of the four agent kinds against the embedded market for a set time, generating the market's instrument and session entries for the run, and is driven by parameters, with no scenario's name in it
+- [x] It is run at steps up to at least 100 instruments and 100 agents, or to the point where it stops working, and for each step records: messages sent and received per second, the largest must-deliver backlog and best-effort drops per agent, inbound decode failures, time the library lock is held or waited for, CPU and heap of the JVM, and whether every agent stayed logged on
+- [x] The first thing that breaks at each step is identified from evidence, on the simulator's side or the market's, and it is said which
+- [x] A market maker quoting every instrument is measured on its own: its message rate at the default requote interval, and the interval and settings at which it and the market keep up
+- [x] Limits of the market's that were hit are listed with the setting that governs each, for `market-requests.md` and for the bundle's `market.yaml`
+- [x] Simulator settings that had to change are listed. Where one has no way to be set from a scenario, a deployment, or the command line (kernel threads, lane capacities), that is recorded as a gap, and a task is filed for it if NASDAQ Mini needs it
+- [x] The results are written into the F-010 design, replacing its "Scale" section's guesses, with the machine and the market build they were taken on
+- [x] The user is told the ceiling found and asked to confirm or change the population of F-010 before T-0056 fixes it
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0053
 
 id: T-0053

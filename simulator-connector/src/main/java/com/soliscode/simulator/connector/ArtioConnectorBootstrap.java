@@ -219,6 +219,16 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     }
 
     /**
+     * How many threads are waiting for the library lock at this moment:
+     * agents' threads waiting to send, and the poll thread waiting to
+     * poll. An estimate, for measurement; every send and every poll of
+     * every session takes this one lock.
+     */
+    public int libraryLockQueueLength() {
+        return libraryLock.getQueueLength();
+    }
+
+    /**
      * Stop the poll thread, then close the FixLibrary, FixEngine, and
      * MediaDriver, and remove the working directory. Idempotent, and
      * safe to call on a bootstrap that was never started or whose
