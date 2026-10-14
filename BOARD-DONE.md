@@ -4,6 +4,26 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0063
+
+id: T-0063
+feature: F-010 Scenario bundles (market requests)
+component: docs
+tags: docs, market, configuration
+blocked-by: []
+created: 2026-10-14
+updated: 2026-10-14
+
+**Say in the market requests note which requests should be settings**
+
+The user asked which of the requests to the market project would be new features controlled through the market's configuration, and asked for the answer to go into the note.
+
+Outcome (2026-10-14): `market-requests.md` has a "Configuration requested" section before M-1. It explains why settings matter to the simulator (it reaches the market only through the configuration it starts it with) and lists, for seven items (M-1, M-6, M-5, M-4, M-3, M-8, M-10), the setting asked for and what a scenario could then say. It notes that M-7 is a fix more than a setting and that M-2 and M-9 are not configuration, and that whether any of these settings already exist under other names was not checked. No code was changed.
+
+Acceptance criteria:
+- [x] The note lists the requests that should be settings, with a suggested setting and its effect on a scenario for each
+- [x] The note says which requests are not configuration, and that existing settings were not checked
+
 ### T-0054
 
 id: T-0054
