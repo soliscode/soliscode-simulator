@@ -2,7 +2,7 @@
 
 **For the market project.** Written 2026-10-13 from the simulator's side, for [Feature 010](requirements.md): starting the market from a scenario bundle and running a 100-instrument scenario ("NASDAQ Mini") against it. The simulator project does not change the market's code, so each item is a question to answer or a request to consider. Each says what the simulator saw, what it needs, and what it will do if the answer is no.
 
-What was checked is the market's source as it stood on 2026-10-13 and the behaviour of its jars inside the simulator's integration tests, which run three agents on two instruments. Nothing here has been tried at 100 instruments. Where a statement is a reading of the source and not an observation, it says so.
+What was checked is the market's source as it stood on 2026-10-13, the behaviour of its jars inside the simulator's integration tests, and, from 2026-10-14, the simulator's scale measurement (T-0054): up to 200 agents on 100 instruments against the market embedded in one JVM, with the jar installed on 2026-10-13 at 17:21. The measurement's full results are in the [F-010 design, Scale](design.md#scale). Where a statement is a reading of the source and not an observation, it says so.
 
 ## Summary
 
@@ -11,12 +11,13 @@ What was checked is the market's source as it stood on 2026-10-13 and the behavi
 | M-1 A market that trades continuously with no daily schedule | Question, perhaps a request | An open-ended run |
 | M-2 Starting a standalone market from its jar with an external configuration | Question | The launcher |
 | M-3 Knowing when the market is ready, and stopping it | Question | The launcher |
-| M-4 One instance listing 100 instruments | Question | NASDAQ Mini |
-| M-5 About 170 sessions, each subscribed to many instruments | Question | NASDAQ Mini |
-| M-6 Limits wide enough for the scenario | Question | NASDAQ Mini |
+| M-4 One instance listing 100 instruments, and the units of `max-price` | Question | NASDAQ Mini |
+| M-5 Market data stops at about 200 sessions and 2,300 subscriptions | Report and question | A larger population |
+| M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question | NASDAQ Mini, until configured round |
 | M-7 Log lines for heartbeats and logouts | Request | Nothing. Noise |
 | M-8 Temporary directories left behind | Report | Nothing. Disk |
 | M-9 A stable build to run against | Request | Reliable testing |
+| M-10 A market does not survive the machine sleeping | Information | Nothing |
 
 ## M-1 — A market that stays open
 
@@ -62,24 +63,37 @@ What was checked is the market's source as it stood on 2026-10-13 and the behavi
 
 **Needed.** 100 instruments, each with a tick of one cent expressed as a tick size of 1, at prices from about 1,000 to about 150,000 ticks ($10 to $1,500), with perhaps a few hundred resting orders in total per instrument.
 
-**Questions.**
-1. What should `thread-count`, the shard of each instrument, and the pool sizes be for 100 instruments, and what is the cost of each instrument in memory?
-2. Is `max-price-levels-per-instrument` a count of occupied levels or a range of prices? A $900 stock moving two percent crosses 1,800 one-cent levels.
-3. Are there limits on the number of instruments in one process?
+**Measured.** 100 instruments on one shard with `thread-count: 1` worked, at up to about 1,500 orders a second. Orders at a wire price of 10,000 were refused with "Price above maximum" against `max-price: 10000000`; the simulator's tests never met this because their prices are 100 to 400. So `max-price` appears to be in an internal unit, the wire price times 10,000 or similar. The measurement set it to 10^12.
 
-## M-5 — About 170 sessions with many subscriptions
+**Questions.**
+1. What unit are an instrument's `min-price` and `max-price` in, and what should they be for prices of $10 to $1,500 quoted in cents with a tick size of 1?
+2. What should `thread-count`, the shard of each instrument, and the pool sizes be for 100 instruments, and what is the cost of each instrument in memory?
+3. Is `max-price-levels-per-instrument` a count of occupied levels or a range of prices? A $900 stock moving two percent crosses 1,800 one-cent levels.
+4. Are there limits on the number of instruments in one process?
+
+## M-5 — Market data at about 200 sessions
 
 **Needed.** About 85 agents, each with an order-entry session and a market-data session, each in a firm of its own (the tests put each agent in its own firm so that self-match prevention does not stop them trading with each other). A few sessions subscribe to all 100 instruments at depth 5 with trades; the rest to about 10 each. In total about 1,200 instrument subscriptions.
 
+**Measured.** Up to 150 agents (150 market-data sessions, about 1,700 instrument subscriptions) every subscription was answered with market data. At 200 agents on 100 instruments (200 sessions, about 2,300 subscriptions) the market logged every `MD subscribe`, including the second and third request the simulator sends when no data arrives, and sent market data for almost none: 195 subscriptions went unanswered after three requests, and no reject was sent. 200 agents on 2 instruments were served normally. Below the ceiling, the amount of market data delivered for the same run varied up to sixfold between repeats, with similar trading. The machine was heavily loaded by other work throughout.
+
 **Questions.**
-1. Is one market-data session subscribed to 100 instruments within what the market-data engine expects, and what does it send on subscription: a full refresh per instrument?
-2. A market-data request naming several instruments now subscribes all of them (fixed after the simulator's T-0033). Is there a limit on how many one request may name?
-3. Are 85 firms and 170 sessions on one acceptor within expectations, and is one firm per agent the right way to let agents trade with each other?
-4. Full refreshes or incremental updates: which should a client that subscribes to 100 instruments prefer?
+1. Is there a limit, configured or not, on market-data sessions or on subscriptions, and what happens when it is reached? A reject (35=Y) would let the simulator tell the agent at once.
+2. Is the market-data engine expected to conflate or skip updates under load, which would explain the varying volume?
+3. Is one market-data session subscribed to 100 instruments within what the market-data engine expects, and what does it send on subscription: a full refresh per instrument?
+4. A market-data request naming several instruments now subscribes all of them (fixed after the simulator's T-0033). Is there a limit on how many one request may name?
+5. Are 85 firms and 170 sessions on one acceptor within expectations, and is one firm per agent the right way to let agents trade with each other?
+6. Full refreshes or incremental updates: which should a client that subscribes to 100 instruments prefer?
 
 ## M-6 — Limits
 
 **Needed.** A market maker with a bid and an offer on each of 100 instruments has 200 resting orders and may replace many of them each second. Orders are sized by notional value, so a quote may be 2,000 shares of a $12 stock or 20 of a $1,200 one.
+
+**Measured.**
+
+- From 50 instruments on, with four market makers each resting at most 200 orders, most orders were refused with "Open exposure limit exceeded". The exposure limits were set far beyond anything reached. The refusals stopped when `pre-trade.max-resting-orders` was raised from 512 to 20,000. Reading the source, `OpenOrderTracker.tryAddOrder` refuses for either the count or the exposure, and `PreTradeValidator` reports both as an exposure refusal; the tracker's comment says it is per session, but the observed limit was reached by sessions that each held far fewer than 512 orders, so it appears to be shared. Two requests: report a count refusal as one, and say whether the count is per session, per firm, or per venue.
+- At 100 instruments with `transport.inbound-queue-capacity: 128` the market logged "Matching dispatch FAILED (shard queue full)" and refused orders with "Venue busy - request not processed (queue full)". At 8,192 this did not recur.
+- `matching.order-state-pool-size` must be at least `pre-trade.max-resting-orders`, which the market's validator enforces.
 
 **Questions.**
 1. Which limits apply per session and per firm by default, and which must the scenario's `market.yaml` raise: resting orders (`pre-trade.max-resting-orders`, 512 in the tests), rate limits (off in the tests), position, notional, and exposure limits (set very high in the tests)?
@@ -100,6 +114,13 @@ What was checked is the market's source as it stood on 2026-10-13 and the behavi
 
 ## M-9 — A build to run against
 
+
 **Seen.** The simulator's integration tests use whatever market snapshot was last installed in the local Maven repository. During 2026-10-11 to 2026-10-13 the jars were reinstalled several times a day, some from commits marked work in progress, and two of those changes failed every simulator integration test until the simulator's fixture was adapted (the start-up reconciliation, and the end-of-day catch-up).
 
 **Requested.** A way to run against a known market build: a released or tagged version, or a second artifact coordinate for "last known good", so that a change in the market shows up in the simulator's tests when the simulator chooses to take it.
+
+## M-10 — A market does not survive the machine sleeping
+
+**Seen.** When the developer machine slept with the embedded market running, the market's `AeronClientTerminationGuard` aborted the process (exit code 134) on waking, after Aeron reported its driver's keepalive an hour stale. For a venue that is reasonable.
+
+**For information.** A market the simulator starts must not be left running across a sleep, and the simulator will treat this like any other exit of the market's process (F-010 R-07). Nothing is asked.

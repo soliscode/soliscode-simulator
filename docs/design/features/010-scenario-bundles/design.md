@@ -99,15 +99,39 @@ About 85 agents, so about 170 FIX sessions. Assigning agents to overlapping subs
 
 ### Scale
 
-Nothing has been run past three agents and two instruments. The known pressure points:
+Measured by T-0054 on 2026-10-13 and 2026-10-14, with `ScaleMeasurementTest` in `simulator-integration-test`: a harness that takes the number of instruments and of each kind of agent from system properties, generates the market's instruments, firms, and sessions and the scenario, runs the agents against the market embedded as the integration tests embed it, and records rates, backlogs, drops, refusals, how many threads wait for the library lock, heap, and processor time by thread. It runs only on request. Every instrument is at $100.00 (10,000 ticks) so that one set of agent parameters suits all; the fundamental values move about 25 ticks either side, so that agents trade throughout.
 
-- **A maker quoting 100 symbols.** At today's requote interval of 100 ms it may send up to 2,000 messages a second, most of them replaces that change nothing. The maker already skips a quote that is where it should be, so the real rate depends on how much prices move.
-- **Market data.** Each agent receives data for each instrument it subscribes to. Four makers on 100 symbols and 80 traders on 10 each is 1,200 subscriptions.
-- **One Artio library and one poll thread** for every session, with every send and every poll under one lock.
-- **Two kernel threads**, set in `ScenarioRunner.Options` with no command-line option.
-- **The market's limits**: resting orders per session, rate limits, price levels per instrument, order-state pool.
+Taken on an Intel i9-8950HK (6 cores, 12 threads), 32 GB, macOS 15.6, JDK 25.0.1, against the `market-app` jar installed on 2026-10-13 at 17:21. Another session's builds kept the machine's load average between 15 and 35 throughout, so absolute rates are low and vary between repeats; the comparisons between runs, and where things break, are what to rely on. Each run traded for 45 seconds. Results are in `simulator-integration-test/target/scale/results.csv` when the test is run.
 
-T-0054 measures these before the bundle's numbers are fixed.
+**With the market's limits raised** (below), 100 instruments, makers quoting all of them, traders on 10 each, waking twice a second:
+
+| Agents | Makers / value / momentum / noise | Sent per second | Market data events | Fills | Healthy |
+|--------|-----------------------------------|-----------------|--------------------|-------|---------|
+| 50 | 4 / 24 / 12 / 10 | 1,303 | 344,714 | 25,990 | Yes |
+| 84 | 4 / 40 / 20 / 20 | 1,194 and 1,202 | 303,168 and 164,540 | 26,960 and 24,058 | Yes, twice |
+| 100 | 4 / 48 / 24 / 24 | 1,122 and 1,372 | 38,612 and 223,575 | 21,830 and 29,074 | Yes, twice |
+| 150 | 6 / 72 / 36 / 36 | 1,462 | 21,408 | 32,260 | Yes |
+| 200 | 8 / 96 / 48 / 48 | 216 | 2,858 | 8,710 | **No**: 195 subscriptions never received market data |
+| 200, on 2 instruments | 8 / 96 / 48 / 48 | 275 | 372,996 | 9,034 | Yes |
+
+"Healthy" means no agent failed, no session dropped, no message failed to decode or to send, every subscription was confirmed, and no agent fell behind: in every run the largest must-deliver backlog of any agent was 0 and no best-effort event was dropped. At most five threads were ever waiting for the library lock, two on average in the busiest runs. The simulator's own threads used under 0.7 of a core between them; the market and the rest of the JVM used 3.5 to 6 cores, much of it whether or not anything was trading.
+
+**What broke, in the order it was met:**
+
+1. **The market's resting-order limit (from 50 instruments).** With the integration tests' market settings, from 50 instruments on most orders were refused with "Open exposure limit exceeded". The cause was `pre-trade.max-resting-orders`, 512 in those settings: raising it to 20,000 (and `matching.order-state-pool-size` with it, which must be at least as large) removed every refusal. Each maker had at most 200 orders resting, so the limit is not counted per session as the market's code comments say, and its refusal names the wrong limit. Reported to the market as M-6.
+2. **The market's inbound queue (at 100 instruments).** With `transport.inbound-queue-capacity` at 128, the market logged "Matching dispatch FAILED (shard queue full)" and refused some orders with "Venue busy - request not processed (queue full)". At 8,192 it did not recur. Reported as M-6.
+3. **The market's price limit is not in wire units.** An order at 10,000 ticks was refused with "Price above maximum" against `max-price: 10000000`. The harness sets `max-price` to 10^12. Reported as M-4.
+4. **Market data, between 150 and 200 agents.** At 200 agents on 100 instruments (about 2,300 instrument subscriptions on 200 market-data sessions) the market logged every subscription request, three for each that went unanswered, and sent market data for almost none: 195 subscriptions were reported failed after three requests, and the agents traded little. 200 agents on 2 instruments were healthy, as were 150 agents on 100 instruments (about 1,700 subscriptions). Below that point the volume of market data delivered varied up to sixfold between repeats of the same run (38,612 and 223,575 events at 100 agents) with similar numbers of fills; the cause was not established. Reported as M-5.
+5. **The simulator falls behind the clock when traders are busier.** With traders waking five times a second in place of twice, the 84-agent run took 87 wall seconds to simulate 45; with four kernel threads in place of two, 55. Sends took longer (a mean of about 0.9 ms, the slowest over 200 ms), more threads waited for the library lock, and the scheduler thread used little processor time, so it was waiting, not working. Wakeups run inline on the scheduler thread and send under the one library lock that the poll thread also holds while it delivers market data. This is the first limit on the simulator's side. Filed as T-0062.
+6. **A market maker threw while requoting**, twice in about 20 runs, both at scale: a `NullPointerException` in `TradingAgent.bestWorkingPrice` and in `workingQuantityAt`, a working-order slot that was empty inside the tracker's count. The kernel counted it and the agent carried on. Filed as T-0061.
+
+**A market maker on its own.** One maker quoting all 100 instruments against 40 value traders sent 272, 342, and 324 messages a second with its requote interval at 100 ms, 250 ms, and 1 s, and the market kept up at each. The interval is not what sets a maker's rate: a maker requotes after every market-data update for an instrument, and on a fill, as well as on its timer, so its rate follows the market's activity. Several makers quoting the same instruments react to each other's quotes. Raising the interval does not reduce the load; making the maker requote less on market data would, and is a change of behaviour for F-005 to decide if it is wanted.
+
+**Settings.** For NASDAQ Mini's `market.yaml`: `pre-trade.max-resting-orders` and `matching.order-state-pool-size` far above the default (100,000 was used), `transport.inbound-queue-capacity` and `outbound-queue-capacity` at 8,192, the `risk` limits out of the way unless they are part of the scenario, and `max-price` on each instrument in the market's internal units. On the simulator's side nothing had to change for 84 agents waking twice a second. The kernel's thread count and lane capacities cannot be set from a scenario, a deployment, or the command line; more threads made things worse here, so NASDAQ Mini does not need them, and T-0062 records the gap.
+
+**The ceiling, on this machine under this load:** about 150 agents on 100 instruments, set by the market's market-data delivery, with traders waking twice a second. F-010's sketch of about 85 agents sits well inside it.
+
+The user confirmed on 2026-10-14 that NASDAQ Mini is to be built around the sketch: about 85 agents, traders waking twice a second, with T-0056 tuning the exact numbers to the first reports.
 
 ## Data Flow
 
@@ -156,7 +180,7 @@ sequenceDiagram
 |----------|-------------|--------|
 | Can the market trade continuously without a daily schedule, or must a run end at the close? | The market project (M-1) | An open-ended NASDAQ Mini |
 | How is a standalone market given an external configuration, and under which profile? | The market project (M-2) | The launcher (T-0057) |
-| How many agents and instruments do one simulator process and one market sustain? | Measurement (T-0054) | NASDAQ Mini's numbers (T-0056) |
+| How many agents and instruments do one simulator process and one market sustain? | Measured by T-0054: about 150 agents on 100 instruments, set by the market's market-data delivery (see Scale) | Answered |
 | How is a population assigned to overlapping subsets of the table? | T-0055 | NASDAQ Mini's traders |
 | Tape by tapping the agents' market data, or by an observer session? | T-0058, starting with the tap | The report |
 | Is Gaussian, independent volatility close enough? | The user, with the first reports (T-0059) | Nothing at first |
