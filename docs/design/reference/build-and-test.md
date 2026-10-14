@@ -13,7 +13,7 @@ Related: [dependency-management.md](dependency-management.md),
 |------|--------|
 | JDK 25 | The compiler is set to `--release 25`. |
 | Maven | No wrapper is checked in, use an installed `mvn`. |
-| The sibling market project, installed | The integration tests depend on `com.soliscode:market-app:1.0-SNAPSHOT`, which comes from the market project checked out beside this one at `../market` and installed into `~/.m2`. See [The embedded market](#the-embedded-market). Nothing else needs it. |
+| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (1.0.2), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
 
 No database, broker, or container is needed. Every test runs in a single JVM.
 
@@ -299,14 +299,18 @@ depends on it as an ordinary Maven artifact at test scope:
 <dependency>
     <groupId>com.soliscode</groupId>
     <artifactId>market-app</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>${market.version}</version>
     <scope>test</scope>
 </dependency>
 ```
 
-Maven resolves it, and the market modules it pulls in, from `~/.m2`. They get there by
-running the market's own install from `../market`. That project's `CLAUDE.md` gives
-`mvn -DskipTests -Djacoco.check.skip=true install` as its gated install.
+`market.version` is set in the root POM to one of the market's releases (1.0.2 since
+T-0056). Maven resolves it, and the market modules it pulls in at the same version, from
+`~/.m2`. A release gets there when the market project's release script installs it; the
+releases, and what each changes for a caller, are listed in `../market/RELEASES.md`.
+Taking a new release is a one-line change to `market.version`, followed by the full
+`verify`. Until T-0056 the tests used `1.0-SNAPSHOT`, whatever was last installed, which
+changed under them several times a day.
 
 [`TopologyAFixture`](../../../simulator-integration-test/src/test/java/com/soliscode/simulator/integration/test/topologya/TopologyAFixture.java)
 does the embedding:

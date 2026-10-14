@@ -101,6 +101,20 @@ The alternative is an observer with a market-data session of its own that trades
 
 From the tape the report computes the figures of R-08 over fixed intervals and over the run. Time-weighted figures use simulated time.
 
+### NASDAQ Mini, as built so far (T-0056, blocked)
+
+The bundle is in `scenarios/nasdaq-mini/`: the instrument table, a scenario that names no symbol, a deployment, and `market.yaml`. It validates and expands. Its population, chosen by the user on 2026-10-14, is 4 market makers on every symbol and 50 value and 30 momentum traders on ten symbols each, through `instruments_per_agent`: 84 agents, eight takers on every symbol. No noise traders: a `NoiseAgent` trades one symbol, so 20 of them would favour 20 symbols. The symbols are 100 NASDAQ-100 members (GOOG left out for GOOGL), with figures from memory as of about mid-2025, marked approximate in the file.
+
+Until T-0057 the bundle runs through the T-0054 harness: `-Dscale.bundle=<directory>` takes the scenario and session names from the bundle and the market's settings from its `market.yaml`, adds the instruments, firms, and sessions, and writes per-instrument price, spread, top-of-book size, trades, and volatility to `target/scale/instruments-*.csv`, beside the table's figures (`InstrumentTape`, a stand-in for T-0058). The integration tests now run against the market's release 1.0.2, not its snapshot.
+
+What the first runs showed:
+
+- **Market data stops** 20 to 60 seconds in (M-11). Until it is fixed nothing about prices, spreads, or volatility can be judged, and T-0056 is blocked (on T-0064).
+- **Before it stops, the books look right.** In a three-minute run the median spread was 0.95 of the table's and every mid was within 0.3% of its table price.
+- **Makers anchored on each other do not move.** A maker's fair value is the middle of the other makers' quotes, so four makers hold each other still, and only inventory skew moves them. With the default skew (one tick a lot, at most the half spread) the price could not move, and the value traders used up their positions within a minute. The bundle now has makers lean on inventory by 2.5% of the symbol's daily volatility per $50,000 held, up to one day's volatility. Whether that tracks the fundamental cannot be seen until market data flows.
+- **24 symbols quote twice their typical spread** at least from a single maker: those whose typical spread is one cent, where half of it rounds to one tick each side. Nothing was raised to a minimum (each half spread was at least half a tick before rounding). The inside spread can still be one cent where makers' fair values differ.
+- **A symbol called `ON` became `true`.** YAML 1.1, which the market reads its configuration with, takes a bare `ON`, `YES`, or `NO` as a boolean, so the market listed ON Semiconductor as `true` and refused every order and subscription for it. The harness now quotes symbols; T-0057's derived configuration must quote every string it writes.
+
 ### NASDAQ Mini, as first sketched
 
 To be settled by measurement (T-0054) and by the first reports. As a starting point:
@@ -115,6 +129,8 @@ To be settled by measurement (T-0054) and by the first reports. As a starting po
 About 85 agents, so about 170 FIX sessions. Assigning agents to overlapping subsets of the table needs a way to say so in the scenario; today a population trades `ALL` or a written-out list. That is part of T-0055.
 
 ### Scale
+
+> **Correction (2026-10-14, T-0056).** The market stops sending market data 20 to 60 seconds into a run at this scale, while trading carries on ([market-requests.md](market-requests.md), M-11). T-0054 counted market-data events over each run and did not look at when they arrived; its 84-agent scenario reproduces the stop on market 1.0.2, so the runs below called "healthy" very likely had stale books for most of their 45 seconds. The rates, refusals, and limits found still stand. Whether the ceiling below holds once market data flows is not known.
 
 Measured by T-0054 on 2026-10-13 and 2026-10-14, with `ScaleMeasurementTest` in `simulator-integration-test`: a harness that takes the number of instruments and of each kind of agent from system properties, generates the market's instruments, firms, and sessions and the scenario, runs the agents against the market embedded as the integration tests embed it, and records rates, backlogs, drops, refusals, how many threads wait for the library lock, heap, and processor time by thread. It runs only on request. Every instrument is at $100.00 (10,000 ticks) so that one set of agent parameters suits all; the fundamental values move about 25 ticks either side, so that agents trade throughout.
 

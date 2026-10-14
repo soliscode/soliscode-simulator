@@ -180,7 +180,7 @@ mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=ClassName -Ds
 mvn -pl <module> checkstyle:check@validate
 ```
 
-The integration tests boot the sibling market inside the test JVM. They need the market's jars (`com.soliscode:market-app:1.0-SNAPSHOT`) installed in `~/.m2` from `../market`, and the root POM's `spring.boot.version` must match the market's.
+The integration tests boot the sibling market inside the test JVM. They need a release of the market's jars (`com.soliscode:market-app`, at the version the root POM's `market.version` gives, 1.0.2 today) installed in `~/.m2` from `../market`, and the root POM's `spring.boot.version` must match the market's. The market's releases are listed in `../market/RELEASES.md`.
 
 ### Running the simulator
 

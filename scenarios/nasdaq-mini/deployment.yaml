@@ -1,0 +1,11 @@
+# Where NASDAQ Mini runs: a market on this machine. Until the simulator can start the market
+# itself (F-010 R-05, T-0057), the market is started separately and these ports are its own.
+# Sessions are named SIM_AGENT1 to SIM_AGENT84, in the scenario's order: makers first.
+schema_version: 1
+deployment:
+  topology: A
+  market:
+    connect_to:
+      host: 127.0.0.1
+      port_a: 9876
+      port_b: 9877
