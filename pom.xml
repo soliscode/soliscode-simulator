@@ -39,6 +39,12 @@
              dependency-management.md). Artio + Aeron + Agrona must be bumped
              together; mismatched versions cause silent data corruption. -->
         <spring.boot.version>4.1.1</spring.boot.version>
+        <!-- The sibling market's release the integration tests embed. A
+             release, not 1.0-SNAPSHOT, so that a run is against one known
+             build however the market's working copy moves (T-0056). The
+             market's releases are listed in ../market/RELEASES.md; its
+             spring.boot.version must equal the one above. -->
+        <market.version>1.0.2</market.version>
         <jctools.version>4.0.5</jctools.version>
         <agrona.version>2.4.0</agrona.version>
         <aeron.version>1.51.0</aeron.version>

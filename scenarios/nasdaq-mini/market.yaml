@@ -1,0 +1,23 @@
+# Settings for the market NASDAQ Mini runs on, in the market's own keys. The instruments, firms,
+# and sessions are not here: they are derived from the scenario and the deployment (F-010 R-06).
+# The figures are those T-0054 found the market needs for about 85 agents on 100 instruments.
+market:
+  transport:
+    inbound-queue-capacity: 8192
+    outbound-queue-capacity: 8192
+  matching:
+    # Also the venue's limit on resting orders, unless the market is told otherwise.
+    order-state-pool-size: 100000
+  pre-trade:
+    # Per session. A maker rests two orders on each of 100 symbols.
+    max-resting-orders: 2000
+  risk:
+    # Out of the way: they are not part of this scenario.
+    max-net-long-position: 4000000000000000000
+    max-net-short-position: 4000000000000000000
+    max-gross-position: 4000000000000000000
+    max-daily-qty: 4000000000000000000
+    max-daily-notional: 4000000000000000000
+    max-open-exposure: 4000000000000000000
+    max-firm-open-exposure: 4000000000000000000
+    max-order-notional: 4000000000000000000

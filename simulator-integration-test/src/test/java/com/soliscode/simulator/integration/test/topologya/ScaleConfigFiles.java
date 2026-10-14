@@ -1,5 +1,6 @@
 package com.soliscode.simulator.integration.test.topologya;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -44,25 +45,62 @@ final class ScaleConfigFiles {
         yaml.append("    order-state-pool-size: ").append(run.marketOrderPool()).append('\n');
         yaml.append("  pre-trade:\n");
         yaml.append("    max-resting-orders: ").append(run.marketRestingOrders()).append('\n');
-        yaml.append("  instruments:\n");
+        final List<String> symbols = new ArrayList<>();
+        final List<String> agents = new ArrayList<>();
         for (int i = 0; i < run.instruments(); i++) {
-            yaml.append("    - { id: ").append(i + 1).append(", symbol: ").append(ScaleRun.symbol(i))
-                    .append(", tick-size: 1, min-price: 1, max-price: 1000000000000, min-qty: 1, max-qty: 10000000,")
+            symbols.add(ScaleRun.symbol(i));
+        }
+        for (int a = 0; a < run.agents(); a++) {
+            agents.add(ScaleRun.agentName(a));
+        }
+        return yaml.append(lists(symbols, agents)).toString();
+    }
+
+    /**
+     * The market profile for a bundle: its {@code market.yaml}, which
+     * is the market's own settings under {@code market:}, with the
+     * instruments, firms, and sessions derived from the scenario and
+     * the deployment appended (F-010 R-06).
+     */
+    static String marketProfile(final String marketSettings, final List<String> symbols, final List<String> agents) {
+        final List<String> topLevel = marketSettings.lines()
+                .filter(line -> !line.isBlank() && !line.startsWith("#") && !line.startsWith(" "))
+                .toList();
+        if (!topLevel.equals(List.of("market:"))) {
+            throw new IllegalArgumentException("market.yaml must hold only the market: mapping, has " + topLevel);
+        }
+        for (final String derived : List.of("instruments:", "firms:", "sessions:")) {
+            if (marketSettings.lines().anyMatch(line -> line.equals("  " + derived))) {
+                throw new IllegalArgumentException("market.yaml must not give market." + derived
+                        + " it is derived from the scenario and the deployment (F-010 R-06)");
+            }
+        }
+        return marketSettings.stripTrailing() + "\n" + lists(symbols, agents);
+    }
+
+    /** The {@code instruments}, {@code firms}, and {@code sessions} entries under {@code market:}. */
+    private static String lists(final List<String> symbols, final List<String> agents) {
+        final StringBuilder yaml = new StringBuilder();
+        yaml.append("  instruments:\n");
+        for (int i = 0; i < symbols.size(); i++) {
+            // Quoted: YAML 1.1, which the market reads, takes a bare ON, YES, or NO for a boolean.
+            yaml.append("    - { id: ").append(i + 1).append(", symbol: \"").append(symbols.get(i))
+                    .append("\", tick-size: 1, min-price: 1, max-price: 1000000000000, min-qty: 1, max-qty: 10000000,")
                     .append(" lot-size: 1, shard: 0 }\n");
         }
         yaml.append("  firms:\n");
-        for (int a = 0; a < run.agents(); a++) {
+        for (int a = 0; a < agents.size(); a++) {
             yaml.append("    - name: \"Scale Firm ").append(a + 1).append("\"\n");
             yaml.append("      id: ").append(FIRST_FIRM_ID + a).append('\n');
             yaml.append("      sessions:\n");
-            yaml.append("        - { target-comp-id: ").append(ScaleRun.agentName(a))
+            yaml.append("        - { target-comp-id: ").append(agents.get(a))
                     .append(".OE, heartbeat-interval: 30, cancel-on-disconnect: false,")
                     .append(" allowed-instruments: \"*\" }\n");
         }
         yaml.append("  sessions:\n");
         yaml.append("    list:\n");
-        for (int a = 0; a < run.agents(); a++) {
-            yaml.append("      - { target-comp-id: ").append(ScaleRun.agentName(a))
+        for (final String agent : agents) {
+            yaml.append("      - { target-comp-id: ").append(agent)
                     .append(".MD, heartbeat-interval: 30, cancel-on-disconnect: false,")
                     .append(" session-type: MARKET_DATA }\n");
         }

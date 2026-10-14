@@ -7,11 +7,14 @@ import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
@@ -42,7 +45,11 @@ import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.app.LocalScenario;
+import com.soliscode.simulator.config.AgentKind;
+import com.soliscode.simulator.config.Bundle;
+import com.soliscode.simulator.config.BundleLoader;
 import com.soliscode.simulator.config.Scenario;
+import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
@@ -79,6 +86,8 @@ final class ScaleHarness {
     private static final long STOP_TIMEOUT_NANOS = 20_000_000_000L;
     private static final long LOGOUT_WAIT_NANOS = 8_000_000_000L;
     private static final int TOP_REASONS = 6;
+    private static final Path TAPES = Path.of("target", "scale");
+    private static final long PROGRESS_EVERY_NANOS = 20_000_000_000L;
 
     private final ScaleRun run;
 
@@ -89,10 +98,33 @@ final class ScaleHarness {
     /** Start the market, connect and run the agents for the run's time, stop everything, and report. */
     ScaleResult execute(final Path workDirectory) throws IOException {
         final Path profile = workDirectory.resolve("application-scale.yml");
-        Files.writeString(profile, ScaleConfigFiles.marketProfile(run));
-        final Scenario scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
+        final String bundleDirectory = run.bundle();
+        final Bundle bundle = bundleDirectory == null ? null : BundleLoader.load(Path.of(bundleDirectory));
+        final Scenario scenario;
+        final ScaleRun measured;
+        final List<String> names = new ArrayList<>();
+        if (bundle == null) {
+            scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
+            measured = run;
+            for (int a = 0; a < run.agents(); a++) {
+                names.add(ScaleRun.agentName(a));
+            }
+            Files.writeString(profile, ScaleConfigFiles.marketProfile(run));
+        } else {
+            scenario = bundle.scenario();
+            measured = run.describing(scenario);
+            names.addAll(bundle.sessionNames());
+            final Path settings = Objects.requireNonNull(bundle.marketSettings(),
+                    "a bundle run needs the bundle's market.yaml");
+            final List<String> symbols = scenario.instruments().stream().map(InstrumentSpec::id).toList();
+            Files.writeString(profile, ScaleConfigFiles.marketProfile(Files.readString(settings), symbols, names));
+            LOG.info("Scale run of bundle {}: {} instruments, {} agents, for {} s", bundle.directory(),
+                    measured.instruments(), measured.agents(), run.seconds());
+        }
+        final InstrumentTape tape = new InstrumentTape(
+                scenario.instruments().stream().map(InstrumentSpec::id).toList());
 
-        final ScaleResult result = new ScaleResult(run);
+        final ScaleResult result = new ScaleResult(measured);
         final long marketStart = System.nanoTime();
         final TopologyAFixture market = TopologyAFixture.startWithoutConnectors(
                 ArtioConnectorBootstrap.BootstrapConfig.defaults(),
@@ -107,16 +139,17 @@ final class ScaleHarness {
         final List<CountingConnector> connectors = new ArrayList<>();
         try {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
-            final CountingSink sink = new CountingSink(kernel);
+            final CountingSink sink = new CountingSink(kernel, tape);
             final SessionEndpoint orderEntry = new SessionEndpoint(LOOPBACK, market.orderEntryPort(), MARKET_COMP_ID);
             final SessionEndpoint marketData = new SessionEndpoint(LOOPBACK, market.marketDataPort(), MARKET_COMP_ID);
 
             final long connectStart = System.nanoTime();
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
                     (population, index) -> {
-                        final AgentId id = new AgentId(ScaleRun.agentName(connectors.size()));
+                        final AgentId id = new AgentId(names.get(connectors.size()));
                         final CountingConnector connector = new CountingConnector(bootstrap.createSplitConnector(
-                                id, kernel.handleFor(id), sink, orderEntry, marketData));
+                                id, kernel.handleFor(id), sink, orderEntry, marketData),
+                                population.kind() == AgentKind.MARKET_MAKER);
                         connectors.add(connector);
                         return connector;
                     });
@@ -128,7 +161,8 @@ final class ScaleHarness {
             }
             local.startObservations();
 
-            final Sampler sampler = new Sampler(bootstrap, connectors, sink);
+            final Sampler sampler = new Sampler(bootstrap, connectors, sink, tape,
+                    bundle == null ? 0L : run.settleSeconds() * NANOS_PER_SECOND);
             final Map<String, Long> cpuBefore = cpuByGroup();
             final long gcBefore = gcMillis();
             final long wallStart = System.nanoTime();
@@ -144,6 +178,12 @@ final class ScaleHarness {
             result.heapUsedMegabytes = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() >> 20;
             result.cpuCoresByGroup = coresUsed(cpuBefore, cpuByGroup(), wallNanos);
             collect(result, kernel, bootstrap, local, connectors, sink, sampler);
+            if (bundle != null) {
+                final Path file = TAPES.resolve("instruments-"
+                        + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv");
+                LOG.info("Scale run, per instrument after {} s of settling, written to {}: {}", run.settleSeconds(),
+                        file.toAbsolutePath(), tape.write(file, bundle.table()));
+            }
 
             local.fundamentals().stop();
             stopAgents(kernel, local.members());
@@ -173,8 +213,7 @@ final class ScaleHarness {
         for (int i = 0; i < connectors.size(); i++) {
             final CountingConnector connector = connectors.get(i);
             sent += connector.sent.sum();
-            // The makers are the scenario's first population, so the first connectors opened.
-            if (i < run.makers()) {
+            if (connector.maker) {
                 makersSent += connector.sent.sum();
             }
             sendFailures += connector.failures.sum();
@@ -340,9 +379,11 @@ final class ScaleHarness {
         private final LongAdder failures = new LongAdder();
         private final LongAdder nanos = new LongAdder();
         private final AtomicLong slowestNanos = new AtomicLong();
+        private final boolean maker;
 
-        CountingConnector(final MarketConnector delegateArg) {
+        CountingConnector(final MarketConnector delegateArg, final boolean makerArg) {
             this.delegate = delegateArg;
+            this.maker = makerArg;
         }
 
         @Override
@@ -428,19 +469,23 @@ final class ScaleHarness {
         private final LongAdder subscriptionFailures = new LongAdder();
         private final LongAdder sessionDrops = new LongAdder();
         private final Map<String, LongAdder> reasons = new ConcurrentHashMap<>();
+        private final InstrumentTape tape;
 
-        CountingSink(final MailboxSink kernelArg) {
+        CountingSink(final MailboxSink kernelArg, final InstrumentTape tapeArg) {
             this.kernel = kernelArg;
+            this.tape = tapeArg;
         }
 
         @Override
         public void enqueue(final AgentId target, final Event event) {
-            if (event instanceof MarketDataEvent) {
+            if (event instanceof MarketDataEvent data) {
                 marketData.increment();
+                tape.quote(data);
             } else if (event instanceof ExecutionReportEvent report) {
                 executionReports.increment();
                 if (report.execType() == ExecType.TRADE) {
                     fills.increment();
+                    tape.fill(report);
                 } else if (report.execType() == ExecType.REJECTED) {
                     orderRejects.increment();
                     count("order: " + report.text());
@@ -483,6 +528,8 @@ final class ScaleHarness {
         private final ArtioConnectorBootstrap bootstrap;
         private final List<CountingConnector> connectors;
         private final CountingSink sink;
+        private final InstrumentTape tape;
+        private final long settleNanos;
         private final AtomicBoolean running = new AtomicBoolean();
         private final Thread thread = new Thread(this::loop, "scale-sampler");
         private volatile long peakSentPerSecond;
@@ -492,10 +539,12 @@ final class ScaleHarness {
         private volatile long samples;
 
         Sampler(final ArtioConnectorBootstrap bootstrapArg, final List<CountingConnector> connectorsArg,
-                final CountingSink sinkArg) {
+                final CountingSink sinkArg, final InstrumentTape tapeArg, final long settleNanosArg) {
             this.bootstrap = bootstrapArg;
             this.connectors = connectorsArg;
             this.sink = sinkArg;
+            this.tape = tapeArg;
+            this.settleNanos = settleNanosArg;
             thread.setDaemon(true);
         }
 
@@ -519,6 +568,9 @@ final class ScaleHarness {
             long sentPeak = 0L;
             long receivedPeak = 0L;
             long sinceRate = 0L;
+            final long start = System.nanoTime();
+            long tapeSamples = 0L;
+            long lastProgress = start;
             while (running.get()) {
                 LockSupport.parkNanos(SAMPLE_EVERY_NANOS / 25);
                 final int queue = bootstrap.libraryLockQueueLength();
@@ -528,6 +580,14 @@ final class ScaleHarness {
                 final long now = System.nanoTime();
                 sinceRate = now - lastAt;
                 if (sinceRate >= NANOS_PER_SECOND) {
+                    final boolean settled = now - start >= settleNanos;
+                    tape.sample(settled, settled && tapeSamples++ % InstrumentTape.RETURN_SECONDS == 0L);
+                    if (now - lastProgress >= PROGRESS_EVERY_NANOS) {
+                        LOG.info("Scale run: {} s in, {} sent, {} fills, {} market data events, {} instruments "
+                                        + "quoted since settling", (now - start) / NANOS_PER_SECOND, sentSoFar(),
+                                sink.fills.sum(), sink.marketData.sum(), tape.quotedInstruments());
+                        lastProgress = now;
+                    }
                     final long sent = sentSoFar();
                     final long received = sink.received();
                     sentPeak = Math.max(sentPeak, (sent - lastSent) * NANOS_PER_SECOND / sinceRate);

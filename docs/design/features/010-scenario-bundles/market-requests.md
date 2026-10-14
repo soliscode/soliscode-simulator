@@ -16,8 +16,9 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question | NASDAQ Mini, until configured round |
 | M-7 Log lines for heartbeats and logouts | Request | Nothing. Noise |
 | M-8 Temporary directories left behind | Report | Nothing. Disk |
-| M-9 A stable build to run against | Request | Reliable testing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.2 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
+| M-11 Market data stops under load while trading carries on | Report. **The most urgent** | NASDAQ Mini (T-0056) |
 
 ## Configuration requested
 
@@ -135,8 +136,38 @@ M-7 (session messages logged as unsupported) could be hidden by a logger level, 
 
 **Requested.** A way to run against a known market build: a released or tagged version, or a second artifact coordinate for "last known good", so that a change in the market shows up in the simulator's tests when the simulator chooses to take it.
 
+**Answered (2026-10-14).** The market now installs numbered releases (`1.0.N`, listed in its `RELEASES.md`). From T-0056 the simulator's integration tests use `com.soliscode:market-app:1.0.2`, set by `market.version` in the simulator's root POM, and take a later release when they choose to.
+
 ## M-10 — A market does not survive the machine sleeping
 
 **Seen.** When the developer machine slept with the embedded market running, the market's `AeronClientTerminationGuard` aborted the process (exit code 134) on waking, after Aeron reported its driver's keepalive an hour stale. For a venue that is reasonable.
 
 **For information.** A market the simulator starts must not be left running across a sleep, and the simulator will treat this like any other exit of the market's process (F-010 R-07). Nothing is asked.
+
+## M-11 — Market data stops under load while trading carries on
+
+**Seen** (2026-10-14, T-0056, against release 1.0.2 embedded in the simulator's test JVM). With 84 agents on 100 instruments, market data stops reaching every market-data session 20 to 60 seconds into a run, and does not resume. Orders, cancels, replaces, and fills carry on normally for the rest of the run, on the order-entry sessions of the same Artio library. No session drops, so heartbeats keep flowing on the market-data sessions; no reject or message of any kind arrives on them. In five runs the stop came after 24,744, 33,696, 91,262, 137,975, and about 250,000 market-data messages. The market logs nothing at or near the moment it stops. With 3 agents on 2 instruments market data flows for the whole run.
+
+How the simulator's side was ruled out: a temporary counter in the simulator's Artio message handler, ahead of any decoding, showed the FIX market-data messages (35=W and 35=X) themselves stop arriving, while execution reports keep arriving through the same library and engine. The simulator decoded every message it received (no decode failures), and no event was dropped between the handler and the agents.
+
+Not the cause, as far as the simulator can tell, though worth knowing: later in some runs the market logged `MatchingEventListener DepthCacheUpdater threw from onBookChanged: Index 5 out of bounds for length 5` (on the `md-event-pump` thread) and, at shutdown, `DepthCacheSnapshotProvider: seq-lock retry cap (1024) exceeded` and `md-artio-fix-writer-0: failed processing slot`. They came after the stop, or in runs where the stop came without them. Subscribing at depth 1 instead of 5 did not prevent the stop.
+
+**This changes M-5 and T-0054's results.** T-0054 counted market-data events over a whole run and called runs with no failures "healthy". T-0054's own 84-agent scenario reproduces the stop today, so its runs very likely stopped too, and M-5's "volume varied up to sixfold between repeats" is probably this: how much was sent before the stop.
+
+**To reproduce**, from the simulator's repository with the market's 1.0.2 jars installed:
+
+```
+mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
+    -Dtest=ScaleMeasurementTest -Dscale.run=true -Dscale.bundle=$PWD/scenarios/nasdaq-mini \
+    -Dscale.seconds=120 -Dscale.settleSeconds=30 test
+```
+
+Every 20 seconds the log has a line `Scale run: N s in, ... fills, M market data events`: M stops growing while the fills keep growing. The market's settings for the run are the bundle's `scenarios/nasdaq-mini/market.yaml` with 100 instruments, 84 firms, and 168 sessions added.
+
+**Questions.**
+1. What in the market-data path can stop publishing without a log line: a full queue or ring, a writer that gave up after back pressure, a subscription index that stopped matching?
+2. Is there a counter or log level that would show where market-data events stop: matching events in, depth-cache updates, FIX messages written per session?
+3. Is it fixed in a later release? The simulator will confirm with the command above (simulator task T-0064).
+
+**If the answer is no.** NASDAQ Mini cannot be measured: makers quote off a book that no longer changes and traders see no prices, so neither price nor spread nor volatility means anything. T-0056 is blocked until this is resolved.
+
