@@ -72,6 +72,98 @@ final class ScenarioAgentsTest {
                 parameters: { wakeup_rate_hz: 2, order_size: 5, order_type: LIMIT }
             """;
 
+    /** Three instruments at different prices, every parameter relative to price (F-010 R-04). */
+    private static final String RELATIVE = """
+            schema_version: 1
+            scenario: { id: relative, seed: 11 }
+            instruments:
+              - { id: AAPL, tick_size: 0.01, lot_size: 10, starting_price: 200,
+                  fundamental: { kappa: 0.5, sigma_s_bps: 1 } }
+              - { id: MSFT, tick_size: 0.01, lot_size: 10, starting_price: 400,
+                  fundamental: { kappa: 0.5, sigma_s_bps: 1 } }
+              - { id: NVDA, tick_size: 0.01, lot_size: 10, starting_price: 100,
+                  fundamental: { kappa: 0.5, sigma_s_bps: 1 } }
+            populations:
+              makers:
+                kind: MarketMakerAgent
+                count: 1
+                instruments: ALL
+                parameters: { half_spread_bps: 2, quote_notional: 20000, inventory_limit_notional: 2000000 }
+              value:
+                kind: ValueAgent
+                count: 3
+                instruments: ALL
+                instruments_per_agent: 2
+                parameters: { threshold_bps: 5, order_notional: 4000, max_position_notional: 400000,
+                              wakeup_rate_hz: 10 }
+                private_signal: { sigma_n_bps: 2, observation_rate_hz: 5 }
+              momentum:
+                kind: MomentumAgent
+                count: 2
+                instruments: ALL
+                instruments_per_agent: 2
+                parameters: { short_window: 2, long_window: 3, order_notional: 4000, max_position_notional: 40000,
+                              wakeup_rate_hz: 4 }
+              noise:
+                kind: NoiseAgent
+                count: 3
+                instruments: ALL
+                parameters: { wakeup_rate_hz: 2, order_notional: 2000, order_type: LIMIT }
+            """;
+
+    /** {@link #RELATIVE} written out by hand in ticks and shares. */
+    private static final String WRITTEN_OUT = """
+            schema_version: 1
+            scenario: { id: relative, seed: 11 }
+            instruments:
+              - { id: AAPL, tick_size: 0.01, lot_size: 10, starting_price: 200,
+                  fundamental: { kappa: 0.5, sigma_s: 0.02 } }
+              - { id: MSFT, tick_size: 0.01, lot_size: 10, starting_price: 400,
+                  fundamental: { kappa: 0.5, sigma_s: 0.04 } }
+              - { id: NVDA, tick_size: 0.01, lot_size: 10, starting_price: 100,
+                  fundamental: { kappa: 0.5, sigma_s: 0.01 } }
+            populations:
+              makers:
+                kind: MarketMakerAgent
+                count: 1
+                instruments: ALL
+                parameters:
+                  half_spread_ticks: { per_instrument: { AAPL: 4, MSFT: 8, NVDA: 2 } }
+                  quote_size: { per_instrument: { AAPL: 100, MSFT: 50, NVDA: 200 } }
+                  inventory_limit: { per_instrument: { AAPL: 10000, MSFT: 5000, NVDA: 20000 } }
+              value:
+                kind: ValueAgent
+                count: 3
+                instruments: ALL
+                instruments_per_agent: 2
+                parameters:
+                  threshold_ticks: { per_instrument: { AAPL: 10, MSFT: 20, NVDA: 5 } }
+                  order_size: { per_instrument: { AAPL: 20, MSFT: 10, NVDA: 40 } }
+                  max_position: { per_instrument: { AAPL: 2000, MSFT: 1000, NVDA: 4000 } }
+                  wakeup_rate_hz: 10
+                private_signal: { sigma_n: { per_instrument: { AAPL: 0.04, MSFT: 0.08, NVDA: 0.02 } },
+                                  observation_rate_hz: 5 }
+              momentum:
+                kind: MomentumAgent
+                count: 2
+                instruments: ALL
+                instruments_per_agent: 2
+                parameters:
+                  short_window: 2
+                  long_window: 3
+                  order_size: { per_instrument: { AAPL: 20, MSFT: 10, NVDA: 40 } }
+                  max_position: { per_instrument: { AAPL: 200, MSFT: 100, NVDA: 400 } }
+                  wakeup_rate_hz: 4
+              noise:
+                kind: NoiseAgent
+                count: 3
+                instruments: ALL
+                parameters:
+                  wakeup_rate_hz: 2
+                  order_size: { per_instrument: { AAPL: 10, MSFT: 10, NVDA: 20 } }
+                  order_type: LIMIT
+            """;
+
     private final List<FakeConnector> connectors = new ArrayList<>();
 
     @Test
@@ -194,7 +286,81 @@ final class ScenarioAgentsTest {
         }
     }
 
+    // ---- relative parameters and windows (F-010) ---------------------------
+
+    @Test
+    void eachAgentShouldTradeItsOwnWindowOnEachInstrumentsOwnSettings() {
+        final List<Member> members = build(ScenarioLoader.parse("relative", RELATIVE));
+
+        assertThat(members.subList(1, 4)).extracting(m -> List.of(m.agent().instrument(0), m.agent().instrument(1)))
+                .containsExactly(List.of("AAPL", "MSFT"), List.of("MSFT", "NVDA"), List.of("NVDA", "AAPL"));
+        assertThat(members.subList(4, 6)).extracting(m -> m.agent().instrumentCount()).containsExactly(2, 2);
+        final MarketMakerAgent maker = (MarketMakerAgent) members.get(0).agent();
+        final FakeKernel kernel = new FakeKernel();
+        AgentDriver.wireKernel(maker, kernel);
+
+        maker.onStart(new StartContext(kernel));
+
+        final List<Order> quotes = connectors.get(0).orders();
+        assertThat(quotes).extracting(Order::limitPriceTicks).as("two basis points either side of each price")
+                .containsExactly(19_996L, 20_004L, 39_992L, 40_008L, 9_998L, 10_002L);
+        assertThat(quotes).extracting(Order::quantity).as("$20,000 of each")
+                .containsExactly(100L, 100L, 50L, 50L, 200L, 200L);
+    }
+
+    @Test
+    void aRelativeScenarioShouldRunAsTheSameWrittenOutInFullFromTheSameSeed() {
+        final Scenario relative = ScenarioLoader.parse("relative", RELATIVE);
+        final Scenario full = ScenarioLoader.parse("written out", WRITTEN_OUT);
+        assertThat(relative).isEqualTo(full);
+
+        final List<Object> run = drive(relative);
+        assertThat(run).isEqualTo(drive(full));
+        int sending = 0;
+        for (int i = 0; i < run.size(); i += 2) {
+            sending += ((List<?>) run.get(i)).isEmpty() ? 0 : 1;
+        }
+        assertThat(sending).as("the maker and takers of every kind sent orders, so there was something to compare")
+                .isGreaterThanOrEqualTo(6);
+    }
+
     // ---- helpers -----------------------------------------------------------
+
+    /**
+     * Run every agent of a scenario through the same events: start, a
+     * book on every instrument, an observation for a value trader, then
+     * a run of arrivals. What each one sent and when it asked to wake.
+     */
+    private List<Object> drive(final Scenario scenario) {
+        final List<Member> members = build(scenario);
+        final List<Object> record = new ArrayList<>();
+        for (int i = 0; i < members.size(); i++) {
+            final TradingAgent agent = members.get(i).agent();
+            final FakeKernel kernel = new FakeKernel();
+            AgentDriver.wireKernel(agent, kernel);
+            agent.onStart(new StartContext(kernel));
+            for (int round = 0; round < 6; round++) {
+                for (int k = 0; k < agent.instrumentCount(); k++) {
+                    final String instrument = agent.instrument(k);
+                    final long mid = scenario.instrument(instrument).startingPriceTicks() + round * 7L;
+                    agent.onMarketData(Events.bookFor(instrument, new long[] {mid - 3, 500},
+                            new long[] {mid + 3, 500}));
+                    if (agent instanceof ValueAgent value) {
+                        value.onPrivateSignal(new PrivateSignal(1L, PrivateSignal.FUNDAMENTAL_OBSERVATION, instrument,
+                                mid + 40.0));
+                    }
+                }
+                if (agent instanceof LiquidityTakerAgent) {
+                    agent.onWakeup(new WakeupContext(kernel, 1L, "arrival"));
+                }
+            }
+            record.add(connectors.get(i).orders().stream()
+                    .map(o -> List.of(o.instrument(), o.side(), o.limitPriceTicks(), o.quantity())).toList());
+            record.add(kernel.wakeupDelays());
+        }
+        return record;
+    }
+
 
     private static Scenario scenario(final String seedClause) {
         return ScenarioLoader.parse("test", String.format(SCENARIO, seedClause));

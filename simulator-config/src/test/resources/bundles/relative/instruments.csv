@@ -1,0 +1,7 @@
+# Made-up figures for the loader's tests. Not real instruments.
+# price is in dollars; spread_bps and vol_bps are basis points of price; name is for people.
+symbol,price,spread_bps,vol_bps,name
+AAA,230.00,4,1,"Alpha, Inc"
+BBB,20.05,20,3,Beta
+
+CCC,900.50,2,2,Gamma

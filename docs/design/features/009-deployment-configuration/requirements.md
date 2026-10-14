@@ -62,6 +62,10 @@ Every agent always ends up with a name, since the pattern covers any agent not n
 - `simulator run <scenario> <deployment>` runs the scenario under the deployment. The options that describe a market or name sessions (`--host`, `--oe-port`, `--md-port`, `--market-comp-id`, `--session-prefix`, `--first-session`, `--md-requests`) cannot be given with a deployment file. `--step-ms` can.
 - `simulator run <scenario>` with those options, and no deployment file, still works as F-008 describes. The options amount to a deployment of split sessions named by prefix and number.
 
+### R-09 — A deployment may be part of a bundle
+
+Added by [F-010](../010-scenario-bundles/requirements.md) R-02. A scenario bundle is a directory holding a `scenario.yaml` and a `deployment.yaml`, and an instrument table and a `market.yaml` when used. The bundle's deployment has the keys this feature gives, and is checked against the bundle's scenario as R-06 says when the bundle is loaded. Its problems, and a misfit, are reported with the problems of the bundle's other files, each prefixed with its file name: `deployment.yaml (against scenario.yaml): deployment.sessions.names[0].population: ...`. `simulator validate <bundle directory>` checks a bundle; a bundle is not yet given to `run` (F-010's `up`, not built).
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -76,6 +80,7 @@ Every agent always ends up with a name, since the pattern covers any agent not n
 | AC-08 | `run` with a deployment dials the market the deployment names, in its session mode and request mode; does not dial when the deployment does not fit; and refuses market options beside a deployment file. | Unit (`SimulatorCliTest`) |
 | AC-09 | `run` without a deployment file behaves as before. | Unit (`SimulatorCliTest`), Integration (`ScenarioRunSmokeTest`) |
 | AC-10 | One scenario file runs to its duration against the embedded market under two deployment files — one of defaults, one that gives the agents different sessions by pattern and by name and combines market-data requests — and under both it trades in both instruments, each agent under the name its deployment gives it, and leaves no session logged on. | Integration (`DeploymentSmokeTest`) |
+| AC-11 | A bundle's deployment is loaded, checked against the bundle's scenario, and its problems reported with the bundle's others. | Unit (`BundleLoaderTest`, `SimulatorCliTest`) |
 
 ## Configuration
 

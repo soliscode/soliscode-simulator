@@ -18,7 +18,9 @@ import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agents.core.MarketMakerAgent;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.agents.core.ValueAgent;
+import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
+import com.soliscode.simulator.config.ScenarioWriter;
 import com.soliscode.simulator.controller.SimulationClock;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -90,6 +92,72 @@ final class LocalScenarioTest {
         assertThat(signals.get(0)).isInstanceOf(PrivateSignal.class);
         final TradingAgent first = local.agents("value_traders").get(0);
         assertThat(first.id()).isEqualTo(signalled.get(0));
+    }
+
+    @Test
+    void eachValueTraderShouldObserveOnlyItsOwnWindowAndARelativeScenarioShouldObserveAsWrittenOut() {
+        final String relative = """
+                schema_version: 1
+                scenario: { id: windows, seed: 3 }
+                instruments:
+                  - { id: AAA, tick_size: 0.01, starting_price: 200, fundamental: { kappa: 0.5, sigma_s_bps: 1 } }
+                  - { id: BBB, tick_size: 0.01, starting_price: 50, fundamental: { kappa: 0.5, sigma_s_bps: 4 } }
+                  - { id: CCC, tick_size: 0.01, starting_price: 10, fundamental: { kappa: 0.5, sigma_s_bps: 20 } }
+                populations:
+                  value_traders:
+                    kind: ValueAgent
+                    count: 3
+                    instruments: ALL
+                    instruments_per_agent: 2
+                    parameters: { threshold_bps: 5, order_size: 10, max_position: 100, wakeup_rate_hz: 1 }
+                    private_signal: { sigma_n_bps: 10, observation_rate_hz: 2 }
+                """;
+        final Scenario scenario = ScenarioLoader.parse("relative", relative);
+        final Scenario writtenOut = ScenarioLoader.parse("written", ScenarioWriter.write(scenario));
+        assertThat(writtenOut).isEqualTo(scenario);
+
+        final List<Event> first = observe(scenario);
+        final List<AgentId> firstTargets = List.copyOf(signalled);
+        final List<Event> second = observe(writtenOut);
+
+        assertThat(second).isEqualTo(first).hasSize(60);
+        assertThat(signalled).isEqualTo(firstTargets);
+        for (int i = 0; i < first.size(); i++) {
+            final String instrument = ((PrivateSignal) first.get(i)).instrument();
+            final int agent = Integer.parseInt(firstTargets.get(i).value().substring("value_traders-".length()));
+            assertThat(scenario.population("value_traders").instrumentsOf(agent))
+                    .as("agent %d observes only its own instruments", agent).contains(instrument);
+        }
+    }
+
+    /** Assemble, start every observation, and run the first sixty, recording what was delivered. */
+    private List<Event> observe(final Scenario scenario) {
+        scheduled.clear();
+        signalled.clear();
+        signals.clear();
+        final List<Runnable> queue = scheduled;
+        final SimulationClock clock = new SimulationClock() {
+            @Override
+            public long currentTime() {
+                return 0L;
+            }
+
+            @Override
+            public void scheduleAt(final long whenNanos, final Runnable task) {
+                queue.add(task);
+            }
+        };
+        final LocalScenario local = LocalScenario.assemble(scenario, clock,
+                (target, event) -> {
+                    signalled.add(target);
+                    signals.add(event);
+                },
+                (population, index) -> new StubConnector(population.name() + "-" + index));
+        assertThat(local.startObservations()).as("three agents, two instruments each").isEqualTo(6);
+        for (int i = 0; signals.size() < 60; i++) {
+            queue.get(i).run();
+        }
+        return List.copyOf(signals);
     }
 
     private LocalScenario assemble() {

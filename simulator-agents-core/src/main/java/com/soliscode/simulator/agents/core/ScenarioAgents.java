@@ -55,44 +55,53 @@ public final class ScenarioAgents {
     private static TradingAgent agent(final Scenario scenario, final PopulationSpec population, final int index,
                                       final MarketConnector connector, final Random rng) {
         final AgentId id = connector.agentId();
-        final List<String> instruments = population.instruments();
+        final List<String> instruments = population.instrumentsOf(index);
         final int depth = population.marketDataDepth();
         return switch (population.parameters()) {
             case KindParameters.MarketMaker p -> {
                 final Map<String, MarketMakerAgent.Parameters> each = new LinkedHashMap<>();
                 for (final String instrument : instruments) {
+                    final KindParameters.MarketMaker.Quoting q = p.instrument(instrument);
                     each.put(instrument, new MarketMakerAgent.Parameters(
-                            p.referencePriceTicks().get(instrument), p.halfSpreadTicks(), p.quoteSize(),
-                            p.skewLotSize(), p.skewTicksPerLot(), p.maxSkewTicks(), p.inventoryLimit(),
-                            p.requoteIntervalNanos(), depth));
+                            q.referencePriceTicks(), q.halfSpreadTicks(), q.quoteSize(), q.skewLotSize(),
+                            q.skewTicksPerLot(), q.maxSkewTicks(), q.inventoryLimit(), p.requoteIntervalNanos(),
+                            depth));
                 }
                 yield new MarketMakerAgent(id, connector, instruments, each);
             }
-            case KindParameters.Momentum p -> new MomentumAgent(id, connector, instruments, rng, p.wakeupRateHz(),
-                    new MomentumAgent.Parameters(p.shortWindow(), p.longWindow(), p.orderSize(), p.maxPosition(),
-                            depth));
+            case KindParameters.Momentum p -> {
+                final Map<String, MomentumAgent.Parameters> each = new LinkedHashMap<>();
+                for (final String instrument : instruments) {
+                    final KindParameters.Sizing sizing = p.instrument(instrument);
+                    each.put(instrument, new MomentumAgent.Parameters(p.shortWindow(), p.longWindow(),
+                            sizing.orderSize(), sizing.maxPosition(), depth));
+                }
+                yield new MomentumAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
+            }
             case KindParameters.Value p -> {
                 final Map<String, ValueAgent.Parameters> each = new LinkedHashMap<>();
                 for (final String instrument : instruments) {
                     final FundamentalSpec process = Objects.requireNonNull(
                             scenario.instrument(instrument).fundamental(), "fundamental");
+                    final KindParameters.Value.Trading trading = p.instrument(instrument);
                     each.put(instrument, new ValueAgent.Parameters(
                             process.meanTicks(), process.reversionPerSecond(), process.volatilityTicks(),
-                            p.observationNoiseTicks().get(instrument), p.thresholdTicks(), p.orderSize(),
-                            p.maxPosition(), depth));
+                            trading.observationNoiseTicks(), trading.thresholdTicks(), trading.orderSize(),
+                            trading.maxPosition(), depth));
                 }
                 yield new ValueAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
             }
             case KindParameters.Noise p -> {
                 // A noise agent trades one instrument; a population's instruments are dealt out in turn.
                 final String instrument = instruments.get(index % instruments.size());
+                final KindParameters.Noise.Orders orders = p.instrument(instrument);
                 final MarketDataSubscriptionRequest subscription =
                         new MarketDataSubscriptionRequest(List.of(instrument), depth, true, false);
                 yield p.marketOrders()
                         ? NoiseAgent.withMarketOrders(id, connector, rng, p.wakeupRateHz(), p.stopAfterWakeups(),
-                                instrument, p.orderSize(), subscription)
+                                instrument, orders.orderSize(), subscription)
                         : new NoiseAgent(id, connector, rng, p.wakeupRateHz(), p.stopAfterWakeups(), instrument,
-                                p.orderSize(), p.limitPriceTicks().get(instrument), subscription);
+                                orders.orderSize(), orders.limitPriceTicks(), subscription);
             }
         };
     }

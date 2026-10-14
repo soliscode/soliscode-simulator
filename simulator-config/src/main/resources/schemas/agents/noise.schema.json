@@ -2,13 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NoiseAgent parameters",
   "type": "object",
-  "required": ["wakeup_rate_hz", "order_size"],
+  "required": ["wakeup_rate_hz"],
   "additionalProperties": false,
   "properties": {
     "wakeup_rate_hz": { "type": "number", "exclusiveMinimum": 0 },
-    "order_size": { "type": "integer", "minimum": 1 },
+    "order_size": { "$ref": "forms.schema.json#/$defs/shares" },
+    "order_notional": { "$ref": "forms.schema.json#/$defs/positive" },
     "order_type": { "enum": ["MARKET", "LIMIT"] },
-    "limit_price": { "type": "number", "exclusiveMinimum": 0 },
+    "limit_price": { "$ref": "forms.schema.json#/$defs/positive" },
     "stop_after_wakeups": { "type": "integer", "minimum": 0 }
   }
 }

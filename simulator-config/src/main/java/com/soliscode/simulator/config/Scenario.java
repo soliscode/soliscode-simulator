@@ -1,5 +1,6 @@
 package com.soliscode.simulator.config;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -76,6 +77,8 @@ public record Scenario(
      * @param assetClass         asset class, if given; recorded only
      * @param tickSize           price of one tick; prices in the file are
      *                           divided by it
+     * @param lotSize            the smallest number of shares a size given
+     *                           as a notional amount is rounded to
      * @param startingPriceTicks where the instrument starts: the price a
      *                           market maker quotes around before the
      *                           market gives it one, and where fundamental
@@ -88,11 +91,15 @@ public record Scenario(
             String id,
             @Nullable String assetClass,
             double tickSize,
+            long lotSize,
             long startingPriceTicks,
             @Nullable FundamentalSpec fundamental) {
 
         public InstrumentSpec {
             Objects.requireNonNull(id, "id");
+            if (lotSize < 1L) {
+                throw new IllegalArgumentException("lotSize must be at least 1, was: " + lotSize);
+            }
         }
     }
 
@@ -120,16 +127,21 @@ public record Scenario(
      * @param name            the population's key in the file
      * @param kind            the agent kind
      * @param count           number of agents
-     * @param instruments     the instruments the population trades, in
-     *                        catalogue order for {@code ALL}, else as listed
-     * @param parameters      the kind's settings
-     * @param marketDataDepth book depth each agent subscribes to
+     * @param instruments         the instruments the population trades, in
+     *                            catalogue order for {@code ALL}, else as
+     *                            listed
+     * @param instrumentsPerAgent how many of them each agent trades, or
+     *                            {@code 0} for all of them; see {@link
+     *                            #instrumentsOf(int)}
+     * @param parameters          the kind's settings
+     * @param marketDataDepth     book depth each agent subscribes to
      */
     public record PopulationSpec(
             String name,
             AgentKind kind,
             int count,
             List<String> instruments,
+            int instrumentsPerAgent,
             KindParameters parameters,
             int marketDataDepth) {
 
@@ -138,6 +150,39 @@ public record Scenario(
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(parameters, "parameters");
             instruments = List.copyOf(instruments);
+            if (instrumentsPerAgent < 0 || instrumentsPerAgent > instruments.size()) {
+                throw new IllegalArgumentException("instrumentsPerAgent must be from 0 to " + instruments.size()
+                        + ", was: " + instrumentsPerAgent);
+            }
+        }
+
+        /**
+         * The instruments one agent of the population trades. Without
+         * {@code instrumentsPerAgent}, all of the population's. With it,
+         * agent {@code i} of {@code count} takes that many consecutive
+         * instruments of the population's list, starting at {@code
+         * floor(i × n / count)} of the {@code n}, and wrapping round to
+         * the start: so the windows are spread evenly, and each
+         * instrument is traded by as nearly the same number of agents as
+         * the numbers allow (F-010).
+         *
+         * @param index the agent's index in the population, from zero
+         */
+        public List<String> instrumentsOf(final int index) {
+            if (index < 0 || index >= count) {
+                throw new IndexOutOfBoundsException("population " + name + " has " + count
+                        + " agent(s), no index " + index);
+            }
+            if (instrumentsPerAgent == 0) {
+                return instruments;
+            }
+            final int n = instruments.size();
+            final int start = (int) ((long) index * n / count);
+            final List<String> window = new ArrayList<>(instrumentsPerAgent);
+            for (int j = 0; j < instrumentsPerAgent; j++) {
+                window.add(instruments.get((start + j) % n));
+            }
+            return List.copyOf(window);
         }
     }
 }

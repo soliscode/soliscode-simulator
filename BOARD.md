@@ -74,32 +74,6 @@ Acceptance criteria:
 - [ ] After any change, 10 consecutive full runs pass
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0055
-
-id: T-0055
-feature: F-010 Scenario bundles (format)
-component: simulator-config + simulator-agents-core + simulator-cli + docs
-tags: config, scenario, bundle, parameters
-blocked-by: []
-created: 2026-10-13
-updated: 2026-10-13
-
-**Bundles, the instrument table, and parameters relative to price**
-
-F-010 R-01 to R-04. A scenario today lists its instruments in the file and gives each population one set of parameters in ticks for every instrument. This task adds the bundle directory and its validation, an instrument table the scenario can take its instruments from, and parameter forms that are relative to an instrument's price or read from its table row, expanded per instrument when the scenario is loaded. The agent kinds already take parameters per instrument and do not change. It does not start a market: `up` and `market.launch` are T-0057.
-
-Acceptance criteria:
-- [ ] A bundle directory is loaded as a whole (`scenario.yaml`, `deployment.yaml`, and `instruments.csv` and `market.yaml` when used); a missing required file, a stray file, and files that do not fit each other are refused with every problem found (F-010 R-02, AC-01)
-- [ ] `instruments: { table: … }` takes every row of the table as an instrument; a bad row, a repeated symbol, a missing column, and a price that is not a whole number of ticks are refused naming the row (R-03, AC-02)
-- [ ] Each parameter form of R-04 (absolute, basis points of price, notional, table column with a factor) is implemented for every parameter of every agent kind that the rule can sensibly apply to, with the rounding and the one-tick and one-lot minimums; which parameters take which forms is in the kinds' schemas and in F-010's configuration section; two forms of one parameter and a form a parameter does not take are refused (AC-03)
-- [ ] An instrument's fundamental value takes the same forms, including volatility as a daily percentage converted as the F-010 design gives, with the session length settable
-- [ ] A population can be assigned to subsets of the table's instruments without writing them out one by one, so that many traders can each take a different, overlapping part of 100 symbols; the way of saying so is proposed to the user before it is built
-- [ ] A scenario written with relative and table forms and the same scenario written out in full produce equal `Scenario` values and run identically from the same seed (AC-04)
-- [ ] `validate` accepts a bundle directory and can print the expanded scenario (AC-05, the scenario half)
-- [ ] Scenario and deployment files outside a bundle load exactly as before; every existing test scenario is unchanged and still passes
-- [ ] F-007 and F-009 requirements and `api-contracts.md` sections 4 and 5 describe the additions, and F-010 is marked built for the rules this task delivers
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0060
 
 id: T-0060
@@ -166,10 +140,6 @@ Acceptance criteria:
 - [ ] The scale harness of T-0054 is used to show the result, and the F-010 design's Scale section is updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-## In Progress
-
-## Blocked
-
 ### T-0056
 
 id: T-0056
@@ -178,7 +148,7 @@ component: scenarios/nasdaq-mini + docs
 tags: nasdaq-mini, bundle, data, calibration
 blocked-by: [T-0054, T-0055]
 created: 2026-10-13
-updated: 2026-10-13
+updated: 2026-10-14
 
 **The NASDAQ Mini bundle: 100 symbols, their figures, and a population**
 
@@ -204,7 +174,7 @@ component: simulator-app + simulator-cli + simulator-config + docs
 tags: orchestrator, launch, market, cli
 blocked-by: [T-0055]
 created: 2026-10-13
-updated: 2026-10-13
+updated: 2026-10-14
 
 **The `up` command: start the market from a bundle, run, and stop it**
 
@@ -232,7 +202,7 @@ component: simulator-report + simulator-app + simulator-cli + docs
 tags: report, market-data, tape, measurement
 blocked-by: [T-0055]
 created: 2026-10-13
-updated: 2026-10-13
+updated: 2026-10-14
 
 **A per-instrument report of what the market did**
 
@@ -249,6 +219,10 @@ Acceptance criteria:
 - [ ] `run` and `up` both produce it; what `run` prints to standard output is unchanged
 - [ ] F-008 and F-010, `api-contracts.md`, and the `simulator-report` module description are updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+## In Progress
+
+## Blocked
 
 ### T-0059
 

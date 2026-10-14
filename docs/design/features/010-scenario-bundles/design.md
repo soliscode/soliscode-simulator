@@ -1,6 +1,6 @@
 # Feature 010 — Scenario bundles and orchestration: Design
 
-**Status: Designed.** Nothing here is built. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
+**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. Starting the market, the report, and NASDAQ Mini are designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
 
 ## Summary
 
@@ -30,6 +30,8 @@ Decisions made with the user on 2026-10-13, in the order they were taken.
 | What is a bundle? | Self-describing files, expanded when loaded | No generated copy to go stale; the bundle stays small enough to read |
 | Where does the orchestrator live? | In the simulator's command line | It reuses the loaders and the runner; this is where ADR-003's market launcher was meant to go |
 | Fat tails and volatility clustering? | Deferred. Matching each symbol's volatility is enough at first | They cannot be judged until the report exists |
+| How is a population divided between overlapping subsets of the table? (2026-10-14) | `instruments_per_agent: k`: even, consecutive windows that wrap round | Deterministic, readable in the expansion, and every symbol gets the same number of traders. A seeded sample is uneven and can leave a symbol untraded; groups by column give no overlap within a population |
+| How does a scenario written out in full give per-instrument values? (2026-10-14) | `{ per_instrument: { SYMBOL: value } }` on any key that takes the forms | Unambiguous beside `{ column: ... }`, and what `validate --expand` prints, so that its output loads back as the same scenario |
 
 Two earlier answers were superseded by the "no code per scenario" requirement: a generator writing both sides' files ahead of time became expansion at load, and the market's configuration became derived at start.
 
@@ -51,6 +53,21 @@ Two earlier answers were superseded by the "no code per scenario" requirement: a
 Loading a scenario gains a step between parsing and resolving. The table is read into rows. Each population's parameters are resolved once per instrument the population trades: an absolute form is copied, a relative form is computed from the instrument's price, a table form reads the row. The result is the per-instrument parameter map the agent kinds already take: `ScenarioAgents` builds a `Map` of symbol to `Parameters` today, filled with one value repeated. So the agents do not change.
 
 Rounding is the one place expansion can surprise. Prices round to the nearest tick and sizes to the nearest lot, and neither goes below one. The expanded scenario is printable for that reason.
+
+### What T-0055 built
+
+| Piece | Where | Notes |
+|-------|-------|-------|
+| The table | `InstrumentTable` (package-private) | Parses CSV with quoted fields and `#` comments, checks the header, field counts, and repeated symbols. Figures stay text until a parameter reads one |
+| The forms | `Forms` (package-private), used by `ScenarioLoader` | One method per kind of value: whole ticks, fractional ticks, a price, a size. Each picks the one key given, reads its number, `per_instrument`, or `column`, converts, rounds, and applies the minimum |
+| The model | `Scenario`, `KindParameters` | A kind's settings now hold one record per instrument (`MarketMaker.Quoting`, `Sizing`, `Noise.Orders`, `Value.Trading`) beside the settings of the agent as a whole. `InstrumentSpec` gained `lotSize`, `PopulationSpec` gained `instrumentsPerAgent` and `instrumentsOf(index)` |
+| Writing out | `ScenarioWriter` | Loading what it writes gives an equal `Scenario`, which the tests check for every test scenario |
+| Bundles | `Bundle`, `BundleLoader`, `BundleException` | All of a bundle's problems in one exception, each with its file |
+| The command | `SimulatorCli` | `validate <directory>`, and `--expand` |
+
+The agents did not change: they already took settings per instrument. `ScenarioAgents` and `ScenarioFundamentals.subscribe` now take each agent's window.
+
+**Exact decimals.** For the expansion to load back equal, a price written out must divide back into exactly the same number of ticks. The YAML reader keeps numbers with a fraction as `BigDecimal`, and a price is divided by the tick size in decimal; the writer multiplies in decimal. Dividing in binary, as the loader did before, is off in the last digit for some prices: `0.07 / 0.01` gives 7.000000000000001 and `0.29 / 0.01` gives 28.999999999999996. Prices that must be whole ticks were rounded and were not affected; a fractional figure such as a volatility could have been. No existing test scenario changed.
 
 ### Volatility
 
@@ -181,6 +198,6 @@ sequenceDiagram
 | Can the market trade continuously without a daily schedule, or must a run end at the close? | The market project (M-1) | An open-ended NASDAQ Mini |
 | How is a standalone market given an external configuration, and under which profile? | The market project (M-2) | The launcher (T-0057) |
 | How many agents and instruments do one simulator process and one market sustain? | Measured by T-0054: about 150 agents on 100 instruments, set by the market's market-data delivery (see Scale) | Answered |
-| How is a population assigned to overlapping subsets of the table? | T-0055 | NASDAQ Mini's traders |
+| How is a population assigned to overlapping subsets of the table? | Answered by T-0055: `instruments_per_agent` (see Derivation Notes) | Answered |
 | Tape by tapping the agents' market data, or by an observer session? | T-0058, starting with the tap | The report |
 | Is Gaussian, independent volatility close enough? | The user, with the first reports (T-0059) | Nothing at first |

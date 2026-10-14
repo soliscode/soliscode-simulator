@@ -1,0 +1,158 @@
+package com.soliscode.simulator.config;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Stream;
+
+import org.jspecify.annotations.Nullable;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.soliscode.simulator.config.ScenarioException.Problem;
+
+/**
+ * Reads a scenario bundle (F-010 R-02): a directory whose files have
+ * fixed names, so that it needs no manifest. Every file is read and
+ * checked, and the files are checked against each other, before
+ * anything is reported, so that one attempt shows every problem:
+ *
+ * <ul>
+ *   <li>{@code scenario.yaml} and {@code deployment.yaml} must be
+ *       there and valid;</li>
+ *   <li>the deployment must fit the scenario: every population and
+ *       agent it names exists, and no two agents share a session;</li>
+ *   <li>the instrument table the scenario names, if any, must be there
+ *       and valid;</li>
+ *   <li>{@code market.yaml}, if present, must be a YAML mapping;</li>
+ *   <li>any other file is refused, so that a misspelt name is not
+ *       silently ignored. Names starting with a dot, which file
+ *       managers and editors leave behind, are not looked at.</li>
+ * </ul>
+ */
+public final class BundleLoader {
+
+    private BundleLoader() { }
+
+    /** Whether a path is a directory, and so to be read as a bundle rather than as a scenario file. */
+    public static boolean isBundle(final Path path) {
+        return Files.isDirectory(path);
+    }
+
+    /**
+     * Load a bundle.
+     *
+     * @throws BundleException if the bundle is not complete, a file in it
+     *                         is not valid, or its files do not fit each
+     *                         other
+     */
+    public static Bundle load(final Path directory) {
+        Objects.requireNonNull(directory, "directory");
+        final List<BundleException.Problem> problems = new ArrayList<>();
+        if (!Files.isDirectory(directory)) {
+            problems.add(new BundleException.Problem("", new Problem("", "is not a directory")));
+            throw new BundleException(directory.toString(), problems);
+        }
+        final Path scenarioFile = directory.resolve(Bundle.SCENARIO);
+        final Path deploymentFile = directory.resolve(Bundle.DEPLOYMENT);
+        final Path marketFile = directory.resolve(Bundle.MARKET);
+
+        ScenarioLoader.Result read = null;
+        if (required(scenarioFile, "the scenario: what runs", problems)) {
+            read = ScenarioLoader.read(scenarioFile);
+            add(Bundle.SCENARIO, read.problems(), problems);
+        }
+        Deployment deployment = null;
+        if (required(deploymentFile, "the deployment: where the market is and what the sessions are called",
+                problems)) {
+            try {
+                deployment = DeploymentLoader.load(deploymentFile);
+            } catch (final DeploymentException e) {
+                add(Bundle.DEPLOYMENT, e.problems(), problems);
+            }
+        }
+        final Scenario scenario = read == null ? null : read.scenario();
+        List<String> sessions = List.of();
+        if (scenario != null && deployment != null) {
+            try {
+                sessions = deployment.sessionNames(scenario);
+            } catch (final DeploymentException e) {
+                add(Bundle.DEPLOYMENT + " (against " + Bundle.SCENARIO + ")", e.problems(), problems);
+            }
+        }
+        final boolean hasMarket = Files.isRegularFile(marketFile);
+        if (hasMarket) {
+            marketSettings(marketFile, problems);
+        }
+        final Path table = read == null ? null : read.tableFile();
+        strays(directory, read, table, problems);
+
+        if (!problems.isEmpty() || scenario == null || deployment == null) {
+            throw new BundleException(directory.toString(), problems);
+        }
+        return new Bundle(directory, scenario, deployment, sessions, table, hasMarket ? marketFile : null);
+    }
+
+    private static boolean required(final Path file, final String holds,
+                                    final List<BundleException.Problem> problems) {
+        if (Files.isRegularFile(file)) {
+            return true;
+        }
+        problems.add(new BundleException.Problem(file.getFileName().toString(),
+                new Problem("", "missing; every bundle has one, holding " + holds)));
+        return false;
+    }
+
+    private static void marketSettings(final Path file, final List<BundleException.Problem> problems) {
+        final List<Problem> found = new ArrayList<>();
+        final String text = Documents.read(file, found);
+        final JsonNode root = text == null ? null : Documents.readTree(text, found);
+        if (root != null && !root.isObject()) {
+            found.add(new Problem("", "market settings are a mapping of the market's own keys"));
+        }
+        add(Bundle.MARKET, found, problems);
+    }
+
+    /** Every file in the directory that is none of the bundle's. */
+    private static void strays(final Path directory, final ScenarioLoader.@Nullable Result read,
+                               final @Nullable Path table, final List<BundleException.Problem> problems) {
+        final Set<String> known = new TreeSet<>(Set.of(Bundle.SCENARIO, Bundle.DEPLOYMENT, Bundle.MARKET));
+        final Path absolute = directory.toAbsolutePath().normalize();
+        if (table != null && absolute.equals(table.getParent())) {
+            known.add(table.getFileName().toString());
+        }
+        // A scenario that could not be read may name a table we cannot see; do not call that table a stray.
+        final boolean tableUnknown = read == null || read.scenario() == null && table == null;
+        final List<String> names = new ArrayList<>();
+        try (Stream<Path> entries = Files.list(directory)) {
+            entries.forEach(entry -> names.add(entry.getFileName().toString()));
+        } catch (final IOException e) {
+            problems.add(new BundleException.Problem("", new Problem("", "cannot be listed: " + e.getMessage())));
+            return;
+        }
+        names.sort(String::compareTo);
+        for (final String name : names) {
+            if (name.startsWith(".") || known.contains(name)
+                    || tableUnknown && Bundle.INSTRUMENTS.equals(name)) {
+                continue;
+            }
+            final String why = Bundle.INSTRUMENTS.equals(name)
+                    ? "the scenario does not take its instruments from it; give instruments: { table: "
+                            + Bundle.INSTRUMENTS + " }, or remove it"
+                    : "not a bundle file; a bundle holds " + String.join(", ", known)
+                            + (table == null ? ", and the instrument table its scenario names" : "");
+            problems.add(new BundleException.Problem(name, new Problem("", why)));
+        }
+    }
+
+    private static void add(final String file, final List<Problem> found,
+                            final List<BundleException.Problem> problems) {
+        for (final Problem problem : found) {
+            problems.add(new BundleException.Problem(file, problem));
+        }
+    }
+}

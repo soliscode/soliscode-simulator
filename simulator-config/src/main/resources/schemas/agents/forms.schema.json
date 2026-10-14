@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The forms a per-instrument parameter may be given in (F-010 R-04)",
+  "$defs": {
+    "form": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "per_instrument": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "number" }
+        },
+        "column": { "type": "string", "minLength": 1 },
+        "times": { "type": "number" }
+      }
+    },
+    "wholeTicks": {
+      "type": ["integer", "object"],
+      "if": { "type": "object" },
+      "then": { "$ref": "#/$defs/form" },
+      "else": { "minimum": 1 }
+    },
+    "wholeTicksOrZero": {
+      "type": ["integer", "object"],
+      "if": { "type": "object" },
+      "then": { "$ref": "#/$defs/form" },
+      "else": { "minimum": 0 }
+    },
+    "shares": {
+      "type": ["integer", "object"],
+      "if": { "type": "object" },
+      "then": { "$ref": "#/$defs/form" },
+      "else": { "minimum": 1 }
+    },
+    "number": {
+      "type": ["number", "object"],
+      "if": { "type": "object" },
+      "then": { "$ref": "#/$defs/form" }
+    },
+    "nonNegative": {
+      "type": ["number", "object"],
+      "if": { "type": "object" },
+      "then": { "$ref": "#/$defs/form" },
+      "else": { "minimum": 0 }
+    },
+    "positive": {
+      "type": ["number", "object"],
+      "if": { "type": "object" },
+      "then": { "$ref": "#/$defs/form" },
+      "else": { "exclusiveMinimum": 0 }
+    }
+  }
+}

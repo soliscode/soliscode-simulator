@@ -1,0 +1,13 @@
+# A market already running on this machine; the makers take the first two sessions by name.
+schema_version: 1
+deployment:
+  topology: A
+  sessions:
+    name_pattern: "SIM_AGENT{n}"
+    names:
+      - { population: makers, index: 0, name: MAKER_A }
+  market:
+    connect_to:
+      host: 127.0.0.1
+      port_a: 9876
+      port_b: 9877

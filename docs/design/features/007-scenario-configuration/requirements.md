@@ -36,6 +36,8 @@ Text that is not valid YAML is reported with the line and column of the fault. A
 
 An instrument may give a `tick_size`; without one a tick is `1`. Every price in the file — an instrument's `starting_price`, its fundamental `r_bar`, `initial_value` and `sigma_s`, a market maker's `reference_prices`, a noise trader's `limit_price`, a value trader's observation noise `sigma_n` — is written in price units and divided by the instrument's tick size on loading. A price an order can be sent at must come to a positive whole number of ticks. Settings whose names end in `_ticks` are already in ticks.
 
+The division is done in decimal, on the number as written, so that a price that is a whole number of ticks gives exactly that number. Settings may also be given relative to price, as R-11 says.
+
 ### R-05 — Each instrument has a starting price
 
 An instrument's `starting_price` is:
@@ -49,7 +51,7 @@ An instrument with no `starting_price` takes it from its fundamental `r_bar`. An
 
 ### R-06 — An instrument may have a fundamental value process
 
-An instrument's `fundamental` block gives its process (F-006): `kappa`, the reversion rate per second of simulated time, and `sigma_s`, the volatility, are required. `r_bar` and `initial_value` are optional as R-05 says. `reflection` is `NON_NEGATIVE` (the default), for a price that cannot go below zero, or `NONE`. An instrument without the block has no process and cannot be traded by a `ValueAgent`.
+An instrument's `fundamental` block gives its process (F-006): `kappa`, the reversion rate per second of simulated time, is required, and so is the volatility, given as one of `sigma_s` (in price units), `sigma_s_bps`, or `daily_volatility_pct` (R-11). `r_bar` and `initial_value` are optional as R-05 says. `reflection` is `NON_NEGATIVE` (the default), for a price that cannot go below zero, or `NONE`. An instrument without the block has no process and cannot be traded by a `ValueAgent`.
 
 ### R-07 — A population is a number of agents of one kind
 
@@ -60,11 +62,12 @@ Each entry under `populations` has a name (its key) and declares:
 | `kind` | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, or `ValueAgent`. |
 | `count` | How many agents, at least one. |
 | `instruments` | What they trade: `ALL`, `EXPLICIT([A, B])`, or a YAML list of instrument ids. |
+| `instruments_per_agent` | Optional. How many of those each agent trades; see below. |
 | `parameters` | The kind's settings; see Configuration. |
 | `private_signal` | `ValueAgent` only, and required for it: `sigma_n`, the observation noise, and `observation_rate_hz`. |
 | `market_data` | Optional. `depth`, the book depth each agent subscribes to, 0 to 10; default 5. A depth of 0 means best bid and offer and is treated as 1. |
 
-Every agent of a multi-instrument kind trades all the population's instruments, each on that instrument's own prices (F-005 R-02a). A `NoiseAgent` trades one instrument; a noise population that names several deals them out to its agents in turn.
+Every agent of a multi-instrument kind trades all the population's instruments, each on that instrument's own prices (F-005 R-02a), unless the population gives `instruments_per_agent`. Then agent `i` of `count` trades that many consecutive instruments of the population's list, starting at position `floor(i × n / count)` of the `n` and wrapping round to the start, so that the agents' windows are spread evenly and each instrument is traded by as nearly the same number of agents as the numbers allow (40 agents of 10 each over 100 instruments put four on every one). The windows must together cover every instrument, and a window may not be longer than the list. A `NoiseAgent` trades one instrument; a noise population that names several deals them out to its agents in turn, and takes no `instruments_per_agent`. The way of dividing instruments was chosen by the user on 2026-10-14 ([F-010](../010-scenario-bundles/design.md)).
 
 A `ValueAgent` believes each instrument follows the process the scenario declares for it. It cannot be given a different belief in this slice.
 
@@ -80,7 +83,7 @@ From a loaded scenario and nothing else:
 
 - `ScenarioFundamentals.engine` builds the fundamental engine with a process for each instrument that declares one;
 - `ScenarioAgents.build` constructs every agent of every population, each on a connector the caller supplies; an agent's id is its connector's;
-- `ScenarioFundamentals.subscribe` starts a value trader's observations of every instrument its population trades, at the population's noise and rate;
+- `ScenarioFundamentals.subscribe` starts a value trader's observations of every instrument it trades, at the noise its population gives for each and the population's rate;
 - `LocalScenario.assemble` does all of this for a run in one process.
 
 Assembling starts nothing. The caller registers the agents with its kernel and starts the observations.
@@ -90,6 +93,19 @@ Assembling starts nothing. The caller registers the agents with its kernel and s
 A file that uses a block this slice does not implement is refused, so that a scenario never runs with part of it silently dropped. `events`, `event_generators`, and `controls` are accepted only when empty. `latency`, `market_event_subscription`, `overrides`, `observability`, and `extends` are refused as unknown keys. An instrument selector other than `ALL` or `EXPLICIT`, such as `MATCH(...)`, is refused by name.
 
 `scenario.duration` and `scenario.time_mode` are validated and recorded on the loaded scenario. Loading does nothing with them; the `run` command of [F-008](../008-running-a-scenario/requirements.md) stops at the duration and refuses `ACCELERATED`. `ACCELERATED` with an ongoing duration is refused, as ADR-009 requires.
+
+### R-11 — Instruments may come from a table, and settings may be relative to price
+
+Added by [F-010](../010-scenario-bundles/requirements.md) (R-03, R-04), and specified in full in [api-contracts.md](../../system/api-contracts.md) sections 4.8 and 4.9.
+
+- `instruments` may be `{ table: <file> }` in place of a list: every row of a CSV file beside the scenario is an instrument, its `symbol` the id and its `price` the starting price, with one `tick_size`, `lot_size`, `asset_class`, and `fundamental` block for them all. Every other column is a figure settings may read.
+- A setting that may differ between instruments has an absolute key and, where it makes sense, a relative one: `half_spread_ticks` or `half_spread_bps`, `quote_size` or `quote_notional`. Either key takes a number for every instrument, `{ per_instrument: { ... } }`, or `{ column: <name>, times: <factor> }` reading the table. Two keys of one setting are refused.
+- Expansion happens on loading. A computed number of ticks is rounded to the nearest tick and a computed size to the nearest lot, and neither goes below its minimum. The loaded `Scenario` holds the result, per instrument, so that a scenario written with relative forms and the same scenario written out in full are equal.
+- An instrument's `lot_size` (default 1) is the step a size given as a notional amount is rounded to.
+
+### R-12 — A loaded scenario can be written out in full
+
+`ScenarioWriter` writes a loaded scenario as `scenario.yaml` text with every instrument listed and every setting in ticks and shares: one number where every instrument has the same value, `per_instrument` where they differ, and no relative or table form. Loading what it writes gives an equal `Scenario`. `validate --expand` prints it ([F-008](../008-running-a-scenario/requirements.md)).
 
 ## Acceptance Criteria
 
@@ -106,6 +122,9 @@ A file that uses a block this slice does not implement is refused, so that a sce
 | AC-09 | The engine carries a process for each instrument that declares one, and a value trader is subscribed to every instrument its population trades. | Unit (`ScenarioFundamentalsTest`) |
 | AC-10 | One call assembles the engine and the agents, and starts observations for the agents that have them. | Unit (`LocalScenarioTest`) |
 | AC-11 | The agent-behaviours, price-discovery, and two-instrument smokes run from scenario files, with no agent or engine constructed in the test, and pass; in the two-instrument smoke each market opens at its own configured starting price. | Integration (`AgentBehavioursSmokeTest`, `FundamentalValueSmokeTest`, `TwoInstrumentSmokeTest`) |
+| AC-12 | Instruments are read from a table, and each bad row is refused naming its line. Each form of R-11 expands per instrument with its rounding and minimums; two forms of one setting, a form a setting does not take, and a missing or extra `per_instrument` entry are refused. | Unit (`ScenarioFormsTest`) |
+| AC-13 | With `instruments_per_agent`, each agent trades its own evenly spaced window and is observed on only that; windows that leave an instrument untraded or do not fit are refused. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`) |
+| AC-14 | A scenario written with table and relative forms equals the same scenario written out by hand, its agents send the same orders and its value traders get the same observations from the same seed, and every scenario the writer writes loads back equal. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`) |
 
 ## Configuration
 
@@ -122,22 +141,27 @@ The scenario file. Keys marked * are required.
 | `instruments[]` | `id` * | Symbol, unique in the scenario. |
 | | `asset_class` | Recorded only. |
 | | `tick_size` | Price of one tick; default 1. |
+| | `lot_size` | The step a notional size is rounded to; default 1. |
 | | `starting_price` | See R-05. Required unless `fundamental.r_bar` is given. |
-| `instruments[].fundamental` | `kappa` *, `sigma_s` * | Reversion per second and volatility. |
+| `instruments` as a table | `table` *, `tick_size`, `lot_size`, `asset_class`, `fundamental` | R-11. |
+| `instruments[].fundamental` | `kappa` * | Reversion per second. |
+| | `sigma_s`, `sigma_s_bps`, or `daily_volatility_pct` * | Volatility: in price units, in basis points of price, or as a percentage over a session. |
+| | `session_length` | With `daily_volatility_pct`; default `6h30m`. |
 | | `r_bar` | Long-term mean; default the starting price. |
 | | `initial_value` | Value at the start; default the starting price. |
 | | `reflection` | `NON_NEGATIVE` (default) or `NONE`. |
-| `MarketMakerAgent` parameters | `half_spread_ticks` *, `quote_size` *, `inventory_limit` * | Distance from fair value to each quote, size shown, and the position beyond which a side is withdrawn. |
-| | `skew_lot_size`, `skew_ticks_per_lot`, `max_skew_ticks` | Inventory skew; defaults are the quote size, 1, and the half spread. |
+| any population | `instruments_per_agent` | R-07. |
+| `MarketMakerAgent` parameters | `half_spread_ticks` or `_bps` *, `quote_size` or `quote_notional` *, `inventory_limit` or `_notional` * | Distance from fair value to each quote, size shown, and the position beyond which a side is withdrawn. |
+| | `skew_lot_size` or `skew_lot_notional`, `skew_ticks_per_lot` or `skew_bps_per_lot`, `max_skew_ticks` or `max_skew_bps` | Inventory skew; defaults are the quote size, 1, and the half spread. |
 | | `requote_interval` | Default `100ms`. |
 | | `reference_prices` | Map of instrument to the price to quote around; default each instrument's starting price. |
-| `MomentumAgent` parameters | `short_window` *, `long_window` *, `order_size` *, `max_position` *, `wakeup_rate_hz` * | As F-005. |
-| `NoiseAgent` parameters | `wakeup_rate_hz` *, `order_size` * | Arrival rate and order size. |
+| `MomentumAgent` parameters | `short_window` *, `long_window` *, `order_size` or `order_notional` *, `max_position` or `max_position_notional` *, `wakeup_rate_hz` * | As F-005. |
+| `NoiseAgent` parameters | `wakeup_rate_hz` *, `order_size` or `order_notional` * | Arrival rate and order size. |
 | | `order_type` | `MARKET` (default) or `LIMIT`. |
 | | `limit_price` | With `LIMIT`; default the instrument's starting price. |
 | | `stop_after_wakeups` | Default 0, never. |
-| `ValueAgent` parameters | `threshold_ticks` *, `order_size` *, `max_position` *, `wakeup_rate_hz` * | As F-006. |
-| `private_signal` | `sigma_n` *, `observation_rate_hz` * | Observation noise, in price units, and rate. |
+| `ValueAgent` parameters | `threshold_ticks` or `threshold_bps` *, `order_size` or `order_notional` *, `max_position` or `max_position_notional` *, `wakeup_rate_hz` * | As F-006. |
+| `private_signal` | `sigma_n` or `sigma_n_bps` *, `observation_rate_hz` * | Observation noise, in price units or basis points, and rate. |
 | `market_data` | `depth` | Default 5. |
 
 ## Edge Cases
@@ -166,7 +190,7 @@ Each of these is part of ADR-009 and left for a later slice:
 - **Line and column on validation problems** — problems carry a path. Only YAML syntax errors carry a line and column.
 - **Per-kind schemas supplied by an `AgentFactory` SPI** — the four kinds' parameter schemas are files in `simulator-config`, referenced from the master schema by `$ref`.
 - **A value trader with wrong beliefs** — a `ValueAgent`'s view of the process is always the scenario's.
-- **Parameters in basis points** — ADR-009's examples use `spread_bps` and `threshold_bps`. The kinds take ticks.
+- **Parameters in basis points** — built by F-010 as R-11 describes: the kinds still take ticks, and a scenario's basis points are converted on loading. ADR-009's own key names (`spread_bps`) differ from the ones built (`half_spread_bps`).
 
 ### ADR-009's example scenarios
 

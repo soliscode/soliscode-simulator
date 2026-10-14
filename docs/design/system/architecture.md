@@ -72,7 +72,7 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | `simulator-kernel` | `Scheduler` and `DefaultScheduler` (the discrete-event scheduler), `AgentKernel` (per-agent mailboxes, the per-agent guard, lifecycle, the failure rule), `WallClockPacer`. | **Built**. The `LatencyApplier` of ADR-008 is **Designed**. |
 | `simulator-connector` | The FIX 4.4 connector. `ArtioConnectorBootstrap` (one Aeron `MediaDriver`, Artio `FixEngine` and `FixLibrary` per JVM, the poll thread, the timer thread, the library lock), `ArtioMarketConnector` (one per agent), `ArtioSessionSender` (outbound encoding), `ArtioInboundSessionHandler` and `InboundMarketDataDecoder` (inbound decoding and per-instrument books), `Reconnector` with `ReconnectPolicy`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`. FIX codecs are generated at build time from `src/main/resources/fix/FIX44.xml`. | **Built**. TLS, drop copy, and unsubscribe are **Designed**. |
 | `simulator-agents-core` | `TradingAgent` (order tracking, position and profit and loss, market view) with `OrderTracker`, `PositionBook`, `OpenOrder`. The behavioural bases `LiquidityProviderAgent` and `LiquidityTakerAgent`. Four kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents`, which builds agents from a loaded scenario. | **Partly built**: four kinds. `ExecutionAlgoAgent` and eight further kinds from [ADR-005](decisions/005-agent-taxonomy.md) are **Designed**. |
-| `simulator-config` | `Scenario` and `Deployment` (immutable models), `ScenarioLoader` and `DeploymentLoader` (Jackson YAML, then JSON Schema, then cross-checks), `KindParameters`, `AgentKind`, `SeedSource`, and the JSON Schemas under `src/main/resources/schemas/`. | **Partly built**: a subset of ADR-009's blocks. See section 8. |
+| `simulator-config` | `Scenario` and `Deployment` (immutable models), `ScenarioLoader` and `DeploymentLoader` (Jackson YAML, then JSON Schema, then cross-checks, then expansion of instrument tables and relative parameters), `BundleLoader` for a scenario bundle, `ScenarioWriter` for a scenario written out in full, `KindParameters`, `AgentKind`, `SeedSource`, and the JSON Schemas under `src/main/resources/schemas/`. | **Partly built**: a subset of ADR-009's blocks. See section 8. |
 | `simulator-controller` | `FundamentalEngine`, `OrnsteinUhlenbeckProcess`, `FundamentalParameters`, `SimulationClock` (the engine's own view of time), `ScenarioFundamentals` (builds the engine from a scenario). | **Partly built**. `EventTimeline`, `AgentRegistry`, `MarketLauncher`, and report aggregation are **Designed**. |
 | `simulator-control` | A `package-info.java` only. Reserved for the control-plane SBE schemas. | **Designed** (empty) |
 | `simulator-metrics` | A `package-info.java` only. | **Designed** (empty) |
@@ -428,7 +428,9 @@ The lock is fair so that a sender waits for at most one poll. It is reentrant, s
 |------|------|---------|--------|
 | Scenario file, any name, conventionally `scenario.yaml` | What runs: instruments, fundamental value processes, agent populations, duration, seed. | `ScenarioLoader` in `simulator-config` | **Partly built** |
 | Deployment file, conventionally `deployment.yaml` | Where it runs: the market's address, session mode, session names. | `DeploymentLoader` in `simulator-config` | **Partly built** |
-| `schemas/scenario.schema.json`, `schemas/deployment.schema.json`, `schemas/agents/*.schema.json` in `simulator-config/src/main/resources/` | The shape of the two files (JSON Schema, Draft 2020-12). One schema per agent kind for its `parameters`. | The loaders | **Built** |
+| Instrument table, named by the scenario, conventionally `instruments.csv` | One row per instrument: its symbol, price, and figures the scenario's parameters may read ([F-010](../features/010-scenario-bundles/requirements.md) R-03). | `ScenarioLoader` | **Built** |
+| Scenario bundle: a directory of `scenario.yaml`, `deployment.yaml`, and, when used, the instrument table and `market.yaml` | One scenario as a whole, checked together ([F-010](../features/010-scenario-bundles/requirements.md) R-02). | `BundleLoader` in `simulator-config` | **Partly built**: `market.yaml` is checked and not yet used |
+| `schemas/scenario.schema.json`, `schemas/deployment.schema.json`, `schemas/agents/*.schema.json` in `simulator-config/src/main/resources/` | The shape of the two files (JSON Schema, Draft 2020-12). One schema per agent kind for its `parameters`, and `agents/forms.schema.json` for the forms a per-instrument parameter takes. | The loaders | **Built** |
 | `config/checkstyle/checkstyle.xml` | Checkstyle rules, including the isolation rules of [constitution.md, section 7](constitution.md#7-isolation-rules). | The build | **Built** |
 | `simulator-connector/src/main/resources/fix/FIX44.xml` | The FIX 4.4 dictionary the codecs are generated from. | The build | **Built** |
 | `simulator-integration-test/src/test/resources/application-topology-a.yml` | The embedded market's configuration for tests: instruments, firms, and the three agents' sessions. | The test fixture | **Built** (test only) |
@@ -499,14 +501,15 @@ The session-naming keys and `market_data_requests` are additions made by F-009. 
 **Built** ([F-008](../features/008-running-a-scenario/requirements.md), [F-009 R-08](../features/009-deployment-configuration/requirements.md)). The entry point is the class `com.soliscode.simulator.cli.SimulatorCli`. There is no packaged executable or script.
 
 ```
-simulator validate <scenario.yaml> [<deployment.yaml>]
+simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
+simulator validate <bundle directory> [--expand]
 simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
 simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
               [--market-comp-id <id>] [--session-prefix <text>] [--first-session <n>]
               [--step-ms <n>] [--md-requests per-instrument|combined]
 ```
 
-`validate` connects to nothing. With a deployment file, `run` takes everything about the market and the sessions from the file and accepts only `--step-ms` beside it. Without one, the options are turned into an equivalent `Deployment` of split sessions, so there is a single path through the runner. The `report` and `stitch` commands of ADR-009 and ADR-010 are **Designed**.
+`validate` connects to nothing. Given a directory it reads a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md)), and `--expand` prints the scenario written out in full. `run` does not take a bundle; F-010's `up` command, which will, is **Designed**. With a deployment file, `run` takes everything about the market and the sessions from the file and accepts only `--step-ms` beside it. Without one, the options are turned into an equivalent `Deployment` of split sessions, so there is a single path through the runner. The `report` and `stitch` commands of ADR-009 and ADR-010 are **Designed**.
 
 ### 8.5 Settings that are not in any file
 

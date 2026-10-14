@@ -2,7 +2,7 @@
 
 > See [design.md](design.md) for design decisions and approach, and [market-requests.md](market-requests.md) for what this feature needs from the market project.
 
-**Status: Designed.** Nothing in this document is built. It records decisions made with the user on 2026-10-13 and the rules the tasks that build it (T-0054 to T-0060) are to meet. Where the code and this document later disagree, the code and the feature documents of what was built say what exists.
+**Status: Partly built.** R-01 to R-04 are built (T-0055, 2026-10-14): bundles and their validation, the instrument table, the parameter forms, and dividing a population's instruments between its agents, with `validate` reading a bundle and printing the expanded scenario. R-05 to R-09 are designed and not built: starting the market (T-0057), the report (T-0058), and NASDAQ Mini (T-0056). The document records decisions made with the user on 2026-10-13 and 2026-10-14. Where the code and this document disagree, the code and the feature documents of what was built say what exists: the scenario format in full is in [api-contracts.md](../../system/api-contracts.md) sections 4.8 and 4.9 and [F-007](../007-scenario-configuration/requirements.md) R-11 and R-12.
 
 ---
 
@@ -16,13 +16,13 @@ The first bundle is **NASDAQ Mini**: the 100 most traded NASDAQ symbols, each tr
 
 ## Rules
 
-### R-01 — A scenario is data, and no code is written for one
+### R-01 — A scenario is data, and no code is written for one (Built)
 
 A bundle is a directory of files. Everything that distinguishes one scenario from another is in those files. The simulator has no class, branch, constant, or test fixture that exists for a particular scenario, and adding a scenario means adding a directory.
 
 A tool that turns a small source into the files of a bundle would keep to the letter of this rule and is still not the design: a bundle's files are what a person edits, and they are expanded when they are loaded (R-03), so there is no generated copy to fall out of date.
 
-### R-02 — A bundle has a fixed set of files
+### R-02 — A bundle has a fixed set of files (Built, except that `market.yaml` is not yet used)
 
 | File | Holds | Required |
 |------|-------|----------|
@@ -31,11 +31,13 @@ A tool that turns a small source into the files of a bundle would keep to the le
 | `instruments.csv` | The instrument table: one row per instrument, with the figures the scenario's parameters are derived from | When the scenario refers to it |
 | `market.yaml` | Settings for the market that the simulator does not derive: matching, risk limits, market-data depth, and whatever else the market needs to run this scenario | When the deployment launches the market |
 
-The names are fixed, so a bundle needs no manifest. A file in the directory that is none of these, and is not named by one of them, is refused: a misspelt file name must not be silently ignored.
+The names are fixed, so a bundle needs no manifest. A file in the directory that is none of these, and is not named by one of them, is refused: a misspelt file name must not be silently ignored. A name starting with a dot, such as the `.DS_Store` a file manager leaves, is not looked at. A subdirectory is refused like a stray file.
+
+As built, the table is whatever file `instruments.table` names, `instruments.csv` by convention; an `instruments.csv` the scenario does not read is refused with a message saying so. `market.yaml` is checked to be a YAML mapping and is otherwise not read until the simulator can start a market (R-05); a bundle may have one while its deployment connects to a market already running.
 
 A scenario file and a deployment file that are not in a bundle keep working exactly as they do today.
 
-### R-03 — An instrument table supplies per-instrument figures
+### R-03 — An instrument table supplies per-instrument figures (Built)
 
 `scenario.yaml` may give its instruments as a reference to the table, in place of a list:
 
@@ -47,7 +49,9 @@ instruments:
 
 The table is CSV with a header row. `symbol` and `price` are required columns. Any other column is a named figure that parameters may refer to (R-04); NASDAQ Mini's are `daily_volatility_pct`, `spread_bps`, and `adv_shares`. Every instrument in the table is an instrument of the scenario, in the table's order. A row with a missing or non-numeric required figure, a repeated symbol, or a price that is not a whole number of ticks is refused, naming the row.
 
-### R-04 — A parameter may be absolute, relative to price, or taken from the table
+As built, the table block also takes `lot_size`, `asset_class`, and a `fundamental` block applied to every row; a column need hold numbers only where a parameter reads it, so a `name` column of text is allowed; and blank lines and `#` comment lines are ignored, so that the file can carry its date and source.
+
+### R-04 — A parameter may be absolute, relative to price, or taken from the table (Built)
 
 Today a population's parameters are one set of numbers in ticks, the same for every instrument it trades. That cannot describe a market in which one symbol trades at $20 and another at $900.
 
@@ -65,6 +69,12 @@ The same forms apply to an instrument's fundamental value. In particular its vol
 Expansion happens when the scenario is loaded, and yields exactly what a scenario written out in full would: per-instrument parameters in ticks and shares. `validate` can print the expanded scenario, so that what will run can be read and compared without running it.
 
 Which parameters of which agent kinds take which forms is fixed by each kind's schema. A form a parameter does not take is refused, as an unknown key is.
+
+A fourth form, `{ per_instrument: { AAPL: 3, MSFT: 5 } }`, gives each instrument its own value. It is how a scenario is written out in full, and what `validate --expand` prints where instruments differ (chosen by the user on 2026-10-14).
+
+### R-04a — A population's instruments may be divided between its agents (Built)
+
+`instruments_per_agent: k` beside a population's `instruments` gives each agent `k` of them: agent `i` of `count` takes `k` consecutive instruments of the population's list, from position `floor(i × n / count)` of the `n`, wrapping round. The windows are spread evenly, so every instrument is traded by `floor(count × k / n)` or one more agents: 40 value traders of 10 over 100 symbols put exactly four on each. A population whose windows would leave an instrument untraded, or whose `k` exceeds its list, is refused, and so is a `NoiseAgent` population, whose agents are dealt one instrument each already. Proposed to and chosen by the user on 2026-10-14, over a seeded random sample (uneven, and able to leave a symbol untraded) and groups by a table column.
 
 ### R-05 — A deployment may start the market
 
@@ -135,15 +145,15 @@ The last row is a deliberate limit of the first version. The fundamental value o
 
 ## Acceptance Criteria
 
-These are for the tasks that build the feature. None is met today.
+These are for the tasks that build the feature. AC-01 to AC-04, and the scenario half of AC-05, are met by T-0055; the tests are named in [F-007](../007-scenario-configuration/requirements.md) AC-12 to AC-14, [F-008](../008-running-a-scenario/requirements.md) AC-16, and [F-009](../009-deployment-configuration/requirements.md) AC-11. The rest are not met.
 
 | ID | Criterion | Verification |
 |----|-----------|--------------|
-| AC-01 | A bundle directory is loaded and validated as a whole; a missing required file, a stray file, and a file that does not fit another are each refused with the reason. | Unit |
-| AC-02 | A scenario that takes its instruments from a table has every row as an instrument; a bad row is refused naming the row. | Unit |
-| AC-03 | Each parameter form of R-04 expands to the per-instrument value in ticks or shares that the rule gives, including the rounding and the minimums; two forms of one parameter, and a form a parameter does not take, are refused. | Unit |
-| AC-04 | A scenario written with relative parameters and the same scenario written out in full run identically from the same seed. | Unit |
-| AC-05 | `validate` prints the expanded scenario and the derived market configuration without starting anything. | Unit |
+| AC-01 | A bundle directory is loaded and validated as a whole; a missing required file, a stray file, and a file that does not fit another are each refused with the reason. | Unit (`BundleLoaderTest`). Met |
+| AC-02 | A scenario that takes its instruments from a table has every row as an instrument; a bad row is refused naming the row. | Unit (`ScenarioFormsTest`). Met |
+| AC-03 | Each parameter form of R-04 expands to the per-instrument value in ticks or shares that the rule gives, including the rounding and the minimums; two forms of one parameter, and a form a parameter does not take, are refused. | Unit (`ScenarioFormsTest`). Met |
+| AC-04 | A scenario written with relative parameters and the same scenario written out in full run identically from the same seed. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`). Met |
+| AC-05 | `validate` prints the expanded scenario and the derived market configuration without starting anything. | Unit (`SimulatorCliTest`). The expanded scenario is met; the market configuration is T-0057's |
 | AC-06 | The derived market configuration lists exactly the scenario's instruments and exactly the sessions the deployment names; a `market.yaml` that lists either is refused. | Unit |
 | AC-07 | `up` on a bundle that launches the market starts it, runs the scenario, and leaves no process and no session behind, when the run reaches its duration, when it is stopped, and when a logon fails. | Integration |
 | AC-08 | A market that does not become ready in time, and one that exits mid-run, each end the run with a failure that names the cause. | Integration |
@@ -153,7 +163,29 @@ These are for the tasks that build the feature. None is met today.
 
 ## Configuration
 
-To be fixed by the tasks. The keys above (`instruments.table`, the `_bps`, `_notional`, and `column` forms, `market.launch`) are the proposal. Every key the code does not implement is refused, as everywhere else in the configuration.
+Built by T-0055, and specified in full in [api-contracts.md](../../system/api-contracts.md) sections 4.3, 4.4, 4.8, and 4.9. Every key the code does not implement is refused, as everywhere else in the configuration. `market.launch` is designed (R-05) and still refused.
+
+| Where | Absolute key | Relative key | Rounded to, and at least |
+|-------|--------------|--------------|--------------------------|
+| `instruments` | a list | `{ table, tick_size, lot_size, asset_class, fundamental }` | |
+| instrument | | `lot_size` (default 1) | |
+| `fundamental` | `sigma_s` (price) | `sigma_s_bps`, or `daily_volatility_pct` with `session_length` (default `6h30m`) | not rounded |
+| `fundamental` | `kappa`, `r_bar`, `initial_value` | the `column` form | not rounded |
+| population | `instruments` | `instruments_per_agent` | |
+| `MarketMakerAgent` | `half_spread_ticks` | `half_spread_bps` | a tick, one |
+| | `quote_size` | `quote_notional` | a lot, one |
+| | `inventory_limit` | `inventory_limit_notional` | a lot, one |
+| | `skew_lot_size` | `skew_lot_notional` | a lot, one |
+| | `skew_ticks_per_lot` | `skew_bps_per_lot` | a tick, zero |
+| | `max_skew_ticks` | `max_skew_bps` | a tick, zero |
+| `MomentumAgent` | `order_size`, `max_position` | `order_notional`, `max_position_notional` | a lot, one |
+| `NoiseAgent` | `order_size` | `order_notional` | a lot, one |
+| | `limit_price` (price) | the `column` form | a whole tick, required |
+| `ValueAgent` | `threshold_ticks` | `threshold_bps` | not rounded |
+| | `order_size`, `max_position` | `order_notional`, `max_position_notional` | a lot, one |
+| `private_signal` | `sigma_n` (price) | `sigma_n_bps` | not rounded |
+
+Every key in the last three columns' rows takes a number, `per_instrument`, or `column`. Settings of the agent as a whole — `wakeup_rate_hz`, `observation_rate_hz`, `requote_interval`, the momentum windows, `order_type`, `stop_after_wakeups` — take one number and no other form: they are not about an instrument. `reference_prices` keeps its own per-instrument map.
 
 ## Edge Cases
 

@@ -60,7 +60,7 @@ Key files:
 | [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
 | [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
 | [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is designed and not built, and says so at its head |
+| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, and relative parameters are; starting the market, the report, and NASDAQ Mini are not. It says which at its head |
 
 ### Navigation Rules
 
@@ -193,7 +193,8 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 
 | Command | Does |
 |---------|------|
-| `validate <scenario> [<deployment>]` | Checks the files, and that they fit each other. Connects to nothing. |
+| `validate <scenario> [<deployment>] [--expand]` | Checks the files, and that they fit each other. Connects to nothing. `--expand` also prints the scenario written out in full, every parameter in ticks and shares. |
+| `validate <bundle directory> [--expand]` | The same for a scenario bundle (F-010): `scenario.yaml`, `deployment.yaml`, and the instrument table and `market.yaml` when used. |
 | `run <scenario> <deployment> [--step-ms <n>]` | Runs the scenario against the market the deployment names. |
 | `run <scenario> --host <h> --oe-port <p> --md-port <p> [...]` | The same, with the market given by options instead of a file. |
 
@@ -254,7 +255,7 @@ Fourteen Maven modules. The dependency graph, and what each module holds in deta
 | `simulator-kernel` | `DefaultScheduler`, `AgentKernel` (mailboxes, lifecycle, the failure rule), `WallClockPacer` |
 | `simulator-connector` | The FIX 4.4 connector over Artio: bootstrap, per-agent connector, encoding and decoding, reconnect, subscriptions. Generates the FIX codecs at build time |
 | `simulator-agents-core` | `TradingAgent` and its bases, and the four agent kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents` builds them from a scenario |
-| `simulator-config` | `Scenario` and `Deployment`, their loaders, and the JSON Schemas |
+| `simulator-config` | `Scenario` and `Deployment`, their loaders, scenario bundles and instrument tables, `ScenarioWriter`, and the JSON Schemas |
 | `simulator-controller` | `FundamentalEngine` and `ScenarioFundamentals`. The rest of the controller is not built |
 | `simulator-app` | `LocalScenario`, `ScenarioRunner`, `ArtioMarketLink`, `RunSummary`. Plain Java; there is no Spring application |
 | `simulator-cli` | `SimulatorCli`: the `validate` and `run` commands |
