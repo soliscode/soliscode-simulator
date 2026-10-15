@@ -24,9 +24,14 @@ populations:
   # Four makers on every symbol, each quoting half the symbol's typical spread either side of its
   # fair value: $50,000 a side, withdrawing a side past $2,000,000 of inventory. A maker's fair
   # value is the middle of the other makers' quotes, so prices move only as makers lean against
-  # their inventory: each $50,000 held moves a maker's quotes by 2.5% of the symbol's daily
-  # volatility, up to one day's volatility in all, so that informed buying and selling moves the
-  # price about as far as the symbol typically moves.
+  # their inventory: each $2,000,000 held moves a maker's quotes by 10% of the symbol's daily
+  # volatility (0.25% for each $50,000), up to one day's volatility in all. Makers holding
+  # inventory keep moving each other's fair values, so the price drifts while they are long or
+  # short. The skew is a whole number of ticks per lot, applied in proportion to the position, so
+  # the lot is large: with a $50,000 lot the skew of 29 low-priced or calm symbols rounded to
+  # nothing and their prices barely moved. A tenth of the first setting (2.5% per $50,000), which
+  # scattered the makers' quotes and gave spreads 2.65 times and volatility 2.4 times the table's
+  # (T-0056, 2026-10-15).
   makers:
     kind: MarketMakerAgent
     count: 4
@@ -35,8 +40,8 @@ populations:
       half_spread_bps: { column: spread_bps, times: 0.5 }
       quote_notional: 50000
       inventory_limit_notional: 2000000
-      skew_lot_notional: 50000
-      skew_bps_per_lot: { column: daily_volatility_pct, times: 2.5 }
+      skew_lot_notional: 2000000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
       max_skew_bps: { column: daily_volatility_pct, times: 100 }
       requote_interval: 250ms
 

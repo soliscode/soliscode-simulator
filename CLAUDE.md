@@ -22,6 +22,7 @@ The design is recorded in ten ADRs that describe a much larger system than has b
 ├── .claude/            — Claude Code settings (no slash commands are defined)
 ├── config/checkstyle/  — checkstyle.xml
 ├── docs/design/        — system design, reference docs, feature docs
+├── scenarios/          — scenario bundles (F-010), one directory each: nasdaq-mini/
 ├── simulator-*/        — the fourteen Maven modules
 ├── BOARD.md            — outstanding tasks
 ├── BOARD-DONE.md       — completed tasks
@@ -60,7 +61,7 @@ Key files:
 | [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
 | [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
 | [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, and relative parameters are; starting the market, the report, and NASDAQ Mini are not. It says which at its head |
+| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, relative parameters, and the NASDAQ Mini bundle are; starting the market and the report are not. It says which at its head |
 
 ### Navigation Rules
 
@@ -199,6 +200,8 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 | `run <scenario> --host <h> --oe-port <p> --md-port <p> [...]` | The same, with the market given by options instead of a file. |
 
 `run` needs a market that is already up; the simulator does not start one. Only the `validate` form has been run through `exec:java`; `run` is exercised by the integration tests, which call `SimulatorCli.execute` directly. Example files are under `simulator-integration-test/src/test/resources/scenarios/` and `deployments/`. See F-008 and F-009.
+
+**Scenario bundles** (F-010) live in `scenarios/<name>/` at the repository root: `scenario.yaml`, `deployment.yaml`, the instrument table (`instruments.csv`), and `market.yaml`. A bundle is data. No class, schema, or production resource may name a bundle or any symbol in its table, and no test may name a bundle; `BundlesNotNamedInCodeTest` in `simulator-config` scans for both. Until the orchestrator exists (T-0057) a bundle runs through the scale harness: `ScaleMeasurementTest` with `-Dscale.run=true -Dscale.bundle=$PWD/scenarios/<name>`, which writes per-instrument figures to `simulator-integration-test/target/scale/instruments-*.csv`.
 
 ## Static-Analysis Gates — Definition of Done
 
