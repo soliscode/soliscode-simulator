@@ -13,7 +13,7 @@ Related: [dependency-management.md](dependency-management.md),
 |------|--------|
 | JDK 25 | The compiler is set to `--release 25`. |
 | Maven | No wrapper is checked in, use an installed `mvn`. |
-| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (1.0.2), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
+| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (1.0.10), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
 
 No database, broker, or container is needed. Every test runs in a single JVM.
 
@@ -304,8 +304,8 @@ depends on it as an ordinary Maven artifact at test scope:
 </dependency>
 ```
 
-`market.version` is set in the root POM to one of the market's releases (1.0.2 since
-T-0056). Maven resolves it, and the market modules it pulls in at the same version, from
+`market.version` is set in the root POM to one of the market's releases (1.0.2 from
+T-0056, 1.0.10 from T-0064). Maven resolves it, and the market modules it pulls in at the same version, from
 `~/.m2`. A release gets there when the market project's release script installs it; the
 releases, and what each changes for a caller, are listed in `../market/RELEASES.md`.
 Taking a new release is a one-line change to `market.version`, followed by the full
@@ -323,20 +323,30 @@ does the embedding:
    [`application-topology-a.yml`](../../../simulator-integration-test/src/test/resources/application-topology-a.yml)
    from this module's test resources on top of the market's own configuration. Ports are
    passed as command-line arguments (`--market.order-entry.port=...`), because
-   command-line arguments outrank the profile file.
+   command-line arguments outrank the profile file. So are the market's readiness file
+   (`market.readiness-file`), its Artio and Aeron working files (`market.work-dir`), its
+   end-of-day output, and its drop-copy store, all in one `simulator-venue-*` directory in
+   the temporary folder that the fixture removes when it closes (T-0064).
 4. Opens the market for trading through its `MarketStateManager` bean. The market is started
    with `--market.clock.start=2026-01-05T12:00:00Z` and `--market.clock.anchor=<now>`, so its
    clock reads a fixed moment inside a trading day and runs at real speed from there, and
    the tests do not depend on the time of day they run at. Then waits with
-   Awaitility until both ports accept connections.
+   Awaitility for the readiness file, which the market writes once it takes logons
+   (release 1.0.4). An open port is not that signal: the acceptors bind before recovery
+   is complete.
 5. Creates an `ArtioConnectorBootstrap`, an `AgentKernel` on a `DefaultScheduler`, and
    split-mode connectors for the agents, waiting for each to reach `READY`.
 6. On `close()`: stops agents, disconnects connectors, closes the market's Spring
-   context, closes the bootstrap, shuts the thread pool down.
+   context, closes the bootstrap, shuts the thread pool down, and removes the venue's
+   directory.
 
 What `application-topology-a.yml` configures:
 
-- Two instruments, `AAPL` and `MSFT`, tick size 1.
+- Two instruments, `AAPL` and `MSFT`, with a `tick-size` of 10000, `min-price` 10000, and
+  `max-price` 10000000. The market's price settings are in its internal unit, the wire
+  price times 10,000 (release 1.0.3), and the simulator sends whole numbers of its ticks
+  as wire prices, so this is a tick of 1 and prices from 1 to 1,000 on the wire. The
+  market logs each instrument in wire terms at start-up.
 - Three firms (ids 10, 11, 12), one per agent, with order-entry sessions
   `SIM_AGENT1.OE`, `SIM_AGENT2.OE`, `SIM_AGENT3.OE`. Separate firms so that orders can
   cross without triggering self-match prevention.

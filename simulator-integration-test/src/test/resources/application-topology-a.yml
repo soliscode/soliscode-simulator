@@ -16,6 +16,11 @@
 # bcrypt hash, so no password is configured. Two instruments, AAPL and
 # MSFT, with the same trading rules, most smokes trade only AAPL.
 #
+# Prices are in the market's internal unit, the wire price x 10,000
+# (market release 1.0.3). The simulator sends whole numbers of its ticks
+# as wire prices, so a tick-size of 10000 is one simulator tick, and
+# AAPL and MSFT trade from 1 to 1,000 ticks.
+#
 # Ports default to 0 here; the smoke test overrides them with Spring
 # properties allocated via ServerSocket(0) at @BeforeEach time.
 
@@ -81,6 +86,8 @@ market:
   drop-copy:
     enabled: true
     port: 0
+    # TopologyAFixture puts this, the end-of-day output, the working files
+    # (market.work-dir) and the readiness file in a directory of its own.
     store-path: ${java.io.tmpdir}/simulator-smoke-dc-store
   rfq:
     enabled: false
@@ -107,8 +114,8 @@ market:
   instruments:
     - id: 1
       symbol: AAPL
-      tick-size: 1
-      min-price: 1
+      tick-size: 10000
+      min-price: 10000
       max-price: 10000000
       min-qty: 1
       max-qty: 10000000
@@ -116,8 +123,8 @@ market:
       shard: 0
     - id: 2
       symbol: MSFT
-      tick-size: 1
-      min-price: 1
+      tick-size: 10000
+      min-price: 10000
       max-price: 10000000
       min-qty: 1
       max-qty: 10000000

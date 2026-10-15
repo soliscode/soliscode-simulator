@@ -223,7 +223,7 @@ stateDiagram-v2
     Failed --> [*]
 ```
 
-- A subscription is confirmed only by market data arriving, because the market can lose a request sent just after logon without rejecting it. The 2 s wait is wall-clock time.
+- A subscription is confirmed only by market data arriving, because a request the market loses or ignores without rejecting it would otherwise go unnoticed. Before the market's release 1.0.4 it lost a request sent just after logon; it no longer does. The 2 s wait is wall-clock time.
 - A subscription to several instruments is one subscription to the agent. On the wire it is one request per instrument (the default) or one combined request, chosen by the deployment. Each instrument is confirmed separately, and only the silent ones are asked for again.
 - A first-time pending subscription does not hold the connector back from `READY`. One restored after a reconnect does: the connector stays `DEGRADED` until every restored subscription is confirmed or has failed.
 - A failed subscription is forgotten. The agent is told through `MarketDataSubscriptionFailedEvent` and may subscribe again.
