@@ -1,6 +1,6 @@
 # Feature 010 — Scenario bundles and orchestration: Design
 
-**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. NASDAQ Mini is built (T-0056). Starting the market, `up`, and the orchestrator behind it are built (T-0057). The report (T-0058) and an admin interface over the orchestrator are designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
+**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. NASDAQ Mini is built (T-0056). Starting the market, `up`, and the orchestrator behind it are built (T-0057). The admin interface over the orchestrator is built (T-0065). The report (T-0058) is designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
 
 ## Summary
 
@@ -105,34 +105,66 @@ The `up` command's shutdown hook, which stops `run` in order on `SIGINT` or `SIG
 - **A result.** `run()` blocks until everything the run started has stopped, and returns the final status, the summary, and, when the market caused a failure, the end of its log.
 - **A directory.** `<runs>/<scenario id>-<yyyyMMdd-HHmmss>`, which also names the run.
 
-### The admin interface (designed)
+### The admin interface (built, T-0065)
 
-An admin interface over the orchestrator is to be built with the webui framework the market's admin interface uses (`../webui`, a local project; the market's is `../market/admin-ui`). Decided with the user on 2026-10-15: the orchestrator comes first, and its design must allow the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework may be proposed to it.
+An admin interface over the orchestrator, built with the webui framework the market's admin interface uses (`../webui`, a local project; the market's is `../market/admin-ui`). Decided with the user on 2026-10-15: the orchestrator came first, and its design allowed the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework are proposed to it, in [webui-requests.md](webui-requests.md).
 
-**What the framework expects** (read on 2026-10-15, at its milestone M5). A separate process, the framework's monolith (Spring Boot 4.1, Java 25), serves the interface over its WebSocket protocol, and loads **plugin jars** for the domain: a data-source plugin (`DataSourcePlugin`) that answers subscriptions or snapshots with rows, and an action plugin (`ActionPlugin`) that carries out commands, from forms the framework generates from a JSON application definition. Rows are keyed and flat (string, integer, boolean, timestamp columns). A pull table is polled every `refreshMs`, and a plugin can ask for a refresh at once (`invalidate`). The market follows the framework's rule that the interface never shares the venue's JVM: its plugins read the venue's state from its queues or Kafka, and send commands to its REST endpoints.
-
-**How the simulator fits.** The same shape:
+**What the framework expects** (read on 2026-10-15, at its milestone M5). A separate process, the framework's monolith (Spring Boot 4.1, Java 25), serves the interface over its WebSocket protocol to a browser shell served apart from it (the framework's `client/apps/demo`), and loads **plugin jars** for the domain: a data-source plugin (`DataSourcePlugin`) that answers subscriptions or snapshots with rows, and an action plugin (`ActionPlugin`) that carries out commands, from forms the framework generates from a JSON application definition. Rows are keyed and flat. A pull table is read every `refreshMs`. The market follows the framework's rule that the interface never shares the venue's JVM, and so does the simulator.
 
 ```mermaid
 flowchart LR
-    ui["Browser"] --> mono["webui monolith"]
-    mono --> ds["simulator data-source plugin"]
-    mono --> act["simulator action plugin"]
-    ds -->|"HTTP GET, status rows"| orch["Orchestrator service"]
-    act -->|"HTTP POST, commands"| orch
+    ui["Browser shell"] --> mono["webui monolith"]
+    mono --> ds["soliscode.agent-simulator, tables"]
+    mono --> act["soliscode.agent-simulator-admin, commands"]
+    ds -->|"HTTP GET"| orch["Orchestrator service, simulator serve"]
+    act -->|"HTTP POST"| orch
     orch --> run1["BundleRun"]
     run1 --> mp["Market process"]
     run1 -->|"FIX"| mp
 ```
 
-- **An orchestrator service** (designed): a long-running simulator process holding any number of `BundleRun`s, with a small HTTP API, JSON over the JDK's own HTTP server or Spring, decided when it is built. It is the one new piece on the simulator side, and it wraps what T-0057 built: a run is a `BundleRun`, its row is its `RunStatus`, stopping it is `stop()`.
-- **Plugins** (designed): a data-source plugin and an action plugin in a new module, built as the framework's shaded `-plugin` jar against its SPI, and talking to the orchestrator service over HTTP only, as the market's plugins talk to the venue's REST endpoints. They hold no simulator state and no simulator classes beyond what they decode.
-- **Tables**, keyed and flat, read by polling with `invalidate` on a change: runs (one row per `RunStatus`); the run's market (its process, ports, exit status, the end of its log); agents (one row per agent: session, population, kind, state, fills, traded quantity, failures); and later, from the report (T-0058), instruments (price, spread, volatility against the table's targets).
-- **Commands**: validate a bundle (returns the problems as field errors), start a run (`up` without blocking: returns the run's id), stop a run, and later the controls of ADR-009. A failed run raises a notification.
+Agreed with the user on 2026-10-15, before it was built: the HTTP API, the tables, and the commands as below; the service on **Spring Boot web** (the user's choice over the JDK's own server); **one active run** at a time; and **bundles only from one directory, by name**, so that nothing a browser sends reaches the file system as a path.
 
-**What T-0057 leaves ready for it.** `BundleRun` takes its stop signal and market link from its caller and blocks only the thread that calls `run()`, so a service can run several on threads of its own. `RunStatus` is already the row. The per-agent rows need `ScenarioRunner` to expose its members while running, which its `Observer` is the place for; not done yet, since nothing reads them.
+**The orchestrator service** (`simulator serve [--port 8095] [--bundles scenarios] [--runs runs] [--step-ms 50]`, in `simulator-app`'s package `app.service`). The simulator's first Spring application, `OrchestratorApplication`, listening on 127.0.0.1 only. `RunService` does the work: lists and checks the bundles in its directory, starts a `BundleRun` on a thread of its own (refusing a second while one is active, `RUN_ACTIVE`, and an invalid bundle, `BUNDLE_INVALID`), keeps every run for the service's life, stops runs, and reads a run's agents (`BundleRun.agents()`, which `ScenarioRunner`'s `Observer.started` now feeds) and the end of its market's log. Closing the service stops every run and the markets they started. `OrchestratorController` is the HTTP API ([api-contracts.md](../../system/api-contracts.md) 6.7); a refusal is `{code, message}` with 400, 404, or 409.
 
-**For the framework, to raise when the interface is built** (not filed yet): the framework is not published to a repository (its issue #208), so the plugins build against a local install of it; the stock REST plugin cannot put an id into a URL path or send headers, which is why the market wrote its own command plugin, and the simulator would need the same; and its threading rule for plugins is not yet enforced (#207).
+**The plugins** (module `simulator-admin-ui`, a shaded `-plugin` jar). They depend on no simulator module and reach the service over HTTP only; Jackson travels inside the jar, and the SPI does not.
+
+| Plugin | Id | Serves |
+|--------|----|--------|
+| `SimulatorDataSourcePlugin` | `soliscode.agent-simulator` | Pull tables: `bundles` (key `name`), `runs` (`runId`, a `RunStatus` each), `agents` (`runId`, `agentId`), `market-log` (`runId`, `line`, the last 100 lines). A failed run raises an error notification, once |
+| `SimulatorCommandPlugin` | `soliscode.agent-simulator-admin` | `sim.bundle.validate` (problems as field errors), `sim.run.start` (returns the run id), `sim.run.stop`; a form is offered the valid bundles' names |
+
+The ids avoid `soliscode.simulator` and `soliscode.market-simulator`, which the framework's own demo data generator and test definitions use. A table maps to its data by id, or a `table.<id>` config entry, as in the market's plugins, since the monolith does not pass `sourceOptions` to a plugin.
+
+**The application definition** (`simulator-admin-ui/webui/simulator-admin.json`): four panels, each opened from the shell's catalog. **Bundles** (row actions Start run and Validate); **Runs** (row action Stop run; selecting a run emits its id on the `org.soliscode.simulator.run` context); **Agents** and **Market Log**, each narrowed to the selected run by a `filter` link on that context. Separate panels by the user's choice after looking at the first version, which had the four tables in one panel. The data sources take the service's address from `${SIMULATOR_SERVICE_URL}`.
+
+**What the framework made us work around**, written up in [webui-requests.md](webui-requests.md): a command cannot refresh a table at once (W-1), so the run tables poll every second; a table view cannot be scoped by a selection (W-2), so the per-run tables serve every run's rows and the view filters them; and the stock REST plugin could not have served any of it (W-3).
+
+**Tested.** `RunService` and the HTTP API through a real server (`OrchestratorServiceTest`); `serve` (`SimulatorCliTest`); each plugin against a stub service (`SimulatorDataSourcePluginTest`, `SimulatorCommandPluginTest`); the framework's conformance kit against the data-source plugin, with a scope and two refusals that must read alike (6 of its 17 cases run; the rest need push); the definition through the framework's own validator (`AppDefinitionTest`); and the built jar through the host's real plugin discovery (`PluginJarIT`).
+
+**Running it.** Three processes, after `mvn install` here and `mvn -P consumer-artifacts install` in `../webui`:
+
+```bash
+# 1. The orchestrator service (with the Artio flags of F-008 in MAVEN_OPTS)
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+    -Dexec.args="serve --port 8095 --bundles $PWD/scenarios"
+
+# 2. The webui monolith, with the plugin jar and the definition
+mkdir -p /tmp/simulator-webui-plugins
+cp simulator-admin-ui/target/simulator-admin-ui-1.0-SNAPSHOT-plugin.jar /tmp/simulator-webui-plugins/
+SIMULATOR_SERVICE_URL=http://127.0.0.1:8095 WEBUI_PLUGINS_DIR=/tmp/simulator-webui-plugins \
+    java -jar ~/.m2/repository/com/soliscode/webui/webui-monolith-app/0.1.0-SNAPSHOT/webui-monolith-app-0.1.0-SNAPSHOT.jar \
+    --spring.profiles.active=dev --server.port=8090 \
+    --webui.metadata.bundled=file:$PWD/simulator-admin-ui/webui/simulator-admin.json
+
+# 3. The framework's browser shell, built for the monolith's port, as the market's browser tests do
+cd ../webui/client && VITE_SWP_URL=ws://localhost:8090/swp pnpm -w run build && cd apps/demo && pnpm preview
+# then open http://localhost:4174/shell.html and add the Bundles, Runs, Agents, and Market Log panels
+```
+
+The monolith, the SPI the plugins were built against, and the shell must come from matching builds of the framework ([webui-requests.md](webui-requests.md), W-4, W-5).
+
+**Run end to end** (2026-10-15). `serve` over `scenarios/` and the monolith (`webui-monolith-app`, dev profile, port 8090) with the plugin jar and the definition: the monolith discovered both plugins. Through the service's API a NASDAQ Mini run was started (a second start was refused, `RUN_ACTIVE`), reached `RUNNING` with 84 agents in about 25 s, served its agents with fills climbing (24,014 after 20 s) and its market's log, and was stopped: `FINISHED` 2 s later, every agent `STOPPED`, the market's process gone. The browser shell then came up once rebuilt for the monolith's build ([webui-requests.md](webui-requests.md), W-4), and the user checked the panels in Chrome against a NASDAQ Mini run; at the user's request the four tables then became four panels. `AdminUiBrowserTest` (in `simulator-integration-test`, run in every `verify` by the user's decision) now drives the same steps in headless Chrome: it starts the service, the monolith with this build's plugin jar and definition, and the shell, opens the four panels, starts a run of a small launching bundle from its row, sees it reach `RUNNING`, selects it and sees its agents' fills climb and its market log, and stops it from its row.
 
 ### The tape and the report
 
@@ -281,7 +313,7 @@ sequenceDiagram
 |----------|-------------|--------|
 | Can the market trade continuously without a daily schedule, or must a run end at the close? | Answered by the market's release 1.0.5: `trading-schedule.mode: CONTINUOUS` | Answered |
 | How is a standalone market given an external configuration, and under which profile? | Answered by the market's release 1.0.4: `standalone-venue.md`; no profile | Answered |
-| The orchestrator service's HTTP API: JDK server or Spring, and its exact routes | The task that builds the admin interface | The admin interface |
+| The orchestrator service's HTTP API: JDK server or Spring, and its exact routes | Answered by the user on 2026-10-15: Spring Boot web, with the routes of api-contracts 6.7 | Answered |
 | How many agents and instruments do one simulator process and one market sustain? | Measured by T-0054: about 150 agents on 100 instruments, set by the market's market-data delivery (see Scale) | Answered |
 | How is a population assigned to overlapping subsets of the table? | Answered by T-0055: `instruments_per_agent` (see Derivation Notes) | Answered |
 | Tape by tapping the agents' market data, or by an observer session? | T-0058, starting with the tap | The report |

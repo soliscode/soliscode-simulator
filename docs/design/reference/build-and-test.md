@@ -14,6 +14,8 @@ Related: [dependency-management.md](dependency-management.md),
 | JDK 25 | The compiler is set to `--release 25`. |
 | Maven | No wrapper is checked in, use an installed `mvn`. |
 | The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (1.0.10), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
+| The webui framework, installed and built | `simulator-admin-ui` builds against `com.soliscode.webui:*:0.1.0-SNAPSHOT`, which is not published: install it from the framework checked out beside this one at `../webui` (`webui.dir` in the root POM) with `mvn -P consumer-artifacts install` there (it needs `buf` on the path). `AdminUiBrowserTest` in `simulator-integration-test`, which runs in every `verify`, also needs from that checkout the monolith jar in `server/webui-monolith-app/target/`, the client's dependencies (`pnpm install` in `client/`), and the browser shell built for the monolith on port 8090 (`VITE_SWP_URL=ws://localhost:8090/swp pnpm -w run build` in `client/`); it fails naming whichever is missing. |
+| Google Chrome, and ports 8090 and 4174 free | `AdminUiBrowserTest` drives the admin interface in headless Chrome through Playwright for Java, which uses the installed Chrome and downloads no browser. The shell's gateway port is fixed when it is built, so the monolith runs on 8090 and the shell on 4174. |
 
 No database, broker, or container is needed. Every test runs in a single JVM.
 
@@ -53,7 +55,7 @@ Notes on these:
 
 ## Module graph
 
-Fourteen modules, all children of the root POM (`com.soliscode:simulator:1.0-SNAPSHOT`,
+Fifteen modules, all children of the root POM (`com.soliscode:simulator:1.0-SNAPSHOT`,
 packaging `pom`). Arrows point from a module to what it depends on. Dotted arrows are
 test-scope dependencies.
 
@@ -88,6 +90,7 @@ graph TD
     it -.-> controller
     it -.-> config
     it -.-> marketapp[market-app, sibling project]
+    adminui[simulator-admin-ui] -.-> webui[webui framework, sibling project, provided]
     dashboards[simulator-dashboards]
 ```
 
@@ -157,7 +160,7 @@ same as a compile error. The rules below restate the "Static-Analysis Gates" sec
 
 | Gate | Modules | Configuration |
 |------|---------|---------------|
-| Checkstyle (plugin 3.3.1, engine 13.4.2) | All fourteen, main and test sources | [`config/checkstyle/checkstyle.xml`](../../../config/checkstyle/checkstyle.xml). Severity `error`, `failsOnError` true, bound to `validate` |
+| Checkstyle (plugin 3.3.1, engine 13.4.2) | All fifteen, main and test sources | [`config/checkstyle/checkstyle.xml`](../../../config/checkstyle/checkstyle.xml). Severity `error`, `failsOnError` true, bound to `validate` |
 | ErrorProne 2.39.0 | `simulator-agent-api`, `simulator-kernel`, `simulator-connector` | Root POM profile `error-prone` |
 | NullAway 0.12.3 | The same three | Runs as an ErrorProne check, `AnnotatedPackages=com.soliscode.simulator` |
 

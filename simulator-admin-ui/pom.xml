@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.soliscode</groupId>
+        <artifactId>simulator</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>simulator-admin-ui</artifactId>
+    <packaging>jar</packaging>
+    <description>The admin interface's webui plugins (F-010, T-0065): a data-source plugin and an action plugin,
+        built as a shaded -plugin jar that the webui monolith loads, reaching the simulator's orchestrator
+        service over HTTP only. No simulator module is a dependency.</description>
+
+    <properties>
+        <!-- The webui framework's version, from a local install of ../webui
+             (mvn -P consumer-artifacts install there); it is not published. -->
+        <webui.version>0.1.0-SNAPSHOT</webui.version>
+        <!-- The host's data-source SPI version. Written into the jar's manifest as SolisCode-SPI-Version,
+             which the host requires to EQUAL SimulatorDataSourcePlugin's descriptor; PluginJarIT checks. -->
+        <solis.spi.version>0.5.0</solis.spi.version>
+        <solis.action.spi.version>0.1.0</solis.action.spi.version>
+    </properties>
+
+    <dependencies>
+        <!-- The SPI the plugins implement: the host supplies it, so it is never shaded in. -->
+        <dependency>
+            <groupId>com.soliscode.webui</groupId>
+            <artifactId>webui-datasource-spi</artifactId>
+            <version>${webui.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.soliscode.webui</groupId>
+            <artifactId>webui-common</artifactId>
+            <version>${webui.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <!-- Shaded in: a plugin jar is loaded in isolation and brings what it needs. -->
+        <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
+        <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+
+        <!-- The framework's conformance kit, and its real plugin discovery for the packaging IT. -->
+        <dependency>
+            <groupId>com.soliscode.webui</groupId>
+            <artifactId>webui-datasource-tck</artifactId>
+            <version>${webui.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.soliscode.webui</groupId>
+            <artifactId>webui-plugin-host</artifactId>
+            <version>${webui.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- The framework's validator of application definitions, for AppDefinitionTest. -->
+        <dependency>
+            <groupId>com.soliscode.webui</groupId>
+            <artifactId>webui-metadata</artifactId>
+            <version>${webui.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <id>plugin-bundle</id>
+                        <phase>package</phase>
+                        <goals><goal>shade</goal></goals>
+                        <configuration>
+                            <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <shadedClassifierName>plugin</shadedClassifierName>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <artifactSet>
+                                <excludes>
+                                    <exclude>com.soliscode.webui:webui-datasource-spi</exclude>
+                                    <exclude>com.soliscode.webui:webui-common</exclude>
+                                </excludes>
+                            </artifactSet>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <manifestEntries>
+                                        <SolisCode-SPI-Version>${solis.spi.version}</SolisCode-SPI-Version>
+                                        <SolisCode-Action-SPI-Version>${solis.action.spi.version}</SolisCode-Action-SPI-Version>
+                                    </manifestEntries>
+                                </transformer>
+                            </transformers>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals><goal>integration-test</goal><goal>verify</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

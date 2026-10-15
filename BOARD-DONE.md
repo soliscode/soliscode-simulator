@@ -4,6 +4,35 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0065
+
+id: T-0065
+feature: F-010 Scenario bundles (admin interface)
+component: simulator-app + new orchestrator service and webui plugin modules + docs
+tags: orchestrator, admin-ui, webui, http, playwright
+blocked-by: []
+created: 2026-10-15
+updated: 2026-10-15
+
+**An admin interface over the orchestrator, on the webui framework**
+
+Asked for by the user on 2026-10-15, to follow T-0057: an admin interface for the orchestrator built with the webui framework the market's admin interface uses (`../webui`; the market's is `../market/admin-ui`). The framework is domain-agnostic, so everything about the simulator lives in this project; changes and fixes to the framework may be proposed to it. The design is in F-010's design, "The admin interface": an orchestrator service, a long-running simulator process holding any number of `BundleRun`s behind a small HTTP API, and a webui data-source plugin and action plugin that reach it over HTTP only, as the market's plugins reach the venue.
+
+Outcome (2026-10-15): the design was agreed with the user first (the HTTP API, tables, and commands as proposed; Spring Boot web, by the user's choice over the JDK server; one active run; bundles only from one directory, by name). `simulator serve` runs the orchestrator service, `OrchestratorApplication` in `simulator-app`'s `app.service`, the simulator's first Spring application: `RunService` holds `BundleRun`s, refuses a second active run (`RUN_ACTIVE`), and reads each run's agents, now exposed live by `ScenarioRunner.Observer.started` and `BundleRun.agents()`, and its market's log; `OrchestratorController` is the API of api-contracts 6.7. The new module `simulator-admin-ui` holds the webui plugins, `soliscode.agent-simulator` (pull tables: bundles, runs, agents, market log; a notification when a run fails) and `soliscode.agent-simulator-admin` (validate, start, stop, with field errors and the bundle choices for a form), as a shaded `-plugin` jar that uses no simulator class, and the application definition, with four panels (Bundles, Runs, Agents, Market Log) linked by the selected run, split from one panel at the user's request after they checked it in Chrome. Tested: the HTTP API through a real server, `serve`, both plugins against a stub service, the framework's TCK (6 of 17 cases apply to a pull source), the definition through the framework's validator, the jar through the host's real discovery, and, at the user's request, `AdminUiBrowserTest`: JUnit and Playwright driving headless Chrome in every `verify` through the four panels, starting a run of a launching bundle from its row, seeing it reach RUNNING, its agents' fills and its market log, and stopping it from its row. Also run by hand against NASDAQ Mini through the service (84 agents, fills, stop, market gone). What the framework made us work around is written up for it in `webui-requests.md` (W-1 a command cannot refresh a table, W-2 a table view cannot be scoped, W-3 the stock REST plugin, W-4 a shell and monolith from different builds fail silently, W-5 nothing published). F-008, F-010, api-contracts, architecture, build-and-test, dependency-management, CLAUDE.md, and AGENTS.md are updated; the build now needs the webui checkout built, Chrome, and ports 8090 and 4174 free.
+
+Acceptance criteria:
+- [x] The user agrees the design before it is built: the service's HTTP API (JDK server or Spring), its routes, and the tables and commands of the interface
+- [x] An orchestrator service runs bundles on request: starts a run without blocking and returns its id, lists runs with their `RunStatus`, stops a run, and validates a bundle returning its problems; nothing it started is left running when it is stopped
+- [x] `ScenarioRunner` exposes each agent's state, fills, and traded quantity while a run is going, for the agents table
+- [x] A data-source plugin serves at least the runs, the run's market, and the agents as keyed, flat tables, polled with `invalidate` on a change; an action plugin carries out validate, start, and stop, with field errors for a bundle's problems; a failed run raises a notification
+- [x] An application definition for the framework's monolith shows those tables and commands; the interface is run once end to end against NASDAQ Mini and what was seen is recorded
+- [x] Each table is a panel of its own, opened from the catalog (asked for by the user on 2026-10-15 after checking the first version in Chrome)
+- [x] The interface is tested in a browser with JUnit and Playwright, in every `verify`: list a bundle, start a run from its row, see its agents trade and its market log, and stop it from its row (asked for by the user on 2026-10-15)
+- [x] The plugins are packaged as the framework requires (shaded `-plugin` jar, service entry, SPI version) and tested with its TCK
+- [x] Anything in the framework that had to be worked around is written up for the webui project as a proposed change or a bug, and listed in F-010
+- [x] F-010, `architecture.md`, `api-contracts.md`, and `CLAUDE.md` with `AGENTS.md` are updated
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0057
 
 id: T-0057

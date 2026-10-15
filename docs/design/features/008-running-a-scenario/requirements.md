@@ -65,6 +65,10 @@ Each `up` makes a run directory under `--runs` (default `runs`, relative to the 
 
 The command's own output is `run`'s: on success the summary, on standard output, and exit 0, whether the run reached its duration or was stopped; on failure one line on standard error, `cannot run <bundle>: <why>`, and exit 1. When the market is the cause (it could not be started, was not ready in time, or exited during the run), the line is followed by the last 20 lines of the market's log, or a note that the log is empty. An interrupt or termination signal ends the run in order, as for `run`.
 
+### R-11 — `serve` runs the orchestrator service
+
+Added by T-0065 ([F-010 design](../010-scenario-bundles/design.md), "The admin interface"). `simulator serve [--port <n>] [--bundles <dir>] [--runs <dir>] [--step-ms <n>]` starts the orchestrator service the admin interface talks to, on 127.0.0.1 (port default 8095), and prints `Orchestrator service on http://127.0.0.1:<port>/api, running bundles from <dir>; interrupt to stop`. It runs bundles from `--bundles` (default `scenarios`) on request, one at a time ([api-contracts.md](../../system/api-contracts.md) 6.7). An interrupt or termination signal stops every run it holds, and the markets they started, then exits 0. A port already in use fails at once with exit 1. Tested by `SimulatorCliTest` and `OrchestratorServiceTest`.
+
 ### R-09 — A market maker does not trade with itself
 
 `LiquidityProviderAgent` never sends a quote to a price that would trade with the agent's own orders on the other side of the same instrument, counting each such order at the price the market last confirmed and at the price any replace in flight asks for. When both quotes move the same way, the leading side moves at once and the trailing side stops one tick short of the leading side's standing price, completing on a later requote.

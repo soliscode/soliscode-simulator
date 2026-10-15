@@ -23,7 +23,7 @@ The design is recorded in ten ADRs that describe a much larger system than has b
 ├── config/checkstyle/  — checkstyle.xml
 ├── docs/design/        — system design, reference docs, feature docs
 ├── scenarios/          — scenario bundles (F-010), one directory each: nasdaq-mini/
-├── simulator-*/        — the fourteen Maven modules
+├── simulator-*/        — the fifteen Maven modules
 ├── BOARD.md            — outstanding tasks
 ├── BOARD-DONE.md       — completed tasks
 └── pom.xml             — multi-module parent POM
@@ -61,7 +61,7 @@ Key files:
 | [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
 | [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
 | [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, relative parameters, the NASDAQ Mini bundle, and `up`, which starts the market, are; the report and the admin interface are not. It says which at its head |
+| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, relative parameters, the NASDAQ Mini bundle, `up`, which starts the market, and an admin interface on the webui framework are; the report is not. It says which at its head |
 
 ### Navigation Rules
 
@@ -181,6 +181,8 @@ mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=ClassName -Ds
 mvn -pl <module> checkstyle:check@validate
 ```
 
+`simulator-admin-ui` builds against the webui framework, which is not published: install it from `../webui` with `mvn -P consumer-artifacts install` there first. `verify` also runs `AdminUiBrowserTest`, which drives the admin interface in headless Chrome and needs from `../webui` the built monolith and the browser shell built for port 8090 (`VITE_SWP_URL=ws://localhost:8090/swp pnpm -w run build` in `../webui/client`), with ports 8090 and 4174 free; build-and-test.md lists it all. How to run the admin interface is in the F-010 design, "The admin interface", and what the framework could not do is in `docs/design/features/010-scenario-bundles/webui-requests.md`.
+
 The integration tests boot the sibling market inside the test JVM. They need a release of the market's jars (`com.soliscode:market-app`, at the version the root POM's `market.version` gives, 1.0.10 today) installed in `~/.m2` from `../market`, and the root POM's `spring.boot.version` must match the market's. The market's releases are listed in `../market/RELEASES.md`.
 
 ### Running the simulator
@@ -197,6 +199,7 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 | `validate <scenario> [<deployment>] [--expand]` | Checks the files, and that they fit each other. Connects to nothing. `--expand` also prints the scenario written out in full, every parameter in ticks and shares. |
 | `validate <bundle directory> [--expand] [--market-config]` | The same for a scenario bundle (F-010): `scenario.yaml`, `deployment.yaml`, and the instrument table and `market.yaml` when used. `--market-config` also prints the configuration a market the bundle launches would be started with. |
 | `up <bundle directory> [--step-ms <n>] [--runs <dir>]` | Runs a bundle from nothing to nothing: starts the market as a separate process if the deployment says `market.launch`, runs the scenario, and stops everything it started. The run's files go in `runs/<scenario>-<time>/`. |
+| `serve [--port <n>] [--bundles <dir>] [--runs <dir>]` | Runs the orchestrator service the admin interface talks to (HTTP on 127.0.0.1:8095), running bundles from `scenarios/` by name, one at a time, until interrupted. |
 | `run <scenario> <deployment> [--step-ms <n>]` | Runs the scenario against the market the deployment names. |
 | `run <scenario> --host <h> --oe-port <p> --md-port <p> [...]` | The same, with the market given by options instead of a file. |
 
@@ -251,7 +254,7 @@ If the language server is later set up to import the Maven build, check that `fi
 
 ## Module Structure
 
-Fourteen Maven modules. The dependency graph, and what each module holds in detail, is in [`architecture.md` section 3](docs/design/system/architecture.md).
+Fifteen Maven modules. The dependency graph, and what each module holds in detail, is in [`architecture.md` section 3](docs/design/system/architecture.md).
 
 | Module | Holds today |
 |--------|-------------|
@@ -261,7 +264,8 @@ Fourteen Maven modules. The dependency graph, and what each module holds in deta
 | `simulator-agents-core` | `TradingAgent` and its bases, and the four agent kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents` builds them from a scenario |
 | `simulator-config` | `Scenario` and `Deployment`, their loaders, scenario bundles and instrument tables, `ScenarioWriter`, and the JSON Schemas |
 | `simulator-controller` | `FundamentalEngine` and `ScenarioFundamentals`. The rest of the controller is not built |
-| `simulator-app` | `LocalScenario`, `ScenarioRunner`, `ArtioMarketLink`, `RunSummary`; `MarketConfiguration` and `MarketProcess` (a market started as a child process); `BundleRun` (the orchestrator behind `up`). Plain Java; there is no Spring application |
+| `simulator-app` | `LocalScenario`, `ScenarioRunner`, `ArtioMarketLink`, `RunSummary`; `MarketConfiguration` and `MarketProcess` (a market started as a child process); `BundleRun` (the orchestrator behind `up`); `RunService` and `OrchestratorController`, the orchestrator service behind `serve`, the one Spring application (Spring Boot web) |
+| `simulator-admin-ui` | The admin interface's webui plugins, a shaded `-plugin` jar, and its application definition in `webui/`. Talks to `serve` over HTTP only and depends on no simulator module |
 | `simulator-cli` | `SimulatorCli`: the `validate` and `run` commands |
 | `simulator-integration-test` | End-to-end tests against the market embedded in the test JVM |
 | `simulator-api`, `simulator-control`, `simulator-metrics`, `simulator-report`, `simulator-dashboards` | Empty: a `package-info.java` each, reserved for parts of the design that are not built |

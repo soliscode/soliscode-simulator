@@ -14,12 +14,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.soliscode.simulator.app.AgentStatus;
 import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.RunSummary;
@@ -76,6 +78,7 @@ public final class BundleRun {
     private final AtomicReference<RunStatus> status;
     private final List<Consumer<RunStatus>> listeners = new CopyOnWriteArrayList<>();
     private final AtomicReference<@Nullable MarketProcessException> marketExit = new AtomicReference<>();
+    private final AtomicReference<Supplier<List<AgentStatus>>> agentStatuses = new AtomicReference<>(List::of);
 
     /**
      * A run, not yet started. Its directory is created now.
@@ -130,6 +133,11 @@ public final class BundleRun {
         return status.get();
     }
 
+    /** Every agent as it is now; empty until they are started. Safe from any thread, during or after the run. */
+    public List<AgentStatus> agents() {
+        return agentStatuses.get().get();
+    }
+
     /** The run's directory. */
     public Path runDirectory() {
         return runDirectory;
@@ -172,6 +180,11 @@ public final class BundleRun {
                         public void running(final int agents) {
                             update(s -> s.withAgents(agents));
                             move(RunState.RUNNING);
+                        }
+
+                        @Override
+                        public void started(final Supplier<List<AgentStatus>> statuses) {
+                            agentStatuses.set(statuses);
                         }
 
                         @Override

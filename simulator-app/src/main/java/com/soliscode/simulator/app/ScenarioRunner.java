@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -106,6 +107,7 @@ public final class ScenarioRunner {
                     });
             LOG.info("Scenario {}: {} agents connected; starting", scenario.id(), local.members().size());
             observer.running(local.members().size());
+            observer.started(() -> agentStatuses(scenario, local, tally));
             for (final Member member : local.members()) {
                 kernel.register(member.agent());
             }
@@ -158,6 +160,20 @@ public final class ScenarioRunner {
         return state == LifecycleState.STOPPED || state == LifecycleState.FAILED;
     }
 
+    /** Every agent as it is now; safe from any thread, since it reads only atomics. */
+    private static List<AgentStatus> agentStatuses(final Scenario scenario, final LocalScenario local,
+                                                   final FillTally tally) {
+        final List<AgentStatus> statuses = new ArrayList<>();
+        for (final Member member : local.members()) {
+            final TradingAgent agent = member.agent();
+            final LifecycleState state = agent.state();
+            statuses.add(new AgentStatus(agent.id().value(), member.population(), member.index(),
+                    scenario.population(member.population()).kind().scenarioName(), state.name(),
+                    tally.fills(agent.id()), tally.tradedQuantity(agent.id()), state == LifecycleState.FAILED));
+        }
+        return statuses;
+    }
+
     private static RunSummary summarise(final Scenario scenario, final LocalScenario local, final FillTally tally,
                                         final long simulated, final boolean stopped) {
         final List<RunSummary.AgentLine> lines = new ArrayList<>();
@@ -202,6 +218,13 @@ public final class ScenarioRunner {
 
         /** Every agent's sessions are logged on and the agents are started. */
         default void running(final int agents) { }
+
+        /**
+         * Right after {@link #running}: how to read every agent as it is
+         * at any moment from now on, from any thread, even after the run
+         * has ended.
+         */
+        default void started(final Supplier<List<AgentStatus>> agents) { }
 
         /** The run has reached its duration or been asked to stop, and is shutting down. */
         default void stopping() { }
