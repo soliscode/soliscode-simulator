@@ -2,7 +2,7 @@
 
 > See [design.md](design.md) for design decisions and approach, and [market-requests.md](market-requests.md) for what this feature needs from the market project.
 
-**Status: Partly built.** R-01 to R-04 are built (T-0055, 2026-10-14): bundles and their validation, the instrument table, the parameter forms, and dividing a population's instruments between its agents, with `validate` reading a bundle and printing the expanded scenario. R-05 to R-08 are designed and not built: starting the market (T-0057) and the report (T-0058). R-09's bundle exists in `scenarios/nasdaq-mini/` and validates, and runs for eleven minutes with market data throughout on the market's release 1.0.10 (T-0064; the stall of [market-requests.md](market-requests.md) M-11 is fixed), but its figures have not yet been tuned or given acceptance bands (T-0056). The document records decisions made with the user on 2026-10-13 and 2026-10-14. Where the code and this document disagree, the code and the feature documents of what was built say what exists: the scenario format in full is in [api-contracts.md](../../system/api-contracts.md) sections 4.8 and 4.9 and [F-007](../007-scenario-configuration/requirements.md) R-11 and R-12.
+**Status: Partly built.** R-01 to R-04 are built (T-0055, 2026-10-14): bundles and their validation, the instrument table, the parameter forms, and dividing a population's instruments between its agents, with `validate` reading a bundle and printing the expanded scenario. R-05 to R-08 are designed and not built: starting the market (T-0057) and the report (T-0058). R-09's bundle is built (T-0056, 2026-10-15): `scenarios/nasdaq-mini/`, with its population and the acceptance bands of AC-10 below, measured over 30 minutes through the scale harness; AC-10 itself waits for `up` (T-0057). The document records decisions made with the user on 2026-10-13 and 2026-10-14. Where the code and this document disagree, the code and the feature documents of what was built say what exists: the scenario format in full is in [api-contracts.md](../../system/api-contracts.md) sections 4.8 and 4.9 and [F-007](../007-scenario-configuration/requirements.md) R-11 and R-12.
 
 ---
 
@@ -137,7 +137,7 @@ The first bundle, kept in this repository as an example and a test of the featur
 | Prices | In cents: a tick is one cent, and a $230.00 stock trades at 23000 ticks. The connector carries whole ticks only ([F-003 R-07](../003-market-connector/requirements.md)) |
 | Trading | Continuous only. No auctions, no phases, no trading-day schedule |
 | Duration | Open-ended: it runs until stopped |
-| Population | Fewer than 100 agents: a few market makers each quoting every symbol, and value, momentum, and noise traders spread across the symbols. The exact numbers are set after the scale measurement (T-0054) |
+| Population | Fewer than 100 agents. Decided with the user on 2026-10-14 after the scale measurement (T-0054): 4 market makers each quoting every symbol, 50 value traders and 30 momentum traders on ten symbols each (`instruments_per_agent: 10`), so five value and three momentum traders on every symbol; 84 agents. No noise traders: a `NoiseAgent` trades one symbol, so a few of them would favour a few symbols |
 | Must be right | Each symbol's price level and typical spread, and each symbol's volatility |
 | Need only be plausible | Relative activity between symbols, co-movement between symbols, and the finer statistics of returns (fat tails, volatility clustering) |
 
@@ -158,7 +158,7 @@ These are for the tasks that build the feature. AC-01 to AC-04, and the scenario
 | AC-07 | `up` on a bundle that launches the market starts it, runs the scenario, and leaves no process and no session behind, when the run reaches its duration, when it is stopped, and when a logon fails. | Integration |
 | AC-08 | A market that does not become ready in time, and one that exits mid-run, each end the run with a failure that names the cause. | Integration |
 | AC-09 | The per-instrument report's figures agree with an independent count of the same run's trades and quotes. | Unit, Integration |
-| AC-10 | NASDAQ Mini starts with `up`, lists 100 instruments, and after a settling period each symbol's price is within a stated band of its table price, and its spread and volatility within stated bands of their targets. The bands are proposed to the user with the first measurements, not chosen in advance. | Integration, run on demand |
+| AC-10 | NASDAQ Mini starts with `up`, lists 100 instruments, and over 30 minutes after 30 s of settling every symbol keeps within these bands, agreed with the user on 2026-10-15 from T-0056's first measurements: its mid within one day's volatility of its table price; its mean spread from 0.5 to 2 times the table's, or at most 5 ticks where the table's spread is under 2 ticks (a maker quotes at least a tick either side, so 2 ticks); its daily volatility, from 30-second returns, from 0.5 to 2.5 times the table's. Across the symbols, the median spread ratio and the median volatility ratio are each from 0.75 to 1.5. | Integration, run on demand. The bands are met through the scale harness (T-0056); through `up` is T-0057's |
 | AC-11 | No production class, test fixture, or schema names NASDAQ Mini or any symbol of it. | Unit (a source scan) |
 
 ## Configuration

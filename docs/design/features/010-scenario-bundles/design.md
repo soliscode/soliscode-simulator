@@ -101,19 +101,36 @@ The alternative is an observer with a market-data session of its own that trades
 
 From the tape the report computes the figures of R-08 over fixed intervals and over the run. Time-weighted figures use simulated time.
 
-### NASDAQ Mini, as built so far (T-0056)
+### NASDAQ Mini, as built (T-0056)
 
-The bundle is in `scenarios/nasdaq-mini/`: the instrument table, a scenario that names no symbol, a deployment, and `market.yaml`. It validates and expands. Its population, chosen by the user on 2026-10-14, is 4 market makers on every symbol and 50 value and 30 momentum traders on ten symbols each, through `instruments_per_agent`: 84 agents, eight takers on every symbol. No noise traders: a `NoiseAgent` trades one symbol, so 20 of them would favour 20 symbols. The symbols are 100 NASDAQ-100 members (GOOG left out for GOOGL), with figures from memory as of about mid-2025, marked approximate in the file.
+The bundle is in `scenarios/nasdaq-mini/`: the instrument table, a scenario that names no symbol, a deployment, and `market.yaml`. Its population, chosen by the user on 2026-10-14, is 4 market makers on every symbol and 50 value and 30 momentum traders on ten symbols each, through `instruments_per_agent`: 84 agents, eight takers on every symbol. No noise traders: a `NoiseAgent` trades one symbol, so 20 of them would favour 20 symbols. The symbols are 100 NASDAQ-100 members (GOOG left out for GOOGL), with figures from memory as of about mid-2025, marked approximate in the file; the user reviewed and approved the table on 2026-10-15. `BundlesNotNamedInCodeTest` checks that no production source or schema names the bundle or a symbol, and no test names the bundle (AC-11).
 
-Until T-0057 the bundle runs through the T-0054 harness: `-Dscale.bundle=<directory>` takes the scenario and session names from the bundle and the market's settings from its `market.yaml`, adds the instruments, firms, and sessions, and writes per-instrument price, spread, top-of-book size, trades, and volatility to `target/scale/instruments-*.csv`, beside the table's figures (`InstrumentTape`, a stand-in for T-0058). The integration tests run against a release of the market, not its snapshot: 1.0.2 from T-0056, 1.0.10 from T-0064.
+Until T-0057 the bundle runs through the T-0054 harness: `-Dscale.bundle=<directory>` takes the scenario and session names from the bundle and the market's settings from its `market.yaml`, adds the instruments, firms, and sessions, and writes per-instrument price, spread, top-of-book size, trades, volatility, and book changes to `target/scale/instruments-*.csv`, beside the table's figures (`InstrumentTape`, a stand-in for T-0058). The integration tests run against a release of the market, not its snapshot: 1.0.2 from T-0056, 1.0.10 from T-0064.
 
-What the first runs showed:
+**Tuning.** A maker's fair value is the middle of the other makers' quotes, so four makers hold each other still, and only inventory skew moves the price: a maker that is long shades its quotes down, the others' fair values follow, and the price drifts for as long as makers hold inventory. With the default skew (one tick a lot, at most the half spread) the price could not move and the value traders used up their positions within a minute. Three settings were measured, with every other parameter as in the bundle:
 
-- **Market data stopped** 20 to 60 seconds in on the market's release 1.0.2 (M-11). The market fixed it in 1.0.6. On 1.0.10 an eleven-minute run (T-0064) had market data in every twenty-second interval, every instrument's book changed and traded after settling, and the run was healthy throughout. In that run every mid stayed within 1.5% of its table price (median 0.27%), but spreads were a median 2.65 times the table's and volatility 2.4 times: what T-0056 tunes.
-- **Before it stops, the books look right.** In a three-minute run the median spread was 0.95 of the table's and every mid was within 0.3% of its table price.
-- **Makers anchored on each other do not move.** A maker's fair value is the middle of the other makers' quotes, so four makers hold each other still, and only inventory skew moves them. With the default skew (one tick a lot, at most the half spread) the price could not move, and the value traders used up their positions within a minute. The bundle now has makers lean on inventory by 2.5% of the symbol's daily volatility per $50,000 held, up to one day's volatility. Whether that tracks the fundamental cannot be seen until market data flows.
-- **24 symbols quote twice their typical spread** at least from a single maker: those whose typical spread is one cent, where half of it rounds to one tick each side. Nothing was raised to a minimum (each half spread was at least half a tick before rounding). The inside spread can still be one cent where makers' fair values differ.
-- **A symbol called `ON` became `true`.** YAML 1.1, which the market reads its configuration with, takes a bare `ON`, `YES`, or `NO` as a boolean, so the market listed ON Semiconductor as `true` and refused every order and subscription for it. The harness now quotes symbols; T-0057's derived configuration must quote every string it writes.
+| Skew | Spread / table, median | Volatility / table, median | |
+|------|------------------------|----------------------------|---|
+| 2.5% of daily volatility per $50,000 held | 2.65 | 2.39 | 660 s. The makers' quotes scattered: AAPL's skew was 8 ticks a fill against a one-tick spread |
+| 0.25% per $50,000 | 1.08 | 0.95 | 180 s. But for 29 low-priced or calm symbols the skew rounded to 0 ticks a lot, and their volatility was a median 0.66 of the table's |
+| 0.25% per $50,000, written as 10% per $2,000,000 | 1.14 | 1.14 | 30 minutes, the bundle's setting |
+
+The skew is a whole number of ticks per lot, applied in proportion to the position (`position × ticks per lot / lot`), so the lot is only a unit: a large lot keeps the rounding small. At $2,000,000 the smallest is WBD's 3 ticks a lot, and none is 0.
+
+**Expansion** (AC-05 of T-0056). `validate --expand` gives every symbol a half spread of at least one tick: 40 symbols' half spreads (half their table spread) were under a tick and were raised to one, so a single maker quotes them about twice their table spread; 52 quote one tick either side in all. Quote sizes run from 9 shares (BKNG) to 4,167 (WBD); the traders' $20,000 orders from 4 shares (BKNG) up; no size was raised to the one-lot minimum and no skew is 0.
+
+**The 30-minute run** (2026-10-15, market 1.0.10, 1,830 s with 30 s of settling, on the machine of [Scale](#scale) at a load average of about 16). Healthy throughout: market data in every twenty-second interval (at least 149,450 events in each), every book changing (at least 430 times a symbol) and every symbol trading (at least 2,053 trades), 1,573 messages a second sent, 1,247,752 fills, no agent behind or failed, no session dropped. Against the table, over the 100 symbols:
+
+| Figure | Min | Median | 90th percentile | Max | Band (AC-10) |
+|--------|-----|--------|-----------------|-----|--------------|
+| Mid's distance from table price, in days' volatility | 0.00 | | | 0.53 (AMAT) | 1 |
+| Spread / table, 69 symbols whose table spread is 2 ticks or more | 0.72 | 0.93 | 1.49 | 1.72 (AVGO) | 0.5 to 2 |
+| Spread in ticks, 31 symbols whose table spread is under 2 ticks | 1.52 | 2.16 | 2.87 | 4.47 (TSLA) | at most 5 |
+| Volatility / table | 0.80 | 1.14 | 1.66 | 1.97 (CMCSA) | 0.5 to 2.5 |
+
+Median spread ratio over all symbols 1.14 and median volatility ratio 1.14, both inside 0.75 to 1.5. The tightest symbols are the ones a maker cannot quote at their table spread; the calmest low-priced ones (CMCSA, INTC, EXC, KHC) are the most volatile relative to the table, as one tick of skew is a larger share of their price. The bands were proposed from this run and agreed with the user on 2026-10-15.
+
+**A symbol called `ON` became `true`.** YAML 1.1, which the market reads its configuration with, takes a bare `ON`, `YES`, or `NO` as a boolean, so the market listed ON Semiconductor as `true` and refused every order and subscription for it. The harness quotes symbols; T-0057's derived configuration must quote every string it writes.
 
 ### NASDAQ Mini, as first sketched
 

@@ -4,6 +4,34 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0056
+
+id: T-0056
+feature: F-010 Scenario bundles (NASDAQ Mini)
+component: scenarios/nasdaq-mini + docs
+tags: nasdaq-mini, bundle, data, calibration
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-15
+
+**The NASDAQ Mini bundle: 100 symbols, their figures, and a population**
+
+F-010 R-09. The bundle itself, as data: the instrument table, the scenario, the deployment, and the market settings. The table is a static snapshot assembled by hand from what is known of the 100 most traded NASDAQ symbols, dated and marked approximate, by the user's decision of 2026-10-13: it is not fetched and not generated. The population is fixed here from the ceiling T-0054 measures. Until T-0057 exists the bundle is run by the means T-0054 used; this task does not wait for the launcher.
+
+Outcome (2026-10-15): the bundle is in `scenarios/nasdaq-mini/` with a table of 100 NASDAQ-100 symbols (approximate, from memory, about mid-2025; reviewed and approved by the user on 2026-10-15), a scenario with no per-symbol number, a deployment, and market settings; 4 makers on every symbol and 50 value and 30 momentum traders on ten symbols each, 84 agents. The makers' inventory skew was tuned from 2.5% of daily volatility per $50,000 (spreads 2.65 and volatility 2.4 times the table's) to 0.25%, written as 10% per $2,000,000 so that no symbol's skew rounds to 0 ticks. The expansion raised 40 half spreads to one tick and nothing else to a minimum. A 30-minute run on market 1.0.10 was healthy throughout, with market data in every interval and every book changing; every mid stayed within 0.53 days' volatility of its table price, spreads were 0.72 to 1.72 times the table's (up to 4.47 ticks where the table's is under 2 ticks), volatility 0.80 to 1.97 times, medians 1.14 and 1.14. The user chose per-symbol bands with margin, written into F-010 AC-10: mid within 1 day's volatility, spread 0.5 to 2 times (at most 5 ticks under 2 ticks), volatility 0.5 to 2.5 times, medians 0.75 to 1.5. `BundlesNotNamedInCodeTest` scans production sources and schemas for the bundle's name and symbols, and tests for its name. The F-010 requirements and design, CLAUDE.md, and AGENTS.md (where bundles live) are updated. Earlier work on the branch (the bundle, `InstrumentTape`, the move to market 1.0.2) was merged to main early by request on 2026-10-14.
+
+Acceptance criteria:
+- [x] `scenarios/nasdaq-mini/instruments.csv` lists 100 NASDAQ symbols with `price`, `daily_volatility_pct`, `spread_bps`, and `adv_shares`, with a header comment or a note beside it giving the date of the figures, that they are approximate and from memory, not from a data feed, and what each column means
+- [x] The user reviews the table before it is relied on: the list of symbols and any figure the user knows to be wrong are corrected
+- [x] The scenario gives every parameter in relative or table form, so that no number in it belongs to one symbol
+- [x] The population is under 100 agents, sized from T-0054's results and confirmed with the user, with every symbol quoted by at least two makers and traded by several takers
+- [x] The bundle validates, and its expansion is inspected: every symbol's half spread, quote size, thresholds, and volatility are plausible, and those that rounding moved to a minimum are listed
+- [x] It runs for at least 30 minutes with every agent logged on and no agent failed, and the per-symbol price, spread, and trading are read from whatever measurement exists at the time (the report of T-0058 if built, the harness of T-0054 otherwise) and recorded
+- [x] The acceptance bands of F-010 AC-10 (how close price, spread, and volatility must come to the table) are proposed to the user from those first measurements, and the agreed bands are written into F-010
+- [x] No class, test fixture, or schema names the bundle or any of its symbols; a test scans for it (AC-11)
+- [x] F-010 is updated with the population and the bands, and `CLAUDE.md` and `AGENTS.md` say where bundles live
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0064
 
 id: T-0064
