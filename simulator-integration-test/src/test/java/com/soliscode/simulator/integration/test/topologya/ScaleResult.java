@@ -48,6 +48,12 @@ final class ScaleResult {
     long gcMillis;
     Map<String, Double> cpuCoresByGroup = new LinkedHashMap<>();
     String rejectReasons = "";
+    /** Progress intervals ({@value ScaleHarness#PROGRESS_SECONDS} s) in which no market data arrived. */
+    int marketDataStalls;
+    /** Market data events in the progress interval that had the fewest. */
+    long fewestMarketDataInInterval = -1L;
+    /** Instruments with a two-sided book whose book never changed after settling, or none quoted. */
+    int unchangedInstruments;
 
     private final ScaleRun run;
 
@@ -55,10 +61,14 @@ final class ScaleResult {
         this.run = runArg;
     }
 
-    /** Whether the run held together: everyone logged on throughout, nobody failed, nothing lost or undecodable. */
+    /**
+     * Whether the run held together: everyone logged on throughout, nobody failed, nothing lost or
+     * undecodable, market data arrived in every progress interval, and every instrument's book moved.
+     */
     boolean healthy() {
         return agentsFailed == 0 && connectorsNotReady == 0 && sessionDrops == 0L && decodeFailures == 0L
-                && sendFailures == 0L && subscriptionFailures == 0L;
+                && sendFailures == 0L && subscriptionFailures == 0L && marketDataStalls == 0
+                && unchangedInstruments == 0;
     }
 
     double sentPerSecond() {
@@ -98,6 +108,8 @@ final class ScaleResult {
                         + "  sent     %d (%.0f/s, peak %d/s), failures %d, mean send %.1f us, slowest %.1f ms;"
                         + " each maker %.1f/s at a %d ms requote interval%n"
                         + "  received %.0f/s (peak %d/s): market data %d, reports %d of which fills %d%n"
+                        + "  market data: %d of the %d s intervals had none, the fewest in one was %d;"
+                        + " instruments whose book never changed %d%n"
                         + "  refused: orders %d, cancels and replaces %d, subscriptions %d%s%n"
                         + "  agents failed %d, connectors not ready %d, session drops %d, decode failures %d,"
                         + " handler errors %d%n"
@@ -109,7 +121,8 @@ final class ScaleResult {
                 wallSeconds, sent, sentPerSecond(), peakSentPerSecond, sendFailures, meanSendMicros,
                 slowestSendMillis, makerSentPerSecondEach(), run.requoteMillis(), receivedPerSecond(),
                 peakReceivedPerSecond, marketDataEvents, executionReports,
-                fills, orderRejects, cancelRejects, subscriptionFailures, rejectReasons, agentsFailed,
+                fills, marketDataStalls, ScaleHarness.PROGRESS_SECONDS, fewestMarketDataInInterval,
+                unchangedInstruments, orderRejects, cancelRejects, subscriptionFailures, rejectReasons, agentsFailed,
                 connectorsNotReady, sessionDrops, decodeFailures, handlerErrors, worstMustDeliverBacklog,
                 bestEffortDropped, worstBestEffortDropped, meanLockQueue, peakLockQueue, heapUsedMegabytes,
                 gcMillis, systemLoadAverage, coresText());

@@ -71,7 +71,7 @@ command-line classpaths even though nothing calls them.
 | Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
 | SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
-| The market | `com.soliscode:market-app` | 1.0.2, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. See below |
+| The market | `com.soliscode:market-app` | 1.0.10, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. See below |
 | Simulator modules at test scope | `simulator-kernel` | project version | `simulator-agents-core` | Agent tests that need a real kernel |
 
 `simulator-integration-test` declares every simulator module it uses at test scope:
@@ -125,7 +125,7 @@ command-line tool (`exec:java` in `simulator-cli`) uses `exec-maven-plugin` by p
 The simulator trades against the Electronic Market, a separate Maven project expected in
 the directory `../market`, beside this repository. The two are connected in exactly one
 place: `simulator-integration-test/pom.xml` depends on
-`com.soliscode:market-app:${market.version}` at test scope, a release of the market (1.0.2).
+`com.soliscode:market-app:${market.version}` at test scope, a release of the market (1.0.10).
 
 What that means in practice:
 

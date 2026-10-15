@@ -44,7 +44,7 @@
              build however the market's working copy moves (T-0056). The
              market's releases are listed in ../market/RELEASES.md; its
              spring.boot.version must equal the one above. -->
-        <market.version>1.0.2</market.version>
+        <market.version>1.0.10</market.version>
         <jctools.version>4.0.5</jctools.version>
         <agrona.version>2.4.0</agrona.version>
         <aeron.version>1.51.0</aeron.version>

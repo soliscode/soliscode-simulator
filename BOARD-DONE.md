@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0064
+
+id: T-0064
+feature: F-010 Scenario bundles (market data at scale)
+component: simulator-integration-test + docs
+tags: market, market-data, scale, nasdaq-mini
+blocked-by: []
+created: 2026-10-14
+updated: 2026-10-15
+
+**Confirm that market data keeps flowing at NASDAQ Mini's scale once the market fixes M-11**
+
+Found by T-0056: with 84 agents on 100 instruments, the market (release 1.0.2) stops sending market data 20 to 60 seconds into a run while orders and fills carry on, every session stays up, and the market logs nothing. A temporary probe placed the stop before the simulator's Artio handler. It reproduces with T-0054's own scenario, so T-0054's "healthy" runs very likely had it too. Reported to the market project as M-11 in `market-requests.md`, with a command that reproduces it. This task waits on the market's answer; it can start when the market publishes a release that claims a fix, or answers M-11 with a setting or a change the simulator must make.
+
+Outcome (2026-10-15): the market reported every request done and released 1.0.10, and the simulator moved from 1.0.2 to it (`market.version`). Each caller-visible change in 1.0.3 to 1.0.10 was checked against the simulator; what changed is the instrument settings written in the market's internal price unit (`tick-size: 10000` is one simulator tick, in `application-topology-a.yml` and the scale harness's generated configuration), and `TopologyAFixture` waiting for the market's readiness file instead of its ports, with the market's work directory, readiness file, end-of-day output, and drop-copy store in one `simulator-venue-*` directory it removes. `FirstSubscribeSmokeTest` now checks that a subscription sent straight after logon is served with nothing sent again (F-003 AC-27 rewritten); the connector keeps its confirmation and re-send as a guard against any lost request. The settlement keys and files, the end-of-day catch-up, `OrdRejReason`, and the BusinessMessageReject needed nothing: the simulator sets, reads, or sends none of them. M-11 is fixed: NASDAQ Mini ran for 660 s with market data in all 33 twenty-second intervals, every book changing and every instrument trading, and no errors in the market's log. T-0054's measurement, repeated for 120 s each, was healthy at 84, 150, and 200 agents (200 failed on the old snapshot, M-5). The harness's "healthy" now requires market data in every interval and every book to change. No release behaved differently from its notes, so no new request was filed. Recorded in `market-requests.md` (summary table, "The market's releases, 1.0.3 to 1.0.10", "M-11 on 1.0.10") and the F-010 design's Scale section.
+
+Acceptance criteria:
+- [x] The market's answer to M-11 is recorded in `market-requests.md`, and any change it asks of the simulator (a setting in `market.yaml`, a different subscription pattern, a client change) is made
+- [x] `market.version` is moved to the release with the fix (1.0.10, the latest, which includes it), and the full `verify` passes on it
+- [x] The M-11 reproduction runs NASDAQ Mini for at least ten minutes with market data arriving throughout: the harness's market-data count grows in every 20-second progress line, and every instrument's book changes after settling
+- [x] T-0054's measurement is repeated at 84 and 150 agents with market data checked throughout, and the F-010 design's Scale section and its correction are updated with what holds
+- [x] Every caller-visible change in the market's releases after 1.0.2 (1.0.3 to 1.0.10, in `../market/RELEASES.md`) is checked against the simulator and acted on where it touches it: the instrument settings in the venue's internal price unit, the settlement keys and files, the end-of-day catch-up, the refusal codes (`OrdRejReason`), the resting-order limits, the BusinessMessageReject for unhandled messages, the readiness file and `market.work-dir` in place of polling ports, and the subscription re-send that a request served from logon makes unnecessary. What was checked and what changed is recorded in `market-requests.md`, and any difference from the release notes is filed there as a new request
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0055
 
 id: T-0055

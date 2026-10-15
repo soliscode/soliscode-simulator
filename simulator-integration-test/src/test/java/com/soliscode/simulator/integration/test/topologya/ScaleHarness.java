@@ -75,6 +75,9 @@ import com.soliscode.simulator.kernel.WallClockPacer;
  */
 final class ScaleHarness {
 
+    /** How often a run logs its progress, and the interval market data must arrive in. */
+    static final int PROGRESS_SECONDS = 20;
+
     private static final Logger LOG = LoggerFactory.getLogger(ScaleHarness.class);
 
     private static final String LOOPBACK = "127.0.0.1";
@@ -87,7 +90,7 @@ final class ScaleHarness {
     private static final long LOGOUT_WAIT_NANOS = 8_000_000_000L;
     private static final int TOP_REASONS = 6;
     private static final Path TAPES = Path.of("target", "scale");
-    private static final long PROGRESS_EVERY_NANOS = 20_000_000_000L;
+    private static final long PROGRESS_EVERY_NANOS = PROGRESS_SECONDS * 1_000_000_000L;
 
     private final ScaleRun run;
 
@@ -266,6 +269,9 @@ final class ScaleHarness {
         result.peakReceivedPerSecond = sampler.peakReceivedPerSecond;
         result.meanLockQueue = sampler.samples == 0 ? 0.0 : sampler.lockQueueTotal / (double) sampler.samples;
         result.peakLockQueue = sampler.lockQueuePeak;
+        result.marketDataStalls = sampler.marketDataStalls;
+        result.fewestMarketDataInInterval = sampler.fewestMarketDataInInterval;
+        result.unchangedInstruments = sampler.tape.unchangedInstruments();
     }
 
     private static void stopAgents(final AgentKernel kernel, final List<Member> members) {
@@ -537,6 +543,8 @@ final class ScaleHarness {
         private volatile long lockQueueTotal;
         private volatile int lockQueuePeak;
         private volatile long samples;
+        private volatile int marketDataStalls;
+        private volatile long fewestMarketDataInInterval = -1L;
 
         Sampler(final ArtioConnectorBootstrap bootstrapArg, final List<CountingConnector> connectorsArg,
                 final CountingSink sinkArg, final InstrumentTape tapeArg, final long settleNanosArg) {
@@ -571,6 +579,9 @@ final class ScaleHarness {
             final long start = System.nanoTime();
             long tapeSamples = 0L;
             long lastProgress = start;
+            long lastMarketData = 0L;
+            int stalls = 0;
+            long fewest = -1L;
             while (running.get()) {
                 LockSupport.parkNanos(SAMPLE_EVERY_NANOS / 25);
                 final int queue = bootstrap.libraryLockQueueLength();
@@ -583,10 +594,18 @@ final class ScaleHarness {
                     final boolean settled = now - start >= settleNanos;
                     tape.sample(settled, settled && tapeSamples++ % InstrumentTape.RETURN_SECONDS == 0L);
                     if (now - lastProgress >= PROGRESS_EVERY_NANOS) {
-                        LOG.info("Scale run: {} s in, {} sent, {} fills, {} market data events, {} instruments "
-                                        + "quoted since settling", (now - start) / NANOS_PER_SECOND, sentSoFar(),
-                                sink.fills.sum(), sink.marketData.sum(), tape.quotedInstruments());
+                        final long marketData = sink.marketData.sum();
+                        final long inInterval = marketData - lastMarketData;
+                        stalls += inInterval == 0L ? 1 : 0;
+                        fewest = fewest < 0L ? inInterval : Math.min(fewest, inInterval);
+                        LOG.info("Scale run: {} s in, {} sent, {} fills, {} market data events ({} in the last {} s),"
+                                        + " {} instruments quoted since settling, {} of them unchanged",
+                                (now - start) / NANOS_PER_SECOND, sentSoFar(), sink.fills.sum(), marketData,
+                                inInterval, PROGRESS_SECONDS, tape.quotedInstruments(), tape.unchangedInstruments());
                         lastProgress = now;
+                        lastMarketData = marketData;
+                        marketDataStalls = stalls;
+                        fewestMarketDataInInterval = fewest;
                     }
                     final long sent = sentSoFar();
                     final long received = sink.received();

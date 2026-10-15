@@ -53,8 +53,9 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
  * is touched concurrently.
  *
  * <p>Market-data subscriptions (F-003 R-10, R-14). A subscription that
- * has been sent is not yet one that is in effect: the market can lose a
- * request that arrives straight after logon, without a reject. So every
+ * has been sent is not yet one that is in effect: a request the market
+ * loses or ignores sends no reject. (Before the market's release 1.0.4
+ * it lost one that arrived straight after logon.) So every
  * subscription is pending until market data has arrived for each of
  * its instruments. A pending subscription is sent again when its
  * confirmation timeout passes, and reported to the agent as failed if

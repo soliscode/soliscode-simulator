@@ -164,9 +164,9 @@ final class ReconnectSmokeTest {
                 .until(() -> connector.state() == MarketConnectorState.DEGRADED);
         // READY means more than a re-established session here: the connector
         // reports it only once market data has arrived on the restored
-        // subscription. The market can lose a request sent straight after
-        // logon, in which case the connector sends it again after its
-        // confirmation timeout, so the budget covers a re-send.
+        // subscription. Before the market's release 1.0.4 it could lose a
+        // request sent straight after logon, and the connector sent it again
+        // after its confirmation timeout; the budget still covers a re-send.
         Awaitility.await("connector READY again, subscription confirmed")
                 .atMost(RESTORE_BUDGET_MS, TimeUnit.MILLISECONDS)
                 .pollInterval(10, TimeUnit.MILLISECONDS)

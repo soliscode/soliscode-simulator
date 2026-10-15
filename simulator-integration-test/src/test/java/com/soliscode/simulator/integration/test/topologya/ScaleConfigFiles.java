@@ -84,8 +84,11 @@ final class ScaleConfigFiles {
         yaml.append("  instruments:\n");
         for (int i = 0; i < symbols.size(); i++) {
             // Quoted: YAML 1.1, which the market reads, takes a bare ON, YES, or NO for a boolean.
+            // Prices are in the market's unit, the wire price x 10,000 (release 1.0.3), and the
+            // simulator sends whole ticks as wire prices: one tick, up to 100,000,000 ticks.
             yaml.append("    - { id: ").append(i + 1).append(", symbol: \"").append(symbols.get(i))
-                    .append("\", tick-size: 1, min-price: 1, max-price: 1000000000000, min-qty: 1, max-qty: 10000000,")
+                    .append("\", tick-size: 10000, min-price: 10000, max-price: 1000000000000, min-qty: 1,")
+                    .append(" max-qty: 10000000,")
                     .append(" lot-size: 1, shard: 0 }\n");
         }
         yaml.append("  firms:\n");

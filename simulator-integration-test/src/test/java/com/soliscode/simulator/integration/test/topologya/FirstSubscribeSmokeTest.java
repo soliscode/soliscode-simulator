@@ -21,32 +21,29 @@ import com.soliscode.simulator.connector.SubscriptionConfirmPolicy;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * First-time subscription smoke (F-003 R-14 / T-0029). The market
- * answers a client's Logon before its market-data library has acquired
- * the session, and drops whatever the client sends in between without
- * a reject. An agent that subscribes the moment its connector is
- * {@code READY} can lose its request that way.
+ * First-time subscription smoke (F-003 R-14 / T-0029, T-0064). Before
+ * the market's release 1.0.4 it answered a client's Logon before its
+ * market-data library had acquired the session, and dropped whatever
+ * the client sent in between without a reject, so an agent that
+ * subscribed the moment its connector was {@code READY} could lose its
+ * request, and only the connector sending it again recovered it. Since
+ * 1.0.4 the market hands the session to its library at logon, and a
+ * request sent straight after the Logon reply is served.
  *
- * <p>To make that loss happen, the market's market-data library is
- * slowed to poll once every {@value #MARKET_MD_POLL_IDLE_MS} ms, so it
- * has not noticed the new session when the agent's request arrives.
- * The test checks that the agent receives market data anyway, and that
- * it did so because the connector sent the request again.
+ * <p>The market's market-data library is slowed to poll once every
+ * {@value #MARKET_MD_POLL_IDLE_MS} ms, which made the loss all but
+ * certain before. The test checks that the agent's first request is
+ * served, with no request sent again.
  */
 final class FirstSubscribeSmokeTest {
 
-    /// The market drops what a client sends between its logon and the
-    /// market-data library first noticing the session, which happens on
-    /// that library's next poll. The agent subscribes a millisecond or two
-    /// after logon, so with a poll this slow the chance of the library
-    /// noticing first is about one in a thousand.
+    /// The market's market-data library polls this seldom. Before 1.0.4 a request sent
+    /// a millisecond or two after logon was then lost about 999 times in 1,000.
     private static final int MARKET_MD_POLL_IDLE_MS = 3_000;
-    private static final long CONFIRM_TIMEOUT_MS = 1_000L;
-    /// Enough requests to outlast the two slow polls the market needs to
-    /// notice and then acquire the session.
-    private static final int MAX_SENDS = 12;
+    /// Longer than the market can take to answer: two of its slow polls and some.
+    private static final long CONFIRM_TIMEOUT_MS = 10_000L;
+    private static final int MAX_SENDS = 2;
     private static final int MD_DEPTH = 5;
-    private static final String MD_COMP_ID = TopologyAFixture.AGENT1_ID + ".MD";
 
     @Nullable private TopologyAFixture fixture;
 
@@ -66,7 +63,7 @@ final class FirstSubscribeSmokeTest {
     }
 
     @Test
-    void subscriptionSentBeforeMarketAcquiresSessionStillTakesEffect() {
+    void subscriptionSentRightAfterLogonIsServed() {
         final TopologyAFixture f = fixture;
         assertThat(f).isNotNull();
 
@@ -80,27 +77,18 @@ final class FirstSubscribeSmokeTest {
                         List.of(TopologyAFixture.INSTRUMENT), MD_DEPTH, /* includeTrades */ false,
                         /* incremental */ false));
         f.register(subscriber);
-        final boolean acquiredWhenSubscribed = f.marketHasAcquiredMarketDataSession(MD_COMP_ID);
 
-        // Necessary for the loss, though not sufficient by itself: the
-        // request went out before the market had the session.
-        assertThat(acquiredWhenSubscribed)
-                .as("market had already acquired the MD session when the agent subscribed")
-                .isFalse();
-
-        Awaitility.await("market data reaches the agent despite the lost request")
-                .atMost(CONFIRM_TIMEOUT_MS * MAX_SENDS + 5_000L, TimeUnit.MILLISECONDS)
+        Awaitility.await("market data for the first request")
+                .atMost(CONFIRM_TIMEOUT_MS - 1_000L, TimeUnit.MILLISECONDS)
                 .pollInterval(50, TimeUnit.MILLISECONDS)
                 .until(() -> subscriber.receivedMarketData() >= 1L);
 
         final MarketDataEvent event = subscriber.lastMarketData();
         assertThat(event).isNotNull();
         assertThat(event.instrument()).isEqualTo(TopologyAFixture.INSTRUMENT);
-        // The proof that the first request was lost and the retry is what
-        // worked: market data arrived only after a re-send.
         assertThat(connector.subscriptionResends())
-                .as("the subscription was sent again after the first request went unanswered")
-                .isPositive();
+                .as("requests sent again because the first went unanswered")
+                .isZero();
         assertThat(f.inboundDecodeFailures()).as("inbound messages that failed to decode").isZero();
     }
 }

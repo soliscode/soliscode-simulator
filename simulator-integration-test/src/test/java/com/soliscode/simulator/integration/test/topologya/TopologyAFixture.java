@@ -3,15 +3,17 @@ package com.soliscode.simulator.integration.test.topologya;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
@@ -70,6 +72,8 @@ final class TopologyAFixture implements AutoCloseable {
     private static final String MARKET_COMP_ID = "MARKET";
     private static final long LOGOUT_WAIT_NANOS = 6_000_000_000L;
     private static final String LOOPBACK = "127.0.0.1";
+    /// The file the market writes once it takes logons (`market.readiness-file`, release 1.0.4).
+    private static final String READY_FILE = "market.ready";
 
     private final ConfigurableApplicationContext marketContext;
     private final ArtioConnectorBootstrap bootstrap;
@@ -78,6 +82,7 @@ final class TopologyAFixture implements AutoCloseable {
     private final AgentKernel kernel;
     private final int oePort;
     private final int mdPort;
+    private final Path venueDirectory;
     @Nullable private ArtioMarketConnector connector1;
     @Nullable private ArtioMarketConnector connector2;
     @Nullable private ArtioMarketConnector connector3;
@@ -87,7 +92,8 @@ final class TopologyAFixture implements AutoCloseable {
     private TopologyAFixture(final ConfigurableApplicationContext marketContextArg,
                              final ArtioConnectorBootstrap bootstrapArg,
                              final int oePortArg,
-                             final int mdPortArg) {
+                             final int mdPortArg,
+                             final Path venueDirectoryArg) {
         this.marketContext = marketContextArg;
         this.bootstrap = bootstrapArg;
         this.scheduler = new DefaultScheduler();
@@ -96,6 +102,7 @@ final class TopologyAFixture implements AutoCloseable {
         this.ledger = new FillLedger(kernel);
         this.oePort = oePortArg;
         this.mdPort = mdPortArg;
+        this.venueDirectory = venueDirectoryArg;
     }
 
     /**
@@ -144,35 +151,57 @@ final class TopologyAFixture implements AutoCloseable {
         // profile group is active. Port overrides go in via command-
         // line args because profile-YAML properties outrank
         // SpringApplicationBuilder.properties(Map) (DefaultProperties).
-        final ConfigurableApplicationContext market = new SpringApplicationBuilder(MarketApplication.class)
-                .profiles("topology-a")
-                .web(WebApplicationType.NONE)
-                .run(marketArgs(oePort, mdPort, dcPort, extraMarketArgs));
+        final Path venue = createVenueDirectory();
+        final ConfigurableApplicationContext market;
+        try {
+            market = new SpringApplicationBuilder(MarketApplication.class)
+                    .profiles("topology-a")
+                    .web(WebApplicationType.NONE)
+                    .run(marketArgs(oePort, mdPort, dcPort, venue, extraMarketArgs));
+        } catch (final RuntimeException e) {
+            deleteQuietly(venue);
+            throw e;
+        }
 
-        // Open the market so submitted orders book / match instead of
-        // rejecting with "Market not open for trading".
-        market.getBean(MarketStateManager.class).open();
-
-        awaitPort("market OE port bind", oePort);
-        awaitPort("market MD port bind", mdPort);
+        try {
+            // Open the market so submitted orders book / match instead of
+            // rejecting with "Market not open for trading".
+            market.getBean(MarketStateManager.class).open();
+            awaitReady(venue.resolve(READY_FILE));
+        } catch (final RuntimeException e) {
+            closeQuietly("market context", market::close);
+            deleteQuietly(venue);
+            throw e;
+        }
 
         final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(bootstrapConfig);
         try {
-            return new TopologyAFixture(market, bootstrap, oePort, mdPort);
+            return new TopologyAFixture(market, bootstrap, oePort, mdPort, venue);
         } catch (final RuntimeException e) {
             closeQuietly("bootstrap", bootstrap::close);
             closeQuietly("market context", market::close);
+            deleteQuietly(venue);
             throw e;
         }
     }
 
-    private static String[] marketArgs(final int oePort, final int mdPort, final int dcPort,
+    /**
+     * The command-line arguments for the market. Its working files, its
+     * readiness file, its end-of-day output, and its drop-copy store go
+     * under {@code venue},
+     * which the fixture removes when it closes (releases 1.0.4, 1.0.7).
+     */
+    private static String[] marketArgs(final int oePort, final int mdPort, final int dcPort, final Path venue,
                                        final String... extra) {
         final List<String> args = new ArrayList<>(List.of(
                 "--spring.main.banner-mode=off",
                 "--market.order-entry.port=" + oePort,
                 "--market.market-data.port=" + mdPort,
                 "--market.drop-copy.port=" + dcPort,
+                "--market.readiness-file=" + venue.resolve(READY_FILE),
+                "--market.work-dir=" + venue.resolve("work"),
+                "--market.eod.output-dir=" + venue.resolve("eod"),
+                "--market.drop-copy.store-path=" + venue.resolve("drop-copy"),
                 // The market acts by the time of day: started outside its trading hours it closes
                 // every instrument and runs the end of day, and every order is refused. So it is
                 // given a clock that reads a fixed moment inside a trading day when it starts and
@@ -291,15 +320,6 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
-     * Whether the market's market-data library has taken over the given
-     * client's session. Until it has, the market drops whatever the
-     * client sends on that session.
-     */
-    boolean marketHasAcquiredMarketDataSession(final String clientCompId) {
-        return marketContext.getBean(MdArtioSessions.class).isAcquired(MARKET_COMP_ID, clientCompId);
-    }
-
-    /**
      * Have the market log out and disconnect one of the simulator's
      * order-entry sessions, as a venue dropping a client would.
      *
@@ -383,6 +403,7 @@ final class TopologyAFixture implements AutoCloseable {
         closeQuietly("market context", marketContext::close);
         closeQuietly("bootstrap", bootstrap::close);
         fjp.shutdownNow();
+        deleteQuietly(venueDirectory);
     }
 
     private ArtioMarketConnector openConnector(final String agentId) {
@@ -405,19 +426,32 @@ final class TopologyAFixture implements AutoCloseable {
         return c;
     }
 
-    private static void awaitPort(final String alias, final int port) {
-        Awaitility.await(alias)
-                .atMost(20, TimeUnit.SECONDS)
-                .pollInterval(100, TimeUnit.MILLISECONDS)
-                .until(() -> portIsOpen(port));
+    private static Path createVenueDirectory() {
+        try {
+            return Files.createTempDirectory("simulator-venue-");
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
-    private static boolean portIsOpen(final int port) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(LOOPBACK, port), 200);
-            return true;
-        } catch (final IOException ignored) {
-            return false;
+    /** Wait for the market to say it takes logons: its readiness file, not its ports opening. */
+    private static void awaitReady(final Path readyFile) {
+        Awaitility.await("market ready (" + readyFile + ")")
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> Files.exists(readyFile));
+    }
+
+    private static void deleteQuietly(final Path directory) {
+        if (!Files.exists(directory)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (final Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(path);
+            }
+        } catch (final IOException e) {
+            LOG.warn("could not remove the venue directory {}", directory, e);
         }
     }
 

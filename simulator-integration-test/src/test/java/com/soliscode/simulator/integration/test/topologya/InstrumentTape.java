@@ -90,6 +90,15 @@ final class InstrumentTape {
         }
     }
 
+    /** How many instruments have had a two-sided book since the settling period ended, and it never changed. */
+    int unchangedInstruments() {
+        int unchanged = 0;
+        for (final Figures of : figures.values()) {
+            unchanged += of.changes() == 0 ? 1 : 0;
+        }
+        return unchanged;
+    }
+
     /** How many instruments have had a two-sided book since the settling period ended. */
     int quotedInstruments() {
         int quoted = 0;
@@ -110,7 +119,7 @@ final class InstrumentTape {
         final List<String> lines = new ArrayList<>();
         lines.add("symbol,price_target,mid_first,mid_last,mid_vs_target_pct,spread_ticks,spread_bps,"
                 + "spread_bps_target,top_size,trades,volume,vwap,volatility_daily_pct,volatility_target_pct,"
-                + "returns,samples");
+                + "returns,samples,book_changes");
         final List<Double> priceMoves = new ArrayList<>();
         final List<Double> spreadRatios = new ArrayList<>();
         final List<Double> volRatios = new ArrayList<>();
@@ -134,18 +143,18 @@ final class InstrumentTape {
             add(priceMoves, Math.abs(move));
             add(spreadRatios, spreadTarget > 0.0 ? line.spreadBps() / spreadTarget : Double.NaN);
             add(volRatios, volTarget > 0.0 ? line.volatilityPct() / volTarget : Double.NaN);
-            lines.add(String.format(Locale.ROOT, "%s,%.0f,%.1f,%.1f,%.3f,%.3f,%.3f,%s,%.0f,%d,%d,%.2f,%.3f,%s,%d,%d",
+            lines.add(String.format(Locale.ROOT, "%s,%.0f,%.1f,%.1f,%.3f,%.3f,%.3f,%s,%.0f,%d,%d,%.2f,%.3f,%s,%d,%d,%d",
                     symbol, priceTarget, line.midFirst(), line.midLast(), move, line.spreadTicks(),
                     line.spreadBps(), text(spreadTarget), line.topSize(), line.trades(), line.volume(), line.vwap(),
-                    line.volatilityPct(), text(volTarget), line.returns(), line.samples()));
+                    line.volatilityPct(), text(volTarget), line.returns(), line.samples(), line.changes()));
         }
         Files.createDirectories(file.toAbsolutePath().getParent());
         Files.write(file, lines, StandardCharsets.UTF_8);
-        return String.format(Locale.ROOT, "%d instruments, %d never quoted on both sides and %d never traded "
-                        + "after settling; |mid vs table price| %%: %s; spread / table spread: %s; "
-                        + "volatility / table volatility: %s",
-                symbols.size(), unquoted, untraded, quantiles(priceMoves), quantiles(spreadRatios),
-                quantiles(volRatios));
+        return String.format(Locale.ROOT, "%d instruments, %d never quoted on both sides, %d whose book never "
+                        + "changed, and %d never traded after settling; |mid vs table price| %%: %s; "
+                        + "spread / table spread: %s; volatility / table volatility: %s",
+                symbols.size(), unquoted, unchangedInstruments(), untraded, quantiles(priceMoves),
+                quantiles(spreadRatios), quantiles(volRatios));
     }
 
     /** The table's rows by symbol, each a map of column to text. Lines starting with # are skipped. */
@@ -216,9 +225,11 @@ final class InstrumentTape {
      * @param volatilityPct the daily volatility the returns imply, in percent
      * @param returns       how many returns it is from
      * @param samples       how many samples of the book
+     * @param changes       how many samples found the best bid or offer, or a size at it, changed
      */
     private record Line(double midFirst, double midLast, double spreadTicks, double spreadBps, double topSize,
-                        long trades, long volume, double vwap, double volatilityPct, int returns, int samples) { }
+                        long trades, long volume, double vwap, double volatilityPct, int returns, int samples,
+                        int changes) { }
 
     /** One instrument's running figures; written by the sampler and by the threads delivering fills. */
     private static final class Figures {
@@ -226,6 +237,8 @@ final class InstrumentTape {
         private double spreadBpsSum;
         private double sizeSum;
         private int samples;
+        private int changes;
+        private long @Nullable [] previous;
         private double midFirst = Double.NaN;
         private double midLast = Double.NaN;
         private final List<Double> returnMids = new ArrayList<>();
@@ -239,6 +252,10 @@ final class InstrumentTape {
             spreadBpsSum += (book[2] - book[0]) / mid * BASIS_POINTS;
             sizeSum += (book[1] + book[3]) / 2.0;
             samples++;
+            if (previous != null && !Arrays.equals(previous, book)) {
+                changes++;
+            }
+            previous = book.clone();
             if (Double.isNaN(midFirst)) {
                 midFirst = mid;
             }
@@ -258,6 +275,11 @@ final class InstrumentTape {
             return samples;
         }
 
+        /** Zero also for an instrument never quoted on both sides. */
+        synchronized int changes() {
+            return changes;
+        }
+
         synchronized Line line() {
             final double[] returns = new double[Math.max(0, returnMids.size() - 1)];
             for (int i = 1; i < returnMids.size(); i++) {
@@ -272,7 +294,7 @@ final class InstrumentTape {
                     samples == 0 ? Double.NaN : spreadBpsSum / samples,
                     samples == 0 ? Double.NaN : sizeSum / samples,
                     fills / 2, filledQty / 2, filledQty == 0L ? Double.NaN : filledNotional / filledQty,
-                    daily, returns.length, samples);
+                    daily, returns.length, samples, changes);
         }
     }
 }

@@ -8,17 +8,19 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 
 | Item | Kind | Blocks |
 |------|------|--------|
-| M-1 A market that trades continuously with no daily schedule | Question, perhaps a request | An open-ended run |
-| M-2 Starting a standalone market from its jar with an external configuration | Question | The launcher |
-| M-3 Knowing when the market is ready, and stopping it | Question | The launcher |
-| M-4 One instance listing 100 instruments, and the units of `max-price` | Question | NASDAQ Mini |
-| M-5 Market data stops at about 200 sessions and 2,300 subscriptions | Report and question | A larger population |
-| M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question | NASDAQ Mini, until configured round |
-| M-7 Log lines for heartbeats and logouts | Request | Nothing. Noise |
-| M-8 Temporary directories left behind | Report | Nothing. Disk |
-| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.2 | Nothing |
+| M-1 A market that trades continuously with no daily schedule | Question, perhaps a request. **Answered** in 1.0.5 | Nothing |
+| M-2 Starting a standalone market from its jar with an external configuration | Question. **Answered** in 1.0.4 | Nothing |
+| M-3 Knowing when the market is ready, and stopping it | Question. **Answered** in 1.0.4 | Nothing |
+| M-4 One instance listing 100 instruments, and the units of `max-price` | Question. **Answered** in 1.0.3 | Nothing |
+| M-5 Market data stops at about 200 sessions and 2,300 subscriptions | Report and question. **Answered** in 1.0.6 | Nothing |
+| M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question. **Answered** in 1.0.2 and 1.0.10 | Nothing |
+| M-7 Log lines for heartbeats and logouts | Request. **Answered** in 1.0.1 | Nothing |
+| M-8 Temporary directories left behind | Report. **Answered** in 1.0.7 | Nothing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.10 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
-| M-11 Market data stops under load while trading carries on | Report. **The most urgent** | NASDAQ Mini (T-0056) |
+| M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
+
+The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.10](#the-markets-releases-103-to-1010) at the end.
 
 ## Configuration requested
 
@@ -170,4 +172,31 @@ Every 20 seconds the log has a line `Scale run: N s in, ... fills, M market data
 3. Is it fixed in a later release? The simulator will confirm with the command above (simulator task T-0064).
 
 **If the answer is no.** NASDAQ Mini cannot be measured: makers quote off a book that no longer changes and traders see no prices, so neither price nor spread nor volatility means anything. T-0056 is blocked until this is resolved.
+
+**Answered (release 1.0.6, 2026-10-14).** Two faults in the market: its market-data writer sent on its Artio library's publication without the lock that library's poller sends under, which wedged the publication for every session; and a book deeper than `market.market-data.depth` broke that instrument's snapshot cache. Both are fixed. Confirmed by the simulator below.
+
+## The market's releases, 1.0.3 to 1.0.10
+
+On 2026-10-15 the market reported every request above done (its tasks T-0256 to T-0264) and released 1.0.10. The simulator moved from 1.0.2 to 1.0.10 in T-0064. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
+
+| Release | Change for a caller | In the simulator |
+|---------|---------------------|------------------|
+| 1.0.3 | Every price-valued setting (`tick-size`, `min-price`, `max-price`, the notional and exposure limits) is in the market's internal unit, the wire price × 10,000. Answers M-4 | The simulator sends whole numbers of its ticks as wire prices. Its market settings said `tick-size: 1` (0.0001 on the wire), which accepted those prices but not for the reason intended. The integration tests' `application-topology-a.yml` and the configuration the scale harness writes now say `tick-size: 10000` and `min-price: 10000`, one tick, and the market logs "tick 1, price 1 to 1000 on the wire" for AAPL. The notional limits are far above anything reached and were left as they were |
+| 1.0.4 | A market-data request sent right after the Logon reply is served. A readiness file (`market.readiness-file`) and the `VENUE_READY` log line. A HOWTO for a standalone venue. The risk keys `max-net-long-position`, `max-daily-qty`, and `max-order-notional` must be positive. Answers M-2 and M-3 | `TopologyAFixture` waits for the readiness file instead of polling the ports. `FirstSubscribeSmokeTest`, which showed the first request being lost and a re-send recovering it, now checks that the first request is served with nothing sent again, under the same slowed market. The connector keeps confirming each subscription by its market data and re-sending a silent one (F-003 R-14), as a guard against a request lost for any other reason; that it is no longer needed after logon is stated in F-003. Every market configuration the simulator writes sets all three risk keys positive and imports the market's feature catalog. `sole-library: false` is not needed: the simulator's sessions are FIX clients over TCP, with an Artio library of their own |
+| 1.0.5 | `market.trading-schedule.mode: CONTINUOUS`, or per instrument. Answers M-1 | Not used yet. The integration tests keep starting the market on a fixed clock inside a trading day. The orchestrator (T-0057) will start NASDAQ Mini's market continuous |
+| 1.0.6 | The market-data stall is fixed (M-5, M-11). Per-session conflation, `market.market-data.max-sessions`, and `max-subscriptions` (35=Y, `MDReqRejReason=2`) | M-11's reproduction and T-0054's measurement were run again: see [M-11 on 1.0.10](#m-11-on-1010). A 35=Y already fails the subscription and tells the agent (F-003 R-14). Conflation and the limits are not used |
+| 1.0.7 | `market.work-dir`: every Artio and Aeron working file under one directory, removed when the market stops. Answers M-8 | `TopologyAFixture` gives each market a `simulator-venue-*` directory in the temporary folder holding its work directory, readiness file, end-of-day output, and drop-copy store, and removes it on close. The simulator never cleaned up the market's files, so nothing was removed |
+| 1.0.8 | `market.eod.continuous-settlement-enabled` and `-interval-ms` stop the market at start-up. Settlement mode per instrument. One file per date, `settlement_<date>_<shard>.csv` | Neither key was set anywhere, and the simulator reads no settlement file. Nothing to change |
+| 1.0.9 | The end of day catches up every missed trading day at start-up, one file each | The embedded market logs "no end of day on record; starting from 2026-01-02" and starts in under two seconds as before. Its files now go in the venue directory, not `/tmp/simulator-smoke-eod` |
+| 1.0.10 | Limit refusals are sent with `OrdRejReason=3`, not 0. The resting-order and exposure refusals have been 3 since 1.0.2 (M-6) | The simulator does not read `OrdRejReason` (tag 103): an execution report reaches an agent without it, and the scale harness counts refusals by their text. No test checked it. Nothing to change |
+
+Earlier releases, from 1.0.1 to 1.0.2, were checked in T-0056: session messages are no longer logged as unsupported (M-7), an unhandled application message gets a BusinessMessageReject (the simulator sends only messages the market handles, and ignores a 35=j it receives, [api-contracts §2.11](../../system/api-contracts.md)), an illegal trading-state transition is refused (the fixture opens only the market-wide gate), and the resting-order limit is per session with its own refusal text (M-6, `market.yaml` in NASDAQ Mini sets it per session).
+
+### M-11 on 1.0.10
+
+The reproduction above, run for 660 s with 30 s of settling (T-0064, 2026-10-15), on the same machine with a load average of about 19 from other work. Market data arrived in every one of the 33 twenty-second intervals, between 145,251 and 162,450 events in each, 4,880,935 in all. All 100 instruments were quoted on both sides and traded after settling, and every one's best bid or offer changed after settling. 84 agents sent 1,463 messages a second, 409,814 fills were reported, no session dropped, no agent fell behind or failed, and nothing failed to decode. The market logged none of the errors it logged on 1.0.2 (the depth cache's "Index 5 out of bounds", the snapshot's seq-lock retry cap, the writer's failed slot). The only refusals were 67,142 cancels or replaces of orders already filled, which is the race between an agent's request and a fill that the agents are written for.
+
+The harness now checks this itself: a run counts as healthy only if market data arrived in every twenty-second progress interval and every instrument's book changed, and the progress line gives the interval's count and the instruments not yet changed.
+
+No change in these releases behaved differently from its notes, so no new request is filed.
 

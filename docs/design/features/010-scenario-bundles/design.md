@@ -84,14 +84,14 @@ with `T` the 23,400 seconds of a regular NASDAQ session unless the scenario says
 The orchestrator writes one file into the run directory and starts the market with it. It holds, in the market's format:
 
 - the pass-through settings of the bundle's `market.yaml`;
-- an instrument entry per scenario instrument: symbol, an id, a tick size of 1 (prices are in ticks on the wire), price and quantity limits wide enough for the scenario, a lot size;
+- an instrument entry per scenario instrument: symbol, an id, a `tick-size` of 10000, price and quantity limits wide enough for the scenario, a lot size. The simulator sends prices in ticks on the wire, and the market's price settings are in its internal unit, the wire price × 10,000 (release 1.0.3), so 10000 is one tick. Every string is quoted (see below);
 - a firm and an order-entry session per agent, and a market-data session per agent, named as the deployment names them.
 
-The integration tests' `application-topology-a.yml` is this file written by hand for three agents and two instruments, and shows the shape. Two things are not known and are asked of the market ([market-requests.md](market-requests.md)): how a standalone market is given such a file, and which settings it needs beyond those the tests use.
+The integration tests' `application-topology-a.yml` is this file written by hand for three agents and two instruments, and shows the shape. How a standalone market is given such a file, and which settings it needs, the market answered in its release 1.0.4 with a HOWTO, `docs/tech-design/reference/standalone-venue.md` in the market project ([market-requests.md](market-requests.md), M-2). It also needs `market.trading-schedule.mode: CONTINUOUS` (release 1.0.5), so that the market trades from start to stop with no daily cycle (M-1), and `market.work-dir` and `market.readiness-file` in the run directory.
 
 ### Starting and stopping
 
-The market is started with `ProcessBuilder`: the `java` that runs the simulator, the jar, the configuration, and the ports. Its output goes to a file in the run directory. It is ready when both ports accept a connection, which `ArtioMarketLink` already probes for. It is stopped by asking the process to terminate and waiting, then forcibly if it does not go. The orchestrator's existing shutdown hook, which today stops the run, is extended to cover the market.
+The market is started with `ProcessBuilder`: the `java` that runs the simulator, the jar, the configuration, and the ports. Its output goes to a file in the run directory. It is ready when it writes its readiness file (`market.readiness-file`, release 1.0.4), which the integration tests' fixture already waits for; a port that accepts connections is not a readiness signal, since the market binds its acceptors before its recovery is done. Its working files go under `market.work-dir` in the run directory, which is deleted before a start in case a previous market was killed. It is stopped by asking the process to terminate and waiting, then forcibly if it does not go. The orchestrator's existing shutdown hook, which today stops the run, is extended to cover the market.
 
 ### The tape and the report
 
@@ -101,15 +101,15 @@ The alternative is an observer with a market-data session of its own that trades
 
 From the tape the report computes the figures of R-08 over fixed intervals and over the run. Time-weighted figures use simulated time.
 
-### NASDAQ Mini, as built so far (T-0056, blocked)
+### NASDAQ Mini, as built so far (T-0056)
 
 The bundle is in `scenarios/nasdaq-mini/`: the instrument table, a scenario that names no symbol, a deployment, and `market.yaml`. It validates and expands. Its population, chosen by the user on 2026-10-14, is 4 market makers on every symbol and 50 value and 30 momentum traders on ten symbols each, through `instruments_per_agent`: 84 agents, eight takers on every symbol. No noise traders: a `NoiseAgent` trades one symbol, so 20 of them would favour 20 symbols. The symbols are 100 NASDAQ-100 members (GOOG left out for GOOGL), with figures from memory as of about mid-2025, marked approximate in the file.
 
-Until T-0057 the bundle runs through the T-0054 harness: `-Dscale.bundle=<directory>` takes the scenario and session names from the bundle and the market's settings from its `market.yaml`, adds the instruments, firms, and sessions, and writes per-instrument price, spread, top-of-book size, trades, and volatility to `target/scale/instruments-*.csv`, beside the table's figures (`InstrumentTape`, a stand-in for T-0058). The integration tests now run against the market's release 1.0.2, not its snapshot.
+Until T-0057 the bundle runs through the T-0054 harness: `-Dscale.bundle=<directory>` takes the scenario and session names from the bundle and the market's settings from its `market.yaml`, adds the instruments, firms, and sessions, and writes per-instrument price, spread, top-of-book size, trades, and volatility to `target/scale/instruments-*.csv`, beside the table's figures (`InstrumentTape`, a stand-in for T-0058). The integration tests run against a release of the market, not its snapshot: 1.0.2 from T-0056, 1.0.10 from T-0064.
 
 What the first runs showed:
 
-- **Market data stops** 20 to 60 seconds in (M-11). Until it is fixed nothing about prices, spreads, or volatility can be judged, and T-0056 is blocked (on T-0064).
+- **Market data stopped** 20 to 60 seconds in on the market's release 1.0.2 (M-11). The market fixed it in 1.0.6. On 1.0.10 an eleven-minute run (T-0064) had market data in every twenty-second interval, every instrument's book changed and traded after settling, and the run was healthy throughout. In that run every mid stayed within 1.5% of its table price (median 0.27%), but spreads were a median 2.65 times the table's and volatility 2.4 times: what T-0056 tunes.
 - **Before it stops, the books look right.** In a three-minute run the median spread was 0.95 of the table's and every mid was within 0.3% of its table price.
 - **Makers anchored on each other do not move.** A maker's fair value is the middle of the other makers' quotes, so four makers hold each other still, and only inventory skew moves them. With the default skew (one tick a lot, at most the half spread) the price could not move, and the value traders used up their positions within a minute. The bundle now has makers lean on inventory by 2.5% of the symbol's daily volatility per $50,000 held, up to one day's volatility. Whether that tracks the fundamental cannot be seen until market data flows.
 - **24 symbols quote twice their typical spread** at least from a single maker: those whose typical spread is one cent, where half of it rounds to one tick each side. Nothing was raised to a minimum (each half spread was at least half a tick before rounding). The inside spread can still be one cent where makers' fair values differ.
@@ -130,7 +130,17 @@ About 85 agents, so about 170 FIX sessions. Assigning agents to overlapping subs
 
 ### Scale
 
-> **Correction (2026-10-14, T-0056).** The market stops sending market data 20 to 60 seconds into a run at this scale, while trading carries on ([market-requests.md](market-requests.md), M-11). T-0054 counted market-data events over each run and did not look at when they arrived; its 84-agent scenario reproduces the stop on market 1.0.2, so the runs below called "healthy" very likely had stale books for most of their 45 seconds. The rates, refusals, and limits found still stand. Whether the ceiling below holds once market data flows is not known.
+> **Correction (2026-10-14, T-0056).** The market stopped sending market data 20 to 60 seconds into a run at this scale, while trading carried on ([market-requests.md](market-requests.md), M-11). T-0054 counted market-data events over each run and did not look at when they arrived; its 84-agent scenario reproduced the stop on market 1.0.2, so the runs below called "healthy" very likely had stale books for most of their 45 seconds. The rates, refusals, and limits found still stand.
+>
+> **On the market's release 1.0.10 (2026-10-15, T-0064)**, which fixes the stall, the measurement was repeated with market data checked throughout: "healthy" now also requires market data in every twenty-second interval and every instrument's book to change. Each run traded for 120 seconds on 100 instruments with the limits raised as below, with traders waking twice a second, on the same machine with a load average of 15 to 18 from other work:
+>
+> | Agents | Makers / value / momentum / noise | Sent per second | Market data per 20 s | Fills | Healthy |
+> |--------|-----------------------------------|-----------------|----------------------|-------|---------|
+> | 84 | 4 / 40 / 20 / 20 | 1,299 | 145,361 to 151,321 | 75,614 | Yes |
+> | 150 | 6 / 72 / 36 / 36 | 1,461 | 199,035 to 218,411 | 92,708 | Yes |
+> | 200 | 8 / 96 / 48 / 48 | 1,495 | 199,942 to 231,583 | 80,037 | Yes: every subscription was served, unlike before |
+>
+> No agent fell behind in any of them, and nothing was refused but cancels and replaces of orders already finished. The market and the rest of the JVM used about 7 cores, the simulator's threads about 1.3. So the market-data ceiling found below (item 4) is gone: 200 agents on 100 instruments run, and where the next limit is was not looked for. Items 1 to 3 are answered by the market's releases 1.0.2 and 1.0.3; items 5 and 6 are the simulator's own and stand.
 
 Measured by T-0054 on 2026-10-13 and 2026-10-14, with `ScaleMeasurementTest` in `simulator-integration-test`: a harness that takes the number of instruments and of each kind of agent from system properties, generates the market's instruments, firms, and sessions and the scenario, runs the agents against the market embedded as the integration tests embed it, and records rates, backlogs, drops, refusals, how many threads wait for the library lock, heap, and processor time by thread. It runs only on request. Every instrument is at $100.00 (10,000 ticks) so that one set of agent parameters suits all; the fundamental values move about 25 ticks either side, so that agents trade throughout.
 
@@ -162,7 +172,7 @@ Taken on an Intel i9-8950HK (6 cores, 12 threads), 32 GB, macOS 15.6, JDK 25.0.1
 
 **Settings.** For NASDAQ Mini's `market.yaml`: `pre-trade.max-resting-orders` and `matching.order-state-pool-size` far above the default (100,000 was used), `transport.inbound-queue-capacity` and `outbound-queue-capacity` at 8,192, the `risk` limits out of the way unless they are part of the scenario, and `max-price` on each instrument in the market's internal units. On the simulator's side nothing had to change for 84 agents waking twice a second. The kernel's thread count and lane capacities cannot be set from a scenario, a deployment, or the command line; more threads made things worse here, so NASDAQ Mini does not need them, and T-0062 records the gap.
 
-**The ceiling, on this machine under this load:** about 150 agents on 100 instruments, set by the market's market-data delivery, with traders waking twice a second. F-010's sketch of about 85 agents sits well inside it.
+**The ceiling, on this machine under this load:** about 150 agents on 100 instruments, set by the market's market-data delivery, with traders waking twice a second. (On market 1.0.10 that limit is gone; see the note at the head of this section.) F-010's sketch of about 85 agents sits well inside it.
 
 The user confirmed on 2026-10-14 that NASDAQ Mini is to be built around the sketch: about 85 agents, traders waking twice a second, with T-0056 tuning the exact numbers to the first reports.
 
