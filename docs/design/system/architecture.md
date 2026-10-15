@@ -78,7 +78,7 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | `simulator-metrics` | A `package-info.java` only. | **Designed** (empty) |
 | `simulator-report` | A `package-info.java` only. | **Designed** (empty) |
 | `simulator-dashboards` | A `package-info.java` only. | **Designed** (empty) |
-| `simulator-app` | Assembling and running a scenario in one process. `LocalScenario` (engine plus agents from a scenario), `ScenarioRunner` (the run itself), `MarketLink` and `ArtioMarketLink` (opening an agent's sessions), `StopSignal`, `FillTally`, `RunSummary`. | **Built**. Plain Java: the `pom.xml` describes a Spring Boot entry point and declares Spring Boot dependencies, but there is no Spring application class. |
+| `simulator-app` | Assembling and running a scenario in one process. `LocalScenario` (engine plus agents from a scenario), `ScenarioRunner` (the run itself), `MarketLink` and `ArtioMarketLink` (opening an agent's sessions), `StopSignal`, `FillTally`, `RunSummary`. The package `app.market`: `MarketConfiguration` (the one class that knows the market's configuration format) and `MarketProcess` (the market's jar run as a child process). The package `app.orchestrator`: `BundleRun`, `RunState`, `RunStatus` (a run of a bundle from nothing to nothing, F-010). | **Built**. Plain Java: the `pom.xml` describes a Spring Boot entry point and declares Spring Boot dependencies, but there is no Spring application class. |
 | `simulator-cli` | `SimulatorCli`, with the `validate` and `run` commands. The only `main` method in the repository. | **Built**. `report` and `stitch` from the `pom.xml` description are **Designed**. |
 | `simulator-integration-test` | End-to-end tests. `TopologyAFixture` boots the market's `MarketApplication` inside the test JVM with the `topology-a` profile, on free ports, and connects agents to it over loopback. Nine test classes build on it or drive the CLI against it. | **Built** |
 
@@ -179,7 +179,7 @@ Two further choices are independent of topology in the design:
 | Choice | Values | Status |
 |--------|--------|--------|
 | Session mode: how many FIX sessions each agent has. | `split`: an order-entry session named `<agent>.OE` and a market-data session named `<agent>.MD`. This is the default. `shared`: one session named `<agent>` carrying both. | **Built**. `shared` is unit-tested but has never been run against a market, because the test market serves the two on separate ports ([F-003 out of scope](../features/003-market-connector/requirements.md), [F-009 design](../features/009-deployment-configuration/design.md)). |
-| Who starts the market. | External: someone else starts it and the deployment gives its address (`connect_to`). Managed: the controller launches it and shuts it down (`launch`). | External is **Built**. Managed is **Designed**, and a deployment file that asks for it is refused. |
+| Who starts the market. | External: someone else starts it and the deployment gives its address (`connect_to`). Managed: the simulator launches it as a separate process and shuts it down (`launch`). | Both **Built**. Managed is done by `up` on a bundle, in the simulator's own process, not by a controller ([F-010](../features/010-scenario-bundles/requirements.md) R-05 to R-07, T-0057). |
 
 ### 4.1 What runs today
 
@@ -218,7 +218,7 @@ For B and C the ADRs add, and nothing yet implements:
 
 - a controller process that reads both configuration files, validates them, and sends each agent process its share ([ADR-009](decisions/009-scenario-configuration-model.md));
 - `deployment.processes`, which places ranges of each population on named hosts ([ADR-009](decisions/009-scenario-configuration-model.md));
-- an optional `MarketLauncher` that starts the market from its jar and waits for its FIX port ([ADR-003](decisions/003-market-connectivity.md));
+- an optional `MarketLauncher` in the controller that starts the market from its jar and waits for its FIX port ([ADR-003](decisions/003-market-connectivity.md)). For topology A this is built differently: `up` starts the market from the simulator's own process (`MarketProcess`, F-010);
 - the control plane over Aeron: inter-process shared memory in B, UDP in C ([ADR-008](decisions/008-information-model.md));
 - a sizing target of 100 to 500 agents per process, halved in split mode because each agent has two sessions ([ADR-002](decisions/002-concurrency%20model.md), [ADR-003](decisions/003-market-connectivity.md)).
 
@@ -487,9 +487,9 @@ Full key tables are in [F-009 requirements, Configuration](../features/009-deplo
 | `schema_version` | Must be `1`. | |
 | `deployment.topology` | `A`, or absent. | `B`, `C`. |
 | `deployment.sessions` | `mode` (`split` or `shared`), `name_pattern` (default `SIM_AGENT{n}`, with placeholders `{n}`, `{population}`, `{index}`), `first_number`, `names` (explicit names for individual agents). | |
-| `deployment.market.connect_to` | `host`, `port_a` (order entry), `port_b` (market data, required in split mode and refused in shared mode), `comp_id` (default `MARKET`). | `tls`. |
+| `deployment.market.connect_to` | `host`, `port_a` (order entry), `port_b` (market data, required in split mode and refused in shared mode), `comp_id` (default `MARKET`). Exactly one of this and `launch`. | `tls`. |
 | `deployment.market.market_data_requests` | `per-instrument` (default) or `combined`. | |
-| `deployment.market.launch` | | Refused: managed markets. |
+| `deployment.market.launch` | `jar` or `release`, `settings`, `ready_timeout`, `stop_timeout`, `heap`, `comp_id`, `ports` ([F-010](../features/010-scenario-bundles/requirements.md) R-05, T-0057). Taken only by `up`. | |
 | `deployment.controller`, `deployment.processes` | | Refused: multi-process placement. |
 
 An agent's name is its id inside the simulator and the stem of its FIX `SenderCompID`. `Deployment.sessionNames(scenario)` fits a deployment to a scenario and refuses a pairing in which a named population does not exist, an index is out of range, or two agents would share a name. The market must already be configured to accept those session names. The simulator does not check this, and the sibling market accepts a logon from a name it does not know ([F-008 design, open questions](../features/008-running-a-scenario/design.md)).
@@ -502,14 +502,15 @@ The session-naming keys and `market_data_requests` are additions made by F-009. 
 
 ```
 simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
-simulator validate <bundle directory> [--expand]
+simulator validate <bundle directory> [--expand] [--market-config]
+simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]
 simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
 simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
               [--market-comp-id <id>] [--session-prefix <text>] [--first-session <n>]
               [--step-ms <n>] [--md-requests per-instrument|combined]
 ```
 
-`validate` connects to nothing. Given a directory it reads a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md)), and `--expand` prints the scenario written out in full. `run` does not take a bundle; F-010's `up` command, which will, is **Designed**. With a deployment file, `run` takes everything about the market and the sessions from the file and accepts only `--step-ms` beside it. Without one, the options are turned into an equivalent `Deployment` of split sessions, so there is a single path through the runner. The `report` and `stitch` commands of ADR-009 and ADR-010 are **Designed**.
+`validate` connects to nothing. Given a directory it reads a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md)), and `--expand` prints the scenario written out in full. `run` does not take a bundle; `up` does (**Built**, F-010 R-07): it starts the market when the bundle's deployment launches it, runs the scenario, and stops everything it started, with the run's files in a run directory. `--market-config` prints the configuration a launched market would be given. With a deployment file, `run` takes everything about the market and the sessions from the file and accepts only `--step-ms` beside it. Without one, the options are turned into an equivalent `Deployment` of split sessions, so there is a single path through the runner. The `report` and `stitch` commands of ADR-009 and ADR-010 are **Designed**.
 
 ### 8.5 Settings that are not in any file
 

@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0065
+Next task ID: T-0066
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -140,34 +140,6 @@ Acceptance criteria:
 - [ ] The scale harness of T-0054 is used to show the result, and the F-010 design's Scale section is updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0057
-
-id: T-0057
-feature: F-010 Scenario bundles (orchestrator)
-component: simulator-app + simulator-cli + simulator-config + docs
-tags: orchestrator, launch, market, cli
-blocked-by: [T-0055]
-created: 2026-10-13
-updated: 2026-10-14
-
-**The `up` command: start the market from a bundle, run, and stop it**
-
-F-010 R-05 to R-07. A deployment may say `market.launch` in place of `connect_to`; the orchestrator derives the market's instrument and session lists from the bundle, writes the market's configuration, starts the market's jar as a child process, waits for it, runs the scenario, and stops everything it started. The market stays a separate process reached only over FIX. Several things this needs are questions to the market project, in `market-requests.md` (M-1 to M-3): how a standalone market is given a configuration, how to tell it is ready, how to stop it. Those answers are not a task on this board, so this one is not marked blocked by them: it starts by getting them, from the user or by experiment with the jar, and records what it found.
-
-Acceptance criteria:
-- [ ] The answers to M-2 and M-3 of `market-requests.md` are obtained, from the market project through the user or by experiment, and written into the F-010 design; anything that had to be guessed is marked as a guess
-- [ ] `deployment.market.launch` is accepted with the keys F-010 R-05 gives; `connect_to` and `launch` together are refused; the F-009 text that says a managed market is refused is changed
-- [ ] The market's configuration is derived from the bundle: exactly the scenario's instruments and exactly the sessions the deployment names, with `market.yaml` passed through; a `market.yaml` that lists instruments or sessions is refused; the market's format is known to one class only (R-06, AC-06)
-- [ ] `validate` can print the derived market configuration without starting anything (AC-05)
-- [ ] `up <bundle>` starts the market as a separate process, waits until both ports accept connections or `ready_timeout` passes, runs the scenario, logs the sessions out, stops the market, and waits for it to exit (R-07)
-- [ ] Nothing the orchestrator started is left running when the run reaches its duration, when it is stopped by a signal, when a logon fails, and when the bundle is invalid; an integration test covers each and checks for the process (AC-07)
-- [ ] A market that is not ready in time, and one that exits during the run, each end the run with a failure that names the cause and shows the end of the market's log (AC-08)
-- [ ] The market's output goes to a file in a run directory, which also records the market's process id; the command's own output is as F-008 defines it
-- [ ] No market class is on the classpath of any production module: the module poms are unchanged in that respect and the existing check still passes
-- [ ] An open-ended run against a market whose trading day ends behaves as F-010 says, and what was learned about M-1 is recorded for the user
-- [ ] F-008, F-009, F-010, `api-contracts.md` sections 5 and 6, `architecture.md`, and `CLAUDE.md` with `AGENTS.md` are updated
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0058
 
 id: T-0058
@@ -192,6 +164,31 @@ Acceptance criteria:
 - [ ] The tape and the report add no allocation per event beyond what is measured and stated, and a full run of the existing smokes is no slower for them beyond what is stated
 - [ ] `run` and `up` both produce it; what `run` prints to standard output is unchanged
 - [ ] F-008 and F-010, `api-contracts.md`, and the `simulator-report` module description are updated
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
+### T-0065
+
+id: T-0065
+feature: F-010 Scenario bundles (admin interface)
+component: simulator-app + new orchestrator service and webui plugin modules + docs
+tags: orchestrator, admin-ui, webui, http
+blocked-by: []
+created: 2026-10-15
+updated: 2026-10-15
+
+**An admin interface over the orchestrator, on the webui framework**
+
+Asked for by the user on 2026-10-15, to follow T-0057: an admin interface for the orchestrator built with the webui framework the market's admin interface uses (`../webui`; the market's is `../market/admin-ui`). The framework is domain-agnostic, so everything about the simulator lives in this project; changes and fixes to the framework may be proposed to it. The design is in F-010's design, "The admin interface": an orchestrator service, a long-running simulator process holding any number of `BundleRun`s behind a small HTTP API, and a webui data-source plugin and action plugin that reach it over HTTP only, as the market's plugins reach the venue.
+
+Acceptance criteria:
+- [ ] The user agrees the design before it is built: the service's HTTP API (JDK server or Spring), its routes, and the tables and commands of the interface
+- [ ] An orchestrator service runs bundles on request: starts a run without blocking and returns its id, lists runs with their `RunStatus`, stops a run, and validates a bundle returning its problems; nothing it started is left running when it is stopped
+- [ ] `ScenarioRunner` exposes each agent's state, fills, and traded quantity while a run is going, for the agents table
+- [ ] A data-source plugin serves at least the runs, the run's market, and the agents as keyed, flat tables, polled with `invalidate` on a change; an action plugin carries out validate, start, and stop, with field errors for a bundle's problems; a failed run raises a notification
+- [ ] An application definition for the framework's monolith shows those tables and commands; the interface is run once end to end against NASDAQ Mini and what was seen is recorded
+- [ ] The plugins are packaged as the framework requires (shaded `-plugin` jar, service entry, SPI version) and tested with its TCK
+- [ ] Anything in the framework that had to be worked around is written up for the webui project as a proposed change or a bug, and listed in F-010
+- [ ] F-010, `architecture.md`, `api-contracts.md`, and `CLAUDE.md` with `AGENTS.md` are updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ## In Progress

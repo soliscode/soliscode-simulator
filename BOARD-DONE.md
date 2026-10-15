@@ -4,6 +4,36 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0057
+
+id: T-0057
+feature: F-010 Scenario bundles (orchestrator)
+component: simulator-app + simulator-cli + simulator-config + docs
+tags: orchestrator, launch, market, cli
+blocked-by: [T-0055]
+created: 2026-10-13
+updated: 2026-10-15
+
+**The `up` command: start the market from a bundle, run, and stop it**
+
+F-010 R-05 to R-07. A deployment may say `market.launch` in place of `connect_to`; the orchestrator derives the market's instrument and session lists from the bundle, writes the market's configuration, starts the market's jar as a child process, waits for it, runs the scenario, and stops everything it started. The market stays a separate process reached only over FIX. Several things this needs are questions to the market project, in `market-requests.md` (M-1 to M-3): how a standalone market is given a configuration, how to tell it is ready, how to stop it. Those answers are not a task on this board, so this one is not marked blocked by them: it starts by getting them, from the user or by experiment with the jar, and records what it found.
+
+Outcome (2026-10-15): `deployment.market.launch` is accepted (`jar` or `release`, `settings`, `ready_timeout`, `stop_timeout`, `heap`, `comp_id`, `ports`), and `up <bundle>` runs a bundle from nothing to nothing. `MarketConfiguration` in `simulator-app` is the one class that knows the market's format (defaults, then `market.yaml`, then what the simulator derives, every string quoted; a `market.yaml` setting a derived key is refused), and the scale harness now uses it too. `MarketProcess` starts the market's release jar as a child process with free ports, waits for its readiness file (the market's answer to M-3; the task's "ports accept connections" was reworded to it), and stops it with SIGTERM, then SIGKILL. `BundleRun` is the orchestrator: a lifecycle (`RunState`), a flat status keyed by run id (`RunStatus`) with listeners, a stop from any thread, and a run directory holding `market.yml`, `market.log`, `market.pid`, and `summary.txt`. It was shaped for the admin interface the user asked to be built next on the webui framework; that interface is designed in F-010 (a webui data-source and action plugin over an HTTP orchestrator service, as the market's admin interface does). `validate --market-config` prints the derived configuration. `UpCommandTest` covers duration, stop, refused logon, invalid bundle, not ready in time, and a market killed mid-run, each checking the market's process is gone; a real SIGTERM to the simulator during an 84-agent NASDAQ Mini run stopped it and the market in 3 s. NASDAQ Mini now launches release 1.0.10, which `BundleReleasesTest` keeps in step with `market.version`. M-1 to M-3 are recorded as answered, with what was found by running the 1.0.10 jar (a market whose day has ended leaves the run going with every order refused, as F-010 says), and two new requests filed: M-12 (port 0 is reported as 0 and order entry binds 9876) and M-13 (a market whose parent is killed keeps running). Running `run` or `up` through `exec:java` needs the Artio JVM flags in `MAVEN_OPTS`, now documented. F-008, F-009, F-010, api-contracts 5 and 6, architecture, build-and-test, CLAUDE.md, and AGENTS.md are updated.
+
+Acceptance criteria:
+- [x] The answers to M-2 and M-3 of `market-requests.md` are obtained, from the market project through the user or by experiment, and written into the F-010 design; anything that had to be guessed is marked as a guess
+- [x] `deployment.market.launch` is accepted with the keys F-010 R-05 gives; `connect_to` and `launch` together are refused; the F-009 text that says a managed market is refused is changed
+- [x] The market's configuration is derived from the bundle: exactly the scenario's instruments and exactly the sessions the deployment names, with `market.yaml` passed through; a `market.yaml` that lists instruments or sessions is refused; the market's format is known to one class only (R-06, AC-06)
+- [x] `validate` can print the derived market configuration without starting anything (AC-05)
+- [x] `up <bundle>` starts the market as a separate process, waits until the market writes its readiness file (market release 1.0.4; an open port is not the market's signal of readiness) or `ready_timeout` passes, runs the scenario, logs the sessions out, stops the market, and waits for it to exit (R-07)
+- [x] Nothing the orchestrator started is left running when the run reaches its duration, when it is stopped by a signal, when a logon fails, and when the bundle is invalid; an integration test covers each and checks for the process (AC-07)
+- [x] A market that is not ready in time, and one that exits during the run, each end the run with a failure that names the cause and shows the end of the market's log (AC-08)
+- [x] The market's output goes to a file in a run directory, which also records the market's process id; the command's own output is as F-008 defines it
+- [x] No market class is on the classpath of any production module: the module poms are unchanged in that respect and the existing check still passes
+- [x] An open-ended run against a market whose trading day ends behaves as F-010 says, and what was learned about M-1 is recorded for the user
+- [x] F-008, F-009, F-010, `api-contracts.md` sections 5 and 6, `architecture.md`, and `CLAUDE.md` with `AGENTS.md` are updated
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0056
 
 id: T-0056

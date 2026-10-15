@@ -37,9 +37,29 @@
         },
         "market": {
           "type": "object",
-          "required": ["connect_to"],
           "additionalProperties": false,
           "properties": {
+            "launch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "jar": { "type": "string", "minLength": 1 },
+                "release": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+                "settings": { "type": "string", "minLength": 1 },
+                "ready_timeout": { "type": "string", "minLength": 1 },
+                "stop_timeout": { "type": "string", "minLength": 1 },
+                "heap": { "type": "string", "pattern": "^[1-9][0-9]*[mMgG]$" },
+                "comp_id": { "type": "string", "minLength": 1 },
+                "ports": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "order_entry": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "market_data": { "type": "integer", "minimum": 1, "maximum": 65535 }
+                  }
+                }
+              }
+            },
             "connect_to": {
               "type": "object",
               "required": ["host", "port_a"],

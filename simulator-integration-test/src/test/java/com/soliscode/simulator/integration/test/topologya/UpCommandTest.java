@@ -1,0 +1,262 @@
+package com.soliscode.simulator.integration.test.topologya;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Stream;
+
+import org.awaitility.Awaitility;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.KernelHandle;
+import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.MarketLink;
+import com.soliscode.simulator.app.ScenarioRunException;
+import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.app.market.MarketProcess;
+import com.soliscode.simulator.cli.SimulatorCli;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * {@code up} on a bundle whose deployment launches the market (F-010
+ * R-05 to R-07, AC-07, AC-08): the market's release jar is started as a
+ * separate process, the scenario runs against it over FIX, and nothing
+ * the command started is left running however the run ends. Each test
+ * checks for the market's process itself, by the id it recorded.
+ *
+ * <p>The jar is the release the build tests against ({@code
+ * market.version}), from the local Maven repository.
+ */
+final class UpCommandTest {
+
+    private static final Logger LOG = LoggerFactory.getLogger(UpCommandTest.class);
+    private static final String RELEASE = Objects.requireNonNull(System.getProperty("market.version"),
+            "market.version, which the build passes to the tests");
+    private static final Duration RUN_LIMIT = Duration.ofSeconds(120);
+    private static final long TRADING_SECONDS = 4L;
+
+    @TempDir
+    private Path directory;
+
+    private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+    @AfterEach
+    void nothingIsLeftRunning() throws IOException {
+        assertThat(marketProcesses()).as("market processes this JVM started").isEmpty();
+        final Path pid = pidFile();
+        if (pid != null) {
+            final long marketPid = Long.parseLong(Files.readString(pid).trim());
+            assertThat(ProcessHandle.of(marketPid).map(ProcessHandle::isAlive).orElse(false))
+                    .as("the market's process %d", marketPid).isFalse();
+        }
+    }
+
+    @Test
+    void runsToTheScenarioDurationAndStopsTheMarket() throws IOException {
+        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).as(text(err)).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("Scenario up-test ran 5.000 s of simulated time and reached its duration.")
+                .contains("SIM_AGENT1").contains("fills=");
+        assertThat(text(err)).isEmpty();
+        final Path run = runDirectory();
+        assertThat(run.resolve(MarketProcess.LOG)).content().contains("VENUE_READY");
+        assertThat(run.resolve(MarketProcess.CONFIGURATION)).content().contains("symbol: \"ON\"")
+                .contains("target-comp-id: \"SIM_AGENT2.MD\"");
+        assertThat(run.resolve("summary.txt")).content().contains("reached its duration");
+    }
+
+    @Test
+    void aStopEndsAnOpenEndedRunInOrder() {
+        final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s");
+        final StopSignal stop = new StopSignal();
+
+        final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
+                () -> up(bundle, stop, ArtioMarketLink::connect));
+        awaitTrading();
+        stop.request();
+
+        assertThat(status.orTimeout(RUN_LIMIT.toSeconds(), TimeUnit.SECONDS).join()).as(text(err))
+                .isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("Scenario up-test ran").contains("and was stopped");
+    }
+
+    @Test
+    void aFailedLogonStopsTheMarket() {
+        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+
+        final int status = up(bundle, new StopSignal(), address -> new RefusingLink());
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("cannot run").contains("refused by the test");
+    }
+
+    @Test
+    void anInvalidBundleStartsNothing() throws IOException {
+        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+        Files.writeString(bundle.resolve("market.yaml"), "market:\n  instruments: []\n");
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("market.yaml: market.instruments: the simulator writes it");
+        assertThat(directory.resolve("runs")).doesNotExist();
+    }
+
+    @Test
+    void aMarketNotReadyInTimeFailsTheRunAndShowsItsLog() {
+        final Path bundle = bundle("duration: 5s", "ready_timeout: 3s");
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("the market was not ready within 3 s")
+                .contains("the end of the market's log");
+    }
+
+    @Test
+    void aMarketThatExitsDuringTheRunFailsTheRunAndShowsItsLog() throws IOException {
+        final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s");
+
+        final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
+                () -> up(bundle, new StopSignal(), ArtioMarketLink::connect));
+        awaitTrading();
+        final long marketPid = Long.parseLong(Files.readString(Objects.requireNonNull(pidFile())).trim());
+        ProcessHandle.of(marketPid).ifPresent(ProcessHandle::destroyForcibly);
+
+        assertThat(status.orTimeout(RUN_LIMIT.toSeconds(), TimeUnit.SECONDS).join())
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("the market exited during the run, with status 137")
+                .contains("the end of the market's log");
+    }
+
+    private int up(final Path bundle, final StopSignal stop,
+                   final Function<ArtioMarketLink.Address, MarketLink> markets) {
+        final int status = SimulatorCli.execute(new String[] {"up", bundle.toString(), "--runs",
+                directory.resolve("runs").toString()}, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8), stop, markets);
+        LOG.info("up exited {}:\n{}{}", status, text(out), text(err));
+        return status;
+    }
+
+    /** Wait until the market is ready, then a few seconds more, in which the agents log on and trade. */
+    private void awaitTrading() {
+        Awaitility.await("the market ready").atMost(RUN_LIMIT)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(this::marketReady);
+        Awaitility.await("the agents trading").pollDelay(Duration.ofSeconds(TRADING_SECONDS))
+                .atMost(Duration.ofSeconds(TRADING_SECONDS + 1)).until(() -> true);
+    }
+
+    private boolean marketReady() throws IOException {
+        final Path run = runDirectoryOrNull();
+        return run != null && Files.exists(run.resolve(MarketProcess.LOG))
+                && Files.readString(run.resolve(MarketProcess.LOG)).contains("VENUE_READY");
+    }
+
+    /**
+     * A bundle of two instruments, one named ON so that the market's YAML
+     * would read it as a boolean were it not quoted, a market maker, and
+     * two noise traders, launching the market's release.
+     */
+    private Path bundle(final String duration, final String readyTimeout) {
+        final Path bundle = directory.resolve("bundle");
+        try {
+            Files.createDirectories(bundle);
+            Files.writeString(bundle.resolve("scenario.yaml"), """
+                    schema_version: 1
+                    scenario: { id: up-test, %s, seed: 57 }
+                    instruments:
+                      - { id: AAA, starting_price: 100.00, tick_size: 0.01 }
+                      - { id: "ON", starting_price: 50.00, tick_size: 0.01 }
+                    populations:
+                      makers:
+                        kind: MarketMakerAgent
+                        count: 1
+                        instruments: ALL
+                        parameters: { half_spread_ticks: 2, quote_size: 100, inventory_limit: 5000,
+                                      requote_interval: 250ms }
+                      noise:
+                        kind: NoiseAgent
+                        count: 2
+                        instruments: ALL
+                        parameters: { wakeup_rate_hz: 4, order_size: 10, order_type: MARKET }
+                    """.formatted(duration));
+            Files.writeString(bundle.resolve("deployment.yaml"), """
+                    schema_version: 1
+                    deployment:
+                      market:
+                        launch: { release: %s, %s, stop_timeout: 30s }
+                    """.formatted(RELEASE, readyTimeout));
+            Files.writeString(bundle.resolve("market.yaml"), "market:\n  market-data:\n    depth: 5\n");
+        } catch (final IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return bundle;
+    }
+
+    private Path runDirectory() throws IOException {
+        return Objects.requireNonNull(runDirectoryOrNull(), "no run directory");
+    }
+
+    private @Nullable Path runDirectoryOrNull() throws IOException {
+        final Path runs = directory.resolve("runs");
+        if (!Files.isDirectory(runs)) {
+            return null;
+        }
+        try (Stream<Path> entries = Files.list(runs)) {
+            return entries.findFirst().orElse(null);
+        }
+    }
+
+    private @Nullable Path pidFile() throws IOException {
+        final Path run = runDirectoryOrNull();
+        return run == null || !Files.exists(run.resolve(MarketProcess.PID)) ? null : run.resolve(MarketProcess.PID);
+    }
+
+    private static List<ProcessHandle> marketProcesses() {
+        return ProcessHandle.current().descendants()
+                .filter(ProcessHandle::isAlive)
+                .filter(p -> p.info().commandLine().orElse("").contains("market-app-"))
+                .toList();
+    }
+
+    private static String text(final ByteArrayOutputStream stream) {
+        return stream.toString(StandardCharsets.UTF_8);
+    }
+
+    /** A market that refuses every logon. */
+    private static final class RefusingLink implements MarketLink {
+
+        @Override
+        public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
+            throw new ScenarioRunException("the logon of " + agent.value() + " was refused by the test");
+        }
+
+        @Override
+        public void close() {
+            // Nothing held.
+        }
+    }
+}

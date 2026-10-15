@@ -308,8 +308,15 @@ depends on it as an ordinary Maven artifact at test scope:
 T-0056, 1.0.10 from T-0064). Maven resolves it, and the market modules it pulls in at the same version, from
 `~/.m2`. A release gets there when the market project's release script installs it; the
 releases, and what each changes for a caller, are listed in `../market/RELEASES.md`.
-Taking a new release is a one-line change to `market.version`, followed by the full
-`verify`. Until T-0056 the tests used `1.0-SNAPSHOT`, whatever was last installed, which
+Taking a new release is a change to `market.version`, and to `launch.release` in every
+bundle under `scenarios/` that names one (`BundleReleasesTest` fails until they agree),
+followed by the full `verify`.
+
+Besides embedding the market, the integration tests start it as a separate process
+(`UpCommandTest`, T-0057), from the release's executable jar,
+`~/.m2/repository/com/soliscode/market-app/<release>/market-app-<release>-boot.jar`. The
+build passes `market.version` and the local repository to the tests as system properties.
+The market's release script installs the jar with the rest. Until T-0056 the tests used `1.0-SNAPSHOT`, whatever was last installed, which
 changed under them several times a day.
 
 [`TopologyAFixture`](../../../simulator-integration-test/src/test/java/com/soliscode/simulator/integration/test/topologya/TopologyAFixture.java)

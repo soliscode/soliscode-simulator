@@ -1,11 +1,13 @@
-# Where NASDAQ Mini runs: a market on this machine. Until the simulator can start the market
-# itself (F-010 R-05, T-0057), the market is started separately and these ports are its own.
+# Where NASDAQ Mini runs: a market the simulator starts on this machine (F-010 R-05), from the
+# market's release jar in the local Maven repository, with its ports chosen when it starts and its
+# configuration derived from the scenario and market.yaml. The release is the one the simulator's
+# build tests against (market.version in the root pom.xml); a test checks that they agree.
 # Sessions are named SIM_AGENT1 to SIM_AGENT84, in the scenario's order: makers first.
 schema_version: 1
 deployment:
   topology: A
   market:
-    connect_to:
-      host: 127.0.0.1
-      port_a: 9876
-      port_b: 9877
+    launch:
+      release: 1.0.10
+      ready_timeout: 120s
+      heap: 2g

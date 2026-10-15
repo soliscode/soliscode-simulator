@@ -1,5 +1,6 @@
 package com.soliscode.simulator.config;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -7,12 +8,15 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.jspecify.annotations.Nullable;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.ValidationMessage;
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.config.Deployment.MarketAddress;
 import com.soliscode.simulator.config.Deployment.MarketDataRequests;
+import com.soliscode.simulator.config.Deployment.MarketLaunch;
 import com.soliscode.simulator.config.Deployment.SessionName;
 import com.soliscode.simulator.config.Deployment.SessionNaming;
 import com.soliscode.simulator.config.ScenarioException.Problem;
@@ -95,19 +99,17 @@ public final class DeploymentLoader {
             return new Problem(location, "topology " + root.path("deployment").path("topology").asText()
                     + " is not supported in this version; only topology A, one process, can be deployed");
         }
+        if ("pattern".equals(keyword) && "deployment.market.launch.release".equals(location)) {
+            return new Problem(location, "a release of the market is three numbers, like 1.0.10");
+        }
+        if ("pattern".equals(keyword) && "deployment.market.launch.heap".equals(location)) {
+            return new Problem(location, "a heap size is a number of megabytes or gigabytes, like 512m or 2g");
+        }
         if ("additionalProperties".equals(keyword) && property != null) {
             if ("deployment".equals(location) && ("controller".equals(property) || "processes".equals(property))) {
                 return new Problem(location + "." + property, "the " + property + " block places a run across "
                         + "processes, which is not supported in this version; a run is one process");
             }
-            if ("deployment.market".equals(location) && "launch".equals(property)) {
-                return new Problem(location + ".launch", "starting the market (market.launch) is not supported in "
-                        + "this version; start it yourself and give its address under market.connect_to");
-            }
-        }
-        if ("deployment.market".equals(location) && "required".equals(keyword)
-                && root.path("deployment").path("market").has("launch")) {
-            return new Problem(location, "market.connect_to is required: the market must already be running");
         }
         return Documents.problemOf(message);
     }
@@ -118,6 +120,14 @@ public final class DeploymentLoader {
                 ? SessionMode.SHARED : SessionMode.SPLIT;
         final JsonNode market = deployment.path("market");
         final JsonNode address = market.path("connect_to");
+        final JsonNode launchNode = market.path("launch");
+        if (address.isObject() == launchNode.isObject() && market.isObject()) {
+            problems.add(new Problem("deployment.market", address.isObject()
+                    ? "give either connect_to, for a market already running, or launch, for one the simulator "
+                            + "starts, not both"
+                    : "give connect_to, for a market already running, or launch, for one the simulator starts"));
+        }
+        final MarketLaunch launch = launchNode.isObject() ? launch(launchNode, mode, problems) : null;
         final boolean hasPortB = address.path("port_b").isInt();
         if (address.isObject()) {
             if (mode == SessionMode.SPLIT && !hasPortB) {
@@ -145,14 +155,81 @@ public final class DeploymentLoader {
                 source,
                 mode,
                 heartbeatSeconds(sessions.path("heartbeat_interval"), problems),
-                new MarketAddress(
-                        address.path("host").asText(""),
-                        address.path("port_a").asInt(0),
-                        mode == SessionMode.SPLIT ? address.path("port_b").asInt(0) : 0,
-                        address.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID)),
+                launch == null
+                        ? new MarketAddress(
+                                address.path("host").asText(""),
+                                address.path("port_a").asInt(0),
+                                mode == SessionMode.SPLIT ? address.path("port_b").asInt(0) : 0,
+                                address.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID))
+                        : new MarketAddress(
+                                Deployment.LAUNCHED_MARKET_HOST,
+                                launchNode.path("ports").path("order_entry").asInt(0),
+                                launchNode.path("ports").path("market_data").asInt(0),
+                                launchNode.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID)),
                 "combined".equals(market.path("market_data_requests").asText())
                         ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT,
-                new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names));
+                new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names),
+                launch);
+    }
+
+    /** {@code market.launch}: the schema has checked the shapes; this checks what it cannot. */
+    private static @Nullable MarketLaunch launch(final JsonNode launch, final SessionMode mode,
+                                                 final List<Problem> problems) {
+        final String at = "deployment.market.launch";
+        final int before = problems.size();
+        if (launch.has("jar") == launch.has("release")) {
+            problems.add(new Problem(at, launch.has("jar")
+                    ? "give either jar, a path to the market's executable jar, or release, a release of the "
+                            + "market taken from the local Maven repository, not both"
+                    : "give jar, a path to the market's executable jar, or release, a release of the market "
+                            + "taken from the local Maven repository"));
+        }
+        if (mode == SessionMode.SHARED) {
+            problems.add(new Problem(at, "a market the simulator starts has separate order-entry and market-data "
+                    + "acceptors, so it needs sessions.mode: split"));
+        }
+        final JsonNode ports = launch.path("ports");
+        if (ports.path("order_entry").isInt() && ports.path("order_entry").equals(ports.path("market_data"))) {
+            problems.add(new Problem(at + ".ports", "order_entry and market_data must be different ports"));
+        }
+        final Path jar = path(launch.path("jar"), at + ".jar", problems);
+        final Path settings = path(launch.path("settings"), at + ".settings", problems);
+        final long ready = timeout(launch.path("ready_timeout"), at + ".ready_timeout",
+                MarketLaunch.DEFAULT_READY_TIMEOUT_NANOS, problems);
+        final long stop = timeout(launch.path("stop_timeout"), at + ".stop_timeout",
+                MarketLaunch.DEFAULT_STOP_TIMEOUT_NANOS, problems);
+        if (problems.size() > before || !(launch.has("jar") || launch.path("release").isTextual())) {
+            return null;
+        }
+        return new MarketLaunch(jar, jar == null ? launch.path("release").asText() : null,
+                settings == null ? Path.of(MarketLaunch.DEFAULT_SETTINGS) : settings, ready, stop,
+                launch.path("heap").asText(MarketLaunch.DEFAULT_HEAP));
+    }
+
+    private static @Nullable Path path(final JsonNode given, final String at, final List<Problem> problems) {
+        if (!given.isTextual()) {
+            return null;
+        }
+        try {
+            return Path.of(given.asText());
+        } catch (final InvalidPathException e) {
+            problems.add(new Problem(at, "'" + given.asText() + "' is not a path"));
+            return null;
+        }
+    }
+
+    private static long timeout(final JsonNode given, final String at, final long otherwise,
+                                final List<Problem> problems) {
+        if (!given.isTextual()) {
+            return otherwise;
+        }
+        final long nanos = Durations.parseNanos(given.asText());
+        if (nanos <= 0L) {
+            problems.add(new Problem(at, "'" + given.asText() + "' is not a positive duration; write it like 60s "
+                    + "or 2m"));
+            return otherwise;
+        }
+        return nanos;
     }
 
     /**

@@ -33,3 +33,6 @@ tmp/
 # OS
 Thumbs.db
 target/
+
+# Run directories made by the up command (F-010)
+runs/

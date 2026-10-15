@@ -19,6 +19,8 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.10 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
+| M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | Nothing. The simulator chooses ports itself |
+| M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 
 The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.10](#the-markets-releases-103-to-1010) at the end.
 
@@ -52,6 +54,8 @@ M-7 (session messages logged as unsupported) could be hidden by a logger level, 
 
 **If no.** A run ends when the market's trading day does, and the simulator's report says trading stopped. A standing market would then need the day's phases supported by the simulator's agents, which is a much larger piece of work on this side.
 
+**Answered (release 1.0.5).** `market.trading-schedule.mode: CONTINUOUS`, or per instrument. A market the simulator launches (T-0057) is given it by default. Started from the 1.0.10 jar with it, every instrument was in continuous trading at once ("reconcile to schedule: CONTINUOUS") with no `publish-market-open-on-start`. Started instead with `mode: DAILY` in a time zone whose day had ended, every instrument came up `CLOSED`, every order was refused, and a 20-second run went on to its end with nothing traded and exited 0, which is what F-010 asks of a run whose market stops trading.
+
 ## M-2 — Starting a standalone market with an external configuration
 
 **Seen.** The simulator's tests start the market inside the test JVM with `SpringApplicationBuilder(MarketApplication.class).profiles("topology-a")` and a profile file of their own on the classpath. An executable jar, `market-app-1.0-SNAPSHOT-boot.jar`, is installed alongside the plain one. The simulator has never started it.
@@ -67,6 +71,8 @@ M-7 (session messages logged as unsupported) could be hidden by a logger level, 
 
 **If the answer is unclear.** The simulator will do what its tests do, as a child process, and will need telling when that stops working.
 
+**Answered (release 1.0.4)** by the market's `docs/tech-design/reference/standalone-venue.md`: `java` with the JVM flags it lists, `-jar market-app-1.0.N-boot.jar`, and `--spring.config.additional-location=file:<file>`; no profile, since the topology defaults to a single process; the feature catalog imported from the jar (`application-features-full.yml`), and the three risk limits positive. The simulator's orchestrator (T-0057) does exactly this, and the integration tests' `UpCommandTest` runs the release the build tests against. Found on the way: the market also starts an HTTP server on 8080 unless `server.port` is given, so two markets on one machine clash; the orchestrator gives it a free port.
+
 ## M-3 — Ready, and stopped
 
 **Needed.** To know when a started market can take logons, and to stop it cleanly.
@@ -75,6 +81,8 @@ M-7 (session messages logged as unsupported) could be hidden by a logger level, 
 1. The simulator would treat the market as ready when its order-entry and market-data ports accept a TCP connection. In the tests the market answers a Logon before its market-data component has acquired the session, and drops what arrives in between without a reject; the simulator works around that by re-sending subscriptions. Is there a better readiness signal, such as a health endpoint, that is available with the web server off?
 2. Is `SIGTERM` the supported way to stop a single-process market, and how long may it take?
 3. Does the market write anything on exit that a caller should wait for?
+
+**Answered (release 1.0.4).** The readiness file (`market.readiness-file`), written once the market takes logons, removed when it stops; `SIGTERM` to stop, within 30 s; nothing to wait for from an in-memory market. Measured with the 1.0.10 jar: ready about 9 s after start for one instrument and three agents; `SIGTERM` answered with exit status 143 in under a second, with the readiness file and the work directory removed. A market killed with `SIGKILL` leaves both, and `standalone-venue.md` says to delete the work directory before starting again, which the orchestrator does. The simulator's subscription re-send after logon is no longer needed (M-11 section, and F-003 R-14).
 
 ## M-4 — 100 instruments on one instance
 
@@ -199,4 +207,21 @@ The reproduction above, run for 660 s with 30 s of settling (T-0064, 2026-10-15)
 The harness now checks this itself: a run counts as healthy only if market data arrived in every twenty-second progress interval and every instrument's book changed, and the progress line gives the interval's count and the instruments not yet changed.
 
 No change in these releases behaved differently from its notes, so no new request is filed.
+
+## M-12 — Port 0: the readiness file says 0, and order entry binds 9876
+
+**Seen** (2026-10-15, T-0057, release 1.0.10, started from its jar as `standalone-venue.md` describes). The scenario: one instrument, one firm with one order-entry session, one market-data session, `market.readiness-file` and `market.work-dir` set, and the ports given on the command line as `--market.order-entry.port=0 --market.market-data.port=0`.
+
+- **Expected:** either the market binds free ports and its readiness file gives the ports it bound, so that a caller can let the operating system choose them; or it refuses 0 at start-up, naming the key.
+- **Received:** the readiness file said `order-entry-port=0` and `market-data-port=0`. The log said `Session-layer Artio FixEngine[oe] launched: 0.0.0.0:9876`, and the process was listening on 9876, the default, not on a free port.
+
+**Requested.** One of the two above. The simulator does not depend on it: it chooses free ports itself and passes them, which leaves a short race between choosing a port and the market binding it, and a market started with 0 by mistake would clash with another on 9876.
+
+## M-13 — A market whose parent is killed keeps running
+
+**Seen** (2026-10-15, T-0057). The simulator's orchestrator starts the market as a child process and stops it with `SIGTERM` however the run ends, including on `SIGINT` or `SIGTERM` to the simulator. If the simulator itself is killed with `SIGKILL`, or crashes, nothing stops the market: it goes on running, holding its ports and its sessions, until someone finds its process id (the orchestrator records it in the run directory) and stops it.
+
+**Requested.** A setting by which a market stops itself, as it would on `SIGTERM`, when a given process exits: for example `market.parent-pid: <pid>`, checked every second or so. The orchestrator would pass its own process id. A pipe on standard input that the market watches for end of file would do the same.
+
+**If no.** The orchestrator records the market's process id in `market.pid`, and a market left behind is stopped by hand. A later `up` does not find or stop it.
 

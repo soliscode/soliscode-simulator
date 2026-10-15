@@ -88,6 +88,10 @@ public final class BundleLoader {
         if (hasMarket) {
             marketSettings(marketFile, problems);
         }
+        final Deployment.MarketLaunch launch = deployment == null ? null : deployment.launch();
+        if (launch != null) {
+            deployment = launchedFrom(directory, deployment, launch, problems);
+        }
         final Path table = read == null ? null : read.tableFile();
         strays(directory, read, table, problems);
 
@@ -95,6 +99,27 @@ public final class BundleLoader {
             throw new BundleException(directory.toString(), problems);
         }
         return new Bundle(directory, scenario, deployment, sessions, table, hasMarket ? marketFile : null);
+    }
+
+    /**
+     * A bundle's deployment that starts the market: the market's settings
+     * can only be the bundle's own {@code market.yaml}, which may be
+     * absent, and a relative jar is relative to the bundle.
+     */
+    private static Deployment launchedFrom(final Path directory, final Deployment deployment,
+                                           final Deployment.MarketLaunch launch,
+                                           final List<BundleException.Problem> problems) {
+        if (!launch.settings().normalize().equals(Path.of(Bundle.MARKET))) {
+            problems.add(new BundleException.Problem(Bundle.DEPLOYMENT, new Problem(
+                    "deployment.market.launch.settings", "in a bundle the market's settings are the bundle's own "
+                            + Bundle.MARKET + ", not " + launch.settings())));
+        }
+        final Path jar = launch.jar();
+        return new Deployment(deployment.source(), deployment.sessionMode(), deployment.heartbeatIntervalSeconds(),
+                deployment.market(), deployment.marketDataRequests(), deployment.naming(),
+                new Deployment.MarketLaunch(jar == null ? null : directory.resolve(jar).normalize(), launch.release(),
+                        directory.resolve(Bundle.MARKET), launch.readyTimeoutNanos(), launch.stopTimeoutNanos(),
+                        launch.heap()));
     }
 
     private static boolean required(final Path file, final String holds,
