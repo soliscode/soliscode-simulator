@@ -16,7 +16,11 @@ A deployment is a YAML mapping with two required keys: `schema_version`, which m
 
 ### R-02 — The deployment says where the market is
 
-`deployment.market.connect_to` gives the market's `host`, its `port_a` (FIX order entry), its `port_b` (FIX market data), and optionally its `comp_id` (default `MARKET`). The market must already be running; the simulator does not start it.
+`deployment.market` gives either `connect_to`, for a market already running, or `launch`, for one the simulator starts ([F-010](../010-scenario-bundles/requirements.md) R-05, T-0057). Exactly one of them is given; both together, or neither, are refused.
+
+`deployment.market.connect_to` gives the market's `host`, its `port_a` (FIX order entry), its `port_b` (FIX market data), and optionally its `comp_id` (default `MARKET`).
+
+`deployment.market.launch` says how to start the market as a separate process: its executable jar, given as a path (`jar`) or as a release of the market taken from the local Maven repository (`release`, the jar `com.soliscode:market-app:<release>:jar:boot`), exactly one of the two; its settings file (`settings`, default `market.yaml`); how long it has to become ready (`ready_timeout`, default `60s`) and to exit when stopped (`stop_timeout`, default `30s`); its heap (`heap`, default `1g`); its CompID (`comp_id`, default `MARKET`); and its ports (`ports.order_entry`, `ports.market_data`), which the simulator chooses when it starts the market unless given. A launched market is on this machine and needs split sessions. Relative paths are relative to the deployment file's directory; in a bundle, the settings can only be the bundle's own `market.yaml`. Only `up` starts a market (F-010 R-07); `run` takes a scenario file and a market already running.
 
 ### R-03 — The deployment says how sessions are made
 
@@ -54,7 +58,7 @@ Every agent always ends up with a name, since the pattern covers any agent not n
 
 ### R-07 — Parts of ADR-009 this slice does not implement are refused, not ignored
 
-`deployment.topology` may be `A` or omitted; `B` and `C` are refused. `deployment.market.launch`, `deployment.controller`, and `deployment.processes` are refused, each with a message saying what it is for and that it is not supported yet. Any other unknown key, such as `tls`, is refused as unknown.
+`deployment.topology` may be `A` or omitted; `B` and `C` are refused. `deployment.controller` and `deployment.processes` are refused, each with a message saying what it is for and that it is not supported yet. (`deployment.market.launch` was refused in the same way until T-0057; it is now accepted, R-02.) Any other unknown key, such as `tls`, is refused as unknown.
 
 ### R-08 — `validate` and `run` take a deployment file
 
@@ -73,7 +77,7 @@ Added by [F-010](../010-scenario-bundles/requirements.md) R-02. A scenario bundl
 | AC-01 | A minimal deployment loads with its defaults: split sessions, `MARKET`, one request per instrument, `SIM_AGENT{n}` from 1. | Unit (`DeploymentLoaderTest`) |
 | AC-02 | Every setting loads; both session modes and both request modes load; a deployment loads from a file. | Unit (`DeploymentLoaderTest`) |
 | AC-03 | An unsupported version, a missing or out-of-range setting, an unknown key, ports that do not fit the session mode, a bad pattern, and a bad name are each refused at their place. | Unit (`DeploymentLoaderTest`) |
-| AC-04 | ADR-009's example deployment is refused for its topology, `controller`, and `processes`, each with a message saying why; a managed market (`market.launch`) is refused. | Unit (`DeploymentLoaderTest`) |
+| AC-04 | ADR-009's example deployment is refused for its topology, `controller`, and `processes`, each with a message saying why. | Unit (`DeploymentLoaderTest`) |
 | AC-05 | Agents are named by the default pattern in the scenario's order; by a pattern of population and index; and by explicit names, with the rest numbered as before. | Unit (`DeploymentLoaderTest`) |
 | AC-06 | A deployment that names a missing population, an index out of range, or one agent twice, or leaves two agents with one name, is refused with every such problem. | Unit (`DeploymentLoaderTest`) |
 | AC-07 | `validate` with both files reports both valid and the sessions the agents would get; reports problems in both files at once; refuses a deployment that does not fit; and connects to nothing. | Unit (`SimulatorCliTest`) |
@@ -81,6 +85,7 @@ Added by [F-010](../010-scenario-bundles/requirements.md) R-02. A scenario bundl
 | AC-09 | `run` without a deployment file behaves as before. | Unit (`SimulatorCliTest`), Integration (`ScenarioRunSmokeTest`) |
 | AC-10 | One scenario file runs to its duration against the embedded market under two deployment files — one of defaults, one that gives the agents different sessions by pattern and by name and combines market-data requests — and under both it trades in both instruments, each agent under the name its deployment gives it, and leaves no session logged on. | Integration (`DeploymentSmokeTest`) |
 | AC-11 | A bundle's deployment is loaded, checked against the bundle's scenario, and its problems reported with the bundle's others. | Unit (`BundleLoaderTest`, `SimulatorCliTest`) |
+| AC-12 | `market.launch` loads with every key and with its defaults; `connect_to` and `launch` together, and neither, are refused; `jar` and `release` together, shared sessions, equal ports, a bad duration, a bad release, and a bad heap are each refused at their place; in a bundle the jar is relative to the bundle and settings other than its `market.yaml` are refused. | Unit (`DeploymentLoaderTest`, `BundleLoaderTest`) |
 
 ## Configuration
 
@@ -95,12 +100,21 @@ The deployment file. Keys marked * are required.
 | | `name_pattern` | Default `SIM_AGENT{n}`. Placeholders `{n}`, `{population}`, `{index}`. |
 | | `first_number` | The first agent's `{n}`; default 1. |
 | | `names` | List of `{ population, index, name }`. |
-| `deployment.market` * | `connect_to` * | The market's address, below. |
+| `deployment.market` * | `connect_to` | The market's address, below. Either this or `launch`. |
+| | `launch` | How the simulator starts the market, below. Either this or `connect_to`. |
 | | `market_data_requests` | `per-instrument` (default) or `combined`. |
 | `deployment.market.connect_to` | `host` * | The market's host. |
 | | `port_a` * | FIX order entry; in shared mode, the one port. |
 | | `port_b` | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | The market's CompID; default `MARKET`. |
+| `deployment.market.launch` | `jar` | Path to the market's executable jar. Either this or `release`. |
+| | `release` | A release of the market, such as `1.0.10`, whose jar is taken from the local Maven repository. Either this or `jar`. |
+| | `settings` | The market's own settings, passed through; default `market.yaml`. In a bundle, only the bundle's `market.yaml`. |
+| | `ready_timeout` | How long the market has to become ready; default `60s`. |
+| | `stop_timeout` | How long the market has to exit when stopped, before it is killed; default `30s`. |
+| | `heap` | The market's maximum heap, like `512m` or `2g`; default `1g`. |
+| | `comp_id` | The CompID the market answers to; default `MARKET`. |
+| | `ports` | `order_entry` and `market_data`; chosen when the market starts unless given. |
 
 An example, for a market on the local machine whose sessions are `DESK1.OE`, `DESK1.MD`, and so on, with the market maker on a session of its own name:
 
@@ -128,7 +142,6 @@ deployment:
 
 ## Out of Scope (this slice)
 
-- **Managed markets (`market.launch`)** — starting the market from its jar, the ready check, and shutting it down. ADR-003, ADR-009.
 - **`controller` and `processes`** — placing a run across processes and hosts. Topology B and C.
 - **TLS** to the market.
 - **Reconnect, logon timeout, and pacing step in the file** — connector settings (F-003) still have their defaults; the step is a `run` option.
@@ -144,7 +157,7 @@ deployment:
 | `topology: B` | No; only `A`. | One process. Topology B needs the controller and agent processes to be separate. |
 | `sessions.mode: split` | Yes. | |
 | `market.connect_to` (`host`, `port_a`, `port_b`) | Yes. | |
-| `market.launch` (commented out in the example) | No. | Nothing starts a market yet. |
+| `market.launch` (commented out in the example) | Yes, with different keys, from T-0057. | ADR-009's sketch names the jar and a config; F-010 R-05 settled the keys. |
 | `controller` | No. | No controller process or control plane yet. |
 | `processes` | No. | No placement of agents across processes yet. |
 

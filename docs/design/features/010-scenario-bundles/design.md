@@ -1,6 +1,6 @@
 # Feature 010 — Scenario bundles and orchestration: Design
 
-**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. Starting the market, the report, and NASDAQ Mini are designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
+**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. NASDAQ Mini is built (T-0056). Starting the market, `up`, and the orchestrator behind it are built (T-0057). The report (T-0058) and an admin interface over the orchestrator are designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
 
 ## Summary
 
@@ -28,7 +28,7 @@ Decisions made with the user on 2026-10-13, in the order they were taken.
 | Is there code per scenario? | No. An orchestrator loads the configuration of any scenario and starts it | The user's requirement, and the reason for the bundle |
 | How is the market started? | As a child process from its jar | Keeps the market reached only over FIX, with none of its classes in the simulator |
 | What is a bundle? | Self-describing files, expanded when loaded | No generated copy to go stale; the bundle stays small enough to read |
-| Where does the orchestrator live? | In the simulator's command line | It reuses the loaders and the runner; this is where ADR-003's market launcher was meant to go |
+| Where does the orchestrator live? | In the simulator's command line | It reuses the loaders and the runner; this is where ADR-003's market launcher was meant to go. As built (T-0057), the orchestrator is `BundleRun` in `simulator-app` and the command line drives it, so that an admin interface can drive it too |
 | Fat tails and volatility clustering? | Deferred. Matching each symbol's volatility is enough at first | They cannot be judged until the report exists |
 | How is a population divided between overlapping subsets of the table? (2026-10-14) | `instruments_per_agent: k`: even, consecutive windows that wrap round | Deterministic, readable in the expansion, and every symbol gets the same number of traders. A seeded sample is uneven and can leave a symbol untraded; groups by column give no overlap within a population |
 | How does a scenario written out in full give per-instrument values? (2026-10-14) | `{ per_instrument: { SYMBOL: value } }` on any key that takes the forms | Unambiguous beside `{ column: ... }`, and what `validate --expand` prints, so that its output loads back as the same scenario |
@@ -43,7 +43,7 @@ Two earlier answers were superseded by the "no code per scenario" requirement: a
 |-------|--------|-------|
 | Bundle loading, the instrument table, parameter forms, expansion | `simulator-config` | Extends `ScenarioLoader` and `DeploymentLoader`. A new `Bundle` and `BundleLoader`. The expanded result is an ordinary `Scenario`, so nothing downstream changes |
 | Deriving the market's configuration | `simulator-app` | One class that knows the market's configuration format, and the only one |
-| Starting and stopping the market process | `simulator-app` | A `MarketLink` that owns a process as well as a connection. The architecture document placed a market launcher in `simulator-controller`; it belongs with the code that runs a scenario in one process, and the controller module must stay free of anything agents could reach |
+| Starting and stopping the market process | `simulator-app` | `MarketProcess`, in the package `app.market` with `MarketConfiguration`; a run of a bundle is `BundleRun`, in `app.orchestrator`. The architecture document placed a market launcher in `simulator-controller`; it belongs with the code that runs a scenario in one process, and the controller module must stay free of anything agents could reach. (Designed as a `MarketLink` owning a process; built as a separate class, since the link is opened after the market is ready and the run directory outlives both) |
 | The market tape and the report | `simulator-report` | The module is reserved for ADR-010's report and empty. This is its first content, and far smaller than ADR-010's |
 | The `up` command, and bundles for `validate` | `simulator-cli` | Beside `validate` and `run` |
 | The NASDAQ Mini bundle | A top-level `scenarios/nasdaq-mini/` directory | Data, outside every module's sources |
@@ -79,19 +79,60 @@ sigma_s = P × (v / 100) / sqrt(T)
 
 with `T` the 23,400 seconds of a regular NASDAQ session unless the scenario says otherwise. This is exact for a process that does not revert and close for one that reverts slowly, so the bundle uses a small reversion rate. With any reversion the value stays near its mean, which for a standing market is what is wanted: a price that wanders off without limit over days would stop resembling the symbol. What the market's prices then do, as opposed to the fundamental, depends on the agents, and is what the report measures.
 
-### The market's configuration
+### The market's configuration (built, T-0057)
 
-The orchestrator writes one file into the run directory and starts the market with it. It holds, in the market's format:
+`MarketConfiguration` writes it, and is the only class that knows the market's format. Three layers, each overriding the one before: defaults a run needs (the market's feature catalog, continuous trading, risk limits out of the way); the bundle's `market.yaml`, merged key by key; and what the simulator derives and owns, which `market.yaml` may not set (`instruments`, `firms`, `sessions`, the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`). The layout in full is [api-contracts.md](../../system/api-contracts.md) 5.5. `validate --market-config` prints it. Every string is quoted: the market reads YAML 1.1, in which a bare `YES` or `NO` is a boolean, and the ON Semiconductor lesson of T-0056 applies to any symbol.
 
-- the pass-through settings of the bundle's `market.yaml`;
-- an instrument entry per scenario instrument: symbol, an id, a `tick-size` of 10000, price and quantity limits wide enough for the scenario, a lot size. The simulator sends prices in ticks on the wire, and the market's price settings are in its internal unit, the wire price × 10,000 (release 1.0.3), so 10000 is one tick. Every string is quoted (see below);
-- a firm and an order-entry session per agent, and a market-data session per agent, named as the deployment names them.
+The scale harness derives its market configuration through the same class, for a bundle and for a generated run alike, so the market's format is written in one place in production and the harness; the integration tests' `application-topology-a.yml` remains as a hand-written fixture.
 
-The integration tests' `application-topology-a.yml` is this file written by hand for three agents and two instruments, and shows the shape. How a standalone market is given such a file, and which settings it needs, the market answered in its release 1.0.4 with a HOWTO, `docs/tech-design/reference/standalone-venue.md` in the market project ([market-requests.md](market-requests.md), M-2). It also needs `market.trading-schedule.mode: CONTINUOUS` (release 1.0.5), so that the market trades from start to stop with no daily cycle (M-1), and `market.work-dir` and `market.readiness-file` in the run directory.
+How a standalone market is started and configured, and which settings it needs, the market answered in its release 1.0.4 with a HOWTO, `docs/tech-design/reference/standalone-venue.md` in the market project (M-2, M-3). What T-0057 found by running the 1.0.10 jar is in [market-requests.md](market-requests.md).
 
-### Starting and stopping
+### Starting and stopping (built, T-0057)
 
-The market is started with `ProcessBuilder`: the `java` that runs the simulator, the jar, the configuration, and the ports. Its output goes to a file in the run directory. It is ready when it writes its readiness file (`market.readiness-file`, release 1.0.4), which the integration tests' fixture already waits for; a port that accepts connections is not a readiness signal, since the market binds its acceptors before its recovery is done. Its working files go under `market.work-dir` in the run directory, which is deleted before a start in case a previous market was killed. It is stopped by asking the process to terminate and waiting, then forcibly if it does not go. The orchestrator's existing shutdown hook, which today stops the run, is extended to cover the market.
+`MarketProcess` starts the market with `ProcessBuilder`: this JVM's own `java` (`java.home`), the JVM flags the market's HOWTO lists, `-Xmx` from the deployment, the jar, and `--spring.config.additional-location=file:<run dir>/market.yml`, in the run directory, with its output to `market.log` and its process id to `market.pid`. Four ports are chosen by binding `ServerSocket(0)` and closing it, all held until all are chosen: order entry and market data unless the deployment fixes them, drop copy, and the market's HTTP server. Port 0 cannot be passed to the market itself (M-12).
+
+It is ready when it writes `venue/market.ready` with `ready=true`, polled every 100 ms. A market that exits first, is not ready within `ready_timeout`, or is abandoned by a stop request meanwhile, is stopped and fails the run. During the run a market that exits stops the run and fails it. At the end it is sent `SIGTERM` (`Process.destroy`), which it answers by logging its sessions out and exiting with status 143, within a second when idle; after `stop_timeout` it is killed. Its working files are under `venue/work` (`market.work-dir`), which it removes when it stops; a market killed from outside cannot, so `venue/` is deleted before every start.
+
+The `up` command's shutdown hook, which stops `run` in order on `SIGINT` or `SIGTERM`, stops `up` the same way, and so the market. Tested by hand with `SIGTERM` to the simulator's JVM during an 84-agent NASDAQ Mini run: the run was stopped 94.6 s in, the summary printed, the market stopped with status 143, and the JVM was gone 3 s after the signal. A simulator killed outright leaves its market running (M-13).
+
+### The orchestrator (built, T-0057)
+
+`BundleRun` is one run of a bundle, from nothing to nothing. It is written to be driven by more than one client: the `up` command today, and the admin interface below later.
+
+- **A lifecycle.** `RunState`: `CREATED`, `STARTING_MARKET` (skipped for `connect_to`), `CONNECTING`, `RUNNING`, `STOPPING`, then `FINISHED` or `FAILED`. `ScenarioRunner` reports `running` and `stopping` through an `Observer`, so a run's state follows what the scenario runner is doing.
+- **Status as a flat record.** `RunStatus` holds the run's id, bundle, scenario, state and since when, run directory, whether it launched the market, the market's process id and ports, the number of agents, and the failure: plain values, keyed by `runId`. `status()` returns the latest from any thread; listeners are told of every change.
+- **A stop command.** `stop()` may be called from any thread and returns at once; the run then winds down in order. The CLI's signal handler and a future HTTP command both come to this.
+- **A result.** `run()` blocks until everything the run started has stopped, and returns the final status, the summary, and, when the market caused a failure, the end of its log.
+- **A directory.** `<runs>/<scenario id>-<yyyyMMdd-HHmmss>`, which also names the run.
+
+### The admin interface (designed)
+
+An admin interface over the orchestrator is to be built with the webui framework the market's admin interface uses (`../webui`, a local project; the market's is `../market/admin-ui`). Decided with the user on 2026-10-15: the orchestrator comes first, and its design must allow the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework may be proposed to it.
+
+**What the framework expects** (read on 2026-10-15, at its milestone M5). A separate process, the framework's monolith (Spring Boot 4.1, Java 25), serves the interface over its WebSocket protocol, and loads **plugin jars** for the domain: a data-source plugin (`DataSourcePlugin`) that answers subscriptions or snapshots with rows, and an action plugin (`ActionPlugin`) that carries out commands, from forms the framework generates from a JSON application definition. Rows are keyed and flat (string, integer, boolean, timestamp columns). A pull table is polled every `refreshMs`, and a plugin can ask for a refresh at once (`invalidate`). The market follows the framework's rule that the interface never shares the venue's JVM: its plugins read the venue's state from its queues or Kafka, and send commands to its REST endpoints.
+
+**How the simulator fits.** The same shape:
+
+```mermaid
+flowchart LR
+    ui["Browser"] --> mono["webui monolith"]
+    mono --> ds["simulator data-source plugin"]
+    mono --> act["simulator action plugin"]
+    ds -->|"HTTP GET, status rows"| orch["Orchestrator service"]
+    act -->|"HTTP POST, commands"| orch
+    orch --> run1["BundleRun"]
+    run1 --> mp["Market process"]
+    run1 -->|"FIX"| mp
+```
+
+- **An orchestrator service** (designed): a long-running simulator process holding any number of `BundleRun`s, with a small HTTP API, JSON over the JDK's own HTTP server or Spring, decided when it is built. It is the one new piece on the simulator side, and it wraps what T-0057 built: a run is a `BundleRun`, its row is its `RunStatus`, stopping it is `stop()`.
+- **Plugins** (designed): a data-source plugin and an action plugin in a new module, built as the framework's shaded `-plugin` jar against its SPI, and talking to the orchestrator service over HTTP only, as the market's plugins talk to the venue's REST endpoints. They hold no simulator state and no simulator classes beyond what they decode.
+- **Tables**, keyed and flat, read by polling with `invalidate` on a change: runs (one row per `RunStatus`); the run's market (its process, ports, exit status, the end of its log); agents (one row per agent: session, population, kind, state, fills, traded quantity, failures); and later, from the report (T-0058), instruments (price, spread, volatility against the table's targets).
+- **Commands**: validate a bundle (returns the problems as field errors), start a run (`up` without blocking: returns the run's id), stop a run, and later the controls of ADR-009. A failed run raises a notification.
+
+**What T-0057 leaves ready for it.** `BundleRun` takes its stop signal and market link from its caller and blocks only the thread that calls `run()`, so a service can run several on threads of its own. `RunStatus` is already the row. The per-agent rows need `ScenarioRunner` to expose its members while running, which its `Observer` is the place for; not done yet, since nothing reads them.
+
+**For the framework, to raise when the interface is built** (not filed yet): the framework is not published to a repository (its issue #208), so the plugins build against a local install of it; the stock REST plugin cannot put an id into a URL path or send headers, which is why the market wrote its own command plugin, and the simulator would need the same; and its threading rule for plugins is not yet enforced (#207).
 
 ### The tape and the report
 
@@ -209,7 +250,7 @@ sequenceDiagram
     B-->>O: expanded scenario, deployment, market settings
     O->>O: derive market configuration
     O->>M: start from jar
-    O->>M: probe ports until ready
+    O->>M: wait for its readiness file
     O->>R: run against the market
     R->>M: FIX logons, orders, subscriptions
     M-->>R: reports, market data
@@ -229,8 +270,8 @@ sequenceDiagram
 | The market's jar is not found, or `java` cannot start it | Failure naming the path. Nothing else is started |
 | The market is not ready within `ready_timeout` | The market process is stopped, and the failure shows the end of its log |
 | A session cannot log on | As `run` today: no agent starts. Then the market is stopped |
-| The market process exits during the run | The run ends at once with a failure naming the exit code, the report so far is written, and the end of the market's log is shown |
-| The market stops accepting orders but stays up (for example its trading day ends) | The agents carry on and are refused. The report shows trading stopped. See [market-requests.md](market-requests.md), M-1 |
+| The market process exits during the run | The run ends at once with a failure naming the exit status, and the end of the market's log is shown. (The report so far is T-0058's) |
+| The market stops accepting orders but stays up (for example its trading day ends) | The agents carry on and are refused, and the run goes on to its duration or a stop. Checked by T-0057 with a market whose day had ended. A launched market trades continuously unless `market.yaml` says otherwise (M-1, answered in 1.0.5). The report is to show trading stopped |
 | The report cannot be written | Logged. The run continues: a full disk must not stop a market |
 | The market does not exit when asked | Terminated forcibly after a timeout, and that is logged |
 
@@ -238,8 +279,9 @@ sequenceDiagram
 
 | Question | Who answers | Blocks |
 |----------|-------------|--------|
-| Can the market trade continuously without a daily schedule, or must a run end at the close? | The market project (M-1) | An open-ended NASDAQ Mini |
-| How is a standalone market given an external configuration, and under which profile? | The market project (M-2) | The launcher (T-0057) |
+| Can the market trade continuously without a daily schedule, or must a run end at the close? | Answered by the market's release 1.0.5: `trading-schedule.mode: CONTINUOUS` | Answered |
+| How is a standalone market given an external configuration, and under which profile? | Answered by the market's release 1.0.4: `standalone-venue.md`; no profile | Answered |
+| The orchestrator service's HTTP API: JDK server or Spring, and its exact routes | The task that builds the admin interface | The admin interface |
 | How many agents and instruments do one simulator process and one market sustain? | Measured by T-0054: about 150 agents on 100 instruments, set by the market's market-data delivery (see Scale) | Answered |
 | How is a population assigned to overlapping subsets of the table? | Answered by T-0055: `instruments_per_agent` (see Derivation Notes) | Answered |
 | Tape by tapping the agents' market data, or by an observer session? | T-0058, starting with the tap | The report |

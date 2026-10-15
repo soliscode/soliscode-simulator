@@ -2,7 +2,7 @@
 
 > See [design.md](design.md) for design decisions and approach, and [market-requests.md](market-requests.md) for what this feature needs from the market project.
 
-**Status: Partly built.** R-01 to R-04 are built (T-0055, 2026-10-14): bundles and their validation, the instrument table, the parameter forms, and dividing a population's instruments between its agents, with `validate` reading a bundle and printing the expanded scenario. R-05 to R-08 are designed and not built: starting the market (T-0057) and the report (T-0058). R-09's bundle is built (T-0056, 2026-10-15): `scenarios/nasdaq-mini/`, with its population and the acceptance bands of AC-10 below, measured over 30 minutes through the scale harness; AC-10 itself waits for `up` (T-0057). The document records decisions made with the user on 2026-10-13 and 2026-10-14. Where the code and this document disagree, the code and the feature documents of what was built say what exists: the scenario format in full is in [api-contracts.md](../../system/api-contracts.md) sections 4.8 and 4.9 and [F-007](../007-scenario-configuration/requirements.md) R-11 and R-12.
+**Status: Partly built.** R-01 to R-04 are built (T-0055, 2026-10-14): bundles and their validation, the instrument table, the parameter forms, and dividing a population's instruments between its agents, with `validate` reading a bundle and printing the expanded scenario. R-05 to R-07 are built (T-0057, 2026-10-15): `market.launch`, the market's configuration derived from the bundle, and `up`, which starts the market as a separate process, runs the scenario, and stops it. R-08, the report, is designed and not built (T-0058). R-09's bundle is built (T-0056, 2026-10-15): `scenarios/nasdaq-mini/`, with its population and the acceptance bands of AC-10 below, measured over 30 minutes through the scale harness, and run by `up`; checking the bands through `up` waits for the report. An admin interface over the orchestrator is designed, not built ([design.md](design.md), "The admin interface"). The document records decisions made with the user on 2026-10-13 and 2026-10-14. Where the code and this document disagree, the code and the feature documents of what was built say what exists: the scenario format in full is in [api-contracts.md](../../system/api-contracts.md) sections 4.8 and 4.9 and [F-007](../007-scenario-configuration/requirements.md) R-11 and R-12.
 
 ---
 
@@ -83,12 +83,14 @@ A fourth form, `{ per_instrument: { AAPL: 3, MSFT: 5 } }`, gives each instrument
 ```yaml
 market:
   launch:
-    jar: ../market/market-app/target/market-app-1.0-SNAPSHOT-boot.jar
+    release: 1.0.10          # or jar: <path to the market's executable jar>
     settings: market.yaml
     ready_timeout: 60s
 ```
 
 With `launch`, the orchestrator starts the market as a **separate process** from that jar and reaches it over FIX like any other market. The simulator's isolation rule stands: no market class is on the simulator's classpath ([constitution.md](../../system/constitution.md), L-1). Ports are allocated by the orchestrator unless the deployment fixes them. `connect_to` and `launch` together are refused.
+
+As built (T-0057), the jar is given by path (`jar`) or as a release of the market taken from the local Maven repository (`release`), so that a bundle kept in this repository names no path on one machine; `stop_timeout`, `heap`, `comp_id`, and `ports` are also taken. The keys in full are in [api-contracts.md](../../system/api-contracts.md) 5.1.
 
 ### R-06 — The market's instrument and session lists are derived, not written
 
@@ -104,7 +106,7 @@ What the derived configuration looks like is the market's format, not this proje
 
 1. Loads and validates every file of the bundle and checks they fit each other. A bundle that fails is refused with every problem found, and nothing is started.
 2. Expands the scenario (R-03, R-04) and derives the market's configuration (R-06).
-3. If the deployment launches the market: starts it, and waits until its order-entry and market-data ports accept connections, for at most `ready_timeout`.
+3. If the deployment launches the market: starts it, and waits until it writes its readiness file (the market's release 1.0.4), for at most `ready_timeout`. An open port is not the market's signal of readiness: it binds its acceptors before its recovery is done. (Written as "until its ports accept connections" before the market answered M-3.)
 4. Runs the scenario as `run` does today ([F-008](../008-running-a-scenario/requirements.md)): to its duration, or until stopped if it gives none.
 5. Writes the report (R-08) while it runs and when it ends.
 6. Stops the agents and logs their sessions out ([F-003 R-09](../003-market-connector/requirements.md)).
@@ -145,7 +147,7 @@ The last row is a deliberate limit of the first version. The fundamental value o
 
 ## Acceptance Criteria
 
-These are for the tasks that build the feature. AC-01 to AC-04, and the scenario half of AC-05, are met by T-0055; the tests are named in [F-007](../007-scenario-configuration/requirements.md) AC-12 to AC-14, [F-008](../008-running-a-scenario/requirements.md) AC-16, and [F-009](../009-deployment-configuration/requirements.md) AC-11. The rest are not met.
+These are for the tasks that build the feature. AC-01 to AC-04, and the scenario half of AC-05, are met by T-0055; the tests are named in [F-007](../007-scenario-configuration/requirements.md) AC-12 to AC-14, [F-008](../008-running-a-scenario/requirements.md) AC-16, and [F-009](../009-deployment-configuration/requirements.md) AC-11. AC-05 to AC-08 are met by T-0057, AC-11 by T-0056. AC-09, and AC-10 through `up`, wait for the report (T-0058).
 
 | ID | Criterion | Verification |
 |----|-----------|--------------|
@@ -153,17 +155,17 @@ These are for the tasks that build the feature. AC-01 to AC-04, and the scenario
 | AC-02 | A scenario that takes its instruments from a table has every row as an instrument; a bad row is refused naming the row. | Unit (`ScenarioFormsTest`). Met |
 | AC-03 | Each parameter form of R-04 expands to the per-instrument value in ticks or shares that the rule gives, including the rounding and the minimums; two forms of one parameter, and a form a parameter does not take, are refused. | Unit (`ScenarioFormsTest`). Met |
 | AC-04 | A scenario written with relative parameters and the same scenario written out in full run identically from the same seed. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`). Met |
-| AC-05 | `validate` prints the expanded scenario and the derived market configuration without starting anything. | Unit (`SimulatorCliTest`). The expanded scenario is met; the market configuration is T-0057's |
-| AC-06 | The derived market configuration lists exactly the scenario's instruments and exactly the sessions the deployment names; a `market.yaml` that lists either is refused. | Unit |
-| AC-07 | `up` on a bundle that launches the market starts it, runs the scenario, and leaves no process and no session behind, when the run reaches its duration, when it is stopped, and when a logon fails. | Integration |
-| AC-08 | A market that does not become ready in time, and one that exits mid-run, each end the run with a failure that names the cause. | Integration |
+| AC-05 | `validate` prints the expanded scenario and the derived market configuration without starting anything. | Unit (`SimulatorCliTest`). Met |
+| AC-06 | The derived market configuration lists exactly the scenario's instruments and exactly the sessions the deployment names; a `market.yaml` that lists either is refused. | Unit (`MarketConfigurationTest`, `SimulatorCliTest`). Met |
+| AC-07 | `up` on a bundle that launches the market starts it, runs the scenario, and leaves no process and no session behind, when the run reaches its duration, when it is stopped, and when a logon fails. | Integration (`UpCommandTest`). Met; also checked by hand with `SIGTERM` to the simulator's process during an 84-agent NASDAQ Mini run |
+| AC-08 | A market that does not become ready in time, and one that exits mid-run, each end the run with a failure that names the cause. | Integration (`UpCommandTest`). Met, with the end of the market's log |
 | AC-09 | The per-instrument report's figures agree with an independent count of the same run's trades and quotes. | Unit, Integration |
 | AC-10 | NASDAQ Mini starts with `up`, lists 100 instruments, and over 30 minutes after 30 s of settling every symbol keeps within these bands, agreed with the user on 2026-10-15 from T-0056's first measurements: its mid within one day's volatility of its table price; its mean spread from 0.5 to 2 times the table's, or at most 5 ticks where the table's spread is under 2 ticks (a maker quotes at least a tick either side, so 2 ticks); its daily volatility, from 30-second returns, from 0.5 to 2.5 times the table's. Across the symbols, the median spread ratio and the median volatility ratio are each from 0.75 to 1.5. | Integration, run on demand. The bands are met through the scale harness (T-0056); through `up` is T-0057's |
 | AC-11 | No production class, test fixture, or schema names NASDAQ Mini or any symbol of it. | Unit (a source scan) |
 
 ## Configuration
 
-Built by T-0055, and specified in full in [api-contracts.md](../../system/api-contracts.md) sections 4.3, 4.4, 4.8, and 4.9. Every key the code does not implement is refused, as everywhere else in the configuration. `market.launch` is designed (R-05) and still refused.
+Built by T-0055, and specified in full in [api-contracts.md](../../system/api-contracts.md) sections 4.3, 4.4, 4.8, and 4.9. Every key the code does not implement is refused, as everywhere else in the configuration. `market.launch` is built (R-05, T-0057).
 
 | Where | Absolute key | Relative key | Rounded to, and at least |
 |-------|--------------|--------------|--------------------------|
@@ -193,9 +195,9 @@ Every key in the last three columns' rows takes a number, `per_instrument`, or `
 - **A relative parameter that rounds to zero** (a spread of 0.4 ticks, a size of 0.3 lots): raised to one tick or one lot, and the expanded scenario shows it. A bundle author who wants to know can read the expansion.
 - **A table column a parameter refers to that the table lacks**: refused, naming the parameter and the column.
 - **`up` on a bundle whose deployment has `connect_to`**: runs against that market and starts and stops none. `up` is then `run` with a bundle and a report.
-- **The orchestrator is killed outright**: the market it started may be left running. A normal stop signal is handled; a kill cannot be. The run directory records the market's process id so that it can be found.
+- **The orchestrator is killed outright**: the market it started is left running. A normal stop signal is handled; a kill cannot be. The run directory records the market's process id (`market.pid`) so that it can be found and stopped by hand. A way for the market to stop itself when its parent dies is asked of the market project ([market-requests.md](market-requests.md), M-13).
 - **Two bundles started at once** on one machine: each gets its own ports and its own run directory. Session names are per market, so they do not clash.
-- **A market that takes its day from a schedule** and closes: see [market-requests.md](market-requests.md), M-1. Until the market can stay open, an open-ended run ends when the market stops accepting orders, and the report says so.
+- **A market that takes its day from a schedule** and closes: the market's release 1.0.5 answered M-1 with continuous trading, which a launched market is given by default. A bundle whose `market.yaml` sets `trading-schedule.mode: DAILY` gets a market with a day; checked by T-0057 with one whose day had ended, the run went on to its duration with every order refused and nothing traded, exit 0. The report (T-0058) is to say so.
 
 ## Out of Scope (this feature)
 

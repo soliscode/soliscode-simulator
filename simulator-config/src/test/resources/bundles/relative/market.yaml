@@ -1,3 +1,4 @@
-# Settings passed to the market when the simulator starts it (F-010 R-05, not built).
-pre-trade:
-  max-resting-orders: 100000
+# Settings passed through to the market when the simulator starts it (F-010 R-05, R-06).
+market:
+  pre-trade:
+    max-resting-orders: 100000

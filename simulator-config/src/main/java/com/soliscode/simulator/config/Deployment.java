@@ -1,5 +1,6 @@
 package com.soliscode.simulator.config;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,10 +26,18 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *                           and market-data sessions or one for both
  * @param heartbeatIntervalSeconds the FIX heartbeat interval every
  *                           session proposes at logon, in seconds
- * @param market             the market's address
+ * @param market             the market's address. For a market the
+ *                           simulator starts, the loopback address and
+ *                           the CompID it gives the market, with the
+ *                           ports the deployment fixes or zero where the
+ *                           simulator chooses them when it starts it
  * @param marketDataRequests how a subscription to several instruments
  *                           is requested
  * @param naming             what each agent's sessions are called
+ * @param launch             how to start the market, when the simulator
+ *                           starts it ({@code market.launch}, F-010 R-05);
+ *                           {@code null} when it connects to a market
+ *                           already running ({@code market.connect_to})
  */
 public record Deployment(
         String source,
@@ -36,7 +45,8 @@ public record Deployment(
         int heartbeatIntervalSeconds,
         MarketAddress market,
         MarketDataRequests marketDataRequests,
-        SessionNaming naming) {
+        SessionNaming naming,
+        @Nullable MarketLaunch launch) {
 
     /** The pattern used when a deployment gives none: {@code SIM_AGENT1}, {@code SIM_AGENT2}, ... */
     public static final String DEFAULT_NAME_PATTERN = "SIM_AGENT{n}";
@@ -46,6 +56,8 @@ public record Deployment(
     public static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 3_600;
     /** The CompID assumed for the market when a deployment gives none. */
     public static final String DEFAULT_MARKET_COMP_ID = "MARKET";
+    /** The address of a market the simulator starts: this machine. */
+    public static final String LAUNCHED_MARKET_HOST = "127.0.0.1";
 
     public Deployment {
         Objects.requireNonNull(source, "source");
@@ -70,7 +82,13 @@ public record Deployment(
                                    final int firstNumber) {
         return new Deployment("command line", SessionMode.SPLIT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS, market,
                 marketDataRequests,
-                new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()));
+                new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()), null);
+    }
+
+    /** This deployment with the market at another address: a launched market, once its ports are chosen. */
+    public Deployment withMarket(final MarketAddress address) {
+        return new Deployment(source, sessionMode, heartbeatIntervalSeconds, address, marketDataRequests, naming,
+                launch);
     }
 
     /**
@@ -186,6 +204,46 @@ public record Deployment(
             return pattern.replace("{n}", Integer.toString(firstNumber + ordinal))
                     .replace("{population}", population)
                     .replace("{index}", Integer.toString(index));
+        }
+    }
+
+    /**
+     * How the simulator starts the market (F-010 R-05): as a separate
+     * process, from the market's executable jar. Relative paths are
+     * relative to the directory of the deployment file.
+     *
+     * @param jar                the jar, or {@code null} when {@code
+     *                           release} names it
+     * @param release            a release of the market whose jar is
+     *                           taken from the local Maven repository,
+     *                           {@code com.soliscode:market-app:<release>:jar:boot},
+     *                           or {@code null} when {@code jar} names it
+     * @param settings           the market's own settings, passed through
+     *                           ({@code market.yaml})
+     * @param readyTimeoutNanos  how long the market has to become ready
+     * @param stopTimeoutNanos   how long the market has to exit once asked
+     *                           to stop, before it is killed
+     * @param heap               the market's maximum heap, as the JVM's
+     *                           {@code -Xmx} takes it: {@code 1g}, {@code 512m}
+     */
+    public record MarketLaunch(@Nullable Path jar, @Nullable String release, Path settings,
+                               long readyTimeoutNanos, long stopTimeoutNanos, String heap) {
+
+        /** The settings file when a deployment names none. */
+        public static final String DEFAULT_SETTINGS = "market.yaml";
+        public static final long DEFAULT_READY_TIMEOUT_NANOS = 60_000_000_000L;
+        public static final long DEFAULT_STOP_TIMEOUT_NANOS = 30_000_000_000L;
+        public static final String DEFAULT_HEAP = "1g";
+
+        public MarketLaunch {
+            if ((jar == null) == (release == null)) {
+                throw new IllegalArgumentException("exactly one of jar and release must be given");
+            }
+            Objects.requireNonNull(settings, "settings");
+            Objects.requireNonNull(heap, "heap");
+            if (readyTimeoutNanos <= 0L || stopTimeoutNanos <= 0L) {
+                throw new IllegalArgumentException("timeouts must be positive");
+            }
         }
     }
 

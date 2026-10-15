@@ -679,14 +679,23 @@ Unknown keys are refused. Keys marked * are required.
 | | `name_pattern` | text | `SIM_AGENT{n}` | Rule for an agent with no name of its own. |
 | | `first_number` | integer >= 0 | 1 | The first agent's `{n}`. |
 | | `names` | list of `{ population, index, name }` | empty | Names for individual agents. `index` is an integer >= 0. |
-| `deployment.market` | `connect_to` * | mapping | | The market's address. |
+| `deployment.market` | `connect_to` | mapping | | The address of a market already running. Exactly one of `connect_to` and `launch`. |
+| | `launch` | mapping | | How the simulator starts the market itself ([F-010](../features/010-scenario-bundles/requirements.md) R-05). Exactly one of `connect_to` and `launch`. |
 | | `market_data_requests` | `per-instrument` or `combined` | `per-instrument` | See [2.5](#25-marketdatarequest-35v-out). |
 | `deployment.market.connect_to` | `host` * | text | | |
 | | `port_a` * | integer 1 to 65535 | | FIX order entry. In shared mode, the one port. |
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
+| `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
+| | `release` | three numbers, `1.0.10` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
+| | `settings` | path | `market.yaml` | The market's own settings, passed through ([F-010](../features/010-scenario-bundles/requirements.md) R-06). In a bundle, only the bundle's `market.yaml`. |
+| | `ready_timeout` | duration | `60s` | How long the market has to write its readiness file. |
+| | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
+| | `heap` | `<n>m` or `<n>g` | `1g` | The market's `-Xmx`. |
+| | `comp_id` | text | `MARKET` | The CompID the market answers to. |
+| | `ports` | `{ order_entry, market_data }`, integers 1 to 65535, different | chosen at start | The market's FIX ports. Its drop-copy and HTTP ports are always chosen at start. |
 
-`deployment.market.launch`, `deployment.controller`, and `deployment.processes` are refused, each with a message saying it is not supported in this version.
+A launched market is on this machine (`127.0.0.1`) and needs `sessions.mode: split`. Relative paths are relative to the deployment file's directory. `deployment.controller` and `deployment.processes` are refused, each with a message saying it is not supported in this version.
 
 ### 5.2 Session names
 
@@ -708,9 +717,19 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 ### 5.3 In a bundle
 
-A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others.
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping and may not set what the simulator derives: `instruments`, `firms`, `sessions`, the order-entry, market-data, and drop-copy ports, `readiness-file`, and `work-dir`.
 
-### 5.4 Example
+### 5.5 The market's configuration
+
+What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. In order, each layer overriding the one before:
+
+1. Defaults: `spring.config.import: classpath:application-features-full.yml` (the market's feature catalog), `market.trading-schedule.mode: CONTINUOUS`, and every `market.risk` limit at 4×10^18.
+2. The bundle's `market.yaml`, merged key by key.
+3. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0; one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+
+Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it, with 0 for the ports chosen at start.
+
+### 5.6 Example
 
 For a market on the local machine whose sessions are `DESK1.OE`, `DESK1.MD`, and so on, with one market maker on a session of its own name. It fits the scenario in [4.7](#47-example), whose market-maker population is called `makers` (adapted from [F-009](../features/009-deployment-configuration/requirements.md)):
 
@@ -743,7 +762,8 @@ Sources: [F-008](../features/008-running-a-scenario/requirements.md), [F-009](..
 
 ```
 simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
-simulator validate <bundle directory> [--expand]
+simulator validate <bundle directory> [--expand] [--market-config]
+simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]
 simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
 simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
               [--market-comp-id <id>] [--session-prefix <text>] [--first-session <n>]
@@ -755,10 +775,13 @@ simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
 | `validate <scenario>` | Loads the scenario and reports every problem. Connects to nothing. |
 | `validate <scenario> <deployment>` | Loads both, reports problems in both together, and checks that the deployment fits the scenario. Connects to nothing. |
 | `validate <bundle directory>` | Loads a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02): every file of it, checked against each other, with every problem in every file reported together. Connects to nothing. |
+| `up <bundle directory>` | Runs a bundle from nothing to nothing ([F-010](../features/010-scenario-bundles/requirements.md) R-07): starts the market if the deployment launches it, runs the scenario, and stops everything it started. See [6.6](#66-what-up-does). |
 | `run <scenario> <deployment>` | Runs the scenario against the market the deployment names. |
 | `run <scenario> --host ... --oe-port ... --md-port ...` | Runs the scenario with split sessions to the given address, agents named by prefix and running number. |
 
-`validate` takes one option, `--expand`, which also prints the scenario written out in full ([6.4](#64-output)). A bundle directory is given alone. `run` takes one or two files, not a bundle, and the options that describe a market cannot be combined with a deployment file. A bundle is to be run by `up`, which is designed ([F-010](../features/010-scenario-bundles/requirements.md) R-07) and not built.
+`validate` takes `--expand`, which also prints the scenario written out in full, and, for a bundle that launches the market, `--market-config`, which also prints the market's configuration ([5.5](#55-the-markets-configuration), [6.4](#64-output)). A bundle directory is given alone. `run` takes one or two files, not a bundle, and the options that describe a market cannot be combined with a deployment file. `up` takes one bundle directory, `--step-ms`, and `--runs <dir>` (default `runs`), where its run directory is made.
+
+`run` and `up` need the JVM flags of [F-008](../features/008-running-a-scenario/requirements.md)'s Configuration; under `exec:java` they go in `MAVEN_OPTS`.
 
 ### 6.2 Options of `run`
 
@@ -803,10 +826,13 @@ For a bundle:
 <directory>: a valid bundle
   scenario.yaml: scenario <id>, <n> instrument(s), <n> agent(s) in <n> population(s)[, instruments from <table>]
   deployment.yaml: fits the scenario (<mode> sessions to ...; sessions <name>, <name>, ...)
-  market.yaml: a mapping, kept for the market when the simulator starts one (not built: ...)
+  the deployment launches the market from <jar>[, which does not exist yet]
+  market.yaml: settings passed through to the market[ when the simulator starts it (this deployment connects to a market already running)]
 ```
 
-The last line appears only if the bundle has a `market.yaml`.
+The `launches` line appears only for a deployment with `launch`, and the last only if the bundle has a `market.yaml`. For a launched market the deployment's line says `<mode> sessions to <comp id>, a market the simulator starts on this machine, on ports it chooses`.
+
+With `--market-config` the lines are printed as YAML comments, followed by one more comment line and the market's configuration ([5.5](#55-the-markets-configuration)); with `--expand` as well, the scenario comes first, then a `---` line.
 
 With `--expand`, the same lines are printed as YAML comments, each starting `# `, followed by the scenario written out in full: every instrument listed with its prices, and every parameter in ticks and shares, as one number where every instrument has the same value and as `per_instrument` where they differ, with no relative or table form left. Loading what is printed gives a scenario equal to the one validated. A population with `instruments_per_agent` is followed by comment lines listing each agent's instruments.
 
@@ -828,13 +854,26 @@ Problems go to standard error. A refused file is reported as:
 
 where the place is a path of keys and list indices such as `populations.makers.parameters.quote_size`. Invalid YAML is reported with its line and column.
 
+`up` prints what `run` prints, and also writes the summary to `summary.txt` in its run directory. A failure is one line on standard error, `cannot run <bundle>: <why>`, followed, when the market is the cause, by `the end of the market's log, <path>:` and its last 20 lines indented, or `the market's log, <path>, has nothing in it`.
+
 ### 6.5 Exit status
 
 | Status | Meaning |
 |--------|---------|
-| 0 | `validate` found the files valid, or `run` completed. A run that was interrupted and shut down in order exits 0, and so does a run in which an agent failed. |
-| 1 | A file is invalid, the deployment does not fit the scenario, or the run could not start (market unreachable, a session did not log on, `ACCELERATED`). |
+| 0 | `validate` found the files valid, or `run` or `up` completed. A run that was interrupted and shut down in order exits 0, and so does a run in which an agent failed. |
+| 1 | A file is invalid, the deployment does not fit the scenario, or the run could not start (market unreachable, a session did not log on, `ACCELERATED`). For `up`, also: the market could not be started, was not ready in time, or exited during the run. |
 | 2 | The command line is wrong: no command, an unknown command or option, a missing or repeated option, a value out of range, or the wrong number of files. The usage text is printed. |
+
+### 6.6 What `up` does
+
+1. Loads the bundle, checks its files against each other and its `market.yaml` against what the simulator derives, and refuses it with every problem before anything starts.
+2. Makes the run directory, `<runs>/<scenario id>-<yyyyMMdd-HHmmss>` (with `-2`, `-3` for a second run in the same second).
+3. If the deployment launches the market: chooses free ports for those not given, writes `market.yml`, deletes any `venue/` left by a market killed from outside, and starts `<java.home>/bin/java` with the market's JVM flags, `-Xmx<heap>`, and `-jar <jar> --spring.config.additional-location=file:<market.yml>`, in the run directory, its output to `market.log` and its process id to `market.pid`. It waits, polling every 100 ms, until the market writes `venue/market.ready` with `ready=true`. A market that exits first, or is not ready within `ready_timeout`, fails the run; so does a stop requested meanwhile.
+4. Runs the scenario as [6.3](#63-what-run-does) steps 2 to 7 against the market's address. If a market it started exits during the run, the run is stopped and fails.
+5. Stops a market it started: `SIGTERM`, and `SIGKILL` if it has not exited within `stop_timeout`. A market it did not start is left running.
+6. Prints the summary, or the failure.
+
+The market is ready when it says so, not when its ports open: it binds its acceptors before its recovery is done (the market's `docs/tech-design/reference/standalone-venue.md`). A market left running because the simulator itself was killed (`SIGKILL`) is not stopped by anything: see [market-requests.md](../features/010-scenario-bundles/market-requests.md), M-13.
 
 ## 7. Errors and versioning
 

@@ -45,6 +45,7 @@ import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.app.LocalScenario;
+import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.BundleLoader;
@@ -112,15 +113,15 @@ final class ScaleHarness {
             for (int a = 0; a < run.agents(); a++) {
                 names.add(ScaleRun.agentName(a));
             }
-            Files.writeString(profile, ScaleConfigFiles.marketProfile(run));
+            Files.writeString(profile, marketProfile(scenario, names, ScaleConfigFiles.marketSettings(run),
+                    workDirectory));
         } else {
             scenario = bundle.scenario();
             measured = run.describing(scenario);
             names.addAll(bundle.sessionNames());
             final Path settings = Objects.requireNonNull(bundle.marketSettings(),
                     "a bundle run needs the bundle's market.yaml");
-            final List<String> symbols = scenario.instruments().stream().map(InstrumentSpec::id).toList();
-            Files.writeString(profile, ScaleConfigFiles.marketProfile(Files.readString(settings), symbols, names));
+            Files.writeString(profile, marketProfile(scenario, names, Files.readString(settings), workDirectory));
             LOG.info("Scale run of bundle {}: {} instruments, {} agents, for {} s", bundle.directory(),
                     measured.instruments(), measured.agents(), run.seconds());
         }
@@ -202,6 +203,20 @@ final class ScaleHarness {
             pool.shutdownNow();
         }
         return result;
+    }
+
+    /**
+     * The market's configuration, as the orchestrator derives it for a
+     * market it starts ({@link MarketConfiguration}), written as a Spring
+     * profile file laid over the fixture's own. The fixture gives the
+     * ports, the readiness file, and the working directory on the market's
+     * command line, which outranks the file.
+     */
+    private static String marketProfile(final Scenario scenario, final List<String> names, final String settings,
+                                        final Path workDirectory) {
+        return MarketConfiguration.write(scenario, names, MARKET_COMP_ID, settings,
+                new MarketConfiguration.Ports(0, 0, 0, 0), workDirectory.resolve("unused.ready"),
+                workDirectory.resolve("unused-work"));
     }
 
     private void collect(final ScaleResult result, final AgentKernel kernel, final ArtioConnectorBootstrap bootstrap,

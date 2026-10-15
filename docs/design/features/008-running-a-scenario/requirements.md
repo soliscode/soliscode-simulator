@@ -16,6 +16,8 @@ A scenario file describes a run (F-007), but until this feature only a test coul
 
 Given a directory, `validate` loads it as a scenario bundle ([F-010](../010-scenario-bundles/requirements.md) R-02), and prints a line for the bundle and one for each of its files. With `--expand`, which `validate` alone takes, those lines are printed as YAML comments and are followed by the scenario written out in full (F-007 R-12), so that the output loads as a scenario; a population with `instruments_per_agent` is followed by comment lines giving each agent's instruments. The exact output is in [api-contracts.md](../../system/api-contracts.md) section 6.4.
 
+With `--market-config`, which also only `validate` takes and only for a bundle whose deployment launches the market, those lines are followed by the configuration the market would be started with ([F-010](../010-scenario-bundles/requirements.md) R-06), with a port of 0 where the simulator chooses it when it starts the market. A bundle whose `market.yaml` sets what the simulator derives is refused, naming each key.
+
 ### R-02 — `run` runs a scenario against a market that is already up
 
 `simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>` loads and validates the file, then connects to the market at that address. It does not start the market. An invalid scenario is refused as `validate` refuses it, before anything is connected.
@@ -55,6 +57,14 @@ The summary gives the scenario id, the simulated time run, and whether the run r
 
 The two can differ by what trades in the last moments of a run. The fill count and traded quantity include every fill report the market delivered until the sessions were logged out. An agent's position includes the fills that reached it before its stop handler ran, and not ones after (F-002 R-05). So an order that fills in the short interval between an agent stopping and its cancel taking effect shows in that agent's traded quantity and not in its position.
 
+### R-10 — `up` runs a bundle from nothing to nothing
+
+Added by [F-010](../010-scenario-bundles/requirements.md) R-07 (T-0057). `simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]` loads and validates the bundle as `validate` does, refusing it with every problem before anything starts. If the bundle's deployment launches the market, `up` starts it, waits until it is ready, runs the scenario against it as `run` does (R-04 to R-08), and stops it; if the deployment connects to a market already running, `up` runs the scenario against that one and leaves it running.
+
+Each `up` makes a run directory under `--runs` (default `runs`, relative to the working directory), named by the scenario's id and the time, holding the market's configuration (`market.yml`), its output (`market.log`), its process id (`market.pid`), its readiness and working files (`venue/`), and the summary (`summary.txt`).
+
+The command's own output is `run`'s: on success the summary, on standard output, and exit 0, whether the run reached its duration or was stopped; on failure one line on standard error, `cannot run <bundle>: <why>`, and exit 1. When the market is the cause (it could not be started, was not ready in time, or exited during the run), the line is followed by the last 20 lines of the market's log, or a note that the log is empty. An interrupt or termination signal ends the run in order, as for `run`.
+
 ### R-09 — A market maker does not trade with itself
 
 `LiquidityProviderAgent` never sends a quote to a price that would trade with the agent's own orders on the other side of the same instrument, counting each such order at the price the market last confirmed and at the price any replace in flight asks for. When both quotes move the same way, the leading side moves at once and the trailing side stops one tick short of the leading side's standing price, completing on a later requote.
@@ -67,6 +77,9 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 |----|-----------|-------------|
 | AC-01 | `validate` prints that a valid scenario is valid and exits 0; prints every problem of an invalid one and exits 1; reports an unreadable file; and never connects. | Unit (`SimulatorCliTest`) |
 | AC-16 | `validate` reads a bundle directory and reports every problem in it; with `--expand` it prints the scenario written out in full, which loads as an equal scenario; a bundle given with a second file, or to `run`, is a usage error. | Unit (`SimulatorCliTest`) |
+| AC-17 | `validate --market-config` prints the market's configuration for a bundle that launches the market, and refuses one that does not; a `market.yaml` that sets what the simulator derives is refused by `validate` and by `up`, before anything starts. | Unit (`SimulatorCliTest`) |
+| AC-18 | `up` takes exactly one bundle directory, and `--step-ms` and `--runs` only; it runs a bundle that connects to a market already running against that market, and reports a failure as `run` does. | Unit (`SimulatorCliTest`) |
+| AC-19 | `up` on a bundle that launches the market: reaches its duration and prints its summary; is stopped in order; fails with the cause on a refused logon, on a market not ready in time, and on a market that exits during the run, showing the end of the market's log for the last two; refuses an invalid bundle before starting anything. In every case the market's process is gone when `up` returns. | Integration (`UpCommandTest`) |
 | AC-02 | `run` dials the host, ports, and CompID it was given, with the CompID defaulted; it does not dial for an invalid scenario. | Unit (`SimulatorCliTest`) |
 | AC-03 | A wrong command line — no command, unknown command or option, missing or repeated option, missing or out-of-range value, wrong number of files — prints what is wrong and the usage, and exits 2. | Unit (`SimulatorCliTest`) |
 | AC-04 | The pacer covers a duration in steps, runs tasks at their simulated times, keeps step with the wall clock, does not wait for a step that overran, stops at the next step when asked, and continues from where the scheduler is. | Unit (`WallClockPacerTest`) |
@@ -97,6 +110,8 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 | `--step-ms` | `50` | Simulated time per pacing step, 1 to 60000. |
 | `--md-requests` | `per-instrument` | How a subscription to several instruments is requested: `per-instrument`, one market-data request for each; or `combined`, one for all, for a market that serves every symbol a request names ([F-003 R-07](../003-market-connector/requirements.md)). |
 
+`up` takes `--step-ms` as `run` does, and `--runs <dir>`, where run directories are made (default `runs`).
+
 Exit status: 0 for a valid scenario or a completed run, 1 for an invalid scenario or a run that could not start, 2 for a wrong command line.
 
 The command is the class `com.soliscode.simulator.cli.SimulatorCli`. From the repository root, after `mvn install`:
@@ -105,6 +120,18 @@ The command is the class `com.soliscode.simulator.cli.SimulatorCli`. From the re
 mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
     -Dexec.args="validate path/to/scenario.yaml"
 ```
+
+`run` and `up` start the simulator's Artio runtime, which needs the JVM flags the integration tests give their JVM. Under `exec:java` the command runs inside Maven's own JVM, so they go in `MAVEN_OPTS`:
+
+```
+MAVEN_OPTS="--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading \
+    --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED \
+    --add-opens java.base/sun.nio.ch=ALL-UNNAMED" \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+    -Dexec.args="up scenarios/nasdaq-mini"
+```
+
+Without them `up` fails with "Failed to start Artio runtime" after starting the market, and stops the market again.
 
 ## Edge Cases
 
@@ -118,7 +145,7 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 ## Out of Scope (this slice)
 
 - **`deployment.yaml`** — delivered in [F-009](../009-deployment-configuration/requirements.md): `run <scenario> <deployment>` takes the market's address, session mode, request mode, and session names from a file, and the options below remain for when there is none.
-- **Starting the market** — launching it as a process, or embedding it. `run` needs it up.
+- **Starting the market from `run`** — `run` needs the market up. `up` starts it, for a bundle (R-10).
 - **`ACCELERATED` time** — needs the controller's clock broadcast and a market that honours it (ADR-001, ADR-003).
 - **Report files and metrics** — the summary is printed, not written. ADR-010.
 - **An executable jar or installed `simulator` script** — the command is run as a class.

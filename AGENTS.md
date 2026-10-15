@@ -95,7 +95,7 @@ Key files:
 | [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
 | [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
 | [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, relative parameters, and the NASDAQ Mini bundle are; starting the market and the report are not. It says which at its head |
+| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, relative parameters, the NASDAQ Mini bundle, and `up`, which starts the market, are; the report and the admin interface are not. It says which at its head |
 
 ### Navigation Rules
 
@@ -229,13 +229,14 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 | Command | Does |
 |---------|------|
 | `validate <scenario> [<deployment>] [--expand]` | Checks the files, and that they fit each other. Connects to nothing. `--expand` also prints the scenario written out in full, every parameter in ticks and shares. |
-| `validate <bundle directory> [--expand]` | The same for a scenario bundle (F-010): `scenario.yaml`, `deployment.yaml`, and the instrument table and `market.yaml` when used. |
+| `validate <bundle directory> [--expand] [--market-config]` | The same for a scenario bundle (F-010): `scenario.yaml`, `deployment.yaml`, and the instrument table and `market.yaml` when used. `--market-config` also prints the configuration a market the bundle launches would be started with. |
+| `up <bundle directory> [--step-ms <n>] [--runs <dir>]` | Runs a bundle from nothing to nothing: starts the market as a separate process if the deployment says `market.launch`, runs the scenario, and stops everything it started. The run's files go in `runs/<scenario>-<time>/`. |
 | `run <scenario> <deployment> [--step-ms <n>]` | Runs the scenario against the market the deployment names. |
 | `run <scenario> --host <h> --oe-port <p> --md-port <p> [...]` | The same, with the market given by options instead of a file. |
 
-`run` needs a market that is already up; the simulator does not start one. Only the `validate` form has been run through `exec:java`; `run` is exercised by the integration tests, which call `SimulatorCli.execute` directly. Example files are under `simulator-integration-test/src/test/resources/scenarios/` and `deployments/`. See F-008 and F-009.
+`run` needs a market that is already up; `up` starts one when the bundle's deployment launches it, from the market's release jar in `~/.m2` (`launch.release`) or a path (`launch.jar`). `run` and `up` start the simulator's Artio runtime, which needs JVM flags: under `exec:java` they go in `MAVEN_OPTS`, as F-008's Configuration shows. The integration tests call `SimulatorCli.execute` directly. Example files are under `simulator-integration-test/src/test/resources/scenarios/` and `deployments/`. See F-008 and F-009.
 
-**Scenario bundles** (F-010) live in `scenarios/<name>/` at the repository root: `scenario.yaml`, `deployment.yaml`, the instrument table (`instruments.csv`), and `market.yaml`. A bundle is data. No class, schema, or production resource may name a bundle or any symbol in its table, and no test may name a bundle; `BundlesNotNamedInCodeTest` in `simulator-config` scans for both. Until the orchestrator exists (T-0057) a bundle runs through the scale harness: `ScaleMeasurementTest` with `-Dscale.run=true -Dscale.bundle=$PWD/scenarios/<name>`, which writes per-instrument figures to `simulator-integration-test/target/scale/instruments-*.csv`.
+**Scenario bundles** (F-010) live in `scenarios/<name>/` at the repository root: `scenario.yaml`, `deployment.yaml`, the instrument table (`instruments.csv`), and `market.yaml`. A bundle is data. No class, schema, or production resource may name a bundle or any symbol in its table, and no test may name a bundle; `BundlesNotNamedInCodeTest` in `simulator-config` scans for both. A bundle is run by `up`. Until the report exists (T-0058) its per-instrument figures come from the scale harness: `ScaleMeasurementTest` with `-Dscale.run=true -Dscale.bundle=$PWD/scenarios/<name>`, which writes them to `simulator-integration-test/target/scale/instruments-*.csv`. A bundle that launches a release of the market must name the release the build tests against (`market.version`); `BundleReleasesTest` checks it.
 
 ## Static-Analysis Gates — Definition of Done
 
@@ -289,7 +290,7 @@ Fourteen Maven modules. The dependency graph, and what each module holds in deta
 | `simulator-agents-core` | `TradingAgent` and its bases, and the four agent kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents` builds them from a scenario |
 | `simulator-config` | `Scenario` and `Deployment`, their loaders, scenario bundles and instrument tables, `ScenarioWriter`, and the JSON Schemas |
 | `simulator-controller` | `FundamentalEngine` and `ScenarioFundamentals`. The rest of the controller is not built |
-| `simulator-app` | `LocalScenario`, `ScenarioRunner`, `ArtioMarketLink`, `RunSummary`. Plain Java; there is no Spring application |
+| `simulator-app` | `LocalScenario`, `ScenarioRunner`, `ArtioMarketLink`, `RunSummary`; `MarketConfiguration` and `MarketProcess` (a market started as a child process); `BundleRun` (the orchestrator behind `up`). Plain Java; there is no Spring application |
 | `simulator-cli` | `SimulatorCli`: the `validate` and `run` commands |
 | `simulator-integration-test` | End-to-end tests against the market embedded in the test JVM |
 | `simulator-api`, `simulator-control`, `simulator-metrics`, `simulator-report`, `simulator-dashboards` | Empty: a `package-info.java` each, reserved for parts of the design that are not built |

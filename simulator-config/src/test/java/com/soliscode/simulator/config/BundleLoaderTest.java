@@ -153,6 +153,37 @@ final class BundleLoaderTest {
     }
 
     @Test
+    void aLaunchedMarketShouldTakeTheBundlesFiles() throws IOException {
+        copyRelativeBundle();
+        Files.writeString(directory.resolve(Bundle.DEPLOYMENT), """
+                schema_version: 1
+                deployment:
+                  market:
+                    launch: { jar: ../jars/market-boot.jar }
+                """);
+
+        final Deployment.MarketLaunch launch = BundleLoader.load(directory).deployment().launch();
+
+        assertThat(launch).isNotNull();
+        assertThat(launch.jar()).isEqualTo(directory.resolve("../jars/market-boot.jar").normalize());
+        assertThat(launch.settings()).isEqualTo(directory.resolve(Bundle.MARKET));
+    }
+
+    @Test
+    void aLaunchedMarketShouldNotTakeSettingsFromOutsideTheBundle() throws IOException {
+        copyRelativeBundle();
+        Files.writeString(directory.resolve(Bundle.DEPLOYMENT), """
+                schema_version: 1
+                deployment:
+                  market:
+                    launch: { release: 1.0.10, settings: ../elsewhere.yaml }
+                """);
+
+        assertThat(problems()).containsExactly("deployment.yaml: deployment.market.launch.settings: in a bundle the "
+                + "market's settings are the bundle's own market.yaml, not ../elsewhere.yaml");
+    }
+
+    @Test
     void aFileIsNotABundle() throws IOException {
         final Path file = Files.writeString(directory.resolve("scenario.yaml"), "x: 1\n");
 

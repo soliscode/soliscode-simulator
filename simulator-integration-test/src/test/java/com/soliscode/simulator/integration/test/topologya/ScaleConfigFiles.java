@@ -1,13 +1,11 @@
 package com.soliscode.simulator.integration.test.topologya;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 
 /**
- * Writes the two configurations a scale measurement needs from a {@link
- * ScaleRun}: the market's instruments, firms, sessions, and limits, as
- * a Spring profile file laid over the fixture's own, and the scenario.
+ * Writes what a generated scale measurement needs from a {@link
+ * ScaleRun}: the scenario, and the market's limits as a bundle's {@code
+ * market.yaml} would give them.
  * Every instrument is given the same price level, so that the agents'
  * parameters, which are in ticks, suit all of them; what is measured
  * is load, not realism. The fundamental values are made to move about
@@ -19,95 +17,25 @@ final class ScaleConfigFiles {
     /** The price every instrument starts at, in ticks: $100.00 with a one-cent tick. */
     static final long PRICE_TICKS = 10_000L;
 
-    private static final int FIRST_FIRM_ID = 100;
-    private static final long NO_LIMIT = 4_000_000_000_000_000_000L;
-    private static final List<String> RISK_LIMITS = List.of(
-            "max-net-long-position", "max-net-short-position", "max-gross-position", "max-daily-qty",
-            "max-daily-notional", "max-open-exposure", "max-firm-open-exposure", "max-order-notional");
 
     private ScaleConfigFiles() {
     }
 
-    /** The market profile: lists replace the fixture's, limits are set as the run asks. */
-    static String marketProfile(final ScaleRun run) {
-        final StringBuilder yaml = new StringBuilder();
-        yaml.append("market:\n");
-        yaml.append("  transport:\n");
-        yaml.append("    inbound-queue-capacity: ").append(run.marketQueue()).append('\n');
-        yaml.append("    outbound-queue-capacity: ").append(run.marketQueue()).append('\n');
-        // Position, quantity, notional, and exposure limits out of the way: at these prices the
-        // fixture's are passed by one maker's quotes, and they are not what is being measured.
-        yaml.append("  risk:\n");
-        for (final String limit : RISK_LIMITS) {
-            yaml.append("    ").append(limit).append(": ").append(NO_LIMIT).append('\n');
-        }
-        yaml.append("  matching:\n");
-        yaml.append("    order-state-pool-size: ").append(run.marketOrderPool()).append('\n');
-        yaml.append("  pre-trade:\n");
-        yaml.append("    max-resting-orders: ").append(run.marketRestingOrders()).append('\n');
-        final List<String> symbols = new ArrayList<>();
-        final List<String> agents = new ArrayList<>();
-        for (int i = 0; i < run.instruments(); i++) {
-            symbols.add(ScaleRun.symbol(i));
-        }
-        for (int a = 0; a < run.agents(); a++) {
-            agents.add(ScaleRun.agentName(a));
-        }
-        return yaml.append(lists(symbols, agents)).toString();
-    }
-
     /**
-     * The market profile for a bundle: its {@code market.yaml}, which
-     * is the market's own settings under {@code market:}, with the
-     * instruments, firms, and sessions derived from the scenario and
-     * the deployment appended (F-010 R-06).
+     * The market's settings for a generated run, as a bundle's {@code
+     * market.yaml} would give them: the run's limits. The rest of the
+     * market's configuration is derived from the scenario by {@code
+     * MarketConfiguration}, as for a bundle.
      */
-    static String marketProfile(final String marketSettings, final List<String> symbols, final List<String> agents) {
-        final List<String> topLevel = marketSettings.lines()
-                .filter(line -> !line.isBlank() && !line.startsWith("#") && !line.startsWith(" "))
-                .toList();
-        if (!topLevel.equals(List.of("market:"))) {
-            throw new IllegalArgumentException("market.yaml must hold only the market: mapping, has " + topLevel);
-        }
-        for (final String derived : List.of("instruments:", "firms:", "sessions:")) {
-            if (marketSettings.lines().anyMatch(line -> line.equals("  " + derived))) {
-                throw new IllegalArgumentException("market.yaml must not give market." + derived
-                        + " it is derived from the scenario and the deployment (F-010 R-06)");
-            }
-        }
-        return marketSettings.stripTrailing() + "\n" + lists(symbols, agents);
-    }
-
-    /** The {@code instruments}, {@code firms}, and {@code sessions} entries under {@code market:}. */
-    private static String lists(final List<String> symbols, final List<String> agents) {
-        final StringBuilder yaml = new StringBuilder();
-        yaml.append("  instruments:\n");
-        for (int i = 0; i < symbols.size(); i++) {
-            // Quoted: YAML 1.1, which the market reads, takes a bare ON, YES, or NO for a boolean.
-            // Prices are in the market's unit, the wire price x 10,000 (release 1.0.3), and the
-            // simulator sends whole ticks as wire prices: one tick, up to 100,000,000 ticks.
-            yaml.append("    - { id: ").append(i + 1).append(", symbol: \"").append(symbols.get(i))
-                    .append("\", tick-size: 10000, min-price: 10000, max-price: 1000000000000, min-qty: 1,")
-                    .append(" max-qty: 10000000,")
-                    .append(" lot-size: 1, shard: 0 }\n");
-        }
-        yaml.append("  firms:\n");
-        for (int a = 0; a < agents.size(); a++) {
-            yaml.append("    - name: \"Scale Firm ").append(a + 1).append("\"\n");
-            yaml.append("      id: ").append(FIRST_FIRM_ID + a).append('\n');
-            yaml.append("      sessions:\n");
-            yaml.append("        - { target-comp-id: ").append(agents.get(a))
-                    .append(".OE, heartbeat-interval: 30, cancel-on-disconnect: false,")
-                    .append(" allowed-instruments: \"*\" }\n");
-        }
-        yaml.append("  sessions:\n");
-        yaml.append("    list:\n");
-        for (final String agent : agents) {
-            yaml.append("      - { target-comp-id: ").append(agent)
-                    .append(".MD, heartbeat-interval: 30, cancel-on-disconnect: false,")
-                    .append(" session-type: MARKET_DATA }\n");
-        }
-        return yaml.toString();
+    static String marketSettings(final ScaleRun run) {
+        return "market:\n"
+                + "  transport:\n"
+                + "    inbound-queue-capacity: " + run.marketQueue() + "\n"
+                + "    outbound-queue-capacity: " + run.marketQueue() + "\n"
+                + "  matching:\n"
+                + "    order-state-pool-size: " + run.marketOrderPool() + "\n"
+                + "  pre-trade:\n"
+                + "    max-resting-orders: " + run.marketRestingOrders() + "\n";
     }
 
     /**

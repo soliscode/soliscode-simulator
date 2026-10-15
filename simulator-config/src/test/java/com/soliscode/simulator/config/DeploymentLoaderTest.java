@@ -236,19 +236,97 @@ final class DeploymentLoaderTest {
     }
 
     @Test
-    void shouldRefuseAManagedMarket() {
-        final List<Problem> problems = problemsOf("""
+    void shouldReadAMarketTheSimulatorStarts() {
+        final Deployment deployment = DeploymentLoader.parse("launch.yaml", """
                 schema_version: 1
                 deployment:
                   market:
-                    launch: { jar: /opt/market/market-app.jar, port_a: 9876, port_b: 9877 }
+                    launch:
+                      jar: ../market/market-app-boot.jar
+                      settings: market.yaml
+                      ready_timeout: 90s
+                      stop_timeout: 10s
+                      heap: 2g
+                      comp_id: VENUE
+                      ports: { order_entry: 9880, market_data: 9881 }
                 """);
 
-        assertThat(problems).extracting(Problem::toString).anySatisfy(p -> assertThat(p)
-                .startsWith("deployment.market.launch: starting the market (market.launch) is not supported"));
-        assertThat(problems).extracting(Problem::toString).anySatisfy(p -> assertThat(p)
-                .startsWith("deployment.market: market.connect_to is required"));
-        assertThat(problems).hasSize(2);
+        final Deployment.MarketLaunch launch = deployment.launch();
+        assertThat(launch).isNotNull();
+        assertThat(launch.jar()).isEqualTo(Path.of("../market/market-app-boot.jar"));
+        assertThat(launch.release()).isNull();
+        assertThat(launch.settings()).isEqualTo(Path.of("market.yaml"));
+        assertThat(launch.readyTimeoutNanos()).isEqualTo(90_000_000_000L);
+        assertThat(launch.stopTimeoutNanos()).isEqualTo(10_000_000_000L);
+        assertThat(launch.heap()).isEqualTo("2g");
+        assertThat(deployment.market()).isEqualTo(new Deployment.MarketAddress("127.0.0.1", 9880, 9881, "VENUE"));
+    }
+
+    @Test
+    void aLaunchedMarketShouldHaveDefaultsAndPortsChosenAtStart() {
+        final Deployment deployment = DeploymentLoader.parse("launch.yaml", """
+                schema_version: 1
+                deployment:
+                  market:
+                    launch: { release: 1.0.10 }
+                """);
+
+        final Deployment.MarketLaunch launch = deployment.launch();
+        assertThat(launch).isNotNull();
+        assertThat(launch.release()).isEqualTo("1.0.10");
+        assertThat(launch.jar()).isNull();
+        assertThat(launch.settings()).isEqualTo(Path.of("market.yaml"));
+        assertThat(launch.readyTimeoutNanos()).isEqualTo(Deployment.MarketLaunch.DEFAULT_READY_TIMEOUT_NANOS);
+        assertThat(launch.heap()).isEqualTo("1g");
+        assertThat(deployment.market()).isEqualTo(new Deployment.MarketAddress("127.0.0.1", 0, 0, "MARKET"));
+        assertThat(DeploymentLoader.parse("d", MINIMAL).launch()).isNull();
+    }
+
+    @Test
+    void shouldRefuseAMarketBothConnectedToAndStarted() {
+        assertThat(problemsOf("""
+                schema_version: 1
+                deployment:
+                  market:
+                    connect_to: { host: 127.0.0.1, port_a: 9876, port_b: 9877 }
+                    launch: { release: 1.0.10 }
+                """)).extracting(Problem::toString).containsExactly("deployment.market: give either connect_to, "
+                + "for a market already running, or launch, for one the simulator starts, not both");
+        assertThat(problemsOf("""
+                schema_version: 1
+                deployment:
+                  market: { market_data_requests: combined }
+                """)).extracting(Problem::toString).containsExactly("deployment.market: give connect_to, for a "
+                + "market already running, or launch, for one the simulator starts");
+    }
+
+    @Test
+    void shouldRefuseALaunchThatCannotBeCarriedOut() {
+        assertThat(problemsOf("""
+                schema_version: 1
+                deployment:
+                  sessions: { mode: shared }
+                  market:
+                    launch:
+                      jar: a.jar
+                      release: 1.0.10
+                      ready_timeout: soon
+                      ports: { order_entry: 9, market_data: 9 }
+                """)).extracting(Problem::toString).containsExactlyInAnyOrder(
+                "deployment.market.launch: give either jar, a path to the market's executable jar, or release, a "
+                        + "release of the market taken from the local Maven repository, not both",
+                "deployment.market.launch: a market the simulator starts has separate order-entry and market-data "
+                        + "acceptors, so it needs sessions.mode: split",
+                "deployment.market.launch.ports: order_entry and market_data must be different ports",
+                "deployment.market.launch.ready_timeout: 'soon' is not a positive duration; write it like 60s or 2m");
+        assertThat(problemsOf("""
+                schema_version: 1
+                deployment:
+                  market:
+                    launch: { heap: lots, release: latest }
+                """)).extracting(Problem::toString).containsExactlyInAnyOrder(
+                "deployment.market.launch.release: a release of the market is three numbers, like 1.0.10",
+                "deployment.market.launch.heap: a heap size is a number of megabytes or gigabytes, like 512m or 2g");
     }
 
     @Test

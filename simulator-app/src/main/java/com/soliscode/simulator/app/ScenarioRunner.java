@@ -70,7 +70,19 @@ public final class ScenarioRunner {
      *                              agent has been started
      */
     public RunSummary run(final Scenario scenario, final MarketLink link, final StopSignal stop) {
+        return run(scenario, link, stop, new Observer() { });
+    }
+
+    /**
+     * As {@link #run(Scenario, MarketLink, StopSignal)}, telling an
+     * observer as the run moves from one stage to the next.
+     *
+     * @param observer told on the thread that runs the scenario
+     */
+    public RunSummary run(final Scenario scenario, final MarketLink link, final StopSignal stop,
+                          final Observer observer) {
         Objects.requireNonNull(scenario, "scenario");
+        Objects.requireNonNull(observer, "observer");
         Objects.requireNonNull(link, "link");
         Objects.requireNonNull(stop, "stop");
         final DefaultScheduler scheduler = new DefaultScheduler();
@@ -93,6 +105,7 @@ public final class ScenarioRunner {
                         return connector;
                     });
             LOG.info("Scenario {}: {} agents connected; starting", scenario.id(), local.members().size());
+            observer.running(local.members().size());
             for (final Member member : local.members()) {
                 kernel.register(member.agent());
             }
@@ -104,6 +117,7 @@ public final class ScenarioRunner {
             final boolean stopped = simulated < duration;
             LOG.info("Scenario {}: {} after {} ns of simulated time; shutting down",
                     scenario.id(), stopped ? "stopped" : "duration reached", simulated);
+            observer.stopping();
 
             local.fundamentals().stop();
             stopAgents(kernel, local.members());
@@ -181,6 +195,16 @@ public final class ScenarioRunner {
         } catch (final RuntimeException e) {
             LOG.warn("{} threw during shutdown", what, e);
         }
+    }
+
+    /** Told as a run moves on. Each method does nothing unless overridden. */
+    public interface Observer {
+
+        /** Every agent's sessions are logged on and the agents are started. */
+        default void running(final int agents) { }
+
+        /** The run has reached its duration or been asked to stop, and is shutting down. */
+        default void stopping() { }
     }
 
     /**

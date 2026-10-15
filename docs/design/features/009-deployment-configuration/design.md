@@ -25,14 +25,14 @@
 | May options override a deployment file? | No: market and session options are refused beside a file. | An override that silently wins is how a run ends up against the wrong market. The file is small enough to copy. |
 | Where does the request mode sit? | `deployment.market.market_data_requests`. | It is a fact about the market — whether it serves every symbol of a request — so it belongs with the market, not with the sessions. |
 | Should `port_b` be allowed in shared mode? | No; it is refused. | A port that would be ignored suggests a market-data session that will not exist. |
-| Unimplemented ADR-009 blocks: generic or specific message? | Specific, for `launch`, `controller`, `processes`, and topology B and C. | A reader with ADR-009's example in hand should be told the block is known and not yet built, not that it is misspelt. |
+| Unimplemented ADR-009 blocks: generic or specific message? | Specific, for `controller`, `processes`, and topology B and C (and `launch` until T-0057 built it). | A reader with ADR-009's example in hand should be told the block is known and not yet built, not that it is misspelt. |
 | One exception type or two? | `DeploymentException` beside `ScenarioException`, sharing the `Problem` record. | The command reports each file under its own name; the shape of a problem is the same. |
 
 ## Implementation Approach
 
 ### Loading
 
-`ScenarioLoader`'s YAML reading, schema loading, and wording of findings moved to a package-private `Documents` class, which both loaders use. `DeploymentLoader.parse` follows the same steps: read the tree, validate against `schemas/deployment.schema.json`, resolve. Its `describe` rewords the findings R-07 calls for by looking at the finding's keyword and property: an `additionalProperties` finding for `controller`, `processes`, or `launch`, and an `enum` finding at `topology`. A missing `connect_to` beside a `launch` is reworded too, so that a managed-market file produces two clear problems instead of one clear and one obscure.
+`ScenarioLoader`'s YAML reading, schema loading, and wording of findings moved to a package-private `Documents` class, which both loaders use. `DeploymentLoader.parse` follows the same steps: read the tree, validate against `schemas/deployment.schema.json`, resolve. Its `describe` rewords the findings R-07 calls for by looking at the finding's keyword and property: an `additionalProperties` finding for `controller` or `processes`, and an `enum` finding at `topology`. Until T-0057 it reworded `launch` the same way; `launch` is now in the schema, and `resolve` checks what the schema cannot: that exactly one of `connect_to` and `launch` is given, exactly one of `jar` and `release`, split sessions, different ports, and positive durations. A launched market's address is the loopback address with the given ports, or 0 where the simulator chooses them when it starts the market; `Deployment.withMarket` gives the run the address with the ports it chose.
 
 The resolver adds what the schema cannot say: `port_b` against the session mode, placeholders in the pattern, and the characters of names.
 

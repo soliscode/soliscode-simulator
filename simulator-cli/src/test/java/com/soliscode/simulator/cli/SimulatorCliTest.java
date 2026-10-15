@@ -274,7 +274,7 @@ final class SimulatorCliTest {
                 + "instruments from instruments.csv\n"
                 + "  deployment.yaml: fits the scenario (split sessions to VENUE at market.local:9876 and :9877; "
                 + "sessions DESK1, DESK2)\n"
-                + "  market.yaml: a mapping, kept for the market when the simulator starts one (not built: the "
+                + "  market.yaml: settings passed through to the market when the simulator starts it (this "
                 + "deployment connects to a market already running)\n");
         assertThat(text(err)).isEmpty();
         assertThat(dialled).isEmpty();
@@ -322,10 +322,89 @@ final class SimulatorCliTest {
 
         assertUsage("a bundle holds its own deployment.yaml; give the directory alone",
                 "validate", bundle.toString(), "other.yaml");
-        assertUsage("run takes a scenario file; a bundle directory can be validated, and is run by up, which is "
-                + "not built yet", "run", bundle.toString());
+        assertUsage("run takes a scenario file; a bundle directory is run by up", "run", bundle.toString());
         assertUsage("unknown option for run: --expand", "run", valid.toString(), "--expand");
         assertThat(dialled).isEmpty();
+    }
+
+    @Test
+    void validateShouldPrintTheMarketConfigurationOfABundleThatLaunchesIt() throws IOException {
+        final Path bundle = bundle();
+        launching(bundle);
+
+        assertThat(execute("validate", bundle.toString(), "--market-config")).isEqualTo(SimulatorCli.EXIT_OK);
+
+        assertThat(text(out)).contains("#   the deployment launches the market from " + directory.resolve("market.jar")
+                        + ", which does not exist yet\n")
+                .contains("# the market's configuration follows; a port of 0 is chosen when the market starts\n")
+                .contains("    order-state-pool-size: 100000\n")
+                .contains("    symbol: \"BBB\"\n")
+                .contains("  - target-comp-id: \"DESK2.OE\"\n")
+                .contains("    acceptor-comp-id: \"VENUE\"\n");
+        assertThat(text(err)).isEmpty();
+        assertThat(dialled).isEmpty();
+    }
+
+    @Test
+    void validateShouldRefuseMarketSettingsTheSimulatorDerives() throws IOException {
+        final Path bundle = bundle();
+        Files.writeString(bundle.resolve("market.yaml"), "market:\n  instruments: []\n");
+
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(execute("up", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+
+        assertThat(text(err)).startsWith(bundle + ": 1 problem\n  market.yaml: market.instruments: the simulator "
+                + "writes it, from the scenario's instruments; remove it\n");
+        assertThat(dialled).isEmpty();
+        assertThat(directory.resolve("runs")).doesNotExist();
+    }
+
+    @Test
+    void marketConfigNeedsABundleThatLaunchesTheMarket() throws IOException {
+        final Path bundle = bundle();
+
+        assertThat(execute("validate", bundle.toString(), "--market-config")).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("the deployment connects to a market already running, so there is no "
+                + "market configuration to print");
+        assertUsage("--market-config needs a bundle directory", "validate", valid.toString(), "--market-config");
+    }
+
+    @Test
+    void upShouldTakeOneBundle() throws IOException {
+        final Path bundle = bundle();
+
+        assertUsage("up takes a bundle directory, holding scenario.yaml and deployment.yaml; a scenario file is "
+                + "run by run", "up", valid.toString());
+        assertUsage("up takes one bundle directory, got 2 argument(s)", "up", bundle.toString(), "other");
+        assertUsage("unknown option for up: --host", "up", bundle.toString(), "--host", "h");
+        assertUsage("unknown option for run: --runs", "run", valid.toString(), "--runs", "r");
+        assertThat(dialled).isEmpty();
+    }
+
+    @Test
+    void upShouldRunABundleAgainstAMarketAlreadyRunning() throws IOException {
+        final Path bundle = bundle();
+
+        assertThat(execute("up", bundle.toString(), "--runs", directory.resolve("runs").toString()))
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+
+        // The test's market link refuses every logon, after noting where it was sent.
+        assertThat(dialled).singleElement().satisfies(address -> {
+            assertThat(address.host()).isEqualTo("market.local");
+            assertThat(address.orderEntryPort()).isEqualTo(9876);
+        });
+        assertThat(text(err)).startsWith("cannot run " + bundle + ": ");
+        assertThat(directory.resolve("runs")).isDirectory();
+    }
+
+    private void launching(final Path bundle) throws IOException {
+        Files.writeString(bundle.resolve("deployment.yaml"), """
+                schema_version: 1
+                deployment:
+                  sessions: { name_pattern: "DESK{n}" }
+                  market:
+                    launch: { jar: ../market.jar, comp_id: VENUE }
+                """);
     }
 
     /** A bundle of two instruments from a table, with relative parameters and one agent on each. */
@@ -356,7 +435,7 @@ final class SimulatorCliTest {
                   market:
                     connect_to: { host: market.local, port_a: 9876, port_b: 9877, comp_id: VENUE }
                 """);
-        Files.writeString(bundle.resolve("market.yaml"), "matching: { order-state-pool-size: 100000 }\n");
+        Files.writeString(bundle.resolve("market.yaml"), "market:\n  matching: { order-state-pool-size: 100000 }\n");
         return bundle;
     }
 
