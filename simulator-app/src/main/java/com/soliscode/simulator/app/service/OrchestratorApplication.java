@@ -1,0 +1,84 @@
+package com.soliscode.simulator.app.service;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
+
+import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.MarketLink;
+import com.soliscode.simulator.app.ScenarioRunner;
+
+/**
+ * The orchestrator service (F-010, T-0065): the simulator's first Spring
+ * application, holding a {@link RunService} behind {@link
+ * OrchestratorController}'s HTTP API, for the admin interface's plugins.
+ * It listens on the loopback address only.
+ *
+ * <p>Started by {@link #start} from the command line's {@code serve}, not
+ * by a {@code main} of its own, so that the command line keeps its
+ * signal handling and exit status.
+ */
+@SpringBootApplication
+public class OrchestratorApplication {
+
+    /** The port the service listens on when none is given. */
+    public static final int DEFAULT_PORT = 8095;
+
+    /**
+     * The service's runs.
+     *
+     * @param bundles where bundles are found
+     * @param runs    where run directories are made
+     * @param stepMs  simulated time per pacing step
+     */
+    @Bean(destroyMethod = "close")
+    RunService runService(@Value("${simulator.service.bundles}") final String bundles,
+                          @Value("${simulator.service.runs}") final String runs,
+                          @Value("${simulator.service.step-ms:50}") final long stepMs,
+                          final Function<ArtioMarketLink.Address, MarketLink> markets) {
+        return new RunService(Path.of(bundles), Path.of(runs),
+                ScenarioRunner.Options.defaults().withStepNanos(stepMs * 1_000_000L), markets,
+                Clock.systemDefaultZone());
+    }
+
+    /**
+     * Start the service and return once it is listening. Closing the
+     * returned context stops every run, and every market they started.
+     *
+     * @param port    the port, on 127.0.0.1; 0 for any free port
+     * @param bundles where bundles are found
+     * @param runs    where run directories are made
+     * @param stepMs  simulated time per pacing step
+     * @param markets opens the link to a market at an address: {@code
+     *                ArtioMarketLink::connect}, or a stand-in in tests
+     */
+    public static ConfigurableApplicationContext start(final int port, final Path bundles, final Path runs,
+                                                       final long stepMs,
+                                                       final Function<ArtioMarketLink.Address, MarketLink> markets) {
+        Objects.requireNonNull(markets, "markets");
+        final SpringApplication application = new SpringApplicationBuilder(OrchestratorApplication.class)
+                .web(WebApplicationType.SERVLET)
+                .properties(Map.of(
+                        "server.address", "127.0.0.1",
+                        "server.port", Integer.toString(port),
+                        "simulator.service.bundles", bundles.toAbsolutePath().toString(),
+                        "simulator.service.runs", runs.toAbsolutePath().toString(),
+                        "simulator.service.step-ms", Long.toString(stepMs),
+                        "spring.main.banner-mode", "off",
+                        "management.endpoints.web.exposure.include", "health"))
+                .initializers(context -> context.getBeanFactory().registerSingleton("markets", markets))
+                .build();
+        application.setRegisterShutdownHook(false);
+        return application.run();
+    }
+}

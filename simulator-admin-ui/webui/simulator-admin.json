@@ -1,0 +1,507 @@
+{
+  "metadataVersion": "1.18",
+  "app": {
+    "id": "simulator-admin",
+    "version": "0.1.0",
+    "title": "SolisCode Simulator Admin"
+  },
+  "contextTypes": [
+    {
+      "type": "org.soliscode.simulator.run",
+      "fields": {
+        "runId": "string"
+      }
+    }
+  ],
+  "dataSources": [
+    {
+      "id": "simulator",
+      "plugin": "soliscode.agent-simulator",
+      "adapterGroup": "monolith",
+      "config": {
+        "serviceUrl": "${SIMULATOR_SERVICE_URL}"
+      }
+    },
+    {
+      "id": "simulator-admin",
+      "plugin": "soliscode.agent-simulator-admin",
+      "adapterGroup": "monolith",
+      "config": {
+        "serviceUrl": "${SIMULATOR_SERVICE_URL}"
+      }
+    }
+  ],
+  "tables": [
+    {
+      "id": "bundles",
+      "type": "source",
+      "source": "simulator",
+      "key": [
+        "name"
+      ],
+      "mode": "snapshot",
+      "refreshMs": 5000,
+      "columns": [
+        {
+          "id": "name",
+          "type": "string"
+        },
+        {
+          "id": "valid",
+          "type": "bool"
+        },
+        {
+          "id": "scenarioId",
+          "type": "string"
+        },
+        {
+          "id": "instruments",
+          "type": "int64"
+        },
+        {
+          "id": "agents",
+          "type": "int64"
+        },
+        {
+          "id": "launches",
+          "type": "bool"
+        },
+        {
+          "id": "problemCount",
+          "type": "int64"
+        },
+        {
+          "id": "problems",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "runs",
+      "type": "source",
+      "source": "simulator",
+      "key": [
+        "runId"
+      ],
+      "mode": "snapshot",
+      "refreshMs": 1000,
+      "columns": [
+        {
+          "id": "runId",
+          "type": "string"
+        },
+        {
+          "id": "bundle",
+          "type": "string"
+        },
+        {
+          "id": "scenarioId",
+          "type": "string"
+        },
+        {
+          "id": "state",
+          "type": "string"
+        },
+        {
+          "id": "since",
+          "type": "string"
+        },
+        {
+          "id": "runDirectory",
+          "type": "string"
+        },
+        {
+          "id": "marketLaunched",
+          "type": "bool"
+        },
+        {
+          "id": "marketPid",
+          "type": "int64"
+        },
+        {
+          "id": "orderEntryPort",
+          "type": "int64"
+        },
+        {
+          "id": "marketDataPort",
+          "type": "int64"
+        },
+        {
+          "id": "agents",
+          "type": "int64"
+        },
+        {
+          "id": "failure",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "agents",
+      "type": "source",
+      "source": "simulator",
+      "key": [
+        "runId",
+        "agentId"
+      ],
+      "mode": "snapshot",
+      "refreshMs": 1000,
+      "columns": [
+        {
+          "id": "runId",
+          "type": "string"
+        },
+        {
+          "id": "agentId",
+          "type": "string"
+        },
+        {
+          "id": "population",
+          "type": "string"
+        },
+        {
+          "id": "index",
+          "type": "int64"
+        },
+        {
+          "id": "kind",
+          "type": "string"
+        },
+        {
+          "id": "state",
+          "type": "string"
+        },
+        {
+          "id": "fills",
+          "type": "int64"
+        },
+        {
+          "id": "traded",
+          "type": "int64"
+        },
+        {
+          "id": "failed",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": "market-log",
+      "type": "source",
+      "source": "simulator",
+      "key": [
+        "runId",
+        "line"
+      ],
+      "mode": "snapshot",
+      "refreshMs": 2000,
+      "columns": [
+        {
+          "id": "runId",
+          "type": "string"
+        },
+        {
+          "id": "line",
+          "type": "int64"
+        },
+        {
+          "id": "text",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "sim.bundle.validate",
+      "title": "Validate Bundle",
+      "source": "simulator-admin",
+      "timeoutMs": 30000,
+      "defaultsFromServer": true,
+      "unknownOutcomeGuidance": "Validating changes nothing: validate again.",
+      "params": [
+        {
+          "id": "bundle",
+          "type": "string",
+          "required": true,
+          "title": "Bundle"
+        }
+      ]
+    },
+    {
+      "id": "sim.run.start",
+      "title": "Start Run",
+      "source": "simulator-admin",
+      "timeoutMs": 30000,
+      "defaultsFromServer": true,
+      "unknownOutcomeGuidance": "Check the runs table before starting again: the run may have started.",
+      "params": [
+        {
+          "id": "bundle",
+          "type": "string",
+          "required": true,
+          "title": "Bundle"
+        }
+      ]
+    },
+    {
+      "id": "sim.run.stop",
+      "title": "Stop Run",
+      "source": "simulator-admin",
+      "timeoutMs": 10000,
+      "unknownOutcomeGuidance": "Check the run's state: stopping takes a few seconds, and stopping twice is harmless.",
+      "params": [
+        {
+          "id": "runId",
+          "type": "string",
+          "required": true,
+          "title": "Run"
+        }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "panel.bundles",
+      "title": "Bundles",
+      "description": "Scenario bundles the orchestrator service may run. Start a run, or validate a bundle, from its row.",
+      "view": {
+        "id": "bundles",
+        "type": "table",
+        "table": "bundles",
+        "config": {
+          "columns": [
+            {
+              "ref": "name"
+            },
+            {
+              "ref": "valid"
+            },
+            {
+              "ref": "scenarioId"
+            },
+            {
+              "ref": "instruments"
+            },
+            {
+              "ref": "agents"
+            },
+            {
+              "ref": "launches"
+            },
+            {
+              "ref": "problemCount"
+            }
+          ],
+          "defaultSort": [
+            {
+              "column": "name",
+              "dir": "asc"
+            }
+          ],
+          "rowActions": [
+            {
+              "name": "start",
+              "label": "Start run",
+              "placement": "context",
+              "target": {
+                "command": "sim.run.start",
+                "bind": {
+                  "bundle": "row.name"
+                },
+                "mode": "submit",
+                "confirm": "Start a run of {row.name}?"
+              },
+              "menuLocation": "Start run",
+              "menuGroup": "1_row",
+              "menuOrder": 10
+            },
+            {
+              "name": "validate",
+              "label": "Validate",
+              "placement": "context",
+              "target": {
+                "command": "sim.bundle.validate",
+                "bind": {
+                  "bundle": "row.name"
+                },
+                "mode": "submit"
+              },
+              "menuLocation": "Validate",
+              "menuGroup": "1_row",
+              "menuOrder": 20
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel.runs",
+      "title": "Runs",
+      "description": "Every run of this service. Select a run to show its agents and its market log in those panels; stop it from its row.",
+      "view": {
+        "id": "runs",
+        "type": "table",
+        "table": "runs",
+        "config": {
+          "columns": [
+            {
+              "ref": "runId"
+            },
+            {
+              "ref": "state",
+              "flashOnChange": true
+            },
+            {
+              "ref": "since"
+            },
+            {
+              "ref": "agents"
+            },
+            {
+              "ref": "marketPid"
+            },
+            {
+              "ref": "orderEntryPort"
+            },
+            {
+              "ref": "marketDataPort"
+            },
+            {
+              "ref": "failure"
+            }
+          ],
+          "defaultSort": [
+            {
+              "column": "since",
+              "dir": "desc"
+            }
+          ],
+          "rowActions": [
+            {
+              "name": "stop",
+              "label": "Stop run",
+              "placement": "context",
+              "target": {
+                "command": "sim.run.stop",
+                "bind": {
+                  "runId": "row.runId"
+                },
+                "mode": "submit",
+                "confirm": "Stop run {row.runId}?"
+              },
+              "menuLocation": "Stop run",
+              "menuGroup": "1_row",
+              "menuOrder": 10
+            }
+          ]
+        },
+        "linking": {
+          "emits": [
+            {
+              "trigger": "selection",
+              "type": "org.soliscode.simulator.run",
+              "fields": {
+                "runId": "runId"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel.agents",
+      "title": "Agents",
+      "description": "The agents of the run selected in the Runs panel: state, fills, and traded quantity.",
+      "view": {
+        "id": "agents",
+        "type": "table",
+        "table": "agents",
+        "config": {
+          "columns": [
+            {
+              "ref": "agentId"
+            },
+            {
+              "ref": "population"
+            },
+            {
+              "ref": "kind"
+            },
+            {
+              "ref": "state",
+              "flashOnChange": true
+            },
+            {
+              "ref": "fills",
+              "flashOnChange": true
+            },
+            {
+              "ref": "traded"
+            },
+            {
+              "ref": "failed"
+            }
+          ],
+          "defaultSort": [
+            {
+              "column": "agentId",
+              "dir": "asc"
+            }
+          ],
+          "userFilter": true,
+          "search": true
+        },
+        "linking": {
+          "consumes": [
+            {
+              "type": "org.soliscode.simulator.run",
+              "reaction": "filter",
+              "fields": {
+                "runId": "runId"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel.market-log",
+      "title": "Market Log",
+      "description": "The end of the market's log for the run selected in the Runs panel.",
+      "view": {
+        "id": "log",
+        "type": "table",
+        "table": "market-log",
+        "config": {
+          "columns": [
+            {
+              "ref": "line"
+            },
+            {
+              "ref": "text"
+            }
+          ],
+          "defaultSort": [
+            {
+              "column": "line",
+              "dir": "asc"
+            }
+          ],
+          "search": true
+        },
+        "linking": {
+          "consumes": [
+            {
+              "type": "org.soliscode.simulator.run",
+              "reaction": "filter",
+              "fields": {
+                "runId": "runId"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -397,6 +397,32 @@ final class SimulatorCliTest {
         assertThat(directory.resolve("runs")).isDirectory();
     }
 
+    @Test
+    void serveShouldRunTheServiceUntilStoppedAndTakeOnlyItsOptions() throws Exception {
+        final Path bundle = bundle();
+        final StopSignal stop = new StopSignal();
+        final java.util.concurrent.CompletableFuture<Integer> status = java.util.concurrent.CompletableFuture
+                .supplyAsync(() -> SimulatorCli.execute(new String[] {"serve", "--port", "0", "--bundles",
+                        bundle.getParent().toString(), "--runs", directory.resolve("runs").toString()}, print(out),
+                        print(err), stop, address -> {
+                            throw new ScenarioRunException("not used");
+                        }));
+        final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (!text(out).contains("Orchestrator service on http://127.0.0.1:") && System.nanoTime() < deadline
+                && !status.isDone()) {
+            java.util.concurrent.locks.LockSupport.parkNanos(20_000_000L);
+        }
+        assertThat(text(out)).as(text(err)).contains("running bundles from " + bundle.getParent().toAbsolutePath());
+
+        stop.request();
+
+        assertThat(status.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("Stopping the orchestrator service and every run it holds");
+        assertUsage("serve takes no files, got 1 argument(s)", "serve", bundle.toString());
+        assertUsage("unknown option for serve: --expand", "serve", "--expand");
+        assertUsage("--port must be a whole number from 0 to 65535, was: web", "serve", "--port", "web");
+    }
+
     private void launching(final Path bundle) throws IOException {
         Files.writeString(bundle.resolve("deployment.yaml"), """
                 schema_version: 1

@@ -14,7 +14,7 @@ give a version for a library, with two plugin exceptions noted below.
 1. **Properties.** The root POM's `<properties>` block names a version for each library
    and build tool it pins (`artio.version`, `jctools.version`, and so on).
 2. **`dependencyManagement`.** The root POM lists each pinned artifact with its property.
-   A module then declares only `groupId` and `artifactId`. The fourteen simulator modules
+   A module then declares only `groupId` and `artifactId`. The fifteen simulator modules
    are listed here too, at `${project.version}`.
 3. **The Spring Boot BOM.** `org.springframework.boot:spring-boot-dependencies` is
    imported at `${spring.boot.version}`. Any artifact a module declares that the root POM
@@ -72,6 +72,7 @@ command-line classpaths even though nothing calls them.
 | SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
 | The market | `com.soliscode:market-app` | 1.0.10, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. See below |
+| The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.0-SNAPSHOT, `webui.version` in `simulator-admin-ui/pom.xml` | `simulator-admin-ui` | The admin interface's plugins (T-0065). A local install of `../webui`; not published. The plugin jar shades in Jackson and nothing of the framework. |
 | Simulator modules at test scope | `simulator-kernel` | project version | `simulator-agents-core` | Agent tests that need a real kernel |
 
 `simulator-integration-test` declares every simulator module it uses at test scope:

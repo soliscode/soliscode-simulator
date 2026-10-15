@@ -61,7 +61,7 @@ Today tiers 1 and 2 are the same operating-system process. The boundary between 
 
 ## 3. Modules
 
-The repository root is a Maven multi-module project, `com.soliscode:simulator`, with fourteen modules.
+The repository root is a Maven multi-module project, `com.soliscode:simulator`, with fifteen modules.
 
 ### 3.1 What each module holds
 
@@ -78,8 +78,9 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | `simulator-metrics` | A `package-info.java` only. | **Designed** (empty) |
 | `simulator-report` | A `package-info.java` only. | **Designed** (empty) |
 | `simulator-dashboards` | A `package-info.java` only. | **Designed** (empty) |
-| `simulator-app` | Assembling and running a scenario in one process. `LocalScenario` (engine plus agents from a scenario), `ScenarioRunner` (the run itself), `MarketLink` and `ArtioMarketLink` (opening an agent's sessions), `StopSignal`, `FillTally`, `RunSummary`. The package `app.market`: `MarketConfiguration` (the one class that knows the market's configuration format) and `MarketProcess` (the market's jar run as a child process). The package `app.orchestrator`: `BundleRun`, `RunState`, `RunStatus` (a run of a bundle from nothing to nothing, F-010). | **Built**. Plain Java: the `pom.xml` describes a Spring Boot entry point and declares Spring Boot dependencies, but there is no Spring application class. |
-| `simulator-cli` | `SimulatorCli`, with the `validate` and `run` commands. The only `main` method in the repository. | **Built**. `report` and `stitch` from the `pom.xml` description are **Designed**. |
+| `simulator-app` | Assembling and running a scenario in one process. `LocalScenario` (engine plus agents from a scenario), `ScenarioRunner` (the run itself), `MarketLink` and `ArtioMarketLink` (opening an agent's sessions), `StopSignal`, `FillTally`, `RunSummary`. The package `app.market`: `MarketConfiguration` (the one class that knows the market's configuration format) and `MarketProcess` (the market's jar run as a child process). The package `app.orchestrator`: `BundleRun`, `RunState`, `RunStatus` (a run of a bundle from nothing to nothing, F-010). The package `app.service`: `RunService`, `OrchestratorController`, and `OrchestratorApplication`, the orchestrator service behind the admin interface, the simulator's one Spring application (Spring Boot web, T-0065). | **Built**. Everything but `app.service` is plain Java. |
+| `simulator-cli` | `SimulatorCli`, with the `validate`, `run`, `up`, and `serve` commands. The only `main` method in the repository. | **Built**. `report` and `stitch` from the `pom.xml` description are **Designed**. |
+| `simulator-admin-ui` | The admin interface's webui plugins (T-0065): `SimulatorDataSourcePlugin` (tables) and `SimulatorCommandPlugin` (commands), built as a shaded `-plugin` jar the webui monolith loads, and the application definition in `webui/`. Depends on no simulator module: it reaches `serve`'s HTTP API only. Builds against a local install of the webui framework. | **Built** |
 | `simulator-integration-test` | End-to-end tests. `TopologyAFixture` boots the market's `MarketApplication` inside the test JVM with the `topology-a` profile, on free ports, and connects agents to it over loopback. Nine test classes build on it or drive the CLI against it. | **Built** |
 
 Each module's `pom.xml` description and `package-info.java` says what the module holds today, and says "reserved for" where it holds nothing (T-0046). Keep them so when a module gains or loses something.
@@ -103,6 +104,8 @@ flowchart TD
     metrics["simulator-metrics, empty"]
     report["simulator-report, empty"]
     dash["simulator-dashboards, empty"]
+    adminui["simulator-admin-ui, webui plugins"]
+    webui["webui framework, sibling project"]
     it["simulator-integration-test"]
     market["market-app, sibling project"]
 
@@ -127,6 +130,7 @@ flowchart TD
     agentapi --> api
     metrics --> control
     report --> control
+    adminui -.->|"provided"| webui
     it -.-> cli
     it -.-> app
     it -.-> kernel
@@ -160,7 +164,8 @@ Versions are properties in the root `pom.xml`.
 | Agrona | 2.4.0 | `simulator-connector`, `simulator-agents-core` | Buffers, and allocation-free maps for trading state. |
 | JCTools | 4.0.5 | `simulator-kernel` | The mailbox lanes: `MpscUnboundedArrayQueue` and `MpscArrayQueue`. |
 | Jackson (YAML) and networknt `json-schema-validator` 1.5.2 | Jackson from the Spring Boot BOM | `simulator-config` | Parsing and validating configuration. |
-| Spring Boot | 4.1.1 | Declared by `simulator-app` and `simulator-cli`, used only by `simulator-integration-test` to boot the market | Version alignment with the market. |
+| Spring Boot | 4.1.1 | Declared by `simulator-app` and `simulator-cli`; used by `simulator-app`'s orchestrator service (web MVC, T-0065) and by `simulator-integration-test` to boot the market | Version alignment with the market. |
+| The webui framework | `0.1.0-SNAPSHOT`, a local install of `../webui` | `simulator-admin-ui`: its SPI and common types provided by the monolith, its conformance kit, plugin host, and metadata validator for tests | The admin interface (T-0065). Not published (the framework's #208). |
 | Micrometer, Commons Math, Commons CSV | managed in the root `pom.xml` or the Spring Boot BOM | Declared by the empty `simulator-metrics` and `simulator-report`. | **Designed** uses only. |
 | LMAX Disruptor, SBE | not in the build | The ADRs give them roles (inbound routing, the control plane). Their entries were removed from the root `pom.xml` in T-0046. An SBE jar is still on the classpath, brought by Artio. | **Designed** uses only. |
 
@@ -557,7 +562,7 @@ The ADRs are proposals and were written before the code. This table lists each p
 | Fundamental process step | An Euler step of 1 ms by default, with a lazy closed form as an optimisation ([ADR-006](decisions/006-valuation-model.md)). | The exact closed form only. There is no step size. | `OrnsteinUhlenbeckProcess` |
 | Reproducibility | "No reproducibility requirement" ([ADR-005](decisions/005-agent-taxonomy.md), [ADR-006](decisions/006-valuation-model.md), [ADR-007](decisions/007-event-model.md)), and opt-in by seed ([ADR-009](decisions/009-scenario-configuration-model.md)). | Opt-in by `scenario.seed`, as ADR-009 says. | `SeedSource` |
 | Scenario parameters | Examples use basis points (`spread_bps`, `threshold_bps`) and `EXPLICIT`, `ALL`, `MATCH` selectors ([ADR-009](decisions/009-scenario-configuration-model.md)). | Parameters are in ticks. `MATCH` is refused. Of ADR-009's example scenarios only the minimal one loads ([F-007 requirements](../features/007-scenario-configuration/requirements.md)). | `schemas/` |
-| `simulator-app` | A Spring Boot application ([ADR-003](decisions/003-market-connectivity.md), [ADR-009](decisions/009-scenario-configuration-model.md)). | Plain Java. No class in any production module imports Spring. | `simulator-app` |
+| `simulator-app` | A Spring Boot application ([ADR-003](decisions/003-market-connectivity.md), [ADR-009](decisions/009-scenario-configuration-model.md)). | Plain Java, except the orchestrator service (`app.service`, T-0065), a small Spring Boot web application started by `serve`; scenarios are still run by plain Java. | `simulator-app` |
 
 ## 10. Further reading
 

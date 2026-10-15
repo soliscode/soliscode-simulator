@@ -166,31 +166,6 @@ Acceptance criteria:
 - [ ] F-008 and F-010, `api-contracts.md`, and the `simulator-report` module description are updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0065
-
-id: T-0065
-feature: F-010 Scenario bundles (admin interface)
-component: simulator-app + new orchestrator service and webui plugin modules + docs
-tags: orchestrator, admin-ui, webui, http
-blocked-by: []
-created: 2026-10-15
-updated: 2026-10-15
-
-**An admin interface over the orchestrator, on the webui framework**
-
-Asked for by the user on 2026-10-15, to follow T-0057: an admin interface for the orchestrator built with the webui framework the market's admin interface uses (`../webui`; the market's is `../market/admin-ui`). The framework is domain-agnostic, so everything about the simulator lives in this project; changes and fixes to the framework may be proposed to it. The design is in F-010's design, "The admin interface": an orchestrator service, a long-running simulator process holding any number of `BundleRun`s behind a small HTTP API, and a webui data-source plugin and action plugin that reach it over HTTP only, as the market's plugins reach the venue.
-
-Acceptance criteria:
-- [ ] The user agrees the design before it is built: the service's HTTP API (JDK server or Spring), its routes, and the tables and commands of the interface
-- [ ] An orchestrator service runs bundles on request: starts a run without blocking and returns its id, lists runs with their `RunStatus`, stops a run, and validates a bundle returning its problems; nothing it started is left running when it is stopped
-- [ ] `ScenarioRunner` exposes each agent's state, fills, and traded quantity while a run is going, for the agents table
-- [ ] A data-source plugin serves at least the runs, the run's market, and the agents as keyed, flat tables, polled with `invalidate` on a change; an action plugin carries out validate, start, and stop, with field errors for a bundle's problems; a failed run raises a notification
-- [ ] An application definition for the framework's monolith shows those tables and commands; the interface is run once end to end against NASDAQ Mini and what was seen is recorded
-- [ ] The plugins are packaged as the framework requires (shaded `-plugin` jar, service entry, SPI version) and tested with its TCK
-- [ ] Anything in the framework that had to be worked around is written up for the webui project as a proposed change or a bug, and listed in F-010
-- [ ] F-010, `architecture.md`, `api-contracts.md`, and `CLAUDE.md` with `AGENTS.md` are updated
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ## In Progress
 
 ## Blocked

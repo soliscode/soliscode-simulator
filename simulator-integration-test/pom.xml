@@ -37,6 +37,11 @@
                              separate process, taken from the local repository. -->
                         <market.version>${market.version}</market.version>
                         <maven.repo.local>${settings.localRepository}</maven.repo.local>
+                        <!-- AdminUiBrowserTest: the webui checkout whose monolith and built shell it runs,
+                             and this build's plugin jar. -->
+                        <webui.dir>${webui.dir}</webui.dir>
+                        <admin-ui.plugin.jar>${project.basedir}/../simulator-admin-ui/target/simulator-admin-ui-${project.version}-plugin.jar</admin-ui.plugin.jar>
+                        <admin-ui.definition>${project.basedir}/../simulator-admin-ui/webui/simulator-admin.json</admin-ui.definition>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
@@ -53,6 +58,11 @@
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-app</artifactId><scope>test</scope></dependency>
         <!-- The run command, driven end to end against the embedded market (F-008). -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-cli</artifactId><scope>test</scope></dependency>
+        <!-- The admin interface (T-0065): AdminUiBrowserTest loads this module's shaded -plugin jar into
+             the webui monolith; the dependency orders the reactor so the jar is built first. -->
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-admin-ui</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <!-- Drives the admin interface in headless Chrome (the user's choice, 2026-10-15). -->
+        <dependency><groupId>com.microsoft.playwright</groupId><artifactId>playwright</artifactId><version>1.63.0</version><scope>test</scope></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-connector</artifactId><scope>test</scope></dependency>
 
         <!-- Sibling market application — embedded via Spring in the smoke test (F-004 R-01). -->

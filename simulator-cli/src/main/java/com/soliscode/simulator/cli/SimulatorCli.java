@@ -14,9 +14,12 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.app.ArtioMarketLink;
@@ -29,6 +32,7 @@ import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.app.market.MarketProcess;
 import com.soliscode.simulator.app.orchestrator.BundleRun;
 import com.soliscode.simulator.app.orchestrator.RunState;
+import com.soliscode.simulator.app.service.OrchestratorApplication;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.BundleException;
 import com.soliscode.simulator.config.BundleLoader;
@@ -47,6 +51,7 @@ import com.soliscode.simulator.config.ScenarioWriter;
  * simulator validate &lt;scenario.yaml&gt; [&lt;deployment.yaml&gt;] [--expand]
  * simulator validate &lt;bundle directory&gt; [--expand] [--market-config]
  * simulator up &lt;bundle directory&gt; [--step-ms 50] [--runs runs]
+ * simulator serve [--port 8095] [--bundles scenarios] [--runs runs] [--step-ms 50]
  * simulator run &lt;scenario.yaml&gt; &lt;deployment.yaml&gt; [--step-ms 50]
  * simulator run &lt;scenario.yaml&gt; --host H --oe-port N --md-port N
  *               [--market-comp-id MARKET] [--session-prefix SIM_AGENT]
@@ -60,7 +65,9 @@ import com.soliscode.simulator.config.ScenarioWriter;
  * {@code --market-config} the configuration the market would be started
  * with. {@code up} runs a bundle from nothing to nothing (F-010 R-07):
  * it starts the market when the bundle's deployment launches it, runs
- * the scenario, and stops everything it started. {@code
+ * the scenario, and stops everything it started. {@code serve} runs the
+ * orchestrator service the admin interface talks to (T-0065) until it is
+ * interrupted. {@code
  * run} connects to a market that is already up and runs the scenario to
  * its duration, or until interrupted. Where the market is and what the
  * agents' sessions are called come from the deployment file (F-009),
@@ -75,7 +82,8 @@ public final class SimulatorCli {
     /** The command line itself is wrong. */
     public static final int EXIT_USAGE = 2;
 
-    private static final long SHUTDOWN_WAIT_SECONDS = 30L;
+    private static final long SHUTDOWN_WAIT_SECONDS = 150L;
+    private static final long SERVE_POLL_NANOS = 100_000_000L;
     private static final String USAGE = """
             usage:
               simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
@@ -86,6 +94,9 @@ public final class SimulatorCli {
                                                         launches is started with (ports chosen at start)
               simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]
                             [--runs <dir>]              where the run's directory is made (default runs)
+              simulator serve [--port <n>] [--bundles <dir>] [--runs <dir>] [--step-ms <n>]
+                            [--port <n>]                the HTTP port, on 127.0.0.1 (default 8095)
+                            [--bundles <dir>]           the bundles it may run, by name (default scenarios)
               simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
               simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
                             [--market-comp-id <id>]     the market's CompID (default MARKET)
@@ -159,6 +170,9 @@ public final class SimulatorCli {
         }
         if (arguments.command() == Command.UP) {
             return up(arguments, out, err, stop, markets);
+        }
+        if (arguments.command() == Command.SERVE) {
+            return serve(arguments, out, err, stop, markets);
         }
         if (arguments.bundle()) {
             return validateBundle(arguments, out, err);
@@ -286,6 +300,36 @@ public final class SimulatorCli {
         return EXIT_FAILED;
     }
 
+    /** Run the orchestrator service until asked to stop, then stop every run it holds. */
+    private static int serve(final Arguments arguments, final PrintStream out, final PrintStream err,
+                             final StopSignal stop, final Function<ArtioMarketLink.Address, MarketLink> markets) {
+        final ConfigurableApplicationContext service;
+        try {
+            service = OrchestratorApplication.start(arguments.port(), arguments.bundles(), arguments.runs(),
+                    arguments.stepNanos() / Arguments.NANOS_PER_MILLI, markets);
+        } catch (final RuntimeException e) {
+            err.println("cannot start the orchestrator service on port " + arguments.port() + ": " + rootMessage(e));
+            return EXIT_FAILED;
+        }
+        final int port = ((WebServerApplicationContext) service).getWebServer().getPort();
+        out.println("Orchestrator service on http://127.0.0.1:" + port + "/api, running bundles from "
+                + arguments.bundles().toAbsolutePath() + "; interrupt to stop");
+        while (!stop.isRequested()) {
+            LockSupport.parkNanos(SERVE_POLL_NANOS);
+        }
+        out.println("Stopping the orchestrator service and every run it holds");
+        service.close();
+        return EXIT_OK;
+    }
+
+    private static String rootMessage(final Throwable e) {
+        Throwable cause = e;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause.getMessage() == null ? cause.toString() : cause.getMessage();
+    }
+
     private static int validateBundle(final Arguments arguments, final PrintStream out, final PrintStream err) {
         final Bundle bundle = loadBundle(arguments.scenario(), err);
         if (bundle == null) {
@@ -394,7 +438,8 @@ public final class SimulatorCli {
     private enum Command {
         VALIDATE,
         RUN,
-        UP
+        UP,
+        SERVE
     }
 
     /** A command line that cannot be understood; the message says why. */
@@ -422,12 +467,15 @@ public final class SimulatorCli {
      *                       written out in full
      * @param marketConfig   whether {@code validate} prints the market's
      *                       configuration
-     * @param runs           where {@code up} makes the run's directory
+     * @param runs           where {@code up} and {@code serve} make run directories
+     * @param port           the port {@code serve} listens on
+     * @param bundles        where {@code serve} finds bundles
      */
     private record Arguments(Command command, Path scenario, @Nullable Path deploymentFile,
                              @Nullable Deployment local, long stepNanos, boolean bundle, boolean expand,
-                             boolean marketConfig, Path runs) {
+                             boolean marketConfig, Path runs, int port, Path bundles) {
 
+        static final long NANOS_PER_MILLI = 1_000_000L;
         private static final List<String> MARKET_OPTIONS = List.of("--host", "--oe-port", "--md-port",
                 "--market-comp-id", "--session-prefix", "--first-session", "--md-requests");
         private static final String STEP_OPTION = "--step-ms";
@@ -435,9 +483,11 @@ public final class SimulatorCli {
         private static final String MARKET_CONFIG_OPTION = "--market-config";
         private static final String RUNS_OPTION = "--runs";
         private static final String DEFAULT_RUNS = "runs";
+        private static final String PORT_OPTION = "--port";
+        private static final String BUNDLES_OPTION = "--bundles";
+        private static final String DEFAULT_BUNDLES = "scenarios";
         private static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         private static final int MAX_PORT = 65_535;
-        private static final long NANOS_PER_MILLI = 1_000_000L;
 
         static Arguments parse(final String[] args) throws UsageException {
             if (args.length == 0) {
@@ -447,6 +497,7 @@ public final class SimulatorCli {
                 case "validate" -> Command.VALIDATE;
                 case "run" -> Command.RUN;
                 case "up" -> Command.UP;
+                case "serve" -> Command.SERVE;
                 default -> throw new UsageException("unknown command: " + args[0]);
             };
             final List<String> positional = new ArrayList<>();
@@ -462,7 +513,9 @@ public final class SimulatorCli {
                     marketConfig = true;
                 } else if (!(command == Command.RUN
                         && (MARKET_OPTIONS.contains(args[i]) || STEP_OPTION.equals(args[i])))
-                        && !(command == Command.UP && (STEP_OPTION.equals(args[i]) || RUNS_OPTION.equals(args[i])))) {
+                        && !(command == Command.UP && (STEP_OPTION.equals(args[i]) || RUNS_OPTION.equals(args[i])))
+                        && !(command == Command.SERVE && List.of(STEP_OPTION, RUNS_OPTION, PORT_OPTION,
+                                BUNDLES_OPTION).contains(args[i]))) {
                     throw new UsageException("unknown option for " + args[0] + ": " + args[i]);
                 } else if (i + 1 >= args.length) {
                     throw new UsageException("option " + args[i] + " needs a value");
@@ -471,6 +524,16 @@ public final class SimulatorCli {
                 } else {
                     i++;
                 }
+            }
+            if (command == Command.SERVE) {
+                if (!positional.isEmpty()) {
+                    throw new UsageException("serve takes no files, got " + positional.size() + " argument(s)");
+                }
+                return new Arguments(command, Path.of(""), null, null,
+                        number(named, STEP_OPTION, 50, 1, 60_000) * NANOS_PER_MILLI, false, false, false,
+                        Path.of(named.getOrDefault(RUNS_OPTION, DEFAULT_RUNS)),
+                        number(named, PORT_OPTION, OrchestratorApplication.DEFAULT_PORT, 0, MAX_PORT),
+                        Path.of(named.getOrDefault(BUNDLES_OPTION, DEFAULT_BUNDLES)));
             }
             if (command == Command.UP && positional.size() != 1) {
                 throw new UsageException("up takes one bundle directory, got " + positional.size() + " argument(s)");
@@ -497,7 +560,8 @@ public final class SimulatorCli {
                 if (deploymentFile != null) {
                     throw new UsageException("a bundle holds its own deployment.yaml; give the directory alone");
                 }
-                return new Arguments(command, scenario, null, null, stepNanos, true, expand, marketConfig, runs);
+                return new Arguments(command, scenario, null, null, stepNanos, true, expand, marketConfig, runs, 0,
+                        Path.of(""));
             }
             if (deploymentFile != null) {
                 for (final String option : MARKET_OPTIONS) {
@@ -506,10 +570,12 @@ public final class SimulatorCli {
                                 + "where the market is and what the sessions are called");
                     }
                 }
-                return new Arguments(command, scenario, deploymentFile, null, stepNanos, false, expand, false, runs);
+                return new Arguments(command, scenario, deploymentFile, null, stepNanos, false, expand, false, runs, 0,
+                        Path.of(""));
             }
             if (command == Command.VALIDATE) {
-                return new Arguments(command, scenario, null, null, stepNanos, false, expand, false, runs);
+                return new Arguments(command, scenario, null, null, stepNanos, false, expand, false, runs, 0,
+                        Path.of(""));
             }
             final String prefix = named.getOrDefault("--session-prefix", DEFAULT_SESSION_PREFIX);
             if (prefix.isBlank()) {
@@ -524,7 +590,7 @@ public final class SimulatorCli {
                     requestMode(named.getOrDefault("--md-requests", "per-instrument")),
                     prefix,
                     number(named, "--first-session", 1, 0, Integer.MAX_VALUE));
-            return new Arguments(command, scenario, null, local, stepNanos, false, false, false, runs);
+            return new Arguments(command, scenario, null, local, stepNanos, false, false, false, runs, 0, Path.of(""));
         }
 
         private static Deployment.MarketDataRequests requestMode(final String text) throws UsageException {

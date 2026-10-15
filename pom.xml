@@ -25,6 +25,7 @@
         <module>simulator-metrics</module>
         <module>simulator-report</module>
         <module>simulator-cli</module>
+        <module>simulator-admin-ui</module>
         <module>simulator-dashboards</module>
         <module>simulator-integration-test</module>
     </modules>
@@ -45,6 +46,9 @@
              market's releases are listed in ../market/RELEASES.md; its
              spring.boot.version must equal the one above. -->
         <market.version>1.0.10</market.version>
+        <!-- The webui framework's checkout, whose monolith and browser shell the admin interface's
+             browser test runs (T-0065); see build-and-test.md. -->
+        <webui.dir>${maven.multiModuleProjectDirectory}/../webui</webui.dir>
         <jctools.version>4.0.5</jctools.version>
         <agrona.version>2.4.0</agrona.version>
         <aeron.version>1.51.0</aeron.version>

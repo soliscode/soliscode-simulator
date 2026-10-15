@@ -764,6 +764,7 @@ Sources: [F-008](../features/008-running-a-scenario/requirements.md), [F-009](..
 simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
 simulator validate <bundle directory> [--expand] [--market-config]
 simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]
+simulator serve [--port <n>] [--bundles <dir>] [--runs <dir>] [--step-ms <n>]
 simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
 simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
               [--market-comp-id <id>] [--session-prefix <text>] [--first-session <n>]
@@ -776,6 +777,7 @@ simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
 | `validate <scenario> <deployment>` | Loads both, reports problems in both together, and checks that the deployment fits the scenario. Connects to nothing. |
 | `validate <bundle directory>` | Loads a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02): every file of it, checked against each other, with every problem in every file reported together. Connects to nothing. |
 | `up <bundle directory>` | Runs a bundle from nothing to nothing ([F-010](../features/010-scenario-bundles/requirements.md) R-07): starts the market if the deployment launches it, runs the scenario, and stops everything it started. See [6.6](#66-what-up-does). |
+| `serve` | Runs the orchestrator service the admin interface talks to ([6.7](#67-the-orchestrator-services-http-api)), until interrupted; then stops every run it holds. `--port` (default 8095, 0 for any free port) on 127.0.0.1, `--bundles` the directory whose bundles it may run (default `scenarios`), `--runs` and `--step-ms` as for `up`. Prints one line with its address when listening. |
 | `run <scenario> <deployment>` | Runs the scenario against the market the deployment names. |
 | `run <scenario> --host ... --oe-port ... --md-port ...` | Runs the scenario with split sessions to the given address, agents named by prefix and running number. |
 
@@ -874,6 +876,24 @@ where the place is a path of keys and list indices such as `populations.makers.p
 6. Prints the summary, or the failure.
 
 The market is ready when it says so, not when its ports open: it binds its acceptors before its recovery is done (the market's `docs/tech-design/reference/standalone-venue.md`). A market left running because the simulator itself was killed (`SIGKILL`) is not stopped by anything: see [market-requests.md](../features/010-scenario-bundles/market-requests.md), M-13.
+
+### 6.7 The orchestrator service's HTTP API
+
+**Built** (T-0065, [F-010 design](../features/010-scenario-bundles/design.md), "The admin interface"). Served by `simulator serve` on 127.0.0.1, JSON in and out, for the admin interface's webui plugins. At most one run is active at a time; runs are kept while the service lives. Bundles are named by their directory under `--bundles`; a name is letters, digits, `_`, `.`, `-`, starting with a letter or digit.
+
+| Method and path | Body | Answer |
+|-----------------|------|--------|
+| `GET /api/bundles` | | `[{name, valid, problems[], scenarioId, instruments, agents, launches}]`, every bundle checked as `validate` checks it |
+| `POST /api/bundles/{name}/validate` | | one such object |
+| `GET /api/runs` | | `[RunStatus]`, oldest first: `{runId, bundle, scenarioId, state, since, runDirectory, marketLaunched, marketPid, orderEntryPort, marketDataPort, agents, failure}`, `state` one of `CREATED`, `STARTING_MARKET`, `CONNECTING`, `RUNNING`, `STOPPING`, `FINISHED`, `FAILED` |
+| `POST /api/runs` | `{"bundle": "<name>"}` | 201 and the new run's `RunStatus`; the run goes on on its own |
+| `GET /api/runs/{id}` | | its `RunStatus` |
+| `POST /api/runs/{id}/stop` | | its `RunStatus`; the run then stops in order. Stopping an ended run does nothing |
+| `GET /api/runs/{id}/agents` | | `[{agentId, population, index, kind, state, fills, traded, failed}]`, empty until the agents start |
+| `GET /api/runs/{id}/market-log?lines=<n>` | | the last `n` lines (default 100, at most 500) of its market's log, oldest first |
+| `GET /actuator/health` | | Spring's health |
+
+A refusal is `{"code": ..., "message": ...}`: 400 `MISSING_BUNDLE`; 404 `NO_SUCH_BUNDLE`, `NO_SUCH_RUN`; 409 `RUN_ACTIVE`, `BUNDLE_INVALID`.
 
 ## 7. Errors and versioning
 
