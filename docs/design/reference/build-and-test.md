@@ -425,10 +425,27 @@ does not answer. Details are in
 [F-008 Running a scenario](../features/008-running-a-scenario/requirements.md) and
 [F-009 Deployment configuration](../features/009-deployment-configuration/requirements.md).
 
-Only the `validate` form of the `exec:java` command has been verified. `run` starts Artio
-and Aeron inside the Maven JVM, and the tests that do the same need the `--add-exports`
-and `--add-opens` flags listed under [Unit tests](#unit-tests). Expect to have to supply
-those through `MAVEN_OPTS` when using `run` this way. This has not been tried.
+`run` and `up` start Artio and Aeron inside the Maven JVM, which needs the flags F-008
+gives for `MAVEN_OPTS`. `run` has been run this way against a market started by hand
+(T-0060):
+
+```bash
+MAVEN_OPTS="--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading \
+    --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED \
+    --add-opens java.base/sun.nio.ch=ALL-UNNAMED" \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+    -Dexec.args="run path/to/scenario.yaml --host 127.0.0.1 --oe-port <port> --md-port <port>"
+```
+
+Standard output holds only the run summary. The tool's log goes to standard error: the
+simulator's packages at INFO, every library at WARN. `-Dsimulator.log.level=DEBUG` and
+`-Dsimulator.log.libraries=INFO` on the `mvn` line raise them without rebuilding, and
+`-Dlogback.configurationFile=<file>` replaces the configuration altogether
+([F-008 R-13](../features/008-running-a-scenario/requirements.md)). The configuration is
+`simulator-cli/src/main/resources/com/soliscode/simulator/cli/logging.xml`, applied by
+`SimulatorCli.main` only, so the tests that call `SimulatorCli.execute` keep their own
+logging. `CommandLineOutputTest` runs `main` in a JVM of its own against the embedded
+market and checks both streams.
 
 Example scenario and deployment files are in
 `simulator-integration-test/src/test/resources/scenarios/` and `.../deployments/`, and in

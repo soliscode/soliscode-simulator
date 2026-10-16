@@ -79,6 +79,14 @@ Added by T-0065 ([F-010 design](../010-scenario-bundles/design.md), "The admin i
 
 This rule belongs to F-005. It is recorded and delivered here because the run summary of R-08 is what showed its absence: see design.md.
 
+### R-13 — The tool logs to standard error
+
+Added by T-0060. Run from the command line, the tool's log lines go to standard error, never to standard output, which holds only what the command prints: the summary of `run` and `up`, what `validate` reports. The simulator's own packages (`com.soliscode.simulator`) log at INFO and every library (Artio, Aeron, Spring) at WARN. The levels are raised without rebuilding, by system properties: `-Dsimulator.log.level=<level>` for the simulator's packages and `-Dsimulator.log.libraries=<level>` for the rest, given on the `mvn` line under `exec:java` or to `java` otherwise. `-Dlogback.configurationFile=<file>` uses a Logback configuration of the user's own in its place.
+
+The configuration is the resource `com/soliscode/simulator/cli/logging.xml` in `simulator-cli`, applied by `SimulatorCli.main` (`CliLogging`) before anything else. Logback does not find it on its own, so a caller of `SimulatorCli.execute`, such as an integration test with the market embedded beside it, keeps the logging it has. `main` also tells Spring Boot to leave logging alone (`org.springframework.boot.logging.LoggingSystem=none`), so `serve` logs the same way.
+
+`run` was first run this way in T-0060, against a market started by hand from its release jar. Before the change standard output held 26 log lines, INFO from the connector's session handler and WARN from the kernel, ahead of the four lines of summary, and standard error held nothing.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -102,6 +110,7 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 | AC-13 | Through the `run` command, a market-data session that cannot log on fails the run with a message naming the agent and session, exit 1, no summary, and the order-entry session that did log on logged out again. | Integration (`ScenarioRunSmokeTest`) |
 | AC-14 | Through the `run` command, a market that is not listening fails the run with a message naming the port, exit 1. | Integration (`ScenarioRunSmokeTest`) |
 | AC-15 | A market maker whose quotes both move up, or both down, keeps the trailing quote clear of its own leading quote's standing price and of a price a replace in flight asks for. | Unit (`MarketMakerAgentTest`, `MultiInstrumentAgentsTest`) |
+| AC-16 | `run`, started through `main` in a JVM of its own, prints the summary and nothing else on standard output and its log on standard error, at INFO; with `-Dsimulator.log.level=DEBUG` standard error carries DEBUG lines and standard output is unchanged. | Integration (`CommandLineOutputTest`) |
 
 ## Configuration
 

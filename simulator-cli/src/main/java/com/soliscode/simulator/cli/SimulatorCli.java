@@ -122,6 +122,7 @@ public final class SimulatorCli {
      * still exits with the run's own status.
      */
     public static void main(final String[] args) {
+        CliLogging.configure();
         final StopSignal stop = new StopSignal();
         final CountDownLatch finished = new CountDownLatch(1);
         final AtomicInteger status = new AtomicInteger(EXIT_FAILED);
