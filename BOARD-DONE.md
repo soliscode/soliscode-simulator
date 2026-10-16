@@ -4,6 +4,41 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0061
+
+id: T-0061
+feature: F-005 Agent behaviours (order tracking)
+component: simulator-agents-core
+tags: bug, market-maker, order-tracker, concurrency
+blocked-by: []
+created: 2026-10-14
+updated: 2026-10-16
+
+**Find why a market maker's order tracker held an empty slot, and fix it**
+
+Found by T-0054's scale measurement, twice in about 20 runs, both with 84 or more agents on 100 instruments: a `MarketMakerAgent` threw a `NullPointerException` while requoting after market data, once in `TradingAgent.bestWorkingPrice` and once in `workingQuantityAt` (through `LiquidityProviderAgent.externalBestBid` and `MarketMakerAgent.fairValue`), because `OrderTracker.openAt(i)` returned `null` for an index below `openCount()`. The tracker keeps open orders in an array and fills a removed order's slot with the last one, so a null inside the count means the array and the count disagree. Two explanations fit and neither is established: the tracker was used from two threads at once, which the kernel's one-event-at-a-time guarantee should prevent, or an order was removed twice, or removed and its slot reused, by a sequence of reports that arrives at scale (a fill completing an order racing a replace or a cancel, which the measurement saw thousands of as "Order already terminal"). The kernel counted the error and the agent carried on; a second within ten simulated seconds would have failed it. The logs of both occurrences are in the T-0054 scratch measurements and may be gone; the harness reproduces the load.
+
+Outcome (2026-10-16): two threads, not a sequence of reports. `AgentKernel.register` ran `onInit` and `onStart` without taking the agent's guard, and after putting the agent where producers find it. A market maker subscribes in `onStart` and then quotes every instrument. The snapshots that came back were drained on a pool thread, and `requote` read the order tracker while `onStart` was still adding to it. A reader saw `openCount` incremented before the slot was written, so it found a null below the count. The tracker cannot produce that from one thread: a close writes null only at the new count, and the next add fills that index.
+
+The evidence:
+- Both T-0054 logs survive (`scratchpad/t54/q100d.log`, `q100k4.log`). Each error is on `scale-kernel-0` at the instant the failing agent's own market-data session was still subscribing S0xx in its `onStart`.
+- `AgentKernelStartTest` reproduces it: against the old kernel, an event enqueued while `onStart` waits is handled beside it.
+
+The fix:
+- `register` sets the guard before the agent can be found and holds it through both start handlers. On release it re-checks the mailbox and starts a drain, the same release `drain` uses.
+- The inline wakeup path now releases the same way. Before, it gave up the guard without the re-check, so an event that arrived in that window waited for the next arrival.
+- An `assert` that the guard is held, at the start of every handler dispatch and of the start handlers, catches a handler run without it where it happens. It is on in every test run (Surefire enables assertions) and costs nothing in production. `OrderTracker`'s contract is unchanged, so F-005 is not.
+
+The scale harness ran six times at 100 instruments and 84 agents (4 makers, 40 value, 20 momentum, 20 noise), 45 s each, with two and four kernel threads and two and five wakeups a second. There were no handler errors, no NPE, no assertion failures, and no failed agent. F-002 R-03, the design's error table, and AC-12 are updated.
+
+Acceptance criteria:
+- [x] The cause is established from evidence: a reproduction, by the scale harness or by a unit test that drives the tracker through the sequence of reports seen at scale, or the order of events around a failure in a log
+- [x] If it is a sequence of reports, `OrderTracker` handles it so that an order is removed once and the array and the count always agree, with a unit test of that sequence; if it is two threads, the path by which a handler ran concurrently is found and closed in the kernel or the agent, with a test
+- [x] An assertion or check that would have caught the inconsistency where it arose, not later in a reader, is added if it costs nothing on the normal path, or the reason not to is recorded
+- [x] The scale harness is run at 100 instruments and 84 agents at least five times with no handler error from this cause
+- [x] F-005 is updated if the tracker's contract changes
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0051
 
 id: T-0051

@@ -188,6 +188,7 @@ sequenceDiagram
 | Must-deliver backlog past the lane's nominal capacity | The lane grows; a warning is logged once per agent | R-04; dropping a fill is never the right choice, and blocking the producer deadlocks (see the note below). |
 | Must-deliver backlog past the ceiling | The agent is failed from the producer's thread; queued and later events are dropped and counted; logged once | An agent that far behind is not draining, and memory must be bounded. |
 | Producer-consumer race on guard release | Drain re-acquires and continues | R-03; standard MPSC-with-async-handoff pattern. |
+| Event or wakeup arrives while `onInit` or `onStart` runs | Queued; handled after `onStart` returns, by a drain started when `register` releases the guard | R-03; the start handlers are handlers, and agent state has no locks (T-0061). |
 
 ## Why a full must-deliver lane grows instead of blocking
 

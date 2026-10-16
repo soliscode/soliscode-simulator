@@ -18,6 +18,8 @@ When an event is enqueued for agent `a`, the producer checks `a.running.compareA
 
 A drain task drains the agent's mailbox until empty, then sets `running := false`. After releasing, it re-checks the mailbox; if non-empty (race against a producer), it re-acquires the guard and continues. This avoids lost wakeups under producer-consumer race.
 
+Every handler runs under the guard, `onInit` and `onStart` included. `register` takes the guard before the agent can be found by a producer and holds it through both, so an event or wakeup that arrives while the agent starts waits in its mailbox and is handled once `onStart` has returned, by a drain started on release. Until T-0061 the two start handlers ran without the guard: a market maker that subscribed in `onStart` had the snapshots handled on a pool thread while `onStart` was still adding its first quotes to the order tracker, and the reader found an empty slot. The same re-check follows a wakeup dispatched inline. A handler entered without the guard trips an assertion, which is on in every test run and costs nothing in production.
+
 ### R-04 — A full best-effort lane drops its oldest event, a must-deliver event is never dropped
 
 The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `ControlEvent`, `MarketEvent`, `PrivateSignal`, and `StopEvent`. The *best-effort* lane takes `MarketDataEvent` and `WakeupEvent`.
@@ -99,6 +101,7 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 | AC-09 | The 12 handlers of R-06 are public methods on `Agent` with no-op defaults. | Compile-time + Unit |
 | AC-10 | A drain task that finds the mailbox empty releases the guard; a producer arriving after release atomically re-arms the guard and submits a new drain task. | Unit (multi-threaded) |
 | AC-11 | A wakeup an agent schedules reaches that agent and no other; every handle an agent is given, in each context and from the base class, is one and the same and is not another agent's; no method of `KernelHandle` takes an agent id and the kernel is not a `KernelHandle`; the kernel's own method can still wake any agent. | Unit (`AgentKernelWakeupTest`) |
+| AC-12 | An event and a wakeup that arrive while an agent's `onStart` is running are handled after it returns, in order, and never beside it; an agent whose `onStart` throws has later events dropped, not handled. | Unit (`AgentKernelStartTest`) |
 
 ## Configuration
 
