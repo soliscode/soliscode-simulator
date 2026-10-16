@@ -176,14 +176,26 @@ public final class AgentKernel implements MailboxSink {
                 agent,
                 new MpscUnboundedArrayQueue<>(mustDeliverCapacity),
                 new MpscArrayQueue<>(bestEffortCapacity));
+        // onInit and onStart are handlers like any other, so the agent's guard is held through
+        // them: an event or wakeup that arrives meanwhile waits in the mailbox, and is handled
+        // once onStart has returned (T-0061). Taken before the agent can be found.
+        slot.running.set(true);
         if (agents.putIfAbsent(agent.id(), slot) != null) {
             throw new IllegalStateException("Agent already registered: " + agent.id());
         }
+        try {
+            start(slot, handle);
+        } finally {
+            release(slot);
+        }
+    }
 
-        // Walking-skeleton lifecycle drive — synchronous for v1.
+    /** The {@code NEW → INITIALIZING → ... → READY} lifecycle drive, synchronous for v1. Holds the guard. */
+    private void start(final AgentSlot slot, final KernelHandle handle) {
+        assert slot.running.get() : "an agent's start handlers run only under its guard";
         transition(slot, LifecycleState.INITIALIZING);
         try {
-            agent.onInit(new InitContext(handle));
+            slot.agent.onInit(new InitContext(handle));
         } catch (final Throwable t) {
             handleErrorDuringStartup(slot, "onInit", t);
             return;
@@ -195,7 +207,7 @@ public final class AgentKernel implements MailboxSink {
         transition(slot, LifecycleState.SUBSCRIBING);
         transition(slot, LifecycleState.READY);
         try {
-            agent.onStart(new StartContext(handle));
+            slot.agent.onStart(new StartContext(handle));
         } catch (final Throwable t) {
             handleErrorDuringStartup(slot, "onStart", t);
         }
@@ -372,7 +384,7 @@ public final class AgentKernel implements MailboxSink {
                     dispatch(slot, next);
                 }
             } finally {
-                slot.running.set(false);
+                release(slot);
             }
         } else {
             // Async drain in flight; fall back to mailbox + post-release re-check.
@@ -392,13 +404,20 @@ public final class AgentKernel implements MailboxSink {
                 dispatch(slot, event);
             }
         } finally {
-            slot.running.set(false);
-            // Post-release race re-check: a producer may have enqueued
-            // while we held the guard. Re-acquire and continue if so.
-            if (!slot.mustDeliverLane.isEmpty() || !slot.bestEffortLane.isEmpty()) {
-                if (slot.running.compareAndSet(false, true)) {
-                    fjp.execute(() -> drain(slot));
-                }
+            release(slot);
+        }
+    }
+
+    /**
+     * Give up the agent's guard. Post-release race re-check: a producer
+     * may have enqueued while the guard was held, and found it taken.
+     * Re-acquire and drain if so.
+     */
+    private void release(final AgentSlot slot) {
+        slot.running.set(false);
+        if (!slot.mustDeliverLane.isEmpty() || !slot.bestEffortLane.isEmpty()) {
+            if (slot.running.compareAndSet(false, true)) {
+                fjp.execute(() -> drain(slot));
             }
         }
     }
@@ -410,6 +429,7 @@ public final class AgentKernel implements MailboxSink {
      * agent that has already failed is dropped.
      */
     private void dispatch(final AgentSlot slot, final Event event) {
+        assert slot.running.get() : "an agent's handlers run only under its guard";
         if (slot.failed) {
             slot.droppedAfterFailure.incrementAndGet();
             if (slot.stopOwed.compareAndSet(true, false)) {
