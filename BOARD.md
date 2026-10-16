@@ -30,28 +30,6 @@ Acceptance criteria:
 - [ ] After any change, 10 consecutive full runs pass
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0060
-
-id: T-0060
-feature: F-008 Running a scenario (logging)
-component: simulator-cli + docs
-tags: cli, logging, run
-blocked-by: []
-created: 2026-10-13
-updated: 2026-10-13
-
-**Give the command-line tool a logging configuration, and run it for real**
-
-No module ships a logging configuration. The command-line tool logs through Logback, brought by the Spring Boot starter kept in T-0046, and with no configuration Logback prints every logger at DEBUG to standard output: the simulator's own lines, Artio's, and Aeron's, mixed into the output the `run` command is supposed to produce, which is a line saying how the run ended and a line per agent. This has not been seen because `run` has only ever been executed by the integration tests, which call `SimulatorCli.execute` in a JVM that has the market's logging. `CLAUDE.md` says as much: only `validate` has been run through `exec:java`. F-010's orchestrator makes the command line the normal way to run, so this comes first.
-
-Acceptance criteria:
-- [ ] `run` is executed from the command line, outside the tests, against a market started for the purpose, and what it prints is captured and recorded in the task's outcome before anything is changed
-- [ ] The tool has a logging configuration of its own: log lines go to standard error or to a file, at INFO for the simulator's packages and WARN for libraries by default, and never into the summary on standard output
-- [ ] The level can be raised without rebuilding, by an option or a system property, and the way is documented
-- [ ] The integration tests' assertions on what `run` prints still hold, and one asserts that standard output holds the summary and nothing else
-- [ ] `CLAUDE.md`, `AGENTS.md`, `build-and-test.md`, and F-008 say that `run` has been run from the command line and how; the note that only `validate` has is removed
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0062
 
 id: T-0062

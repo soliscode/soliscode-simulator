@@ -4,6 +4,42 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0060
+
+id: T-0060
+feature: F-008 Running a scenario (logging)
+component: simulator-cli + docs
+tags: cli, logging, run
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-16
+
+**Give the command-line tool a logging configuration, and run it for real**
+
+No module ships a logging configuration. The command-line tool logs through Logback, brought by the Spring Boot starter kept in T-0046, and with no configuration Logback prints every logger at DEBUG to standard output: the simulator's own lines, Artio's, and Aeron's, mixed into the output the `run` command is supposed to produce, which is a line saying how the run ended and a line per agent. This has not been seen because `run` has only ever been executed by the integration tests, which call `SimulatorCli.execute` in a JVM that has the market's logging. `CLAUDE.md` says as much: only `validate` has been run through `exec:java`. F-010's orchestrator makes the command line the normal way to run, so this comes first.
+
+Outcome (2026-10-16): `run` was executed before any change, through `exec:java` with F-008's `MAVEN_OPTS`. The scenario had two instruments, a maker, and two noise traders, for 10 s, against a market started by hand from the 1.0.10 release jar. Its configuration came from `validate <bundle> --market-config`, with fixed ports. What it printed:
+- Standard output held 30 lines: 26 log lines ahead of the 4-line summary, in Logback's default `HH:mm:ss.SSS [thread] LEVEL logger -- msg` form.
+- Those were 20 INFO lines from `ArtioInboundSessionHandler` (each session's start and disconnect) and 6 WARN lines from `AgentKernel`, "Dropping event for unknown agent SIM_AGENTn: SessionStateEvent", two per agent.
+- Standard error was empty.
+- Unlike the task's description, nothing came at DEBUG, and `ScenarioRunner`'s own INFO lines did not appear either.
+
+The tool now configures Logback itself, first thing in `SimulatorCli.main` (`CliLogging`), from `com/soliscode/simulator/cli/logging.xml`. Log lines go to standard error. The simulator's packages log at INFO and libraries at WARN, raised without rebuilding by `-Dsimulator.log.level` and `-Dsimulator.log.libraries`, or replaced by `-Dlogback.configurationFile`. The resource has a name Logback does not look for, and only `main` applies it, so the integration tests and the embedded market, which call `execute`, keep their own logging. `main` also sets `org.springframework.boot.logging.LoggingSystem=none`, so `serve`'s Spring Boot leaves it alone. `simulator-cli` declares `logback-classic` and `logback-core`, already resolved there through the starter.
+
+Run again from the command line, standard output held the four summary lines alone, and standard error held the log, now including `ScenarioRunner`'s lines. With `-Dsimulator.log.level=DEBUG`, standard output was the same four lines and standard error added 107 DEBUG lines.
+
+`CommandLineOutputTest` runs `main` in a JVM of its own, on the test class path without `slf4j-simple`, against the embedded market. It asserts that standard output holds the summary and nothing else, that the log is on standard error at INFO, and that the system property raises it. The existing assertions on what `run` prints (`ScenarioRunSmokeTest`, `UpCommandTest`) still pass. CLAUDE.md, AGENTS.md, build-and-test.md, and F-008 (R-13, AC-16) are updated.
+
+The kernel's "Dropping event for unknown agent" WARN still appears on every run, now on standard error. The connector reports its session state before `ScenarioRunner` registers the agent. It is not filed here.
+
+Acceptance criteria:
+- [x] `run` is executed from the command line, outside the tests, against a market started for the purpose, and what it prints is captured and recorded in the task's outcome before anything is changed
+- [x] The tool has a logging configuration of its own: log lines go to standard error or to a file, at INFO for the simulator's packages and WARN for libraries by default, and never into the summary on standard output
+- [x] The level can be raised without rebuilding, by an option or a system property, and the way is documented
+- [x] The integration tests' assertions on what `run` prints still hold, and one asserts that standard output holds the summary and nothing else
+- [x] `CLAUDE.md`, `AGENTS.md`, `build-and-test.md`, and F-008 say that `run` has been run from the command line and how; the note that only `validate` has is removed
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0061
 
 id: T-0061

@@ -24,6 +24,9 @@
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>org.springframework</groupId><artifactId>spring-context</artifactId></dependency>
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-web-server</artifactId></dependency>
+        <!-- The tool configures Logback itself (CliLogging, T-0060); the starter brings the same jar. -->
+        <dependency><groupId>ch.qos.logback</groupId><artifactId>logback-classic</artifactId></dependency>
+        <dependency><groupId>ch.qos.logback</groupId><artifactId>logback-core</artifactId></dependency>
         <!-- Imported by the tests only; compile, as simulator-app brings it, which runs on it. -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-connector</artifactId></dependency>
         <!-- The aggregator brings the JUnit engine the tests run on; the tests import from the API
