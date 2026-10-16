@@ -4,6 +4,7 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -119,6 +120,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private static final long POLL_PARK_NANOS = 1_000_000L;
     private static final long LOGOUT_WAIT_MARGIN_NANOS = 500_000_000L;
     private static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 3_600;
+    private static final long NANOS_PER_MILLI = 1_000_000L;
 
     private final BootstrapConfig config;
     private final AtomicBoolean started = new AtomicBoolean();
@@ -170,7 +172,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      *         com.soliscode.simulator.agent.api.MarketConnectorState#READY}
      *         on return
      * @throws ArtioInitiationException if either logon does not complete
-     *         within the configured timeout
+     *         within the configured timeout. A session that had logged
+     *         on is logged out before this is thrown, as it is if making
+     *         the connector fails after both logons (T-0050)
      */
     public ArtioMarketConnector createSplitConnector(final AgentId agentId,
                                                      final KernelHandle kernel,
@@ -180,47 +184,120 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         ensureStarted();
         final String oeCompId = agentId.value() + SessionRole.OE_SUFFIX;
         final String mdCompId = agentId.value() + SessionRole.MD_SUFFIX;
-        final Session oeSession = initiate(oeCompId, orderEntry);
-        final Session mdSession = initiate(mdCompId, marketData);
-        final ArtioSessionSender oeSender = new ArtioSessionSender(oeSession, oeCompId, libraryLock);
-        final ArtioSessionSender mdSender = new ArtioSessionSender(mdSession, mdCompId, libraryLock);
-        final ArtioMarketConnector connector = new ArtioMarketConnector(
-                agentId, kernel, mailbox, oeSender, mdSender);
-        connectorBySessionId.put(oeSession.id(), connector);
-        connectorBySessionId.put(mdSession.id(), connector);
-        attachReconnector(connector, List.of(
-                new SessionLink(SessionRole.ORDER_ENTRY, oeSender, oeCompId, orderEntry),
-                new SessionLink(SessionRole.MARKET_DATA, mdSender, mdCompId, marketData)));
-        // Sessions are already LoggedOn — drive the connector to READY
-        // explicitly since the I/O-thread state callbacks fired before
-        // the connector existed.
-        connector.connect();
-        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
-        connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
-        return connector;
+        final List<ArtioSessionSender> loggedOn = new ArrayList<>(2);
+        try {
+            final ArtioSessionSender oeSender = logOn(oeCompId, orderEntry, loggedOn);
+            final ArtioSessionSender mdSender = logOn(mdCompId, marketData, loggedOn);
+            final ArtioMarketConnector connector = new ArtioMarketConnector(
+                    agentId, kernel, mailbox, oeSender, mdSender);
+            attachReconnector(connector, List.of(
+                    new SessionLink(SessionRole.ORDER_ENTRY, oeSender, oeCompId, orderEntry),
+                    new SessionLink(SessionRole.MARKET_DATA, mdSender, mdCompId, marketData)));
+            route(connector, loggedOn);
+            // Sessions are already LoggedOn — drive the connector to READY
+            // explicitly since the I/O-thread state callbacks fired before
+            // the connector existed.
+            connector.connect();
+            connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+            connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+            return connector;
+        } catch (final RuntimeException e) {
+            logOutAbandoned(agentId, loggedOn);
+            throw e;
+        }
     }
 
     /**
      * Create a {@link SessionMode#SHARED}-mode connector for an agent.
      * Synchronously initiates one FIX session carrying both order entry
      * and market data. Only valid against a market configured with a
-     * combined acceptor port.
+     * combined acceptor port. A session that logged on is logged out
+     * again if making the connector then fails.
      */
     public ArtioMarketConnector createSharedConnector(final AgentId agentId,
                                                       final KernelHandle kernel,
                                                       final MailboxSink mailbox,
                                                       final SessionEndpoint shared) {
         ensureStarted();
-        final Session session = initiate(agentId.value(), shared);
-        final ArtioSessionSender sender = new ArtioSessionSender(session, agentId.value(), libraryLock);
-        final ArtioMarketConnector connector = new ArtioMarketConnector(agentId, kernel, mailbox, sender);
-        connectorBySessionId.put(session.id(), connector);
-        attachReconnector(connector, List.of(
-                new SessionLink(SessionRole.ORDER_ENTRY, sender, agentId.value(), shared)));
-        connector.connect();
-        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
-        connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
-        return connector;
+        final List<ArtioSessionSender> loggedOn = new ArrayList<>(1);
+        try {
+            final ArtioSessionSender sender = logOn(agentId.value(), shared, loggedOn);
+            final ArtioMarketConnector connector = new ArtioMarketConnector(agentId, kernel, mailbox, sender);
+            attachReconnector(connector, List.of(
+                    new SessionLink(SessionRole.ORDER_ENTRY, sender, agentId.value(), shared)));
+            route(connector, loggedOn);
+            connector.connect();
+            connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+            connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+            return connector;
+        } catch (final RuntimeException e) {
+            logOutAbandoned(agentId, loggedOn);
+            throw e;
+        }
+    }
+
+    /** Log one session on, and add its sender to those that must be logged out if the connector is not made. */
+    private ArtioSessionSender logOn(final String compId, final SessionEndpoint endpoint,
+                                     final List<ArtioSessionSender> loggedOn) {
+        final ArtioSessionSender sender = new ArtioSessionSender(initiate(compId, endpoint), compId, libraryLock);
+        loggedOn.add(sender);
+        return sender;
+    }
+
+    /** Route the sessions' inbound messages to the connector; until then they reach no agent. */
+    private void route(final ArtioMarketConnector connector, final List<ArtioSessionSender> senders) {
+        for (final ArtioSessionSender sender : senders) {
+            connectorBySessionId.put(sender.sessionId(), connector);
+        }
+    }
+
+    /**
+     * A connector could not be made after some of its sessions logged on
+     * (T-0050): nothing would own them, and each would hold its session
+     * name at the market until the bootstrap closed. Each is logged out
+     * as a connector's is (F-003 R-09): a {@code Logout}, then, if the
+     * market has not answered within the logout timeout, the connection
+     * is closed. Returns once every one has disconnected, or the margin
+     * after the timeout has passed.
+     */
+    private void logOutAbandoned(final AgentId agentId, final List<ArtioSessionSender> senders) {
+        if (senders.isEmpty()) {
+            return;
+        }
+        for (final ArtioSessionSender sender : senders) {
+            connectorBySessionId.remove(sender.sessionId());
+            LOG.info("Connector for agent {} not created: logging out session {}", agentId, sender.compId());
+            sender.logout();
+        }
+        final long start = System.nanoTime();
+        boolean dropped = false;
+        while (isAnyConnected(senders) && !shutdownRequested.get()) {
+            final long waited = System.nanoTime() - start;
+            if (!dropped && waited >= config.logoutTimeoutNanos) {
+                dropped = true;
+                for (final ArtioSessionSender sender : senders) {
+                    if (sender.isConnected()) {
+                        LOG.warn("Connector for agent {}: the market did not answer the Logout on {} within {} ms; "
+                                + "closing the connection", agentId, sender.compId(),
+                                config.logoutTimeoutNanos / NANOS_PER_MILLI);
+                        sender.requestDisconnect();
+                    }
+                }
+            } else if (waited >= config.logoutTimeoutNanos + LOGOUT_WAIT_MARGIN_NANOS) {
+                LOG.warn("Connector for agent {}: a session is still connected after its logout timeout", agentId);
+                return;
+            }
+            LockSupport.parkNanos(POLL_PARK_NANOS);
+        }
+    }
+
+    private static boolean isAnyConnected(final List<ArtioSessionSender> senders) {
+        for (final ArtioSessionSender sender : senders) {
+            if (sender.isConnected()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

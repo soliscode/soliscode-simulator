@@ -188,6 +188,11 @@ public final class ArtioSessionSender implements SessionSender {
         return compId;
     }
 
+    /** The Artio id of the session this sender sends on now. */
+    long sessionId() {
+        return session.id();
+    }
+
     // ---- Encoders (package-private static for unit-testability) -----------
 
     static void populateNewOrder(final NewOrderSingleEncoder encoder,

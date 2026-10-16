@@ -368,6 +368,48 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
+     * Whether the market holds a registered order-entry session of the
+     * given client, without disturbing it.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
+     */
+    boolean marketHasOrderEntrySession(final String clientCompId) {
+        return marketContext.getBean(ArtioMarketAcceptor.class).isSessionRegistered(MARKET_COMP_ID, clientCompId);
+    }
+
+    /**
+     * Whether the market holds an active market-data session of the
+     * given client, without disturbing it.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.MD}
+     */
+    boolean marketHasMarketDataSession(final String clientCompId) {
+        return marketContext.getBean(MdArtioSessions.class).isAcquired(MARKET_COMP_ID, clientCompId);
+    }
+
+    /**
+     * Create a split connector on the fixture's bootstrap with the
+     * market-data session sent to the given port, and inbound events to
+     * the given mailbox; the caller owns what comes back.
+     */
+    ArtioMarketConnector createSplitConnector(final String agentId, final int mdPortArg, final MailboxSink mailbox) {
+        final AgentId id = new AgentId(agentId);
+        return bootstrap.createSplitConnector(id, kernel.handleFor(id), mailbox,
+                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
+                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPortArg, MARKET_COMP_ID));
+    }
+
+    /**
+     * Create a shared connector on the fixture's bootstrap, its one
+     * session sent to the given port as {@code agentId}.
+     */
+    ArtioMarketConnector createSharedConnector(final String agentId, final int port, final MailboxSink mailbox) {
+        final AgentId id = new AgentId(agentId);
+        return bootstrap.createSharedConnector(id, kernel.handleFor(id), mailbox,
+                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, port, MARKET_COMP_ID));
+    }
+
+    /**
      * Register a trading account with the market under one of the
      * fixture's firms. Orders that carry the account's name in FIX
      * {@code Account} (tag 1) are then attributed to it.
