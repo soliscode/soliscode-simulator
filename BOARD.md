@@ -140,27 +140,6 @@ Acceptance criteria:
 - [ ] The scale harness of T-0054 is used to show the result, and the F-010 design's Scale section is updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0066
-
-id: T-0066
-feature: F-003 MarketConnector (shutdown)
-component: simulator-connector
-tags: connector, artio, aeron, shutdown, sleep
-blocked-by: []
-created: 2026-10-16
-updated: 2026-10-16
-
-**Closing the FIX runtime hangs for ever once its media driver is gone**
-
-Found by T-0058 on 2026-10-15: the developer machine slept for about five minutes during an `up` of NASDAQ Mini started without `caffeinate`. On waking every send failed ("transport failure on OE session"; `NotConnectedException ... missing an engine or library`), the run stopped, and the market was stopped, but the simulator's JVM never exited: 18 hours later its main thread was still in `ArtioConnectorBootstrap.close` → `releaseRuntime` → `FixEngine.close` → `FramerContext.startClose`, idling in a `BackoffIdleStrategy` for a framer that had died with the media driver. The `serve` and `up` shutdown hooks wait up to 150 s and then halt, so a signal ends the process, but a run that ends by itself does not, and the run's last steps after the close never happen.
-
-Acceptance criteria:
-- [ ] The hang is reproduced in a test: a bootstrap whose media driver or engine is gone, closed, returns within a bounded time
-- [ ] `ArtioConnectorBootstrap.close` returns within a stated bound however the runtime died, closing what it can and logging what it could not
-- [ ] A run whose FIX runtime dies mid-run ends, with a failure that says so, and its process exits
-- [ ] F-003 records the behaviour, and the market-requests' M-10 note on sleep is cross-referenced
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0059
 
 id: T-0059

@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -97,6 +98,13 @@ public final class ScenarioRunner {
         final ReportSettings reporting = options.report();
         MarketTape tape = null;
         boolean started = false;
+        final AtomicReference<@Nullable String> lost = new AtomicReference<>();
+        link.onLost(why -> {
+            if (lost.compareAndSet(null, why)) {
+                LOG.error("Scenario {}: {}; stopping the run", scenario.id(), why);
+                stop.request();
+            }
+        });
         try {
             if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED) {
                 throw new ScenarioRunException("scenario " + scenario.id() + " asks for time_mode ACCELERATED, "
@@ -139,6 +147,10 @@ public final class ScenarioRunner {
 
             local.fundamentals().stop();
             stopAgents(kernel, local.members());
+            final String why = lost.get();
+            if (why != null) {
+                throw new ScenarioRunException(why);
+            }
             return summarise(scenario, local, tally, simulated, stopped);
         } finally {
             for (final MarketConnector connector : connectors) {

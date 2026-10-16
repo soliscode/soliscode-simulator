@@ -138,6 +138,12 @@ A dropped report is not recovered: the agent does not learn of that fill or stat
 
 These four are the only decimal fields the connector reads on the order path. An `OrderCancelReject` carries none.
 
+### R-17 — A runtime that loses its media driver says so, and closes within a bound
+
+Added by T-0066. When the FIX runtime's Aeron clients give its media driver up for dead (Aeron's driver timeout, 10 s; it happens when the machine sleeps for longer, or the driver dies), nothing can be sent or received again. The bootstrap notices, through the error handler it gives Artio (`ErrorHandlerFactory`, which keeps Artio's own error log), logs at ERROR that the runtime lost its media driver and that a machine sleeping causes it, and tells every listener once (`ArtioConnectorBootstrap.onRuntimeLost`; `MarketLink.onLost` for a run). A run told so stops in order and fails with that reason (F-008), writing its report as far as it got.
+
+Closing the runtime is bounded: the library, the engine, and the media driver are each closed on a daemon thread and waited for at most 15 s. Before T-0066, closing an engine whose agents had died with the driver waited for ever in `FramerContext.startClose`, and a run that had ended never exited (found by T-0058 after an 18-hour hang). A close that does not finish is abandoned with an ERROR naming the part; the working directory is still removed. Artio's own agent threads of an abandoned engine (`Framer`, `[Indexer,Indexer,GapFiller]`, `[Error Printer,DuplicateEngineChecker]`) are not daemon threads and outlive the close. The command line ends with `System.exit`, so a command still exits; a long-running `serve` keeps them until it stops. They are not interrupted by name, since in one JVM another engine's threads have the same names. The market project's note on its own process after a sleep is M-10 of [F-010's market-requests.md](../010-scenario-bundles/market-requests.md).
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -176,6 +182,7 @@ These four are the only decimal fields the connector reads on the order path. An
 | AC-29 | For each of `LeavesQty`, `CumQty`, `LastQty`, and `LastPx`: a whole value and the same value written with trailing zeros are delivered as that number; a value with a non-zero fractional part, a value that is not a number, or a missing `LeavesQty` or `CumQty` drops the report, counts one decode failure, and leaves the handler reading later reports normally. A report mixing whole numbers written different ways is read correctly, and one fractional field among whole ones drops the whole report. | Unit (`ArtioInboundSessionHandlerExecutionReportTest`) |
 | AC-30 | Each session's Logon carries the configured `HeartBtInt`, 30 by default; an interval outside 1 to 3600 seconds is refused. | Unit (`ArtioConnectorBootstrapLogonTest`) |
 | AC-31 | `disconnect()` sends a `Logout` on each logged-on session and drops no connection; a session that is not logged on is closed without one; a session still connected when the logout timeout passes is dropped, and one whose `Logout` was answered is left alone. Against the market, both sessions of a disconnected connector close on the market's answer, well inside the timeout, and the market has no session of the agent's left. | Unit (`ArtioMarketConnectorTest`, `ArtioSessionSenderLockingTest`), Integration (`TopologyAEmbeddedMarketSmokeTest`) |
+| AC-32 | A runtime whose media driver is lost under it reports so to its listeners, once, and to one added afterwards at once; it then closes within a bound, its poll thread stopped and its working directory removed. A run told its link was lost stops and fails with the reason, and writes its report. | Unit (`ArtioConnectorBootstrapLifecycleTest`, `ScenarioRunnerTest`) |
 
 ## Configuration
 

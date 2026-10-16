@@ -5,6 +5,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
@@ -85,6 +86,11 @@ public final class ArtioMarketLink implements MarketLink {
             LockSupport.parkNanos(READY_POLL_NANOS);
         }
         return connector;
+    }
+
+    @Override
+    public void onLost(final Consumer<String> listener) {
+        bootstrap.onRuntimeLost(listener);
     }
 
     @Override

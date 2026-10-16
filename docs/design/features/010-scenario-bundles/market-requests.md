@@ -152,7 +152,7 @@ M-7 (session messages logged as unsupported) could be hidden by a logger level, 
 
 **Seen.** When the developer machine slept with the embedded market running, the market's `AeronClientTerminationGuard` aborted the process (exit code 134) on waking, after Aeron reported its driver's keepalive an hour stale. For a venue that is reasonable.
 
-**For information.** A market the simulator starts must not be left running across a sleep, and the simulator will treat this like any other exit of the market's process (F-010 R-07). Nothing is asked.
+**For information.** A market the simulator starts must not be left running across a sleep, and the simulator will treat this like any other exit of the market's process (F-010 R-07). Nothing is asked. The simulator's own FIX runtime meets the same Aeron timeout: since T-0066 it notices, ends the run with the reason, and closes within a bound ([F-003](../003-market-connector/requirements.md) R-17). Long runs on a laptop should be started under `caffeinate -i`.
 
 ## M-11 — Market data stops under load while trading carries on
 

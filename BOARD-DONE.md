@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0066
+
+id: T-0066
+feature: F-003 MarketConnector (shutdown)
+component: simulator-connector
+tags: connector, artio, aeron, shutdown, sleep
+blocked-by: []
+created: 2026-10-16
+updated: 2026-10-16
+
+**Closing the FIX runtime hangs for ever once its media driver is gone**
+
+Found by T-0058 on 2026-10-15: the developer machine slept for about five minutes during an `up` of NASDAQ Mini started without `caffeinate`. On waking every send failed ("transport failure on OE session"; `NotConnectedException ... missing an engine or library`), the run stopped, and the market was stopped, but the simulator's JVM never exited: 18 hours later its main thread was still in `ArtioConnectorBootstrap.close` → `releaseRuntime` → `FixEngine.close` → `FramerContext.startClose`, idling in a `BackoffIdleStrategy` for a framer that had died with the media driver. The `serve` and `up` shutdown hooks wait up to 150 s and then halt, so a signal ends the process, but a run that ends by itself does not, and the run's last steps after the close never happen.
+
+Outcome (2026-10-16): reproduced by `ArtioConnectorBootstrapLifecycleTest`, which closes the media driver under a running engine and library (`loseMediaDriverForTest`): before the fix `close()` had not returned after 25 s. The bootstrap now gives Artio an error handler (through `ErrorHandlerFactory`, keeping Artio's own error log) that recognises Aeron's `DriverTimeoutException` and `ConductorServiceTimeoutException`, logs that the runtime lost its media driver and that a sleeping machine causes it, and tells listeners once (`onRuntimeLost`, `runtimeLost()`). `ArtioMarketLink` passes it on through a new `MarketLink.onLost`, and `ScenarioRunner` then stops the run and fails it with the reason, after writing its report. Closing the library, engine, and media driver is each bounded at 15 s on a daemon thread; an engine that does not close is abandoned with an ERROR, and the working directory is still removed. Artio's own agent threads of an abandoned engine outlive it (not daemon); the command line exits through `System.exit` regardless, and F-003 R-17 records the limit for a long-running `serve`. F-003 (R-17, AC-32), F-008, and the market-requests' M-10 note are updated.
+
+Acceptance criteria:
+- [x] The hang is reproduced in a test: a bootstrap whose media driver or engine is gone, closed, returns within a bounded time
+- [x] `ArtioConnectorBootstrap.close` returns within a stated bound however the runtime died, closing what it can and logging what it could not
+- [x] A run whose FIX runtime dies mid-run ends, with a failure that says so, and its process exits
+- [x] F-003 records the behaviour, and the market-requests' M-10 note on sleep is cross-referenced
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0058
 
 id: T-0058
