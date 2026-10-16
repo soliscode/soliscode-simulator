@@ -45,17 +45,18 @@ classpath of the most recent build, as recorded in the Surefire reports.
 | Library | Coordinates | Version | Declared by | Why |
 |---------|-------------|---------|-------------|-----|
 | Artio | `uk.co.real-logic:artio-core`, `artio-codecs`, `artio-session-codecs` | 0.177 | `simulator-connector` | The FIX engine for agent-to-market sessions ([ADR-003](../system/decisions/003-market-connectivity.md)). `artio-codecs` also supplies the code generator. `artio-session-codecs` supplies Artio's default FIX dictionary, without which the engine cannot start |
-| Aeron | `io.aeron:aeron-client`, `aeron-driver` | 1.51.0 | No module directly. Reaches `simulator-connector` through `artio-core` | Artio's transport. The connector starts an embedded `MediaDriver` and imports `io.aeron` classes without declaring the artifacts itself |
+| Aeron | `io.aeron:aeron-client`, `aeron-driver` | 1.51.0 | `simulator-connector` (since T-0051; the same jars `artio-core` brings) | Artio's transport. The connector starts an embedded `MediaDriver` and imports `io.aeron` classes |
 | Agrona | `org.agrona:agrona` | 2.4.0 | `simulator-agents-core`, `simulator-connector`, `simulator-control` (placeholder) | Primitive and open-addressing maps for agent state, and `DirectBuffer` at the Artio boundary |
 | JCTools | `org.jctools:jctools-core` | 4.0.5 | `simulator-kernel` | Bounded lock-free queues for the per-agent mailboxes ([ADR-004](../system/decisions/004-agent-architecture.md)) |
-| Jackson | `com.fasterxml.jackson.core:jackson-databind`, `com.fasterxml.jackson.dataformat:jackson-dataformat-yaml` | From the Boot BOM (2.21.5) | `simulator-config`, `simulator-report` (placeholder), `simulator-dashboards` (placeholder, `jackson-databind` at test scope) | Parsing `scenario.yaml` and `deployment.yaml` ([ADR-009](../system/decisions/009-scenario-configuration-model.md)) |
+| Jackson | `com.fasterxml.jackson.core:jackson-core`, `jackson-databind`, `com.fasterxml.jackson.dataformat:jackson-dataformat-yaml` | From the Boot BOM (2.21.5) | `simulator-config` (all three), `simulator-app` (all three), `simulator-admin-ui` (`jackson-core`, `jackson-databind`, shaded into the plugin jar), `simulator-report` (`jackson-databind`, `jackson-dataformat-yaml`, unused), `simulator-dashboards` (placeholder, `jackson-databind` at test scope) | Parsing `scenario.yaml`, `deployment.yaml`, and `market.yaml` ([ADR-009](../system/decisions/009-scenario-configuration-model.md)), and the JSON the orchestrator service and the admin interface exchange. `jackson-core` is declared where its classes are imported (T-0051) |
 | networknt JSON Schema validator | `com.networknt:json-schema-validator` | 1.5.2 | `simulator-config` | Validating configuration files against the schemas in `src/main/resources/schemas` |
-| SLF4J API | `org.slf4j:slf4j-api` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`. `simulator-app` uses it without declaring it | The logging API for all hand-written code |
-| JSpecify | `org.jspecify:jspecify` | 1.0.0 | Every module except `simulator-dashboards` and `simulator-integration-test` | `@Nullable` and `@NullMarked`, read by NullAway |
-| Spring Boot | `org.springframework.boot:spring-boot-starter`, `spring-boot-starter-actuator` | 4.1.1 | `simulator-app` (both), `simulator-cli` (`spring-boot-starter`) | Kept by decision in T-0046, with the reason in each POM. No class in either module imports Spring. The starter supplies SLF4J and Logback, the logging backend the command-line tool prints through, and the two are the starting point for the Spring Boot application and actuator surface the ADRs intend |
+| SLF4J API | `org.slf4j:slf4j-api` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-app` (since T-0051), `simulator-integration-test` (test scope) | The logging API for all hand-written code |
+| JSpecify | `org.jspecify:jspecify` | 1.0.0 | Every module except `simulator-dashboards`. `simulator-integration-test` at test scope (since T-0051) | `@Nullable` and `@NullMarked`, read by NullAway |
+| Spring Boot starters | `org.springframework.boot:spring-boot-starter`, `spring-boot-starter-actuator`, `spring-boot-starter-webmvc` | 4.1.1 | `simulator-app` (all three), `simulator-cli` (`spring-boot-starter`) | The first two kept by decision in T-0046, with the reason in each POM: the starter supplies Logback, the logging backend the command-line tool prints through. `spring-boot-starter-webmvc` is the orchestrator service's HTTP server (T-0065). A starter has no classes of its own, so the analysis reports each as unused |
+| Spring Framework and Boot, imported directly | `org.springframework:spring-beans`, `spring-context`, `spring-web`; `org.springframework.boot:spring-boot`, `spring-boot-autoconfigure`, `spring-boot-web-server` | From the Boot BOM (7.0.9, 4.1.1) | `simulator-app` (all six), `simulator-cli` (`spring-context`, `spring-boot-web-server`) | The orchestrator service (`OrchestratorApplication`, `OrchestratorController`) and `serve`. Declared in T-0051; before, they arrived only through the starters. `spring-boot-web-server` is imported only by `simulator-app`'s tests but is declared at compile scope there: the service needs it at run time, and a test-scope declaration would take it off the run-time class path |
 | Micrometer | `io.micrometer:micrometer-core`, `micrometer-registry-prometheus` | From the Boot BOM (1.17.1) | `simulator-metrics` (placeholder) | Declared for metrics that have not been written ([ADR-010](../system/decisions/010-observability.md)). No code uses it |
-| Apache Commons Math | `org.apache.commons:commons-math3` | 3.6.1 | `simulator-report` (placeholder) | Declared for report statistics that have not been written. No code uses it |
-| Apache Commons CSV | `org.apache.commons:commons-csv` | 1.11.0 | `simulator-report` (placeholder) | Declared for report output that has not been written. No code uses it |
+| Apache Commons Math | `org.apache.commons:commons-math3` | 3.6.1 | `simulator-report` | Declared while the module was a placeholder. The report was built in T-0058 without it; no code uses it |
+| Apache Commons CSV | `org.apache.commons:commons-csv` | 1.11.0 | `simulator-report` | Declared while the module was a placeholder. The report was built in T-0058 without it (`ReportWriter` writes its CSV itself); no code uses it |
 
 Because `simulator-app` depends on `simulator-metrics` and `simulator-cli` depends on
 `simulator-report`, the Micrometer and Commons jars are on the application and
@@ -65,19 +66,22 @@ command-line classpaths even though nothing calls them.
 
 | Library | Coordinates | Version | Declared by | Why |
 |---------|-------------|---------|-------------|-----|
-| JUnit Jupiter | `org.junit.jupiter:junit-jupiter` | 6.0.3, for every JUnit artifact, from the JUnit BOM imported in the root POM. See [JUnit's version](#junits-version) | Every module except `simulator-control`, `simulator-metrics`, `simulator-report` | Test framework, including parameterised tests and `@TempDir` |
+| JUnit Jupiter | `org.junit.jupiter:junit-jupiter`, `junit-jupiter-api`, `junit-jupiter-params` | 6.0.3, for every JUnit artifact, from the JUnit BOM imported in the root POM. See [JUnit's version](#junits-version) | `junit-jupiter`: every module except `simulator-control` and `simulator-metrics`. `junit-jupiter-api`: every module that has tests. `junit-jupiter-params`: `simulator-kernel`, `simulator-connector`, `simulator-integration-test` | Test framework, including parameterised tests and `@TempDir`. The aggregate brings the engine the tests run on; the tests import from the API and params artifacts, declared beside it since T-0051 |
 | AssertJ | `org.assertj:assertj-core` | 3.26.3 | The same modules | All assertions |
 | Mockito | `org.mockito:mockito-core` | 5.13.0 | `simulator-connector` | Mocking Artio's `Session` class |
 | Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
 | SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
-| The market | `com.soliscode:market-app` | 1.0.10, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. See below |
+| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 1.0.10, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
 | The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.0-SNAPSHOT, `webui.version` in `simulator-admin-ui/pom.xml` | `simulator-admin-ui` | The admin interface's plugins (T-0065). A local install of `../webui`; not published. The plugin jar shades in Jackson and nothing of the framework. |
 | Simulator modules at test scope | `simulator-kernel` | project version | `simulator-agents-core` | Agent tests that need a real kernel |
 
 `simulator-integration-test` declares every simulator module it uses at test scope:
-`simulator-kernel`, `simulator-agents-core`, `simulator-controller`, `simulator-config`,
-`simulator-app`, `simulator-cli`, `simulator-connector`.
+`simulator-agent-api`, `simulator-kernel`, `simulator-agents-core`, `simulator-controller`,
+`simulator-config`, `simulator-app`, `simulator-cli`, `simulator-connector`,
+`simulator-report`, and `simulator-admin-ui`, whose shaded plugin jar `AdminUiBrowserTest`
+loads. It also declares, at test scope, the Spring and SLF4J artifacts its tests import
+(`spring-boot`, `spring-context`, `spring-boot-web-server`, `slf4j-api`), and JSpecify.
 
 ## Managed but not used
 
@@ -86,7 +90,6 @@ that nobody assumes they are in play.
 
 | Entry | Kind | Status |
 |-------|------|--------|
-| `io.aeron:aeron-client`, `aeron-driver` 1.51.0 | `dependencyManagement` | No module declares them. The entries still fix the version of the Aeron jars that arrive through Artio |
 | `com.google.errorprone:error_prone_annotations` 2.39.0 | `dependencyManagement` | No module declares it |
 | `maven-failsafe-plugin` 3.5.0 | `pluginManagement` | No module applies it |
 | `maven-jar-plugin` 3.4.2 | `pluginManagement` | Fixes the version of the default jar packaging. No module configures it |
@@ -183,6 +186,40 @@ and nothing else.
 Resolved versions across every module were compared before and after: two changed, the
 `junit-jupiter` aggregate (5.11.0 to 6.0.3) and `sbe-tool` (1.37.1 to 1.38.1).
 
+## Declared where used
+
+Every artifact whose classes a module's main or test sources import is declared by that
+module (T-0051), at the scope it is used in, with the two exceptions in the Spring row
+above: a jar imported only by tests but needed at run time stays at compile scope. It is
+checked with the dependency plugin's analysis. The plugin version the build resolves by
+default, 3.7.0, cannot read Java 25 class files, so the check names a newer one:
+
+```bash
+mvn -Djacoco.check.skip=true -DskipTests install \
+    org.apache.maven.plugins:maven-dependency-plugin:3.9.0:analyze
+```
+
+It reports no "used undeclared" dependency. It does report declared dependencies as
+unused, all left in place:
+
+| Module | Reported unused | Why it stays |
+|--------|-----------------|--------------|
+| Every module with tests | `junit-jupiter` | The aggregate brings the JUnit engine, which the tests run on but do not import |
+| `simulator-api`, `simulator-control`, `simulator-controller`, `simulator-metrics` | `jspecify`, and `simulator-control` and `simulator-api` where declared | The placeholder modules' place in the module graph ([architecture.md, section 3](../system/architecture.md)). `simulator-controller` is built, but no class of it uses a JSpecify annotation yet; the declaration is kept so that one can |
+| `simulator-agent-api`, `simulator-api`, `simulator-dashboards` | `assertj-core`, and `jackson-databind` in `simulator-dashboards` | Test dependencies of modules with few or no tests, kept for the next test |
+| `simulator-control` | `agrona` | Placeholder |
+| `simulator-metrics` | `micrometer-core`, `micrometer-registry-prometheus` | Placeholder for ADR-010's metrics |
+| `simulator-report` | `simulator-control`, `jackson-databind`, `jackson-dataformat-yaml`, `commons-math3`, `commons-csv` | Declared while the module was a placeholder. T-0058 built the report without them. Removing them changes what reaches `simulator-cli`'s class path, so it is a decision of its own and not taken here |
+| `simulator-agents-core` | `simulator-kernel` (test) | No test uses a real kernel today |
+| `simulator-connector` | `artio-session-codecs` | Supplies Artio's default FIX dictionary, loaded at run time; the engine does not start without it |
+| `simulator-app` | `simulator-metrics`, the three Spring Boot starters, `spring-boot-web-server` | The starters: see the Spring row. `simulator-metrics`: the module graph. `spring-boot-web-server`: compile scope for run time, as above |
+| `simulator-cli` | `spring-boot-starter`, `simulator-connector` | The starter supplies Logback. `simulator-connector` is imported only by tests and is on the run-time class path through `simulator-app` either way |
+| `simulator-integration-test` | `simulator-admin-ui` (test) | Orders the reactor so the plugin jar is built before `AdminUiBrowserTest` loads it |
+
+The declarations added in T-0051 changed no resolved artifact, version, or scope: the
+resolved dependency lists of all fifteen modules (`dependency:list` with test scope) were
+compared before and after and are identical.
+
 ## Known wrinkles
 
 - **SBE is not pinned and differs from the market's.** No module declares `sbe-tool`. The
@@ -194,22 +231,3 @@ Resolved versions across every module were compared before and after: two change
 - **Two logging backends on the integration-test classpath.** `slf4j-simple` is declared
   there, and Logback arrives through the Spring Boot starters. SLF4J picks one and warns
   about the other.
-- **Transitive use.** `simulator-connector` imports Aeron classes, `simulator-app`
-  imports SLF4J, and `simulator-integration-test` imports JSpecify, each without
-  declaring the artifact. They compile because another dependency brings the jar. If one
-  of those upstream dependencies drops it, the import breaks.
-
-## Adding or changing a dependency
-
-1. Check whether the Spring Boot BOM already manages the artifact. If it does, declare it
-   in the module without a version and do not add it to the root POM.
-2. Otherwise add a version property and a `dependencyManagement` entry to the root POM,
-   with a comment saying what it is for, then declare it in the module without a version.
-3. Keep `simulator-agent-api` free of anything but JSpecify. User-written agent kinds
-   depend on that module alone.
-4. Keep Spring out of every module except `simulator-app`, `simulator-cli`, and
-   `simulator-integration-test`. Checkstyle enforces this for the common Spring
-   annotations.
-5. If the library is one the market also uses, use the market's version.
-6. Run `mvn -Djacoco.check.skip=true -DskipTests install`, then the integration tests,
-   since a version change can surface only when the market is on the same classpath.

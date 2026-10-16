@@ -4,6 +4,43 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0051
+
+id: T-0051
+feature: build
+component: module poms + docs
+tags: build, dependencies, transitive
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-16
+
+**Declare the dependencies that modules use but only receive transitively**
+
+`dependency-management.md` ("Known wrinkles", "Transitive use") lists three: `simulator-app` imports SLF4J and declares no `slf4j-api`, compiling only because `spring-boot-starter` brings the jar; `simulator-connector` imports Aeron classes (`io.aeron.driver.MediaDriver`, `io.aeron.logbuffer`) and declares no Aeron artifact, receiving them through Artio; `simulator-integration-test` imports JSpecify and declares no `jspecify`. Each compiles today and breaks if the dependency that brings the jar drops it or is removed. The first matters most: the starters in `simulator-app` were kept by decision in T-0046, and if that decision is ever reversed the module stops compiling for a reason that has nothing to do with Spring.
+
+Outcome (2026-10-16): `dependency:analyze` cannot run at the build's default plugin version, 3.7.0, which cannot read Java 25 class files. It was run at 3.9.0, named on the command line, and found more than the three known cases.
+
+Declared:
+- `simulator-connector`: `aeron-client`, `aeron-driver`
+- `simulator-app`: `slf4j-api`, `jackson-core`, `simulator-agent-api`, `spring-beans`, `spring-context`, `spring-web`, `spring-boot`, `spring-boot-autoconfigure`, `spring-boot-web-server`
+- `simulator-cli`: `simulator-agent-api`, `spring-context`, `spring-boot-web-server`, `simulator-connector`
+- `simulator-config` and `simulator-admin-ui`: `jackson-core`
+- `simulator-integration-test`, at test scope: `jspecify`, `slf4j-api`, `simulator-agent-api`, `market-api`, `market-session`, `spring-context`, `spring-boot-web-server`
+- `junit-jupiter-api` in every module with tests, and `junit-jupiter-params` in the three that use it, beside the `junit-jupiter` aggregate, which stays because it brings the engine
+
+Two artifacts are imported only by tests but are needed at run time: `simulator-app`'s `spring-boot-web-server` and `simulator-cli`'s `simulator-connector`. Both are declared at compile scope, because a test-scope declaration would take them off the run-time class path; the POMs say so. The analysis now reports no used-undeclared dependency.
+
+The resolved `dependency:list` of all fifteen modules, at test scope, is identical before and after: no artifact, version, or scope changed.
+
+The unused declarations it reports are listed, with why each stays, in the new "Declared where used" section of `dependency-management.md`: the `junit-jupiter` aggregate, the placeholders', the starters, `artio-session-codecs`, `simulator-report`'s leftover placeholder dependencies (Commons Math and CSV, Jackson, `simulator-control`), `simulator-agents-core`'s test-scope kernel, and the integration test's `simulator-admin-ui`. None was removed. The "Transitive use" wrinkle is gone, and the tables show the new declarations. They also catch up with `spring-boot-starter-webmvc` and the report module, which had gone stale.
+
+Acceptance criteria:
+- [x] Every artifact whose classes a module's main or test sources import is declared by that module, at the scope it is used in; the three known cases are fixed and the rest of the build is checked for others, by `mvn dependency:analyze` or an equivalent, with what was found recorded
+- [x] No resolved version changes: the resolved dependency lists of every module are compared before and after, as in T-0046, and any difference is explained or undone
+- [x] Declared dependencies that `dependency:analyze` reports as unused are listed in the task's outcome. They are not removed here unless plainly wrong: the placeholders' and the kept starters' are deliberate
+- [x] `dependency-management.md` is updated: the "Transitive use" wrinkle goes, and the tables show the new declarations
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0050
 
 id: T-0050

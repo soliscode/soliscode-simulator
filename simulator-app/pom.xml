@@ -31,7 +31,22 @@
              user's choice of Spring Boot web on 2026-10-15. -->
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>
         <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId></dependency>
+        <!-- Imported directly; until T-0051 they came only through the starters above. -->
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
+        <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
+        <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-core</artifactId></dependency>
+        <dependency><groupId>org.springframework</groupId><artifactId>spring-beans</artifactId></dependency>
+        <dependency><groupId>org.springframework</groupId><artifactId>spring-context</artifactId></dependency>
+        <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId></dependency>
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot</artifactId></dependency>
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-autoconfigure</artifactId></dependency>
+        <!-- Imported by the tests only, but the server needs it at run time: compile, as the starter
+             brings it; test scope here would take it off the run-time class path. -->
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-web-server</artifactId></dependency>
+        <!-- The aggregator brings the JUnit engine the tests run on; the tests import from the API
+             artifacts declared after it (T-0051). -->
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter-api</artifactId><scope>test</scope></dependency>
         <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
     </dependencies>
 </project>
