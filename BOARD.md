@@ -8,27 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0051
-
-id: T-0051
-feature: build
-component: module poms + docs
-tags: build, dependencies, transitive
-blocked-by: []
-created: 2026-10-13
-updated: 2026-10-13
-
-**Declare the dependencies that modules use but only receive transitively**
-
-`dependency-management.md` ("Known wrinkles", "Transitive use") lists three: `simulator-app` imports SLF4J and declares no `slf4j-api`, compiling only because `spring-boot-starter` brings the jar; `simulator-connector` imports Aeron classes (`io.aeron.driver.MediaDriver`, `io.aeron.logbuffer`) and declares no Aeron artifact, receiving them through Artio; `simulator-integration-test` imports JSpecify and declares no `jspecify`. Each compiles today and breaks if the dependency that brings the jar drops it or is removed. The first matters most: the starters in `simulator-app` were kept by decision in T-0046, and if that decision is ever reversed the module stops compiling for a reason that has nothing to do with Spring.
-
-Acceptance criteria:
-- [ ] Every artifact whose classes a module's main or test sources import is declared by that module, at the scope it is used in; the three known cases are fixed and the rest of the build is checked for others, by `mvn dependency:analyze` or an equivalent, with what was found recorded
-- [ ] No resolved version changes: the resolved dependency lists of every module are compared before and after, as in T-0046, and any difference is explained or undone
-- [ ] Declared dependencies that `dependency:analyze` reports as unused are listed in the task's outcome. They are not removed here unless plainly wrong: the placeholders' and the kept starters' are deliberate
-- [ ] `dependency-management.md` is updated: the "Transitive use" wrinkle goes, and the tables show the new declarations
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0052
 
 id: T-0052
