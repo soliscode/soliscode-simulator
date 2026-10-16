@@ -1,12 +1,34 @@
 # Simulator BOARD
 
-Next task ID: T-0067
+Next task ID: T-0069
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
 Status is determined solely by which `## Column` heading a task sits under; there is no separate status field. See [CLAUDE.md](CLAUDE.md) for the full task-tracking and per-task branching rules.
 
 ## Planned
+
+### T-0068
+
+id: T-0068
+feature: F-010 Scenario bundles (admin interface)
+component: simulator-admin-ui + simulator-integration-test + root pom + docs
+tags: webui, admin-ui, build, release, browser-test
+blocked-by: []
+created: 2026-10-16
+updated: 2026-10-16
+
+**Build and test the admin interface against a pinned release of the webui framework, not the live checkout**
+
+On 2026-10-16 `verify` failed in `AdminUiBrowserTest` on the simulator's main branch as well as on T-0067's: the webui shell stayed at `init` and never connected to the monolith. Someone was changing `../webui` at the time (uncommitted edits to the client packages' Vite configuration and `package.json`, and the shell and monolith rebuilt minutes before). The simulator follows that checkout in two ways. `simulator-admin-ui` compiles against `com.soliscode.webui:*:0.1.0-SNAPSHOT`, which any install in `../webui` replaces. `AdminUiBrowserTest` runs the monolith jar from `server/webui-monolith-app/target`, the shell from `client/apps/demo/dist`, and `vite` from the checkout's `node_modules`, found through the root POM's `webui.dir`. So work in progress in the framework breaks the simulator's build. The market was moved off its snapshot to numbered releases for the same reason (T-0056). This task makes the webui framework the same: a release named in one place, installed from `~/.m2`, and nothing read from `../webui` at build or test time. It waits on the webui project: W-6 in `webui-requests.md` asks for numbered releases of the SPI jars, the monolith's boot jar, and the built shell. It can start when the framework publishes one, or answers W-6 with another way to pin a build.
+
+Acceptance criteria:
+- [ ] The root POM names the webui release in one property (as `market.version` names the market's), and `simulator-admin-ui` and the integration tests take every webui artifact at that version from the local Maven repository; no build step or test reads `../webui`, and `webui.dir` is gone
+- [ ] `AdminUiBrowserTest` starts the monolith from the release's boot jar and serves the release's built shell, without the checkout's `node_modules`, and still checks what it checks today
+- [ ] A test fails with a message naming the release and the command that installs it when the release is not installed, as the market's does
+- [ ] The test passes with `../webui` moved aside or holding uncommitted changes, which is checked once and recorded in the outcome
+- [ ] `CLAUDE.md`, `AGENTS.md`, `build-and-test.md`, `dependency-management.md`, and the F-010 design say how the admin interface's framework is pinned and how to move to a new release; W-5 and W-6 in `webui-requests.md` record the answer
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ### T-0052
 

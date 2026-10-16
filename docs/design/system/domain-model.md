@@ -203,7 +203,7 @@ stateDiagram-v2
 | `STOPPED` | Terminal | Refused |
 | `FAILED` | Unrecoverable | Refused |
 
-Every change of state is enqueued for the agent as a `SessionStateEvent` naming the new state. In a run the connector reaches `READY` before its agent is registered with the kernel, and the kernel drops events for an agent it does not know, so an agent does not receive the first `CONNECTING` and `READY` events. It can read `MarketConnector.state()` instead.
+Every change of state is enqueued for the agent as a `SessionStateEvent` naming the new state. In a run the connector reaches `READY` before its agent is registered with the kernel. The run tells the kernel to expect the agent first (`AgentKernel.expect`), and the kernel holds what is sent to it until it is registered, so an agent receives its connector's first `CONNECTING` and `READY`, and anything else sent while the other agents connect, after its `onStart` (T-0067). Until T-0067 the kernel dropped them, with a warning each.
 
 `FAILED` is entered only when reconnect attempts run out, and the default policy never runs out. A logon that fails when the connector is first created is reported to the caller as an exception: no connector exists to be `FAILED`. `disconnect()` does not check for `FAILED`, so disconnecting a failed connector moves it to `STOPPING` and then `STOPPED`.
 

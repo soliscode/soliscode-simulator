@@ -1,11 +1,16 @@
 package com.soliscode.simulator.kernel;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BiConsumer;
 
 import org.jctools.queues.MpscArrayQueue;
 import org.jctools.queues.MpscUnboundedArrayQueue;
@@ -57,6 +62,11 @@ public final class AgentKernel implements MailboxSink {
     private final Scheduler scheduler;
     private final ForkJoinPool fjp;
     private final Map<AgentId, AgentSlot> agents = new ConcurrentHashMap<>();
+    /** Agents announced by {@link #expect} and not yet registered, with what has been sent to them meanwhile. */
+    private final Map<AgentId, Held> expected = new ConcurrentHashMap<>();
+    /** Agents the kernel has never heard of that something sent an event to; each is logged once. */
+    private final Set<AgentId> reportedUnknown = ConcurrentHashMap.newKeySet();
+    private final LongAdder droppedForUnknown = new LongAdder();
     private final int mustDeliverCapacity;
     private final int bestEffortCapacity;
     private final long errorWindowNanos;
@@ -180,9 +190,19 @@ public final class AgentKernel implements MailboxSink {
         // them: an event or wakeup that arrives meanwhile waits in the mailbox, and is handled
         // once onStart has returned (T-0061). Taken before the agent can be found.
         slot.running.set(true);
+        if (agents.containsKey(agent.id())) {
+            throw new IllegalStateException("Agent already registered: " + agent.id());
+        }
+        // What was sent to it while it was expected joins its mailbox before the agent can be found, so
+        // that it comes ahead of anything later; it is handled once onStart has returned (T-0067).
+        final Held held = expected.get(agent.id());
+        if (held != null) {
+            held.handOver(slot, this::offer);
+        }
         if (agents.putIfAbsent(agent.id(), slot) != null) {
             throw new IllegalStateException("Agent already registered: " + agent.id());
         }
+        expected.remove(agent.id());
         try {
             start(slot, handle);
         } finally {
@@ -214,6 +234,29 @@ public final class AgentKernel implements MailboxSink {
     }
 
     /**
+     * Announce an agent that will be registered, so that what is sent to
+     * it before then is held and not dropped (T-0067). A run opens every
+     * agent's connector before it registers any agent, and a connector
+     * reports its state as it opens: those reports, and anything else
+     * sent meanwhile, reach the agent after its {@code onStart}, in the
+     * order they were sent. Does nothing for an agent already registered.
+     */
+    public void expect(final AgentId id) {
+        Objects.requireNonNull(id, "id");
+        if (!agents.containsKey(id)) {
+            final Held unused = expected.putIfAbsent(id, new Held());
+        }
+    }
+
+    /**
+     * Events dropped because they were addressed to an agent the kernel
+     * had neither registered nor been told to {@link #expect}.
+     */
+    public long droppedForUnknownAgents() {
+        return droppedForUnknown.sum();
+    }
+
+    /**
      * Request graceful shutdown of an agent. Enqueues a {@link StopEvent}
      * which the drain task will deliver to {@code onStop}. After the
      * stop event is processed the agent transitions to {@code STOPPED}.
@@ -241,10 +284,23 @@ public final class AgentKernel implements MailboxSink {
      */
     @Override
     public void enqueue(final AgentId target, final Event event) {
-        final AgentSlot slot = agents.get(target);
+        AgentSlot slot = agents.get(target);
         if (slot == null) {
-            LOG.warn("Dropping event for unknown agent {}: {}", target, event.getClass().getSimpleName());
-            return;
+            final Held held = expected.get(target);
+            if (held != null) {
+                // Held until registration, or, once its events are handed over, sent on behind them.
+                slot = held.holdOrRoute(event);
+                if (slot == null) {
+                    return;
+                }
+            } else {
+                // Registered between the two looks, or never announced.
+                slot = agents.get(target);
+                if (slot == null) {
+                    dropForUnknown(target, event);
+                    return;
+                }
+            }
         }
         if (slot.failed) {
             slot.droppedAfterFailure.incrementAndGet();
@@ -254,6 +310,15 @@ public final class AgentKernel implements MailboxSink {
             slot.droppedAfterStop.incrementAndGet();
             return;
         }
+        offer(slot, event);
+        final AgentSlot ready = slot;
+        if (ready.running.compareAndSet(false, true)) {
+            fjp.execute(() -> drain(ready));
+        }
+    }
+
+    /** Put an event in the agent's lane for it. */
+    private void offer(final AgentSlot slot, final Event event) {
         if (event.isMustDeliver()) {
             // Never dropped, and never blocks its producer: the lane grows. See F-002 R-04.
             slot.mustDeliverLane.offer(event);
@@ -263,11 +328,17 @@ public final class AgentKernel implements MailboxSink {
             slot.bestEffortLane.poll();
             slot.overflowCount.incrementAndGet();
             if (!slot.bestEffortLane.offer(event)) {
-                LOG.warn("Best-effort lane still full after drop for agent {}", target);
+                LOG.warn("Best-effort lane still full after drop for agent {}", slot.agent.id());
             }
         }
-        if (slot.running.compareAndSet(false, true)) {
-            fjp.execute(() -> drain(slot));
+    }
+
+    /** Count an event for an agent the kernel does not know, and log the first for each such agent. */
+    private void dropForUnknown(final AgentId target, final Event event) {
+        droppedForUnknown.increment();
+        if (reportedUnknown.add(target)) {
+            LOG.warn("Dropping events for unknown agent {}, the first a {}; later ones are counted, not logged",
+                    target, event.getClass().getSimpleName());
         }
     }
 
@@ -367,7 +438,7 @@ public final class AgentKernel implements MailboxSink {
     private void deliverInline(final AgentId target, final Event event) {
         final AgentSlot slot = agents.get(target);
         if (slot == null) {
-            LOG.warn("Dropping inline event for unknown agent {}: {}", target, event.getClass().getSimpleName());
+            dropForUnknown(target, event);
             return;
         }
         if (slot.running.compareAndSet(false, true)) {
@@ -551,6 +622,33 @@ public final class AgentKernel implements MailboxSink {
         @Override
         public void scheduleWakeup(final long delayNanos, final String reasonTag) {
             AgentKernel.this.scheduleWakeup(owner, delayNanos, reasonTag);
+        }
+    }
+
+    /**
+     * What was sent to an expected agent before it was registered. Handed
+     * over once, at registration, before the agent can be found; a
+     * producer that comes after is sent on to the agent, behind what was
+     * handed over.
+     */
+    private static final class Held {
+        private final List<Event> events = new ArrayList<>();
+        @Nullable private AgentSlot slot;
+
+        /** Hold the event and return {@code null}, or, once handed over, return the agent to send it to. */
+        synchronized @Nullable AgentSlot holdOrRoute(final Event event) {
+            if (slot == null) {
+                events.add(event);
+            }
+            return slot;
+        }
+
+        synchronized void handOver(final AgentSlot slotArg, final BiConsumer<AgentSlot, Event> offer) {
+            for (final Event event : events) {
+                offer.accept(slotArg, event);
+            }
+            events.clear();
+            this.slot = slotArg;
         }
     }
 

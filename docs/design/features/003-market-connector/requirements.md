@@ -36,7 +36,7 @@ NEW → CONNECTING → READY ↔ DEGRADED → STOPPING → STOPPED
 - `STOPPED`: terminal
 - `FAILED`: unrecoverable error; terminal
 
-State changes are pushed to the agent as `SessionStateEvent`s carrying the new aggregate state. The agent observes per-session detail via the event's payload.
+State changes are pushed to the agent as `SessionStateEvent`s carrying the new aggregate state. The agent observes per-session detail via the event's payload. The first two, `CONNECTING` and `READY`, are sent while the connector is created, before its agent is registered; the kernel holds them for an agent it has been told to expect and delivers them after the agent's `onStart` (F-002 R-03, T-0067). An agent that reads `MarketConnector.state()` in `onStart` sees `READY`.
 
 ### R-05 — Logon is initiated by the connector
 
