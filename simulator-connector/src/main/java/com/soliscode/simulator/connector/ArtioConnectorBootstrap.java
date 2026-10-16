@@ -9,17 +9,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
+import org.agrona.ErrorHandler;
 import org.agrona.IoUtil;
+import org.agrona.concurrent.AtomicBuffer;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +37,9 @@ import com.soliscode.simulator.agent.api.SessionMode;
 
 import io.aeron.driver.MediaDriver;
 import io.aeron.driver.ThreadingMode;
+import io.aeron.exceptions.ConductorServiceTimeoutException;
+import io.aeron.exceptions.DriverTimeoutException;
+import uk.co.real_logic.artio.ErrorHandlerFactory;
 import uk.co.real_logic.artio.Reply;
 import uk.co.real_logic.artio.engine.EngineConfiguration;
 import uk.co.real_logic.artio.engine.FixEngine;
@@ -102,6 +110,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     /** How long a {@code Logout} waits for its answer unless configured. */
     public static final long DEFAULT_LOGOUT_TIMEOUT_NANOS = 5_000_000_000L;
 
+    /** How long closing the FIX engine may take before it is abandoned (T-0066). */
+    static final long CLOSE_BOUND_SECONDS = 15L;
+
     private static final Logger LOG = LoggerFactory.getLogger(ArtioConnectorBootstrap.class);
 
     private static final long POLL_JOIN_TIMEOUT_MS = 2_000L;
@@ -111,6 +122,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     private final BootstrapConfig config;
     private final AtomicBoolean started = new AtomicBoolean();
+    /** Why the runtime stopped working under the agents, or {@code null} while it works (T-0066). */
+    private final AtomicReference<@Nullable String> lost = new AtomicReference<>();
+    private final List<Consumer<String>> lostListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
     private final AtomicBoolean libraryClosed = new AtomicBoolean();
@@ -308,8 +322,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         if (pollThreadStopped) {
             closeLibrary();
         }
-        closeQuietly("FixEngine", fixEngine);
-        closeQuietly("MediaDriver", mediaDriver);
+        closeWithin("FixEngine", fixEngine);
+        closeWithin("MediaDriver", mediaDriver);
         removeWorkDirectory();
         return pollThreadStopped;
     }
@@ -367,10 +381,87 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         }
         libraryLock.lock();
         try {
-            closeQuietly("FixLibrary", fixLibrary);
+            closeWithin("FixLibrary", fixLibrary);
         } finally {
             libraryLock.unlock();
         }
+    }
+
+    /**
+     * Close a part of the runtime on a thread of its own and wait at most
+     * {@value #CLOSE_BOUND_SECONDS} s for it. Artio's engine waits for its
+     * own agents to acknowledge a close, and an agent that died with the
+     * media driver never does (T-0066): such a close is abandoned, its
+     * daemon thread left waiting, and the rest of the runtime is still
+     * closed.
+     */
+    private static void closeWithin(final String what, final @Nullable AutoCloseable resource) {
+        if (resource == null) {
+            return;
+        }
+        final Thread closer = new Thread(() -> closeQuietly(what, resource), "simulator-artio-close");
+        closer.setDaemon(true);
+        closer.start();
+        try {
+            closer.join(TimeUnit.SECONDS.toMillis(CLOSE_BOUND_SECONDS));
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (closer.isAlive()) {
+            LOG.error("{} did not close within {} s; abandoning it. Its media driver was probably lost, as when "
+                    + "the machine sleeps, and it waits for a part that has stopped", what, CLOSE_BOUND_SECONDS);
+        }
+    }
+
+    /**
+     * Artio's own error handling (its distinct-error log), and a look at
+     * each error for one that means the runtime is lost. Artio gives its
+     * Aeron clients this handler too, which is where a driver timeout goes.
+     */
+    private ErrorHandler errorHandler(final AtomicBuffer errorBuffer) {
+        final ErrorHandler saving = ErrorHandlerFactory.saveDistinctErrors().make(errorBuffer);
+        return error -> {
+            saving.onError(error);
+            aeronError(error);
+        };
+    }
+
+    /** An error from the runtime; one that means the media driver is gone loses the runtime. */
+    private void aeronError(final Throwable error) {
+        if (error instanceof DriverTimeoutException || error instanceof ConductorServiceTimeoutException) {
+            final String why = "the FIX runtime lost its Aeron media driver (" + error.getMessage()
+                    + "); this happens when the machine sleeps for longer than the driver timeout";
+            if (lost.compareAndSet(null, why)) {
+                LOG.error("{}", why, error);
+                for (final Consumer<String> listener : lostListeners) {
+                    try {
+                        listener.accept(why);
+                    } catch (final RuntimeException e) {
+                        LOG.warn("A runtime-lost listener threw", e);
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    /**
+     * Be told, once, if the runtime stops working under the agents: its
+     * media driver is gone, and no session can send or receive again. A
+     * listener added after it happened is told at once.
+     */
+    public void onRuntimeLost(final Consumer<String> listener) {
+        Objects.requireNonNull(listener, "listener");
+        lostListeners.add(listener);
+        final String why = lost.get();
+        if (why != null && lostListeners.remove(listener)) {
+            listener.accept(why);
+        }
+    }
+
+    /** Why the runtime was lost, or {@code null} if it was not. */
+    public @Nullable String runtimeLost() {
+        return lost.get();
     }
 
     private static void closeQuietly(final String what, final @Nullable AutoCloseable resource) {
@@ -381,6 +472,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             resource.close();
         } catch (final Exception e) {
             LOG.warn("{} close threw", what, e);
+        }
+    }
+
+    /**
+     * Close the media driver under a running engine and library, as a
+     * machine that sleeps past Aeron's driver timeout does to them (T-0066).
+     * For tests only.
+     */
+    void loseMediaDriverForTest() {
+        synchronized (lifecycleMonitor) {
+            closeQuietly("MediaDriver", mediaDriver);
         }
     }
 
@@ -463,6 +565,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                         // "No FIX Dictionary specified" at engine boot.
                         .lookupDefaultAcceptorfixDictionary(true)
                         .printStartupWarnings(false);
+                // Aeron calls this when the media driver stops answering, as after the machine sleeps
+                // past the driver timeout: the engine and library cannot work again (T-0066).
+                engineCfg.errorHandlerFactory(this::errorHandler);
                 fixEngine = FixEngine.launch(engineCfg);
 
                 final LibraryConfiguration libCfg = new LibraryConfiguration()
@@ -473,6 +578,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                         id -> connectorBySessionId.remove(id),
                                         inboundDecodeFailures::increment));
                 libCfg.aeronContext().aeronDirectoryName(mediaDriver.aeronDirectoryName());
+                libCfg.errorHandlerFactory(this::errorHandler);
                 // The HeartBtInt (108) each session proposes in its Logon.
                 libCfg.defaultHeartbeatIntervalInS(config.heartbeatIntervalSeconds);
                 // Its default is a new fix-library-* directory in the temporary folder for

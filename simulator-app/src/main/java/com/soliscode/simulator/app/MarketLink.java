@@ -1,5 +1,7 @@
 package com.soliscode.simulator.app;
 
+import java.util.function.Consumer;
+
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
@@ -21,6 +23,16 @@ public interface MarketLink extends AutoCloseable {
      *                              naming the session
      */
     MarketConnector open(AgentId agent, KernelHandle kernel, MailboxSink mailbox);
+
+    /**
+     * Be told, once, if the link stops working under every agent at once,
+     * such as when its FIX runtime loses its media driver (T-0066). A run
+     * that is told so ends, and fails with the reason. Links that cannot
+     * fail that way tell nothing.
+     */
+    default void onLost(final Consumer<String> listener) {
+        // Nothing to report.
+    }
 
     /** Release everything the link holds. Connectors are disconnected by the caller first. */
     @Override

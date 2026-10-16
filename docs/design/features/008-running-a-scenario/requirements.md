@@ -147,6 +147,7 @@ Without them `up` fails with "Failed to start Artio runtime" after starting the 
 - **A stop requested before the first step** — the run starts its agents, covers no simulated time, and shuts down in order.
 - **A run interrupted while agents are still connecting** — the stop takes effect at the first step. Connecting is not interrupted.
 - **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues and still ends at its duration or on a signal.
+- **The simulator's own FIX runtime is lost mid-run** (its Aeron media driver given up for dead, as when the machine sleeps; T-0066) — no session can work again, so the run stops in order and fails: `cannot run <scenario>: the FIX runtime lost its Aeron media driver (...)`, exit 1. Closing the runtime then takes at most 15 s a part ([F-003](../003-market-connector/requirements.md) R-17).
 - **An agent that fails** — the kernel takes it out of service after two handler errors within its window (F-002 R-08), having let it cancel its orders, and the run continues with the rest. At the end it counts as stopped, its summary line ends `FAILED`, and its figures are as of when it failed. The exit status is still 0: the run completed.
 - **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out, and a stopped agent is not told of the confirmations or of a fill that beat its cancel (R-08).
 

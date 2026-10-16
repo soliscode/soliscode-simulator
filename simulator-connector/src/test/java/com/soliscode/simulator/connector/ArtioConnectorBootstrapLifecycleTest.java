@@ -5,6 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
@@ -66,6 +69,38 @@ final class ArtioConnectorBootstrapLifecycleTest {
         assertThatCode(bootstrap::close).doesNotThrowAnyException();
 
         assertThat(bootstrap.pollFailure()).isNull();
+    }
+
+    /**
+     * T-0066: a machine that slept past Aeron's driver timeout left the
+     * engine's framer dead, and {@code FixEngine.close} then waited for it
+     * for ever. Losing the media driver under a running runtime and then
+     * closing must still return, within a bound, and leave nothing behind.
+     */
+    @Test
+    void shouldCloseWithinABoundAfterTheMediaDriverIsLost() throws Exception {
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(BootstrapConfig.defaults());
+        bootstrap.ensureStarted();
+        final Path work = bootstrap.workDirectory();
+        final List<String> told = new CopyOnWriteArrayList<>();
+        bootstrap.onRuntimeLost(told::add);
+        bootstrap.loseMediaDriverForTest();
+        // The Aeron clients give the driver up for dead after their driver timeout, 10 s by default.
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (bootstrap.runtimeLost() == null && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+        }
+
+        final CompletableFuture<Void> closing = CompletableFuture.runAsync(bootstrap::close);
+
+        assertThat(bootstrap.runtimeLost()).as("the lost driver noticed").contains("lost its Aeron media driver");
+        assertThat(told).as("listeners told once").singleElement().isEqualTo(bootstrap.runtimeLost());
+        final List<String> late = new CopyOnWriteArrayList<>();
+        bootstrap.onRuntimeLost(late::add);
+        assertThat(late).as("a listener added afterwards is told at once").hasSize(1);
+        closing.get(3 * ArtioConnectorBootstrap.CLOSE_BOUND_SECONDS, TimeUnit.SECONDS);
+        assertThat(bootstrap.isPollThreadAlive()).isFalse();
+        assertThat(work).doesNotExist();
     }
 
     @Test

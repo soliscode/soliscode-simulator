@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -109,6 +110,20 @@ final class ScenarioRunnerTest {
         assertThat(run.get(1)).startsWith("0.000,2.000,AAPL,");
         assertThat(run.get(2)).startsWith("0.000,2.000,MSFT,");
         assertThat(directory.resolve(ReportWriter.SUMMARY)).exists();
+    }
+
+    @Test
+    void aLinkLostMidRunShouldEndTheRunWithTheCause(@TempDir final Path directory) {
+        wall.afterParks(10, () -> link.lose("the FIX runtime lost its Aeron media driver"));
+        final ScenarioRunner reporting = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withReport(ReportSettings.in(directory, Map.of())), wall);
+
+        assertThatThrownBy(() -> reporting.run(scenario(""), link, stop))
+                .isInstanceOf(ScenarioRunException.class)
+                .hasMessage("the FIX runtime lost its Aeron media driver");
+        assertThat(stop.isRequested()).isTrue();
+        assertThat(log).contains("close link");
+        assertThat(directory.resolve(ReportWriter.INSTRUMENTS)).as("the report of what ran").exists();
     }
 
     @Test
@@ -261,6 +276,7 @@ final class ScenarioRunnerTest {
     private final class FakeLink implements MarketLink {
 
         private final AtomicInteger fillsSent = new AtomicInteger();
+        private final List<Consumer<String>> lostListeners = new CopyOnWriteArrayList<>();
         private String failOn = "";
         private String breakOrdersOf = "";
 
@@ -271,6 +287,15 @@ final class ScenarioRunnerTest {
             }
             log.add("open " + agent.value());
             return new FakeConnector(agent, mailbox, fillsSent, agent.value().equals(breakOrdersOf));
+        }
+
+        void lose(final String why) {
+            lostListeners.forEach(listener -> listener.accept(why));
+        }
+
+        @Override
+        public void onLost(final Consumer<String> listener) {
+            lostListeners.add(listener);
         }
 
         @Override
