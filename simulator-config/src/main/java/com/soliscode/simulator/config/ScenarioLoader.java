@@ -94,6 +94,16 @@ public final class ScenarioLoader {
         return scenario;
     }
 
+    /**
+     * The instrument table a scenario file takes its instruments from
+     * ({@code instruments: { table: ... }}), resolved against the file's
+     * directory; {@code null} if it lists its instruments itself or cannot
+     * be read.
+     */
+    public static @Nullable Path tableOf(final Path file) {
+        return read(file).tableFile();
+    }
+
     /** Read a scenario file, keeping the problems rather than throwing them. */
     static Result read(final Path file) {
         Objects.requireNonNull(file, "file");

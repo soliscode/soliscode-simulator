@@ -377,7 +377,9 @@ final class SimulatorCliTest {
                 + "run by run", "up", valid.toString());
         assertUsage("up takes one bundle directory, got 2 argument(s)", "up", bundle.toString(), "other");
         assertUsage("unknown option for up: --host", "up", bundle.toString(), "--host", "h");
-        assertUsage("unknown option for run: --runs", "run", valid.toString(), "--runs", "r");
+        assertUsage("unknown option for run: --bundles", "run", valid.toString(), "--bundles", "r");
+        assertUsage("--report-every must be a positive duration, like 30s or 5m, was: often", "up",
+                bundle.toString(), "--report-every", "often");
         assertThat(dialled).isEmpty();
     }
 

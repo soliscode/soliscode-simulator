@@ -1,11 +1,16 @@
 package com.soliscode.simulator.app;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
@@ -22,6 +27,8 @@ import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.kernel.WallClockPacer;
+import com.soliscode.simulator.report.ReportSettings;
+import com.soliscode.simulator.report.ReportWriter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -83,6 +90,36 @@ final class ScenarioRunnerTest {
         assertThat(summary.agents().get(0).positions()).containsOnlyKeys("AAPL", "MSFT");
         assertThat(summary.totalFills()).isEqualTo(link.fillsSent.get());
         assertThat(summary.describe()).contains("reached its duration").contains("TEST8").contains("fills=");
+    }
+
+    @Test
+    void shouldReportOnTheInstrumentsAtEachIntervalAndAtTheEnd(@TempDir final Path directory) throws IOException {
+        final ScenarioRunner reporting = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withReport(ReportSettings.in(directory, Map.of()).withIntervalNanos(SECOND / 2)), wall);
+
+        reporting.run(scenario(", duration: 2s"), link, stop);
+
+        final List<String> intervals = Files.readAllLines(directory.resolve(ReportWriter.INTERVALS));
+        assertThat(intervals.get(0)).startsWith("from_s,to_s,symbol,");
+        assertThat(intervals.size() - 1).as("two instruments, every half second and at the end")
+                .isGreaterThanOrEqualTo(8);
+        assertThat(intervals.get(1)).startsWith("0.000,0.500,AAPL,");
+        final List<String> run = Files.readAllLines(directory.resolve(ReportWriter.INSTRUMENTS));
+        assertThat(run).hasSize(3);
+        assertThat(run.get(1)).startsWith("0.000,2.000,AAPL,");
+        assertThat(run.get(2)).startsWith("0.000,2.000,MSFT,");
+        assertThat(directory.resolve(ReportWriter.SUMMARY)).exists();
+    }
+
+    @Test
+    void aRunThatNeverStartsShouldWriteNoReport(@TempDir final Path directory) {
+        link.failOn = "TEST8";
+        final ScenarioRunner reporting = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withReport(ReportSettings.in(directory.resolve("report"), Map.of())), wall);
+
+        assertThatThrownBy(() -> reporting.run(scenario(", duration: 2s"), link, stop))
+                .isInstanceOf(ScenarioRunException.class);
+        assertThat(directory.resolve("report")).doesNotExist();
     }
 
     @Test

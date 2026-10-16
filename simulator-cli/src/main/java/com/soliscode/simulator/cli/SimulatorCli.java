@@ -31,6 +31,7 @@ import com.soliscode.simulator.app.StopSignal;
 import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.app.market.MarketProcess;
 import com.soliscode.simulator.app.orchestrator.BundleRun;
+import com.soliscode.simulator.app.orchestrator.RunDirectories;
 import com.soliscode.simulator.app.orchestrator.RunState;
 import com.soliscode.simulator.app.service.OrchestratorApplication;
 import com.soliscode.simulator.config.Bundle;
@@ -39,10 +40,13 @@ import com.soliscode.simulator.config.BundleLoader;
 import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.DeploymentException;
 import com.soliscode.simulator.config.DeploymentLoader;
+import com.soliscode.simulator.config.Durations;
+import com.soliscode.simulator.config.InstrumentFigures;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioException;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.config.ScenarioWriter;
+import com.soliscode.simulator.report.ReportSettings;
 
 /**
  * The simulator's command line (ADR-009, F-008):
@@ -52,7 +56,7 @@ import com.soliscode.simulator.config.ScenarioWriter;
  * simulator validate &lt;bundle directory&gt; [--expand] [--market-config]
  * simulator up &lt;bundle directory&gt; [--step-ms 50] [--runs runs]
  * simulator serve [--port 8095] [--bundles scenarios] [--runs runs] [--step-ms 50]
- * simulator run &lt;scenario.yaml&gt; &lt;deployment.yaml&gt; [--step-ms 50]
+ * simulator run &lt;scenario.yaml&gt; &lt;deployment.yaml&gt; [--step-ms 50] [--runs runs] [--report-every 5m]
  * simulator run &lt;scenario.yaml&gt; --host H --oe-port N --md-port N
  *               [--market-comp-id MARKET] [--session-prefix SIM_AGENT]
  *               [--first-session 1] [--step-ms 50]
@@ -92,12 +96,14 @@ public final class SimulatorCli {
                                                         instrument, and every parameter in ticks and shares
                             [--market-config]           also print the configuration a market the bundle
                                                         launches is started with (ports chosen at start)
-              simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]
+              simulator up <bundle directory> [--step-ms <n>] [--runs <dir>] [--report-every <duration>]
                             [--runs <dir>]              where the run's directory is made (default runs)
+                            [--report-every <duration>] how often the report is written while the run goes on
+                                                        (default 5m); it is written at the end as well
               simulator serve [--port <n>] [--bundles <dir>] [--runs <dir>] [--step-ms <n>]
                             [--port <n>]                the HTTP port, on 127.0.0.1 (default 8095)
                             [--bundles <dir>]           the bundles it may run, by name (default scenarios)
-              simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
+              simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>] [--runs <dir>] [--report-every <d>]
               simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
                             [--market-comp-id <id>]     the market's CompID (default MARKET)
                             [--session-prefix <text>]   agents' session names are this plus a number
@@ -224,7 +230,8 @@ public final class SimulatorCli {
         try {
             final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
                     .withSessionNames(deployment::sessionNames)
-                    .withStepNanos(arguments.stepNanos());
+                    .withStepNanos(arguments.stepNanos())
+                    .withReport(runReport(arguments, scenario));
             final RunSummary summary = new ScenarioRunner(options)
                     .run(scenario, markets.apply(ArtioMarketLink.Address.of(deployment)), stop);
             out.print(summary.describe());
@@ -233,6 +240,26 @@ public final class SimulatorCli {
             err.println("cannot run " + arguments.scenario() + ": " + e.getMessage());
             return EXIT_FAILED;
         }
+    }
+
+    /**
+     * {@code run}'s report (F-010 R-08): into a run directory of its own,
+     * beside the scenario's instrument table if it reads one. What {@code
+     * run} prints is unchanged; the directory is in the log.
+     */
+    private static ReportSettings runReport(final Arguments arguments, final Scenario scenario) {
+        // Named now, made when the report is first written: a run refused before it starts leaves nothing.
+        final Path directory = RunDirectories.next(arguments.runs(), scenario.id(), Clock.systemDefaultZone());
+        Map<String, Map<String, String>> targets = Map.of();
+        final Path table = ScenarioLoader.tableOf(arguments.scenario());
+        if (table != null) {
+            try {
+                targets = InstrumentFigures.read(table);
+            } catch (final IOException e) {
+                targets = Map.of();
+            }
+        }
+        return ReportSettings.in(directory, targets).withIntervalNanos(arguments.reportEveryNanos());
     }
 
     /**
@@ -275,8 +302,10 @@ public final class SimulatorCli {
         final BundleRun run;
         try {
             run = new BundleRun(bundle, arguments.runs(),
-                    ScenarioRunner.Options.defaults().withStepNanos(arguments.stepNanos()), markets, stop,
-                    Clock.systemDefaultZone());
+                    ScenarioRunner.Options.defaults().withStepNanos(arguments.stepNanos())
+                            .withReport(ReportSettings.in(arguments.runs(), Map.of())
+                                    .withIntervalNanos(arguments.reportEveryNanos())),
+                    markets, stop, Clock.systemDefaultZone());
         } catch (final IllegalStateException e) {
             err.println("cannot run " + arguments.scenario() + ": " + e.getMessage());
             return EXIT_FAILED;
@@ -306,7 +335,7 @@ public final class SimulatorCli {
         final ConfigurableApplicationContext service;
         try {
             service = OrchestratorApplication.start(arguments.port(), arguments.bundles(), arguments.runs(),
-                    arguments.stepNanos() / Arguments.NANOS_PER_MILLI, markets);
+                    arguments.stepNanos() / Arguments.NANOS_PER_MILLI, arguments.reportEveryNanos(), markets);
         } catch (final RuntimeException e) {
             err.println("cannot start the orchestrator service on port " + arguments.port() + ": " + rootMessage(e));
             return EXIT_FAILED;
@@ -470,10 +499,12 @@ public final class SimulatorCli {
      * @param runs           where {@code up} and {@code serve} make run directories
      * @param port           the port {@code serve} listens on
      * @param bundles        where {@code serve} finds bundles
+     * @param reportEveryNanos how often {@code run}, {@code up}, and the
+     *                       runs of {@code serve} write their report
      */
     private record Arguments(Command command, Path scenario, @Nullable Path deploymentFile,
                              @Nullable Deployment local, long stepNanos, boolean bundle, boolean expand,
-                             boolean marketConfig, Path runs, int port, Path bundles) {
+                             boolean marketConfig, Path runs, int port, Path bundles, long reportEveryNanos) {
 
         static final long NANOS_PER_MILLI = 1_000_000L;
         private static final List<String> MARKET_OPTIONS = List.of("--host", "--oe-port", "--md-port",
@@ -486,6 +517,7 @@ public final class SimulatorCli {
         private static final String PORT_OPTION = "--port";
         private static final String BUNDLES_OPTION = "--bundles";
         private static final String DEFAULT_BUNDLES = "scenarios";
+        private static final String REPORT_OPTION = "--report-every";
         private static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         private static final int MAX_PORT = 65_535;
 
@@ -511,11 +543,12 @@ public final class SimulatorCli {
                     expand = true;
                 } else if (command == Command.VALIDATE && MARKET_CONFIG_OPTION.equals(args[i])) {
                     marketConfig = true;
-                } else if (!(command == Command.RUN
-                        && (MARKET_OPTIONS.contains(args[i]) || STEP_OPTION.equals(args[i])))
-                        && !(command == Command.UP && (STEP_OPTION.equals(args[i]) || RUNS_OPTION.equals(args[i])))
+                } else if (!(command == Command.RUN && (MARKET_OPTIONS.contains(args[i])
+                        || List.of(STEP_OPTION, RUNS_OPTION, REPORT_OPTION).contains(args[i])))
+                        && !(command == Command.UP && List.of(STEP_OPTION, RUNS_OPTION, REPORT_OPTION)
+                                .contains(args[i]))
                         && !(command == Command.SERVE && List.of(STEP_OPTION, RUNS_OPTION, PORT_OPTION,
-                                BUNDLES_OPTION).contains(args[i]))) {
+                                BUNDLES_OPTION, REPORT_OPTION).contains(args[i]))) {
                     throw new UsageException("unknown option for " + args[0] + ": " + args[i]);
                 } else if (i + 1 >= args.length) {
                     throw new UsageException("option " + args[i] + " needs a value");
@@ -525,6 +558,7 @@ public final class SimulatorCli {
                     i++;
                 }
             }
+            final long reportEvery = duration(named, REPORT_OPTION, ReportSettings.DEFAULT_INTERVAL_NANOS);
             if (command == Command.SERVE) {
                 if (!positional.isEmpty()) {
                     throw new UsageException("serve takes no files, got " + positional.size() + " argument(s)");
@@ -533,7 +567,7 @@ public final class SimulatorCli {
                         number(named, STEP_OPTION, 50, 1, 60_000) * NANOS_PER_MILLI, false, false, false,
                         Path.of(named.getOrDefault(RUNS_OPTION, DEFAULT_RUNS)),
                         number(named, PORT_OPTION, OrchestratorApplication.DEFAULT_PORT, 0, MAX_PORT),
-                        Path.of(named.getOrDefault(BUNDLES_OPTION, DEFAULT_BUNDLES)));
+                        Path.of(named.getOrDefault(BUNDLES_OPTION, DEFAULT_BUNDLES)), reportEvery);
             }
             if (command == Command.UP && positional.size() != 1) {
                 throw new UsageException("up takes one bundle directory, got " + positional.size() + " argument(s)");
@@ -561,7 +595,7 @@ public final class SimulatorCli {
                     throw new UsageException("a bundle holds its own deployment.yaml; give the directory alone");
                 }
                 return new Arguments(command, scenario, null, null, stepNanos, true, expand, marketConfig, runs, 0,
-                        Path.of(""));
+                        Path.of(""), reportEvery);
             }
             if (deploymentFile != null) {
                 for (final String option : MARKET_OPTIONS) {
@@ -571,11 +605,11 @@ public final class SimulatorCli {
                     }
                 }
                 return new Arguments(command, scenario, deploymentFile, null, stepNanos, false, expand, false, runs, 0,
-                        Path.of(""));
+                        Path.of(""), reportEvery);
             }
             if (command == Command.VALIDATE) {
                 return new Arguments(command, scenario, null, null, stepNanos, false, expand, false, runs, 0,
-                        Path.of(""));
+                        Path.of(""), reportEvery);
             }
             final String prefix = named.getOrDefault("--session-prefix", DEFAULT_SESSION_PREFIX);
             if (prefix.isBlank()) {
@@ -590,7 +624,21 @@ public final class SimulatorCli {
                     requestMode(named.getOrDefault("--md-requests", "per-instrument")),
                     prefix,
                     number(named, "--first-session", 1, 0, Integer.MAX_VALUE));
-            return new Arguments(command, scenario, null, local, stepNanos, false, false, false, runs, 0, Path.of(""));
+            return new Arguments(command, scenario, null, local, stepNanos, false, false, false, runs, 0, Path.of(""),
+                    reportEvery);
+        }
+
+        private static long duration(final Map<String, String> named, final String option, final long otherwise)
+                throws UsageException {
+            final String text = named.get(option);
+            if (text == null) {
+                return otherwise;
+            }
+            final long nanos = Durations.parseNanos(text);
+            if (nanos <= 0L) {
+                throw new UsageException(option + " must be a positive duration, like 30s or 5m, was: " + text);
+            }
+            return nanos;
         }
 
         private static Deployment.MarketDataRequests requestMode(final String text) throws UsageException {

@@ -4,6 +4,34 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0058
+
+id: T-0058
+feature: F-010 Scenario bundles (report)
+component: simulator-report + simulator-app + simulator-cli + docs
+tags: report, market-data, tape, measurement
+blocked-by: [T-0055]
+created: 2026-10-13
+updated: 2026-10-16
+
+**A per-instrument report of what the market did**
+
+F-010 R-08. The run prints fills and positions per agent and nothing about the market. This task records best bid and offer and trades per instrument as the run goes, and writes, per instrument, trades and volume, price, time-weighted spread and top-of-book size, and realised volatility, beside the bundle's targets where it has them. It is written at an interval for a run with no duration, and at the end. It is the first content of `simulator-report`, which is reserved and empty, and is far smaller than the report ADR-010 describes.
+
+Outcome (2026-10-16): `simulator-report` holds its first content, opted into ErrorProne and NullAway. `MarketTape` is a mailbox sink in front of the fill tally: it keeps each instrument's best bid and offer and changes it only when it changes (an update to several agents counts once), counts each trade once from the buyer's fill, accrues the spread in ticks and basis points and the top size weighted by simulated time while the book is two-sided, samples the mid every 30 s for daily volatility over a 6 h 30 m session, and reports an instrument nobody subscribed to as unobserved; under 0.1 bytes allocated per event. `ReportWriter` writes `report.csv` (the whole run, beside the table's `price`, `spread_bps`, `daily_volatility_pct`), `report-intervals.csv`, and `report.txt` to the run directory, every `--report-every` (default 5m) and at the end, after the sessions log out and before the FIX runtime closes; a failure to write is logged. `run` (new `--runs`, `--report-every`; output unchanged), `up`, and `serve`'s runs all write it; a run refused before its agents start writes none. AC-09: the spread and size against a computation over a recorded sequence of books (`MarketTapeTest`), trades and volume against the fill ledger (`MarketReportSmokeTest`) and the run's fill counts (`ScenarioRunSmokeTest`). Tap or observer: the tap, from a 360 s NASDAQ Mini run by `up` (100 of 100 observed, two-sided 99.9% of the time, medians 0.96 spread and 1.15 volatility against T-0056's 0.93 and 1.14). That run's first attempt, without `caffeinate`, found that the FIX runtime's close hangs for ever once the machine has slept: filed as T-0066. F-008, F-010, api-contracts, and architecture are updated.
+
+Acceptance criteria:
+- [x] A market tape records per instrument the best bid and offer and each trade, with simulated time, from the market data the agents already receive, counting each instrument once however many agents subscribe to it; an instrument nobody subscribes to is reported as unobserved, not as silent
+- [x] Whether tapping the agents' market data is reliable enough, or an observer with a session of its own is needed, is decided from evidence and recorded in the F-010 design
+- [x] The report gives per instrument, over the run and over each interval: trade count, volume, last price, volume-weighted average price, time-weighted spread in ticks and basis points, time-weighted size at the best bid and offer, and realised volatility as a daily figure, with the return interval and the session length it assumes stated
+- [x] Where the bundle's table has `price`, `spread_bps`, or `daily_volatility_pct`, the report sets the target beside the measurement
+- [x] The figures agree with an independent count of the same run: the trades with the fill ledger of the integration tests, the spread with a computation over a recorded sequence of books (AC-09)
+- [x] It is written as CSV, one row per instrument, and a short text summary, to a run directory; a run with no duration writes it at an interval, default five minutes, settable; a failure to write is logged and does not stop the run
+- [x] The tape and the report add no allocation per event beyond what is measured and stated, and a full run of the existing smokes is no slower for them beyond what is stated
+- [x] `run` and `up` both produce it; what `run` prints to standard output is unchanged
+- [x] F-008 and F-010, `api-contracts.md`, and the `simulator-report` module description are updated
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0065
 
 id: T-0065

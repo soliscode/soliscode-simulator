@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import org.awaitility.Awaitility;
@@ -32,6 +33,7 @@ import com.soliscode.market.session.ArtioMarketAcceptor;
 import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.app.LocalScenario;
 import com.soliscode.simulator.config.ScenarioLoader;
@@ -87,6 +89,8 @@ final class TopologyAFixture implements AutoCloseable {
     @Nullable private ArtioMarketConnector connector2;
     @Nullable private ArtioMarketConnector connector3;
     private final FillLedger ledger;
+    /** What connectors and observations deliver to: the ledger, or something a test put in front of it. */
+    private volatile MailboxSink front;
     private final List<Agent> registered = new ArrayList<>();
 
     private TopologyAFixture(final ConfigurableApplicationContext marketContextArg,
@@ -100,6 +104,7 @@ final class TopologyAFixture implements AutoCloseable {
         this.fjp = new ForkJoinPool(2);
         this.kernel = new AgentKernel(scheduler, fjp);
         this.ledger = new FillLedger(kernel);
+        this.front = ledger;
         this.oePort = oePortArg;
         this.mdPort = mdPortArg;
         this.venueDirectory = venueDirectoryArg;
@@ -283,7 +288,7 @@ final class TopologyAFixture implements AutoCloseable {
             throw new UncheckedIOException(e);
         }
         final int[] next = {0};
-        return LocalScenario.assemble(ScenarioLoader.parse(resource, yaml), clock(), ledger,
+        return LocalScenario.assemble(ScenarioLoader.parse(resource, yaml), clock(), front,
                 (population, index) -> switch (next[0]++) {
                     case 0 -> connector1();
                     case 1 -> connector2();
@@ -291,6 +296,15 @@ final class TopologyAFixture implements AutoCloseable {
                     default -> throw new IllegalStateException(
                             "the Topology A fixture has three agents; " + resource + " asks for more");
                 });
+    }
+
+    /**
+     * Put a sink in front of the ledger, such as a market tape, so that it
+     * sees every event connectors and observations deliver from now on.
+     * Call it before the first connector opens and before {@link #assemble}.
+     */
+    void tap(final UnaryOperator<MailboxSink> wrap) {
+        front = wrap.apply(ledger);
     }
 
     /** Every fill the market has reported to any agent, totalled independently of the agents. */
@@ -412,7 +426,7 @@ final class TopologyAFixture implements AutoCloseable {
         // ledger, which totals the fills on the way past.
         final AgentId id = new AgentId(agentId);
         final ArtioMarketConnector c = bootstrap.createSplitConnector(
-                id, kernel.handleFor(id), ledger,
+                id, kernel.handleFor(id), front,
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID));
         // createSplitConnector returns once both logons are complete. Checked
