@@ -765,7 +765,7 @@ simulator validate <scenario.yaml> [<deployment.yaml>] [--expand]
 simulator validate <bundle directory> [--expand] [--market-config]
 simulator up <bundle directory> [--step-ms <n>] [--runs <dir>]
 simulator serve [--port <n>] [--bundles <dir>] [--runs <dir>] [--step-ms <n>]
-simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>]
+simulator run <scenario.yaml> <deployment.yaml> [--step-ms <n>] [--runs <dir>] [--report-every <d>]
 simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
               [--market-comp-id <id>] [--session-prefix <text>] [--first-session <n>]
               [--md-requests per-instrument|combined] [--step-ms <n>]
@@ -797,6 +797,8 @@ simulator run <scenario.yaml> --host <host> --oe-port <port> --md-port <port>
 | `--first-session` | 1 | 0 or more | The first agent's number. | Refused |
 | `--md-requests` | `per-instrument` | `per-instrument`, `combined` | How a multi-instrument subscription is requested. | Refused |
 | `--step-ms` | 50 | 1 to 60000 | Simulated time per pacing step, in milliseconds. | Allowed |
+| `--runs` | `runs` | | Where the run's directory, holding its report, is made. | Allowed |
+| `--report-every` | `5m` | a positive duration | Simulated time between reports ([6.8](#68-the-per-instrument-report)). Also taken by `up` and `serve`. | Allowed |
 
 Each option takes one value and may be given once.
 
@@ -876,6 +878,27 @@ where the place is a path of keys and list indices such as `populations.makers.p
 6. Prints the summary, or the failure.
 
 The market is ready when it says so, not when its ports open: it binds its acceptors before its recovery is done (the market's `docs/tech-design/reference/standalone-venue.md`). A market left running because the simulator itself was killed (`SIGKILL`) is not stopped by anything: see [market-requests.md](../features/010-scenario-bundles/market-requests.md), M-13.
+
+### 6.8 The per-instrument report
+
+**Built** (T-0058, [F-010](../features/010-scenario-bundles/requirements.md) R-08). `run`, `up`, and the runs of `serve` write it to the run's directory every `--report-every` of simulated time and at the end, after the sessions are logged out. A failure to write is logged and the run goes on.
+
+`report.csv`, rewritten each time, one row per instrument in the scenario's order, over the whole run; `report-intervals.csv`, appended, the same columns for each interval:
+
+| Column | Meaning |
+|--------|---------|
+| `from_s`, `to_s` | The period, in seconds of simulated time from the run's start |
+| `symbol`, `observed` | The instrument, and whether any agent received anything about it; `false` means nobody subscribed |
+| `trades`, `volume` | Trades, each counted once (from the buyer's fill), and the quantity traded |
+| `last_price`, `price_target`, `price_vs_target_pct` | The last trade's price in currency, the instrument table's `price`, and the difference in percent |
+| `vwap` | The volume-weighted average price, in currency |
+| `spread_ticks`, `spread_bps`, `spread_bps_target`, `spread_vs_target` | The best bid and offer's spread, weighted by how long each book stood while it had both sides, in ticks and in basis points of the mid; the table's `spread_bps`; their ratio |
+| `top_size` | The mean of the sizes at the best bid and offer, weighted the same way |
+| `quoted_pct` | The share of the period the book had both sides |
+| `volatility_daily_pct`, `volatility_target_pct`, `volatility_vs_target` | The standard deviation of the mid's log returns every 30 s, scaled to a 6 h 30 m day, in percent; the table's `daily_volatility_pct`; their ratio |
+| `returns` | How many returns that is from |
+
+A figure the period gave nothing to measure, and a target the table does not give, is empty. `report.txt` is a short summary: the period, trades and volume in all, the unobserved and untraded instruments, and, against the table, the spread of the price, spread, and volatility ratios across the instruments.
 
 ### 6.7 The orchestrator service's HTTP API
 

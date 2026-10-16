@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0066
+Next task ID: T-0067
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -140,35 +140,26 @@ Acceptance criteria:
 - [ ] The scale harness of T-0054 is used to show the result, and the F-010 design's Scale section is updated
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
 
-### T-0058
+### T-0066
 
-id: T-0058
-feature: F-010 Scenario bundles (report)
-component: simulator-report + simulator-app + simulator-cli + docs
-tags: report, market-data, tape, measurement
-blocked-by: [T-0055]
-created: 2026-10-13
-updated: 2026-10-14
+id: T-0066
+feature: F-003 MarketConnector (shutdown)
+component: simulator-connector
+tags: connector, artio, aeron, shutdown, sleep
+blocked-by: []
+created: 2026-10-16
+updated: 2026-10-16
 
-**A per-instrument report of what the market did**
+**Closing the FIX runtime hangs for ever once its media driver is gone**
 
-F-010 R-08. The run prints fills and positions per agent and nothing about the market. This task records best bid and offer and trades per instrument as the run goes, and writes, per instrument, trades and volume, price, time-weighted spread and top-of-book size, and realised volatility, beside the bundle's targets where it has them. It is written at an interval for a run with no duration, and at the end. It is the first content of `simulator-report`, which is reserved and empty, and is far smaller than the report ADR-010 describes.
+Found by T-0058 on 2026-10-15: the developer machine slept for about five minutes during an `up` of NASDAQ Mini started without `caffeinate`. On waking every send failed ("transport failure on OE session"; `NotConnectedException ... missing an engine or library`), the run stopped, and the market was stopped, but the simulator's JVM never exited: 18 hours later its main thread was still in `ArtioConnectorBootstrap.close` → `releaseRuntime` → `FixEngine.close` → `FramerContext.startClose`, idling in a `BackoffIdleStrategy` for a framer that had died with the media driver. The `serve` and `up` shutdown hooks wait up to 150 s and then halt, so a signal ends the process, but a run that ends by itself does not, and the run's last steps after the close never happen.
 
 Acceptance criteria:
-- [ ] A market tape records per instrument the best bid and offer and each trade, with simulated time, from the market data the agents already receive, counting each instrument once however many agents subscribe to it; an instrument nobody subscribes to is reported as unobserved, not as silent
-- [ ] Whether tapping the agents' market data is reliable enough, or an observer with a session of its own is needed, is decided from evidence and recorded in the F-010 design
-- [ ] The report gives per instrument, over the run and over each interval: trade count, volume, last price, volume-weighted average price, time-weighted spread in ticks and basis points, time-weighted size at the best bid and offer, and realised volatility as a daily figure, with the return interval and the session length it assumes stated
-- [ ] Where the bundle's table has `price`, `spread_bps`, or `daily_volatility_pct`, the report sets the target beside the measurement
-- [ ] The figures agree with an independent count of the same run: the trades with the fill ledger of the integration tests, the spread with a computation over a recorded sequence of books (AC-09)
-- [ ] It is written as CSV, one row per instrument, and a short text summary, to a run directory; a run with no duration writes it at an interval, default five minutes, settable; a failure to write is logged and does not stop the run
-- [ ] The tape and the report add no allocation per event beyond what is measured and stated, and a full run of the existing smokes is no slower for them beyond what is stated
-- [ ] `run` and `up` both produce it; what `run` prints to standard output is unchanged
-- [ ] F-008 and F-010, `api-contracts.md`, and the `simulator-report` module description are updated
+- [ ] The hang is reproduced in a test: a bootstrap whose media driver or engine is gone, closed, returns within a bounded time
+- [ ] `ArtioConnectorBootstrap.close` returns within a stated bound however the runtime died, closing what it can and logging what it could not
+- [ ] A run whose FIX runtime dies mid-run ends, with a failure that says so, and its process exits
+- [ ] F-003 records the behaviour, and the market-requests' M-10 note on sleep is cross-referenced
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
-
-## In Progress
-
-## Blocked
 
 ### T-0059
 
@@ -176,9 +167,9 @@ id: T-0059
 feature: F-006 Fundamental value / F-010 (return behaviour)
 component: simulator-controller + simulator-config + docs
 tags: fundamental, volatility, correlation, calibration
-blocked-by: [T-0056, T-0058]
+blocked-by: []
 created: 2026-10-13
-updated: 2026-10-13
+updated: 2026-10-16
 
 **Decide from measurement whether the fundamental value model needs fat tails, clustering, or co-movement**
 
@@ -190,6 +181,10 @@ Acceptance criteria:
 - [ ] The options are set out for the user with what each costs: jumps or stochastic volatility in the fundamental, a common factor across instruments (which the design documents put out of scope, so the constitution would change), more or different agents, or leaving it
 - [ ] The user decides. If the model is to change, a task is filed with its own criteria; if not, F-010 records that the behaviour was measured and accepted, with the figures
 - [ ] No production code is changed by this task
+
+## In Progress
+
+## Blocked
 
 ## Done
 

@@ -101,6 +101,22 @@ final class ScenarioRunSmokeTest {
         assertThat(traded).hasSize(3);
         assertThat(traded[0]).as("everything the takers traded, they traded with the maker")
                 .isEqualTo(traded[1] + traded[2]);
+        // The report (F-010 R-08), in the run's own directory; its trades count each trade once.
+        final Path run;
+        try (Stream<Path> runs = Files.list(directory.resolve("runs"))) {
+            run = runs.findFirst().orElseThrow();
+        }
+        assertThat(run.getFileName().toString()).startsWith("short-run-");
+        final List<String> report = Files.readAllLines(run.resolve("report.csv"));
+        assertThat(report.get(0)).startsWith("from_s,to_s,symbol,observed,trades,volume,");
+        assertThat(report).hasSize(2);
+        final String[] aapl = report.get(1).split(",", -1);
+        assertThat(aapl[2]).isEqualTo("AAPL");
+        assertThat(aapl[3]).isEqualTo("true");
+        assertThat(Long.parseLong(aapl[4]) * 2).as("trades, against the fill reports the summary counts")
+                .isEqualTo(totalFills(printed));
+        assertThat(Long.parseLong(aapl[5])).as("volume").isEqualTo(traded[0]);
+        assertThat(run.resolve("report.txt")).content().contains("Report from 0.000 s to 5.");
 
         // A clean exit: the market has no session of ours left to drop.
         assertThat(f.dropSessionFromMarket("SIM_AGENT1.OE")).as("order-entry session still logged on").isFalse();
@@ -174,7 +190,8 @@ final class ScenarioRunSmokeTest {
         return SimulatorCli.execute(
                 new String[] {"run", scenario.toString(), "--host", "127.0.0.1",
                         "--oe-port", Integer.toString(f.orderEntryPort()),
-                        "--md-port", Integer.toString(f.marketDataPort())},
+                        "--md-port", Integer.toString(f.marketDataPort()), "--runs",
+                        directory.resolve("runs").toString()},
                 print(out), print(err), stop, ArtioMarketLink::connect);
     }
 

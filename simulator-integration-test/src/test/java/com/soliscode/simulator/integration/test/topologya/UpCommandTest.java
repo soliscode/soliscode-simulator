@@ -85,6 +85,13 @@ final class UpCommandTest {
         assertThat(run.resolve(MarketProcess.CONFIGURATION)).content().contains("symbol: \"ON\"")
                 .contains("target-comp-id: \"SIM_AGENT2.MD\"");
         assertThat(run.resolve("summary.txt")).content().contains("reached its duration");
+        // The report (F-010 R-08): each instrument observed and traded, with no table to set targets.
+        final List<String> report = Files.readAllLines(run.resolve("report.csv"));
+        assertThat(report).hasSize(3);
+        assertThat(report.get(1)).startsWith("0.000,5.000,AAA,true,");
+        assertThat(report.get(2)).startsWith("0.000,5.000,ON,true,");
+        assertThat(Long.parseLong(report.get(1).split(",")[4])).as("AAA trades").isPositive();
+        assertThat(run.resolve("report.txt")).content().contains("Unobserved (nobody subscribed): none");
     }
 
     @Test

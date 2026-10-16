@@ -2,13 +2,11 @@ package com.soliscode.simulator.app.orchestrator;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,6 +31,8 @@ import com.soliscode.simulator.app.market.MarketProcess;
 import com.soliscode.simulator.app.market.MarketProcessException;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.Deployment;
+import com.soliscode.simulator.config.InstrumentFigures;
+import com.soliscode.simulator.report.ReportSettings;
 
 /**
  * One run of a scenario bundle, from nothing to nothing (F-010 R-07):
@@ -67,7 +67,6 @@ public final class BundleRun {
     public static final String SUMMARY = "summary.txt";
 
     private static final Logger LOG = LoggerFactory.getLogger(BundleRun.class);
-    private static final DateTimeFormatter RUN_ID_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private final Bundle bundle;
     private final ScenarioRunner.Options options;
@@ -96,14 +95,14 @@ public final class BundleRun {
                      final Function<ArtioMarketLink.Address, MarketLink> marketsArg, final StopSignal stopArg,
                      final Clock clockArg) {
         this.bundle = Objects.requireNonNull(bundleArg, "bundle");
-        this.options = Objects.requireNonNull(optionsArg, "options")
-                .withSessionNames(scenario -> bundle.sessionNames());
+        Objects.requireNonNull(optionsArg, "options");
         this.markets = Objects.requireNonNull(marketsArg, "markets");
         this.stop = Objects.requireNonNull(stopArg, "stop");
         this.clock = Objects.requireNonNull(clockArg, "clock");
         final String scenarioId = bundle.scenario().id();
-        final String stem = scenarioId + "-" + LocalDateTime.now(clock).format(RUN_ID_TIME);
-        this.runDirectory = createRunDirectory(runsDirectory, stem);
+        this.runDirectory = RunDirectories.create(runsDirectory, scenarioId, clock);
+        this.options = optionsArg.withSessionNames(scenario -> bundle.sessionNames())
+                .withReport(reportSettings(optionsArg.report(), runDirectory, bundle));
         final String runId = runDirectory.getFileName().toString();
         this.status = new AtomicReference<>(new RunStatus(runId, bundle.directory().toString(), scenarioId,
                 RunState.CREATED, clock.instant(), runDirectory.toString(), bundle.deployment().launch() != null,
@@ -111,21 +110,25 @@ public final class BundleRun {
                 0, null));
     }
 
-    private static Path createRunDirectory(final Path runsDirectory, final String stem) {
-        try {
-            Files.createDirectories(runsDirectory);
-            for (int n = 1; ; n++) {
-                final Path candidate = runsDirectory.resolve(n == 1 ? stem : stem + "-" + n);
-                try {
-                    return Files.createDirectory(candidate);
-                } catch (final FileAlreadyExistsException e) {
-                    // Another run started in the same second: take the next name.
-                }
+    /**
+     * Every run of a bundle reports on its instruments (F-010 R-08), into
+     * its own directory, beside the bundle's instrument table: the given
+     * settings' intervals, or the defaults.
+     */
+    private static ReportSettings reportSettings(final @Nullable ReportSettings given, final Path directory,
+                                                 final Bundle bundle) {
+        Map<String, Map<String, String>> targets = Map.of();
+        final Path table = bundle.table();
+        if (table != null) {
+            try {
+                targets = InstrumentFigures.read(table);
+            } catch (final IOException e) {
+                LOG.warn("Cannot read {} for the report's targets: {}", table, e.getMessage());
             }
-        } catch (final IOException e) {
-            throw new IllegalStateException("cannot create a run directory under " + runsDirectory + ": "
-                    + e.getMessage(), e);
         }
+        final ReportSettings defaults = ReportSettings.in(directory, targets);
+        return given == null ? defaults : new ReportSettings(directory, given.intervalNanos(),
+                given.returnIntervalNanos(), given.sessionNanos(), targets);
     }
 
     /** What the run is doing now. */

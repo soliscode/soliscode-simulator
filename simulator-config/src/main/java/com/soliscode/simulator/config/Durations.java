@@ -6,7 +6,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Durations as scenario files write them: {@code 100ms}, {@code 30s}, {@code 6h30m}, {@code 7d}. */
-final class Durations {
+public final class Durations {
 
     private static final Pattern PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ns|us|ms|s|m|h|d)");
     private static final Map<String, Long> NANOS_PER_UNIT = Map.of(
@@ -39,7 +39,7 @@ final class Durations {
      *
      * @return the duration, or {@code -1} if the text is not one
      */
-    static long parseNanos(final String text) {
+    public static long parseNanos(final String text) {
         final Matcher part = PART.matcher(text.trim());
         double nanos = 0.0;
         int end = 0;

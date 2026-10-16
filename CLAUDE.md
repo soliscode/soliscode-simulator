@@ -61,7 +61,7 @@ Key files:
 | [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
 | [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
 | [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is partly built: bundles, instrument tables, relative parameters, the NASDAQ Mini bundle, `up`, which starts the market, and an admin interface on the webui framework are; the report is not. It says which at its head |
+| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is built but for the checks of its acceptance bands through `up`: bundles, instrument tables, relative parameters, the NASDAQ Mini bundle, `up`, which starts the market, the per-instrument report, and an admin interface on the webui framework. It says which at its head |
 
 ### Navigation Rules
 
@@ -233,7 +233,7 @@ Prior approval on a different task **does not transfer**. If a gate fires on cod
 2. Offer three options: (a) fix in-line, (b) open a focused cleanup task in `BOARD.md`, (c) accept a narrow time-boxed suppression.
 3. Default recommendation is (b). If (c) is chosen, the suppression **must** be paired with a `BOARD.md` task whose acceptance criteria include removing it — no bare suppressions.
 
-ErrorProne and NullAway are tightened *module by module*: a module opts in with an empty `.errorprone` file in its root directory (today `simulator-agent-api`, `simulator-kernel`, `simulator-connector`; check with `ls -a simulator-*/.errorprone`). The root POM has no `errorprone.severity` or `errorprone.warnings.only` property, so the second flag in the table has nothing to act on here; the prohibition stands, and no way to demote the checks may be added. A module that has not opted in is still held to Checkstyle, and code written there should be written as if the other two applied.
+ErrorProne and NullAway are tightened *module by module*: a module opts in with an empty `.errorprone` file in its root directory (today `simulator-agent-api`, `simulator-kernel`, `simulator-connector`, `simulator-report`; check with `ls -a simulator-*/.errorprone`). The root POM has no `errorprone.severity` or `errorprone.warnings.only` property, so the second flag in the table has nothing to act on here; the prohibition stands, and no way to demote the checks may be added. A module that has not opted in is still held to Checkstyle, and code written there should be written as if the other two applied.
 
 ErrorProne findings print with an `errorprone.info` link and no `[WARNING]` prefix. Count them with `grep -c 'errorprone.info' <build log>`; searching for `WARNING` misses them.
 
@@ -268,7 +268,8 @@ Fifteen Maven modules. The dependency graph, and what each module holds in detai
 | `simulator-admin-ui` | The admin interface's webui plugins, a shaded `-plugin` jar, and its application definition in `webui/`. Talks to `serve` over HTTP only and depends on no simulator module |
 | `simulator-cli` | `SimulatorCli`: the `validate` and `run` commands |
 | `simulator-integration-test` | End-to-end tests against the market embedded in the test JVM |
-| `simulator-api`, `simulator-control`, `simulator-metrics`, `simulator-report`, `simulator-dashboards` | Empty: a `package-info.java` each, reserved for parts of the design that are not built |
+| `simulator-report` | The per-instrument report of a run (F-010 R-08): `MarketTape`, which records each instrument's book and trades from the events the agents receive, and `ReportWriter`, which writes `report.csv`, `report-intervals.csv`, and `report.txt` to the run directory |
+| `simulator-api`, `simulator-control`, `simulator-metrics`, `simulator-dashboards` | Empty: a `package-info.java` each, reserved for parts of the design that are not built |
 
 ## Critical Design Constraints
 

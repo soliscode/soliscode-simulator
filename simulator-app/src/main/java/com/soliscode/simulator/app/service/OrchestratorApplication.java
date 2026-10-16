@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Bean;
 import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunner;
+import com.soliscode.simulator.report.ReportSettings;
 
 /**
  * The orchestrator service (F-010, T-0065): the simulator's first Spring
@@ -45,10 +46,12 @@ public class OrchestratorApplication {
     RunService runService(@Value("${simulator.service.bundles}") final String bundles,
                           @Value("${simulator.service.runs}") final String runs,
                           @Value("${simulator.service.step-ms:50}") final long stepMs,
+                          @Value("${simulator.service.report-every-nanos:300000000000}") final long reportEvery,
                           final Function<ArtioMarketLink.Address, MarketLink> markets) {
         return new RunService(Path.of(bundles), Path.of(runs),
-                ScenarioRunner.Options.defaults().withStepNanos(stepMs * 1_000_000L), markets,
-                Clock.systemDefaultZone());
+                ScenarioRunner.Options.defaults().withStepNanos(stepMs * 1_000_000L)
+                        .withReport(ReportSettings.in(Path.of(runs), Map.of()).withIntervalNanos(reportEvery)),
+                markets, Clock.systemDefaultZone());
     }
 
     /**
@@ -65,6 +68,16 @@ public class OrchestratorApplication {
     public static ConfigurableApplicationContext start(final int port, final Path bundles, final Path runs,
                                                        final long stepMs,
                                                        final Function<ArtioMarketLink.Address, MarketLink> markets) {
+        return start(port, bundles, runs, stepMs, ReportSettings.DEFAULT_INTERVAL_NANOS, markets);
+    }
+
+    /**
+     * As {@link #start(int, Path, Path, long, Function)}, with the
+     * interval at which each run writes its report.
+     */
+    public static ConfigurableApplicationContext start(final int port, final Path bundles, final Path runs,
+                                                       final long stepMs, final long reportEveryNanos,
+                                                       final Function<ArtioMarketLink.Address, MarketLink> markets) {
         Objects.requireNonNull(markets, "markets");
         final SpringApplication application = new SpringApplicationBuilder(OrchestratorApplication.class)
                 .web(WebApplicationType.SERVLET)
@@ -74,6 +87,7 @@ public class OrchestratorApplication {
                         "simulator.service.bundles", bundles.toAbsolutePath().toString(),
                         "simulator.service.runs", runs.toAbsolutePath().toString(),
                         "simulator.service.step-ms", Long.toString(stepMs),
+                        "simulator.service.report-every-nanos", Long.toString(reportEveryNanos),
                         "spring.main.banner-mode", "off",
                         "management.endpoints.web.exposure.include", "health"))
                 .initializers(context -> context.getBeanFactory().registerSingleton("markets", markets))

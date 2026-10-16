@@ -65,6 +65,10 @@ Each `up` makes a run directory under `--runs` (default `runs`, relative to the 
 
 The command's own output is `run`'s: on success the summary, on standard output, and exit 0, whether the run reached its duration or was stopped; on failure one line on standard error, `cannot run <bundle>: <why>`, and exit 1. When the market is the cause (it could not be started, was not ready in time, or exited during the run), the line is followed by the last 20 lines of the market's log, or a note that the log is empty. An interrupt or termination signal ends the run in order, as for `run`.
 
+### R-12 — A run reports on its instruments
+
+Added by [F-010](../010-scenario-bundles/requirements.md) R-08 (T-0058). `run`, `up`, and the runs of `serve` write a per-instrument report of what the market did ([api-contracts.md](../../system/api-contracts.md) 6.8) to the run's directory, every `--report-every` of simulated time (default `5m`) and at the end. For `run` the directory is `<runs>/<scenario id>-<time>` (`--runs`, default `runs`), made when the report is first written; a run refused before its agents start writes none. What `run` prints is unchanged.
+
 ### R-11 — `serve` runs the orchestrator service
 
 Added by T-0065 ([F-010 design](../010-scenario-bundles/design.md), "The admin interface"). `simulator serve [--port <n>] [--bundles <dir>] [--runs <dir>] [--step-ms <n>]` starts the orchestrator service the admin interface talks to, on 127.0.0.1 (port default 8095), and prints `Orchestrator service on http://127.0.0.1:<port>/api, running bundles from <dir>; interrupt to stop`. It runs bundles from `--bundles` (default `scenarios`) on request, one at a time ([api-contracts.md](../../system/api-contracts.md) 6.7). An interrupt or termination signal stops every run it holds, and the markets they started, then exits 0. A port already in use fails at once with exit 1. Tested by `SimulatorCliTest` and `OrchestratorServiceTest`.
@@ -114,7 +118,7 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 | `--step-ms` | `50` | Simulated time per pacing step, 1 to 60000. |
 | `--md-requests` | `per-instrument` | How a subscription to several instruments is requested: `per-instrument`, one market-data request for each; or `combined`, one for all, for a market that serves every symbol a request names ([F-003 R-07](../003-market-connector/requirements.md)). |
 
-`up` takes `--step-ms` as `run` does, and `--runs <dir>`, where run directories are made (default `runs`).
+`up` takes `--step-ms` as `run` does, and `--runs <dir>`, where run directories are made (default `runs`). `run`, `up`, and `serve` take `--report-every <duration>` (default `5m`), and `run` takes `--runs` too (R-12).
 
 Exit status: 0 for a valid scenario or a completed run, 1 for an invalid scenario or a run that could not start, 2 for a wrong command line.
 

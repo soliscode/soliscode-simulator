@@ -58,6 +58,8 @@
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-app</artifactId><scope>test</scope></dependency>
         <!-- The run command, driven end to end against the embedded market (F-008). -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-cli</artifactId><scope>test</scope></dependency>
+        <!-- The market tape and report (T-0058), checked against the fill ledger. -->
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-report</artifactId><scope>test</scope></dependency>
         <!-- The admin interface (T-0065): AdminUiBrowserTest loads this module's shaded -plugin jar into
              the webui monolith; the dependency orders the reactor so the jar is built first. -->
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-admin-ui</artifactId><version>${project.version}</version><scope>test</scope></dependency>

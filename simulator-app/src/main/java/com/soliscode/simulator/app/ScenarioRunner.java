@@ -10,11 +10,13 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.LifecycleState;
+import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
@@ -23,6 +25,9 @@ import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
 import com.soliscode.simulator.kernel.WallClockPacer;
+import com.soliscode.simulator.report.MarketTape;
+import com.soliscode.simulator.report.ReportSettings;
+import com.soliscode.simulator.report.ReportWriter;
 
 /**
  * Runs a loaded scenario in one process against a market that is
@@ -89,6 +94,9 @@ public final class ScenarioRunner {
         final DefaultScheduler scheduler = new DefaultScheduler();
         final ForkJoinPool pool = new ForkJoinPool(options.kernelThreads());
         final List<MarketConnector> connectors = new ArrayList<>();
+        final ReportSettings reporting = options.report();
+        MarketTape tape = null;
+        boolean started = false;
         try {
             if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED) {
                 throw new ScenarioRunException("scenario " + scenario.id() + " asks for time_mode ACCELERATED, "
@@ -96,12 +104,14 @@ public final class ScenarioRunner {
             }
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final FillTally tally = new FillTally(kernel);
+            tape = reporting == null ? null : tape(scenario, tally, scheduler, reporting);
+            final MailboxSink sink = tape == null ? tally : tape;
             final List<String> names = options.sessionNames().apply(scenario);
             final int[] next = {0};
-            final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), tally,
+            final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
                     (population, index) -> {
                         final AgentId id = new AgentId(names.get(next[0]++));
-                        final MarketConnector connector = link.open(id, kernel.handleFor(id), tally);
+                        final MarketConnector connector = link.open(id, kernel.handleFor(id), sink);
                         connectors.add(connector);
                         return connector;
                     });
@@ -112,6 +122,12 @@ public final class ScenarioRunner {
                 kernel.register(member.agent());
             }
             local.startObservations();
+            started = true;
+            if (tape != null && reporting != null) {
+                reportEvery(scheduler, tape, new ReportWriter(reporting.directory(), reporting.targets()),
+                        reporting.intervalNanos());
+                LOG.info("Scenario {}: reporting on its instruments to {}", scenario.id(), reporting.directory());
+            }
 
             final long duration = scenario.durationNanos() == null ? Long.MAX_VALUE : scenario.durationNanos();
             final long simulated = new WallClockPacer(scheduler, options.stepNanos(), wallClock)
@@ -127,6 +143,13 @@ public final class ScenarioRunner {
         } finally {
             for (final MarketConnector connector : connectors) {
                 quietly("disconnect " + connector.agentId().value(), connector::disconnect);
+            }
+            // Once the sessions are logged out, so that it counts every fill the summary does, and
+            // before the link closes, which a dead FIX runtime can keep from returning.
+            final MarketTape ended = tape;
+            if (started && ended != null && reporting != null) {
+                new ReportWriter(reporting.directory(), reporting.targets())
+                        .write(ended.report(scheduler.currentTime(), true), true);
             }
             quietly("close market link", link::close);
             pool.shutdownNow();
@@ -158,6 +181,35 @@ public final class ScenarioRunner {
     private static boolean hasStopped(final TradingAgent agent) {
         final LifecycleState state = agent.state();
         return state == LifecycleState.STOPPED || state == LifecycleState.FAILED;
+    }
+
+    /** The market tape for a run that reports, in front of the fill tally. */
+    private static MarketTape tape(final Scenario scenario, final MailboxSink next, final DefaultScheduler scheduler,
+                                   final ReportSettings reporting) {
+        final List<String> symbols = new ArrayList<>();
+        final List<Double> ticks = new ArrayList<>();
+        for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
+            symbols.add(instrument.id());
+            ticks.add(instrument.tickSize());
+        }
+        return new MarketTape(next, symbols, ticks, scheduler.currentTime(), reporting.returnIntervalNanos(),
+                reporting.sessionNanos());
+    }
+
+    /**
+     * Write the report every interval of simulated time, on the pacing
+     * thread; each report ends an interval. A failure to write is logged by
+     * the writer and the run goes on.
+     */
+    private static void reportEvery(final DefaultScheduler scheduler, final MarketTape tape,
+                                    final ReportWriter writer, final long intervalNanos) {
+        scheduler.scheduleAt(scheduler.currentTime() + intervalNanos, new Runnable() {
+            @Override
+            public void run() {
+                writer.write(tape.report(scheduler.currentTime(), true), true);
+                scheduler.scheduleAt(scheduler.currentTime() + intervalNanos, this);
+            }
+        });
     }
 
     /** Every agent as it is now; safe from any thread, since it reads only atomics. */
@@ -240,9 +292,11 @@ public final class ScenarioRunner {
      * @param stopTimeoutNanos   how long to wait for agents to stop
      *                           before logging their sessions out anyway
      * @param kernelThreads      threads that run agent handlers
+     * @param report             how the run reports on its instruments
+     *                           (F-010 R-08), or {@code null} for no report
      */
     public record Options(Function<Scenario, List<String>> sessionNames, long stepNanos, long stopTimeoutNanos,
-                          int kernelThreads) {
+                          int kernelThreads, @Nullable ReportSettings report) {
 
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         public static final long DEFAULT_STEP_NANOS = 50_000_000L;
@@ -259,7 +313,7 @@ public final class ScenarioRunner {
         /** Sessions {@code SIM_AGENT1}, {@code SIM_AGENT2}, ... and 50 ms steps. */
         public static Options defaults() {
             return new Options(numbered(DEFAULT_SESSION_PREFIX, 1), DEFAULT_STEP_NANOS, DEFAULT_STOP_TIMEOUT_NANOS,
-                    DEFAULT_KERNEL_THREADS);
+                    DEFAULT_KERNEL_THREADS, null);
         }
 
         /** Agents named by a prefix and a running number from {@code firstNumber}. */
@@ -269,11 +323,16 @@ public final class ScenarioRunner {
 
         /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
         public Options withSessionNames(final Function<Scenario, List<String>> names) {
-            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads);
+            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report);
         }
 
         public Options withStepNanos(final long nanos) {
-            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads);
+            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report);
+        }
+
+        /** Report on the instruments as the settings say. */
+        public Options withReport(final @Nullable ReportSettings settings) {
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings);
         }
 
         private static Function<Scenario, List<String>> numbered(final String prefix, final int firstNumber) {

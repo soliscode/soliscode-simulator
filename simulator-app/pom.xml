@@ -18,6 +18,7 @@
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-config</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-controller</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-metrics</artifactId></dependency>
+        <dependency><groupId>com.soliscode</groupId><artifactId>simulator-report</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.dataformat</groupId><artifactId>jackson-dataformat-yaml</artifactId></dependency>
         <!-- Kept by decision (T-0046), though no class here imports Spring. They
