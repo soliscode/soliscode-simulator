@@ -4,6 +4,33 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0067
+
+id: T-0067
+feature: F-002 Agent kernel / F-003 MarketConnector / F-008 Running a scenario
+component: simulator-app + simulator-kernel + simulator-connector + docs
+tags: kernel, connector, logging, lifecycle
+blocked-by: []
+created: 2026-10-16
+updated: 2026-10-16
+
+**Stop the connector's first session-state events arriving before their agent is registered**
+
+Every run logs `WARN AgentKernel - Dropping event for unknown agent SIM_AGENTn: SessionStateEvent`, twice per agent, seen when `run` was first run from the command line (T-0060); it is now on standard error, but it reads as a fault on a run that has none. `ScenarioRunner` opens every agent's connector before it registers any agent with the kernel (F-008 R-04: no agent starts unless all are connected). Opening a connector takes it through `connect()` to `CONNECTING` and then, as each session is reported up, to `READY`, and each transition enqueues a `SessionStateEvent` into the agent's mailbox (`ArtioMarketConnector.transitionTo`). The agent is not in the kernel yet, so `AgentKernel.enqueue` drops both events with a WARN. The consequence beyond the log is that no agent ever receives its connector's first `READY`; agents learn their connector's state from later transitions only (a drop to `DEGRADED`, a reconnect). Whether anything should depend on that first event is part of the decision.
+
+Outcome (2026-10-16): Decided with the user: hold and deliver. An agent is told the `READY` it reached before starting, after its `onStart`. `ScenarioRunner` calls `AgentKernel.expect(id)` for each agent before opening its connector. The kernel holds what is sent to an expected agent, in the order sent, and hands it to the agent's mailbox on registration, before the agent's slot can be found by a producer, so nothing sent later overtakes it. The first version handed the held events over after the slot was published, and the race test caught later events arriving ahead of them. The start guard of T-0061 keeps them until `onStart` has returned. An event for an agent neither registered nor expected is dropped and counted (`droppedForUnknownAgents`), and logged once per agent. F-002 (R-03 paragraph, AC-13, two rows of the design's error table), F-003 R-04, F-008 R-04, and the domain model say so.
+
+`AgentKernelExpectTest` covers held events arriving after the start and in order, 20,000 events racing the registration each arriving once and in order, an unannounced agent's events counted, and expecting an agent already registered. `ScenarioRunnerTest` has a connector that sends as it opens, and its agent sees the result. `CommandLineOutputTest` asserts that a run logs no WARN or ERROR line from the kernel or the connector.
+
+The first verify failed in `AdminUiBrowserTest`: the webui shell never connected. It failed the same way on main, while `../webui` was being changed (Vite 8). T-0068 and W-6 were filed so that the build stops reading that checkout. Once the webui project was stable, its jars and the shell for port 8090 were rebuilt from its clean `main` (`606bf5a1`), and the verify passed: 7 min 45 s, `AdminUiBrowserTest` 4 of 4, 0 ErrorProne findings.
+
+Acceptance criteria:
+- [x] A run whose agents all connect logs no WARN or ERROR line from the kernel or the connector, which `CommandLineOutputTest` or another test asserts on standard error
+- [x] What an agent is told of its connector's state at start is decided and stated in F-002 or F-003: either it receives the `READY` it reached before starting, delivered after `onStart` (the kernel's start guard, T-0061, queues it), or it is told nothing and reads the state from its connector, and the event is not sent
+- [x] An event addressed to an agent the kernel has never heard of is still reported, once per agent rather than per event, so that a real misrouting is not hidden
+- [x] Unit tests cover the order of opening and registering, and the integration tests that check what `run` prints still pass
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0060
 
 id: T-0060

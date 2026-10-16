@@ -71,6 +71,9 @@ final class CommandLineOutputTest {
                 .isNotEmpty().allSatisfy(line -> assertThat(line).startsWith("  SIM_AGENT"));
         assertThat(output.err).as("the log, on standard error")
                 .contains("INFO  [").contains("ScenarioRunner").doesNotContain("DEBUG");
+        assertThat(output.err.lines())
+                .as("no warning or error from the kernel or the connector on a run where every agent connects (T-0067)")
+                .noneMatch(line -> line.matches(".*(WARN|ERROR) .*(simulator\\.kernel|c\\.s\\.s\\.c\\.|connector).*"));
     }
 
     @Test

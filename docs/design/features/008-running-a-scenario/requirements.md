@@ -28,7 +28,7 @@ Agents are numbered in the scenario's order: populations in file order, and with
 
 ### R-04 — No agent starts unless every agent is connected
 
-`run` first checks that both of the market's ports accept a connection. It then opens every agent's sessions, one agent after another. If a port cannot be reached, or any session does not log on, the run is refused: the sessions already opened are logged out, the message names what failed, and the exit status is 1. No agent has been started and no order sent.
+`run` first checks that both of the market's ports accept a connection. It then opens every agent's sessions, one agent after another. If a port cannot be reached, or any session does not log on, the run is refused: the sessions already opened are logged out, the message names what failed, and the exit status is 1. No agent has been started and no order sent. Each agent is announced to the kernel before its sessions are opened, so what its connector sends before the agent is registered, its first `READY` among it, reaches it after its `onStart` (F-002 R-03, T-0067).
 
 ### R-05 — Simulated time keeps step with the wall clock
 

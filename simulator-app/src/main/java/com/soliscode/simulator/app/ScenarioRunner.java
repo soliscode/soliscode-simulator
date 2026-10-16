@@ -119,6 +119,9 @@ public final class ScenarioRunner {
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
                     (population, index) -> {
                         final AgentId id = new AgentId(names.get(next[0]++));
+                        // The connector reports its state as it opens, before the agent is registered:
+                        // the kernel holds that for the agent until after its onStart (T-0067).
+                        kernel.expect(id);
                         final MarketConnector connector = link.open(id, kernel.handleFor(id), sink);
                         connectors.add(connector);
                         return connector;

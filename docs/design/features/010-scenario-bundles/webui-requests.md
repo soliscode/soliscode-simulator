@@ -13,6 +13,7 @@ What was used: the framework's installed `0.1.0-SNAPSHOT` (host SPI 0.5.0, actio
 | W-3 The stock REST plugin serves no pull table and cannot template a path | Proposed change | Two plugins of the simulator's own |
 | W-4 A shell and a monolith from different builds fail silently | Report | The shell rebuilt from the same checkout as the monolith, as the browser test requires |
 | W-5 The framework is not published, and the monolith and the shell must come from matching builds | Known (#208) | A local install, as the market does |
+| W-6 Numbered releases of the SPI jars, the monolith, and the built shell, installable beside each other | Proposed change (asked 2026-10-16) | Nothing yet: the simulator builds and tests against the live checkout, and a rebuild there breaks its `verify` (T-0068) |
 
 ## W-1 — An action plugin cannot refresh a data source's tables
 
@@ -47,3 +48,18 @@ What was used: the framework's installed `0.1.0-SNAPSHOT` (host SPI 0.5.0, actio
 **Seen.** The framework is not published (#208), so `simulator-admin-ui` builds against a local `mvn -P consumer-artifacts install` of `../webui`, which the simulator's build now needs as it needs the market's. The monolith jar, the SPI jar, and the client bundle must come from matching builds (W-4), and nothing checks that they do. The simulator's browser test takes the monolith and the shell from the same checkout (`../webui`) for that reason.
 
 **Asked.** A version stamp the shell and the monolith exchange on connecting, refused clearly when they differ, would have turned W-4's timeout into a message.
+
+## W-6 — Numbered releases a consumer can pin
+
+**Seen.** On 2026-10-16 the simulator's `verify` failed in `AdminUiBrowserTest`: the shell stayed at `init` and never connected to the monolith. It failed the same way on the simulator's main branch, so nothing in the simulator had changed. The webui checkout had uncommitted changes to the Vite configuration and `package.json` of several client packages, and its shell (`client/apps/demo/dist`) and monolith jar (`server/webui-monolith-app/target`) had been rebuilt minutes before, at 11:53 and 11:57. The simulator reaches the framework in two ways, and both follow whatever the checkout holds at the time: `simulator-admin-ui` compiles against `0.1.0-SNAPSHOT` in `~/.m2`, which any `mvn install` in `../webui` replaces, and the browser test runs the monolith jar from `target/`, the shell from `dist/`, and `vite` from the checkout's `node_modules`. Work in progress in the framework therefore breaks the simulator's build. The simulator met the same problem with the market and solved it by pinning numbered market releases (T-0056).
+
+**Proposed.** Numbered releases (`0.N.M`), each installable into the local Maven repository with one command and never replaced once made, carrying everything a consumer needs at one version:
+- the SPI and common jars a plugin compiles against (`webui-datasource-spi`, `webui-common`), and the test kit (`webui-datasource-tck`, `webui-plugin-host`, `webui-metadata`);
+- the monolith as an executable boot jar, a classifier of its own as the market's `market-app` has (`webui-monolith-app-<version>-boot.jar`);
+- the built shell as an artifact (for example `webui-shell-<version>.zip` holding `dist/`), built for a gateway URL given when it is served, not when it is built, or with the gateway port in its name, and servable without the checkout's `node_modules`: by the monolith itself, or by any static file server with the CSP it needs stated;
+- a list of releases with what each changed, as the market's `RELEASES.md` has.
+
+With W-4's version stamp, a shell and a monolith from one release would also be known to match.
+
+**Meanwhile.** Nothing; the simulator's browser test needs a consistent checkout. T-0068 in the simulator moves it to a pinned release once one exists.
+

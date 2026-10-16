@@ -25,6 +25,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.kernel.WallClockPacer;
@@ -207,6 +208,30 @@ final class ScenarioRunnerTest {
     }
 
     @Test
+    void whatAConnectorSendsAsItOpensShouldReachTheAgentOnceItStarts() {
+        // The run opens every connector before it registers any agent (R-04), and a connector reports as it
+        // opens. A fill sent then, on an order the agent does not know, shows in its position if it arrived.
+        link.fillOnOpen = 7L;
+        final Scenario quiet = ScenarioLoader.parse("test", """
+                schema_version: 1
+                scenario: { id: opening, duration: 1s }
+                instruments:
+                  - { id: AAPL, starting_price: 100 }
+                populations:
+                  idle:
+                    kind: NoiseAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { wakeup_rate_hz: 0.001, order_size: 5, order_type: LIMIT }
+                """);
+
+        final RunSummary summary = runner().run(quiet, link, stop);
+
+        assertThat(summary.agents().get(0).positions()).as("held for the agent until it was registered")
+                .containsEntry("AAPL", 7L);
+    }
+
+    @Test
     void shouldRefuseAcceleratedTime() {
         assertThatThrownBy(() -> runner().run(scenario(", duration: 1s, time_mode: ACCELERATED"), link, stop))
                 .isInstanceOf(ScenarioRunException.class)
@@ -279,6 +304,8 @@ final class ScenarioRunnerTest {
         private final List<Consumer<String>> lostListeners = new CopyOnWriteArrayList<>();
         private String failOn = "";
         private String breakOrdersOf = "";
+        /** A fill, on an order the agent never sent, delivered as the connector opens; none if zero. */
+        private long fillOnOpen;
 
         @Override
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
@@ -286,6 +313,10 @@ final class ScenarioRunnerTest {
                 throw new ScenarioRunException("could not log on the sessions of " + agent.value());
             }
             log.add("open " + agent.value());
+            if (fillOnOpen > 0L) {
+                mailbox.enqueue(agent, new ExecutionReportEvent(0L, new ClOrdId("BEFORE-START"), null, "AAPL",
+                        Side.BUY, ExecType.FILL, 0L, fillOnOpen, fillOnOpen, 100L, null));
+            }
             return new FakeConnector(agent, mailbox, fillsSent, agent.value().equals(breakOrdersOf));
         }
 
