@@ -4,6 +4,37 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0050
+
+id: T-0050
+feature: F-003 MarketConnector (failed first logon)
+component: simulator-connector + docs
+tags: connector, logon, cleanup, sessions
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-16
+
+**Log out the order-entry session when the market-data logon of the same connector fails**
+
+`ArtioConnectorBootstrap.createSplitConnector` logs on the order-entry session, then the market-data session. If the second logon fails it throws `ArtioInitiationException`, and the order-entry session that did log on is left as it is: no connector was created, so nothing owns it, and it stays logged on at the market until the bootstrap is closed. Seen in T-0045, in `ScenarioRunSmokeTest.startsNoAgentWhenASessionCannotLogOn`: the market received that session's Logout about ten seconds after the bootstrap began closing, when Artio's engine shut down, and recorded a remote disconnect. F-003 R-05 states this as it is. A caller that keeps the bootstrap open after such a failure, to retry or to carry on with other agents, holds a session at the market that belongs to no agent, and with it the session name.
+
+Outcome (2026-10-16): `createSplitConnector` and `createSharedConnector` now keep the sender of each session as it logs on, and if a later logon, or anything in making and wiring the connector, throws, they log each of those sessions out before the exception goes on (`logOutAbandoned`). Each session is taken out of the route map and sent a `Logout` through its sender. The method then waits for it to disconnect, and closes it at the logout timeout if the market has not answered. The exception thrown is still the one that ended the creation, so it still names the failed logon. `FailedLogonCleanupTest`, against the embedded market, covers four cases with the bootstrap open throughout:
+- a market-data logon to a mute port after order entry has logged on: order entry is gone from the market at once, and the same agent's connector is then created on the same bootstrap
+- a mailbox that refuses events, so creation fails after both logons: neither session is left
+- the same failure in shared mode: its one session is logged out
+- a shared logon that fails: no connection is left open
+
+Each "no session" check must hold for a full second, because the market registers a session a moment after logon. Run against the old bootstrap, the first three cases fail. F-003 R-05, the design's session lifecycle and error table (with a new row for a failure after the logons), and AC-33 are updated.
+
+Acceptance criteria:
+- [x] When any logon of a connector being created fails, every session of that connector that had logged on is logged out (F-003 R-09: a Logout, and the logout timeout) before the factory method throws or as part of it, and the exception still says which logon failed and why
+- [x] The same holds for a failure after the logons: if constructing or wiring the connector throws, no session is left logged on
+- [x] After such a failure the same agent's connector can be created again on the same bootstrap, once the market accepts the session name again
+- [x] In shared mode, which has one session, a failed logon leaves nothing behind either; this is checked, not assumed
+- [x] Unit or integration tests cover a market-data logon that fails after order entry has logged on, and assert that the market has no session of the agent's left well before the bootstrap is closed
+- [x] F-003 R-05 and the design's error table say what now happens, and the sentence that the session "stays logged on until the bootstrap is closed" is removed
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0066
 
 id: T-0066
