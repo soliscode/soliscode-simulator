@@ -22,6 +22,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 import com.soliscode.simulator.agents.core.NoiseAgent;
+import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -30,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * per connector as the kernel's per-agent guard allows, submit orders
  * as fast as they can while the Artio library thread polls and sends
  * its own session traffic. All three publish through the one outbound
- * publication the {@code FixLibrary} owns.
+ * publication the {@code FixLibrary} owns: the bootstrap runs one
+ * library here, so that both connectors' sessions belong to it.
  *
  * <p>Before sends and polls were serialised this corrupted Artio's
  * shared outbound encoder and surfaced as an {@code
@@ -53,8 +55,9 @@ final class ConcurrentSendStressTest {
     @BeforeEach
     void start() {
         // The market logs a WARN per order it rejects on its exposure limit;
-        // at this volume that is thousands of lines of no interest here.
-        fixture = TopologyAFixture.start(
+        // at this volume that is thousands of lines of no interest here. One
+        // library, so that both connectors and its poll share it (T-0062).
+        fixture = TopologyAFixture.start(ArtioConnectorBootstrap.BootstrapConfig.defaults().withLibraries(1),
                 "--logging.level.com.soliscode.market.session.ArtioMarketAcceptor=ERROR");
     }
 

@@ -4,6 +4,11 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
+import org.jspecify.annotations.Nullable;
+
+import com.soliscode.simulator.connector.LibraryLockTimes;
+import com.soliscode.simulator.kernel.WallClockPacer;
+
 /** What one scale measurement found (T-0054). Filled in by {@link ScaleHarness}; plain fields, one writer. */
 final class ScaleResult {
 
@@ -14,7 +19,11 @@ final class ScaleResult {
             + "connectors_not_ready,worst_backlog,be_dropped,worst_be_dropped,handler_errors,mean_lock_queue,"
             + "peak_lock_queue,heap_mb,gc_ms,cores_kernel,cores_poll,cores_scheduler,cores_market_jvm,"
             + "makers_sent_per_s_each,market_resting_orders,market_order_pool,system_load,"
-            + "market_queue";
+            + "market_queue,sched_working_s,sched_sends,sched_send_s,most_behind_s,busy_polls,poll_fragments,"
+            + "poll_held_s,poll_wait_s,longest_poll_held_ms,lock_sends,send_wait_s,send_held_s,"
+            + "longest_send_wait_ms,acked,mean_ack_us,slowest_ack_ms,acks_over_10ms";
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
+    private static final double NANOS_PER_MILLI = 1_000_000.0;
 
     long marketStartMillis;
     long connectMillis;
@@ -54,6 +63,18 @@ final class ScaleResult {
     long fewestMarketDataInInterval = -1L;
     /** Instruments with a two-sided book whose book never changed after settling, or none quoted. */
     int unchangedInstruments;
+    /** How the scheduler's thread kept pace with the wall clock. */
+    WallClockPacer.@Nullable Pacing pacing;
+    /** Sends made on the scheduler's thread, from wakeups, and their time, lock wait included. */
+    long schedulerSends;
+    double schedulerSendSeconds;
+    /** The library lock over the run. */
+    LibraryLockTimes.@Nullable Snapshot locks;
+    /** Orders, cancels, and replaces whose first report came back, and how long that took. */
+    long acknowledged;
+    double meanAckMicros;
+    double slowestAckMillis;
+    long acksOver10Millis;
 
     private final ScaleRun run;
 
@@ -92,7 +113,57 @@ final class ScaleResult {
                 worstMustDeliverBacklog, bestEffortDropped, worstBestEffortDropped, handlerErrors, meanLockQueue,
                 peakLockQueue, heapUsedMegabytes, gcMillis, cores("sim-kernel"), cores("sim-poll"),
                 cores("sim-scheduler"), cores("market-and-jvm"), makerSentPerSecondEach(),
-                run.marketRestingOrders(), run.marketOrderPool(), systemLoadAverage, run.marketQueue());
+                run.marketRestingOrders(), run.marketOrderPool(), systemLoadAverage, run.marketQueue())
+                + String.format(Locale.ROOT,
+                ",%.2f,%d,%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f,%d,%.2f,%.2f,%.2f,%d,%.1f,%.1f,%d",
+                schedulerWorkingSeconds(), schedulerSends, schedulerSendSeconds, mostBehindSeconds(),
+                lock().busyPolls(), lock().pollFragments(), lock().busyPollHeldNanos() / NANOS_PER_SECOND,
+                lock().pollWaitNanos() / NANOS_PER_SECOND, lock().longestPollHeldNanos() / NANOS_PER_MILLI,
+                lock().sends(), lock().sendWaitNanos() / NANOS_PER_SECOND, lock().sendHeldNanos() / NANOS_PER_SECOND,
+                lock().longestSendWaitNanos() / NANOS_PER_MILLI, acknowledged, meanAckMicros, slowestAckMillis,
+                acksOver10Millis);
+    }
+
+    private double schedulerWorkingSeconds() {
+        final WallClockPacer.Pacing p = pacing;
+        return p == null ? 0.0 : p.workingNanos() / NANOS_PER_SECOND;
+    }
+
+    private double mostBehindSeconds() {
+        final WallClockPacer.Pacing p = pacing;
+        return p == null ? 0.0 : p.mostBehindNanos() / NANOS_PER_SECOND;
+    }
+
+    private LibraryLockTimes.Snapshot lock() {
+        final LibraryLockTimes.Snapshot l = locks;
+        return l == null ? new LibraryLockTimes.Snapshot(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L) : l;
+    }
+
+    /** Where the time went: the scheduler's thread, the library lock, and the market's answers. */
+    String describeTime() {
+        final LibraryLockTimes.Snapshot l = lock();
+        return String.format(Locale.ROOT,
+                "  scheduler thread: %.1f s of %.1f wall s running steps, %.1f s of it in %d sends (%.0f us each);"
+                        + " furthest behind %.1f s%n"
+                        + "  library lock, polls: %d that read %d fragments (%.1f each), held %.1f s (%.0f%% of wall,"
+                        + " %.0f us a poll, %.1f us a fragment, longest %.1f ms), waited %.1f s%n"
+                        + "  library lock, sends: %d, waited %.1f s (%.0f us each, longest %.1f ms), held %.1f s"
+                        + " (%.1f us each)%n"
+                        + "  market's first answer: %d, mean %.0f us, slowest %.1f ms, %d over 10 ms",
+                schedulerWorkingSeconds(), wallSeconds, schedulerSendSeconds, schedulerSends,
+                schedulerSends == 0L ? 0.0 : schedulerSendSeconds * 1e6 / schedulerSends, mostBehindSeconds(),
+                l.busyPolls(), l.pollFragments(),
+                l.busyPolls() == 0L ? 0.0 : l.pollFragments() / (double) l.busyPolls(),
+                l.busyPollHeldNanos() / NANOS_PER_SECOND,
+                wallSeconds == 0.0 ? 0.0 : 100.0 * l.busyPollHeldNanos() / NANOS_PER_SECOND / wallSeconds,
+                l.busyPolls() == 0L ? 0.0 : l.busyPollHeldNanos() / 1_000.0 / l.busyPolls(),
+                l.pollFragments() == 0L ? 0.0 : l.busyPollHeldNanos() / 1_000.0 / l.pollFragments(),
+                l.longestPollHeldNanos() / NANOS_PER_MILLI, l.pollWaitNanos() / NANOS_PER_SECOND,
+                l.sends(), l.sendWaitNanos() / NANOS_PER_SECOND,
+                l.sends() == 0L ? 0.0 : l.sendWaitNanos() / 1_000.0 / l.sends(),
+                l.longestSendWaitNanos() / NANOS_PER_MILLI,
+                l.sendHeldNanos() / NANOS_PER_SECOND, l.sends() == 0L ? 0.0 : l.sendHeldNanos() / 1_000.0 / l.sends(),
+                acknowledged, meanAckMicros, slowestAckMillis, acksOver10Millis);
     }
 
     /** Messages a second from one market maker, averaged over the makers. */
@@ -115,7 +186,7 @@ final class ScaleResult {
                         + " handler errors %d%n"
                         + "  must-deliver backlog, worst agent %d; best-effort dropped %d (worst agent %d)%n"
                         + "  library lock: %.2f threads waiting on average, %d at most%n"
-                        + "  heap %d MB, GC %d ms, machine load %.1f, cores: %s",
+                        + "  heap %d MB, GC %d ms, machine load %.1f, cores: %s%n%s",
                 run.instruments(), run.agents(), run.makers(), run.valueTraders(), run.momentumTraders(),
                 run.noiseTraders(), run.seconds(), healthy(), marketStartMillis, connectMillis, simulatedSeconds,
                 wallSeconds, sent, sentPerSecond(), peakSentPerSecond, sendFailures, meanSendMicros,
@@ -125,7 +196,7 @@ final class ScaleResult {
                 unchangedInstruments, orderRejects, cancelRejects, subscriptionFailures, rejectReasons, agentsFailed,
                 connectorsNotReady, sessionDrops, decodeFailures, handlerErrors, worstMustDeliverBacklog,
                 bestEffortDropped, worstBestEffortDropped, meanLockQueue, peakLockQueue, heapUsedMegabytes,
-                gcMillis, systemLoadAverage, coresText());
+                gcMillis, systemLoadAverage, coresText(), describeTime());
     }
 
     private double cores(final String group) {

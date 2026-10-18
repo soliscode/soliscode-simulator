@@ -54,6 +54,7 @@ import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
+import com.soliscode.simulator.connector.LibraryLockTimes;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
@@ -138,12 +139,20 @@ final class ScaleHarness {
 
         final DefaultScheduler scheduler = new DefaultScheduler();
         final ForkJoinPool pool = new ForkJoinPool(run.kernelThreads(), namedWorkers(), null, false);
-        final ArtioConnectorBootstrap bootstrap =
-                new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults());
+        final ArtioConnectorBootstrap.BootstrapConfig defaults = ArtioConnectorBootstrap.BootstrapConfig.defaults();
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
+                new ArtioConnectorBootstrap.BootstrapConfig(
+                defaults.engineLogDir(), Integer.getInteger("scale.pollFragments", defaults.pollFragmentLimit()),
+                defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
+                defaults.subscriptionConfirmPolicy(), defaults.subscriptionRequestMode(),
+                defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
+                Integer.getInteger("scale.libraries", defaults.libraries())));
         final List<CountingConnector> connectors = new ArrayList<>();
         try {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
-            final CountingSink sink = new CountingSink(kernel, tape);
+            final Acknowledgements acks = new Acknowledgements();
+            final CountingSink sink = new CountingSink(kernel, tape, acks);
+            final Thread driver = Thread.currentThread();
             final SessionEndpoint orderEntry = new SessionEndpoint(LOOPBACK, market.orderEntryPort(), MARKET_COMP_ID);
             final SessionEndpoint marketData = new SessionEndpoint(LOOPBACK, market.marketDataPort(), MARKET_COMP_ID);
 
@@ -153,7 +162,7 @@ final class ScaleHarness {
                         final AgentId id = new AgentId(names.get(connectors.size()));
                         final CountingConnector connector = new CountingConnector(bootstrap.createSplitConnector(
                                 id, kernel.handleFor(id), sink, orderEntry, marketData),
-                                population.kind() == AgentKind.MARKET_MAKER);
+                                population.kind() == AgentKind.MARKET_MAKER, driver, acks);
                         connectors.add(connector);
                         return connector;
                     });
@@ -169,12 +178,19 @@ final class ScaleHarness {
                     bundle == null ? 0L : run.settleSeconds() * NANOS_PER_SECOND);
             final Map<String, Long> cpuBefore = cpuByGroup();
             final long gcBefore = gcMillis();
+            final LibraryLockTimes.Snapshot locksBefore = bootstrap.libraryLockTimes();
             final long wallStart = System.nanoTime();
             sampler.start();
-            final long simulated = new WallClockPacer(scheduler, run.stepMillis() * NANOS_PER_MILLI)
-                    .run(run.seconds() * NANOS_PER_SECOND, () -> false);
+            final WallClockPacer pacer = new WallClockPacer(scheduler, run.stepMillis() * NANOS_PER_MILLI);
+            final long simulated = pacer.run(run.seconds() * NANOS_PER_SECOND, () -> false);
             sampler.stop();
             final long wallNanos = System.nanoTime() - wallStart;
+            result.pacing = pacer.pacing();
+            result.locks = minus(bootstrap.libraryLockTimes(), locksBefore);
+            result.acknowledged = acks.count.sum();
+            result.meanAckMicros = acks.count.sum() == 0L ? 0.0 : acks.nanos.sum() / 1_000.0 / acks.count.sum();
+            result.slowestAckMillis = acks.slowest.get() / (double) NANOS_PER_MILLI;
+            result.acksOver10Millis = acks.over10Millis.sum();
 
             result.simulatedSeconds = simulated / (double) NANOS_PER_SECOND;
             result.wallSeconds = wallNanos / (double) NANOS_PER_SECOND;
@@ -226,6 +242,8 @@ final class ScaleHarness {
         long makersSent = 0L;
         long sendFailures = 0L;
         long sendNanos = 0L;
+        long driverSends = 0L;
+        long driverSendNanos = 0L;
         long slowest = 0L;
         int notReady = 0;
         for (int i = 0; i < connectors.size(); i++) {
@@ -236,6 +254,8 @@ final class ScaleHarness {
             }
             sendFailures += connector.failures.sum();
             sendNanos += connector.nanos.sum();
+            driverSends += connector.driverSent.sum();
+            driverSendNanos += connector.driverNanos.sum();
             slowest = Math.max(slowest, connector.slowestNanos.get());
             if (connector.state() != MarketConnectorState.READY) {
                 notReady++;
@@ -247,6 +267,8 @@ final class ScaleHarness {
         result.sendFailures = sendFailures;
         result.meanSendMicros = sent == 0L ? 0.0 : sendNanos / 1_000.0 / sent;
         result.slowestSendMillis = slowest / (double) NANOS_PER_MILLI;
+        result.schedulerSends = driverSends;
+        result.schedulerSendSeconds = driverSendNanos / (double) NANOS_PER_SECOND;
         result.connectorsNotReady = notReady;
 
         int failed = 0;
@@ -287,6 +309,15 @@ final class ScaleHarness {
         result.marketDataStalls = sampler.marketDataStalls;
         result.fewestMarketDataInInterval = sampler.fewestMarketDataInInterval;
         result.unchangedInstruments = sampler.tape.unchangedInstruments();
+    }
+
+    private static LibraryLockTimes.Snapshot minus(final LibraryLockTimes.Snapshot after,
+                                                   final LibraryLockTimes.Snapshot before) {
+        return new LibraryLockTimes.Snapshot(after.polls() - before.polls(), after.busyPolls() - before.busyPolls(),
+                after.pollFragments() - before.pollFragments(), after.pollWaitNanos() - before.pollWaitNanos(),
+                after.busyPollHeldNanos() - before.busyPollHeldNanos(), after.longestPollHeldNanos(),
+                after.sends() - before.sends(), after.sendWaitNanos() - before.sendWaitNanos(),
+                after.sendHeldNanos() - before.sendHeldNanos(), after.longestSendWaitNanos());
     }
 
     private static void stopAgents(final AgentKernel kernel, final List<Member> members) {
@@ -393,18 +424,59 @@ final class ScaleHarness {
 
     // ---- measuring wrappers ------------------------------------------------
 
-    /** Counts what an agent sends and how long each send takes, lock wait included. */
+    /**
+     * When each order, cancel, and replace was sent, and how long the first
+     * report on it took to come back: the market's time and the transport's,
+     * with any wait for the poll thread to read it.
+     */
+    private static final class Acknowledgements {
+        private final Map<ClOrdId, Long> sentAt = new ConcurrentHashMap<>();
+        private final LongAdder count = new LongAdder();
+        private final LongAdder nanos = new LongAdder();
+        private final LongAdder over10Millis = new LongAdder();
+        private final AtomicLong slowest = new AtomicLong();
+
+        void sent(final ClOrdId id, final long at) {
+            sentAt.put(id, at);
+        }
+
+        void answered(final ClOrdId id) {
+            final Long at = sentAt.remove(id);
+            if (at == null) {
+                return;
+            }
+            final long took = System.nanoTime() - at;
+            count.increment();
+            nanos.add(took);
+            slowest.accumulateAndGet(took, Math::max);
+            if (took > 10L * NANOS_PER_MILLI) {
+                over10Millis.increment();
+            }
+        }
+    }
+
+    /**
+     * Counts what an agent sends and how long each send takes, lock wait
+     * included, and separately the sends made on the scheduler's thread.
+     */
     private static final class CountingConnector implements MarketConnector {
         private final MarketConnector delegate;
         private final LongAdder sent = new LongAdder();
         private final LongAdder failures = new LongAdder();
         private final LongAdder nanos = new LongAdder();
+        private final LongAdder driverSent = new LongAdder();
+        private final LongAdder driverNanos = new LongAdder();
         private final AtomicLong slowestNanos = new AtomicLong();
         private final boolean maker;
+        private final Thread driver;
+        private final Acknowledgements acks;
 
-        CountingConnector(final MarketConnector delegateArg, final boolean makerArg) {
+        CountingConnector(final MarketConnector delegateArg, final boolean makerArg, final Thread driverArg,
+                          final Acknowledgements acksArg) {
             this.delegate = delegateArg;
             this.maker = makerArg;
+            this.driver = driverArg;
+            this.acks = acksArg;
         }
 
         @Override
@@ -421,7 +493,9 @@ final class ScaleHarness {
         public ClOrdId submit(final Order order) {
             final long start = System.nanoTime();
             try {
-                return delegate.submit(order);
+                final ClOrdId id = delegate.submit(order);
+                acks.sent(id, System.nanoTime());
+                return id;
             } catch (final RuntimeException e) {
                 failures.increment();
                 throw e;
@@ -434,7 +508,9 @@ final class ScaleHarness {
         public ClOrdId cancel(final CancelRequest request) {
             final long start = System.nanoTime();
             try {
-                return delegate.cancel(request);
+                final ClOrdId id = delegate.cancel(request);
+                acks.sent(id, System.nanoTime());
+                return id;
             } catch (final RuntimeException e) {
                 failures.increment();
                 throw e;
@@ -447,7 +523,9 @@ final class ScaleHarness {
         public ClOrdId replace(final ReplaceRequest request) {
             final long start = System.nanoTime();
             try {
-                return delegate.replace(request);
+                final ClOrdId id = delegate.replace(request);
+                acks.sent(id, System.nanoTime());
+                return id;
             } catch (final RuntimeException e) {
                 failures.increment();
                 throw e;
@@ -475,6 +553,10 @@ final class ScaleHarness {
             final long took = System.nanoTime() - start;
             sent.increment();
             nanos.add(took);
+            if (Thread.currentThread() == driver) {
+                driverSent.increment();
+                driverNanos.add(took);
+            }
             slowestNanos.accumulateAndGet(took, Math::max);
         }
     }
@@ -491,10 +573,12 @@ final class ScaleHarness {
         private final LongAdder sessionDrops = new LongAdder();
         private final Map<String, LongAdder> reasons = new ConcurrentHashMap<>();
         private final InstrumentTape tape;
+        private final Acknowledgements acks;
 
-        CountingSink(final MailboxSink kernelArg, final InstrumentTape tapeArg) {
+        CountingSink(final MailboxSink kernelArg, final InstrumentTape tapeArg, final Acknowledgements acksArg) {
             this.kernel = kernelArg;
             this.tape = tapeArg;
+            this.acks = acksArg;
         }
 
         @Override
@@ -504,6 +588,7 @@ final class ScaleHarness {
                 tape.quote(data);
             } else if (event instanceof ExecutionReportEvent report) {
                 executionReports.increment();
+                acks.answered(report.clOrdId());
                 if (report.execType() == ExecType.TRADE) {
                     fills.increment();
                     tape.fill(report);
@@ -513,6 +598,7 @@ final class ScaleHarness {
                 }
             } else if (event instanceof OrderCancelRejectEvent reject) {
                 cancelRejects.increment();
+                acks.answered(reject.clOrdId());
                 count("cancel/replace: " + reject.text());
             } else if (event instanceof MarketDataSubscriptionFailedEvent) {
                 subscriptionFailures.increment();

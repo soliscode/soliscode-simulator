@@ -30,7 +30,7 @@ The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`,
 - **Must-deliver.** An event is never dropped to make room, and its producer is never made to wait. The lane has a nominal capacity (default 1024) and grows past it as it must. The first time an agent's backlog passes the nominal capacity a warning is logged, once per agent. The largest backlog an agent has had is kept.
 - **The ceiling.** An agent whose must-deliver backlog passes a ceiling (default 100,000) is not draining its mailbox, and letting the lane grow further would only take memory. The agent is failed: it is marked `FAILED`, what is queued for it and what arrives later is dropped and counted, and this is logged once. If its handler ever returns, it is given its `onStop` once, as any failing agent is (R-08).
 
-The producer does not block because the producer is usually the FIX poll thread, which holds the connector's library lock while it delivers, and the agent whose mailbox is full needs that lock to send from the handler that would make room. Blocking would deadlock the two, and would stop FIX traffic for every agent meanwhile. ADR-004 and the first wording of this rule had the producer block; see the design for the reasoning.
+The producer does not block because the producer is usually a FIX poll thread, which holds its library's lock while it delivers, and the agent whose mailbox is full needs that lock to send from the handler that would make room. Blocking would deadlock the two, and would stop FIX traffic for every agent meanwhile. ADR-004 and the first wording of this rule had the producer block; see the design for the reasoning.
 
 ### R-05 — Agents have a fixed lifecycle owned by the kernel
 

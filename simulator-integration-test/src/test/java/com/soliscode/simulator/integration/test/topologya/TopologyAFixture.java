@@ -425,6 +425,11 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /** Inbound messages the simulator dropped because it could not decode them. */
+    /** Which of the Artio runtime's libraries the agent's sessions belong to (T-0062). */
+    int libraryOf(final String agentId) {
+        return bootstrap.libraryOf(new AgentId(agentId)).orElseThrow();
+    }
+
     long inboundDecodeFailures() {
         return bootstrap.inboundDecodeFailures();
     }

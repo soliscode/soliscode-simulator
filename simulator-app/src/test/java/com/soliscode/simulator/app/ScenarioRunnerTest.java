@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -92,6 +93,32 @@ final class ScenarioRunnerTest {
         assertThat(summary.agents().get(0).positions()).containsOnlyKeys("AAPL", "MSFT");
         assertThat(summary.totalFills()).isEqualTo(link.fillsSent.get());
         assertThat(summary.describe()).contains("reached its duration").contains("TEST8").contains("fills=");
+    }
+
+    @Test
+    void aRunThatFallsBehindTheWallClockShouldSaySoInItsSummary() {
+        // After five steps the wall clock jumps three seconds, as if the machine had stalled: the
+        // run is 2.95 s behind at the end of the next step, and never waits again.
+        wall.afterParks(5, () -> wall.now += 3 * SECOND);
+
+        final RunSummary summary = runner().run(scenario(", duration: 2s"), link, stop);
+
+        assertThat(summary.simulatedNanos()).isEqualTo(2 * SECOND);
+        assertThat(summary.wallNanos()).isEqualTo(3_250_000_000L);
+        assertThat(summary.mostBehindNanos()).isEqualTo(2_950_000_000L);
+        assertThat(summary.fellBehind()).isTrue();
+        assertThat(summary.describe().lines().toList()).first(InstanceOfAssertFactories.STRING)
+                .isEqualTo("Scenario runner ran 2.000 s of simulated time in 3.250 s and reached its duration.");
+        assertThat(summary.describe()).contains("fell behind the wall clock by as much as 2.950 s");
+    }
+
+    @Test
+    void aRunThatKeepsPaceShouldNotSayItFellBehind() {
+        final RunSummary summary = runner().run(scenario(", duration: 2s"), link, stop);
+
+        assertThat(summary.mostBehindNanos()).isZero();
+        assertThat(summary.fellBehind()).isFalse();
+        assertThat(summary.describe()).doesNotContain("fell behind");
     }
 
     @Test

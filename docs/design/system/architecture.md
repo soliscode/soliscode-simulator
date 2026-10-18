@@ -70,7 +70,7 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | `simulator-api` | A `package-info.java` only. Reserved for domain types shared across tiers. | **Designed** (empty) |
 | `simulator-agent-api` | The agent programming interface. `Agent` (abstract base with twelve overridable handlers), the sealed `Event` hierarchy, `LifecycleState`, `KernelHandle` (simulated time and wakeups), `MailboxSink` (how producers deliver events), the `MarketConnector` interface with its request and state types (`Order`, `CancelRequest`, `ReplaceRequest`, `MarketDataSubscriptionRequest`, `MarketConnectorState`, `SessionMode`), and `AgentDriver` (the kernel's access to an agent). | **Built** |
 | `simulator-kernel` | `Scheduler` and `DefaultScheduler` (the discrete-event scheduler), `AgentKernel` (per-agent mailboxes, the per-agent guard, lifecycle, the failure rule), `WallClockPacer`. | **Built**. The `LatencyApplier` of ADR-008 is **Designed**. |
-| `simulator-connector` | The FIX 4.4 connector. `ArtioConnectorBootstrap` (one Aeron `MediaDriver`, Artio `FixEngine` and `FixLibrary` per JVM, the poll thread, the timer thread, the library lock), `ArtioMarketConnector` (one per agent), `ArtioSessionSender` (outbound encoding), `ArtioInboundSessionHandler` and `InboundMarketDataDecoder` (inbound decoding and per-instrument books), `Reconnector` with `ReconnectPolicy`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`. FIX codecs are generated at build time from `src/main/resources/fix/FIX44.xml`. | **Built**. TLS, drop copy, and unsubscribe are **Designed**. |
+| `simulator-connector` | The FIX 4.4 connector. `ArtioConnectorBootstrap` (one Aeron `MediaDriver` and Artio `FixEngine` per JVM, several `FixLibrary`s, each with its poll thread and its lock, the timer thread), `ArtioMarketConnector` (one per agent), `ArtioSessionSender` (outbound encoding), `ArtioInboundSessionHandler` and `InboundMarketDataDecoder` (inbound decoding and per-instrument books), `Reconnector` with `ReconnectPolicy`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`. FIX codecs are generated at build time from `src/main/resources/fix/FIX44.xml`. | **Built**. TLS, drop copy, and unsubscribe are **Designed**. |
 | `simulator-agents-core` | `TradingAgent` (order tracking, position and profit and loss, market view) with `OrderTracker`, `PositionBook`, `OpenOrder`. The behavioural bases `LiquidityProviderAgent` and `LiquidityTakerAgent`. Four kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents`, which builds agents from a loaded scenario. | **Partly built**: four kinds. `ExecutionAlgoAgent` and eight further kinds from [ADR-005](decisions/005-agent-taxonomy.md) are **Designed**. |
 | `simulator-config` | `Scenario` and `Deployment` (immutable models), `ScenarioLoader` and `DeploymentLoader` (Jackson YAML, then JSON Schema, then cross-checks, then expansion of instrument tables and relative parameters), `BundleLoader` for a scenario bundle, `ScenarioWriter` for a scenario written out in full, `KindParameters`, `AgentKind`, `SeedSource`, and the JSON Schemas under `src/main/resources/schemas/`. | **Partly built**: a subset of ADR-009's blocks. See section 8. |
 | `simulator-controller` | `FundamentalEngine`, `OrnsteinUhlenbeckProcess`, `FundamentalParameters`, `SimulationClock` (the engine's own view of time), `ScenarioFundamentals` (builds the engine from a scenario). | **Partly built**. `EventTimeline`, `AgentRegistry`, `MarketLauncher`, and report aggregation are **Designed**. |
@@ -319,11 +319,11 @@ sequenceDiagram
     K->>A: onWakeup, inline, holding the agent's guard
     A->>C: submit(Order)
     C->>C: check state is READY, allocate ClOrdId
-    C->>X: encode NewOrderSingle and trySend, holding the library lock
+    C->>X: encode NewOrderSingle and trySend, holding its library's lock
     C-->>A: ClOrdId, or ConnectorNotReadyException
     X->>M: FIX 35=D on the order-entry session
     M-->>X: FIX 35=8 ExecutionReport
-    P->>X: FixLibrary.poll, holding the library lock
+    P->>X: FixLibrary.poll, holding the same library's lock
     X->>P: onMessage
     P->>P: decode into ExecutionReportEvent
     P->>K: enqueue on the must-deliver lane
@@ -385,7 +385,7 @@ The handlers `onMarketEvent` and `onControl` and the event types `MarketEvent` a
 |--------|-------|------------|-----------------|
 | Scheduler thread: the thread that calls `WallClockPacer.run`. In the `run` command this is the JVM's main thread. | 1 | The JVM | Before pacing: loading configuration, opening sessions, `register` (so every agent's `onInit` and `onStart`). During pacing: every scheduled task, which means agent wakeups and fundamental value observations. After pacing: shutdown. |
 | `ForkJoinPool` workers | 2 by default (`ScenarioRunner.Options.kernelThreads`) | `ScenarioRunner` | Mailbox drains: agent handlers for execution reports, cancel rejects, market data, session state, private signals, and stop. |
-| `simulator-artio-poll` (daemon) | 1 | `ArtioConnectorBootstrap` | `FixLibrary.poll` in a loop, parking 1 ms when idle. Inside `poll`: Artio's own session traffic, inbound decoding, and `MailboxSink.enqueue`. It never runs an agent handler. |
+| `simulator-artio-poll-0`, `-1`, ... (daemon) | One per library, 4 by default | `ArtioConnectorBootstrap` | Its library's `FixLibrary.poll` in a loop, parking 1 ms when idle. Inside `poll`: Artio's own session traffic, inbound decoding for the library's sessions, and `MailboxSink.enqueue`. It never runs an agent handler. |
 | `simulator-artio-timer` (daemon) | 1 | `ArtioConnectorBootstrap` | Reconnect attempts and subscription-confirmation checks, on wall-clock time. |
 | `simulator-shutdown` | 1, only while the JVM is shutting down | `SimulatorCli.main` | The shutdown hook: requests a stop and waits up to 30 s for the run to end. |
 | Artio and Aeron internal threads | Set by those libraries | `FixEngine.launch`, `MediaDriver.launchEmbedded` | The FIX engine's socket and framing work, and the Aeron media driver, which the simulator configures in `ThreadingMode.SHARED`. The simulator neither names nor directly uses these threads. |
@@ -404,22 +404,24 @@ So an agent's handlers run on the scheduler thread or on a pool worker, never on
 
 Wakeups run inline because simulated time must advance one event at a time, each handler finishing before the next task fires. Events from the market arrive between those steps and do not have a simulated time of their own: the connector stamps them with the scheduler's current time when it enqueues them.
 
-**One thread at a time in Artio.** An Artio `FixLibrary` and all its sessions share one outbound publication and are not thread-safe. `ArtioConnectorBootstrap` owns a single fair, reentrant `libraryLock`, held:
+**One thread at a time in each Artio library.** An Artio `FixLibrary` and all its sessions share one outbound publication and are not thread-safe. `ArtioConnectorBootstrap` runs several libraries in its one engine (four by default, T-0062) and gives each a fair, reentrant lock of its own, held:
 
-- by the poll thread around each `poll`;
-- by any agent thread (scheduler or pool worker) around each send, inside `ArtioSessionSender`;
-- by the timer thread and the session-opening thread around `initiate`.
+- by the library's poll thread around each `poll`;
+- by any agent thread (scheduler or pool worker) around each send on one of the library's sessions, inside `ArtioSessionSender`;
+- by the timer thread and the session-opening thread around `initiate` on the library.
 
-The lock is fair so that a sender waits for at most one poll. It is reentrant, so code that already holds it, such as a session callback running inside `poll` that restores a subscription, can send without deadlocking. A test fails the build if any other class calls `trySend` or `FixLibrary.poll` (rule L-8).
+Each connector is given the next library in turn, and both its sessions belong to it, so one poll thread reads all of an agent's inbound messages, in order. A send waits only for its own library's poll and its own library's other senders.
+
+Each lock is fair so that a sender waits for at most one poll. It is reentrant, so code that already holds it, such as a session callback running inside `poll` that restores a subscription, can send without deadlocking. A test fails the build if any other class calls `trySend` or `FixLibrary.poll` (rule L-8).
 
 ### 7.2 Consequences worth knowing
 
 | Consequence | Detail |
 |-------------|--------|
-| A slow handler on the scheduler thread delays simulated time. | Wakeups and observations run there. The pacer does not wait after a step that overran, so the run catches up, but everything due in that step was late. |
+| A slow handler on the scheduler thread delays simulated time. | Wakeups and observations run there, and a wakeup that sends waits there for its library's lock. The pacer does not wait after a step that overran, so the run catches up, but everything due in that step was late. A run that falls more than a second behind the wall clock logs a warning, and its summary says how far behind it fell (T-0062). |
 | Two clocks are in use. | Agent logic and the fundamental engine run on simulated time. Reconnect backoff and subscription confirmation run on the wall clock. In wall-clock mode they advance together. Accelerated time would separate them. |
 | Simulated time moves while a pool worker is in a handler. | `currentTime()` read twice in one handler can differ. |
-| Shutdown order matters. | `ArtioConnectorBootstrap.close` signals the poll thread, waits for it to end, and only then closes the library, the engine, and the media driver. The poll thread is never interrupted. |
+| Shutdown order matters. | `ArtioConnectorBootstrap.close` signals every poll thread, waits for each to end, and only then closes its library; then the engine and the media driver. A poll thread is never interrupted. |
 
 ### 7.3 Designed, not built
 
@@ -546,7 +548,7 @@ The ADRs are proposals and were written before the code. This table lists each p
 | Inbound routing | An LMAX Disruptor carries inbound FIX events from Artio to agent mailboxes ([ADR-002](decisions/002-concurrency%20model.md), [ADR-004](decisions/004-agent-architecture.md)). | No Disruptor. The Artio poll thread decodes and enqueues directly. The Disruptor is not in the build. | `ArtioInboundSessionHandler`, `AgentKernel.enqueue` |
 | Mailbox structure | One single-producer ring buffer per agent, default 1024 entries, with 25% reserved for must-deliver events ([ADR-004](decisions/004-agent-architecture.md)). | Two multi-producer queues per agent: a must-deliver lane that grows past a nominal 1024 entries (`MpscUnboundedArrayQueue`) and a best-effort lane bounded at 1024 (`MpscArrayQueue`). The feature design explains why: there are several producers ([F-002 design](../features/002-agent-kernel/design.md)). | `AgentKernel` |
 | Delivery order | Events are delivered in arrival order across kinds, with no priority lane ([ADR-004](decisions/004-agent-architecture.md)). | A drain empties the must-deliver lane before taking from the best-effort lane. An execution report can overtake market data that arrived before it. [F-002 design](../features/002-agent-kernel/design.md) states this choice. | `AgentKernel.poll` |
-| Must-deliver overflow | The producer blocks. A must-deliver event is never dropped ([ADR-004](decisions/004-agent-architecture.md)). | The event is never dropped and the producer never blocks: the lane grows, and an agent whose backlog passes a ceiling is failed. Blocking would deadlock the poll thread, which holds the library lock, against an agent waiting for that lock to send ([F-002 R-04 and design](../features/002-agent-kernel/design.md)). | `AgentKernel.enqueue` |
+| Must-deliver overflow | The producer blocks. A must-deliver event is never dropped ([ADR-004](decisions/004-agent-architecture.md)). | The event is never dropped and the producer never blocks: the lane grows, and an agent whose backlog passes a ceiling is failed. Blocking would deadlock a poll thread, which holds its library's lock, against an agent waiting for that lock to send ([F-002 R-04 and design](../features/002-agent-kernel/design.md)). | `AgentKernel.enqueue` |
 | Wakeups | A wakeup is enqueued into the mailbox like any other event ([ADR-004](decisions/004-agent-architecture.md)). | A wakeup is dispatched inline on the scheduler thread, under the agent's guard. It goes to the mailbox only if the guard is held. | `AgentKernel.scheduleWakeup`, `deliverInline` |
 | Failure rule | Two consecutive errors within a window fail an agent ([ADR-004](decisions/004-agent-architecture.md)). | A second error within the window of the previous one fails it, whatever succeeded in between. The feature document explains why ([F-002 R-08](../features/002-agent-kernel/requirements.md)). | `AgentKernel.handleHandlerError` |
 | Lifecycle | The kernel drives `CONNECTING` and `SUBSCRIBING` as real phases and pauses delivery in `DEGRADED` ([ADR-004](decisions/004-agent-architecture.md)). | The connector is connected before the agent is registered. The kernel passes through `CONNECTING` and `SUBSCRIBING` at once and never sets `DEGRADED`. | `AgentKernel.register`, section 5.1 |

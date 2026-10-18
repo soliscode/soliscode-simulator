@@ -51,6 +51,7 @@ public final class ScenarioRunner {
 
     private static final Logger LOG = LoggerFactory.getLogger(ScenarioRunner.class);
     private static final long STOP_POLL_NANOS = 5_000_000L;
+    private static final long NANOS_PER_MILLI = 1_000_000L;
 
     private final Options options;
     private final WallClockPacer.WallClock wallClock;
@@ -141,11 +142,14 @@ public final class ScenarioRunner {
             }
 
             final long duration = scenario.durationNanos() == null ? Long.MAX_VALUE : scenario.durationNanos();
-            final long simulated = new WallClockPacer(scheduler, options.stepNanos(), wallClock)
-                    .run(duration, stop::isRequested);
+            final WallClockPacer pacer = new WallClockPacer(scheduler, options.stepNanos(), wallClock,
+                    RunSummary.BEHIND_MARGIN_NANOS, behindWatcher(scenario.id()));
+            final long simulated = pacer.run(duration, stop::isRequested);
             final boolean stopped = simulated < duration;
-            LOG.info("Scenario {}: {} after {} ns of simulated time; shutting down",
-                    scenario.id(), stopped ? "stopped" : "duration reached", simulated);
+            final WallClockPacer.Pacing pacing = pacer.pacing();
+            LOG.info("Scenario {}: {} after {} ns of simulated time in {} ns, at most {} ns behind the wall clock; "
+                            + "shutting down", scenario.id(), stopped ? "stopped" : "duration reached", simulated,
+                    pacing.wallNanos(), pacing.mostBehindNanos());
             observer.stopping();
 
             local.fundamentals().stop();
@@ -154,7 +158,7 @@ public final class ScenarioRunner {
             if (why != null) {
                 throw new ScenarioRunException(why);
             }
-            return summarise(scenario, local, tally, simulated, stopped);
+            return summarise(scenario, local, tally, pacing, stopped);
         } finally {
             for (final MarketConnector connector : connectors) {
                 quietly("disconnect " + connector.agentId().value(), connector::disconnect);
@@ -241,8 +245,32 @@ public final class ScenarioRunner {
         return statuses;
     }
 
+    /**
+     * Logs when the run falls further behind the wall clock than the margin,
+     * and when it has caught up (T-0062), so that a slow run is not taken
+     * for a normal one.
+     */
+    private static WallClockPacer.Watcher behindWatcher(final String scenarioId) {
+        return new WallClockPacer.Watcher() {
+            @Override
+            public void fellBehind(final long simulatedNanos, final long behindNanos) {
+                LOG.warn("Scenario {}: {} ms behind the wall clock after {} ms of simulated time. The agents, the "
+                                + "connectors, or the machine cannot keep up, and the agents act later than the "
+                                + "scenario says until the run catches up", scenarioId,
+                        behindNanos / NANOS_PER_MILLI, simulatedNanos / NANOS_PER_MILLI);
+            }
+
+            @Override
+            public void caughtUp(final long simulatedNanos, final long mostBehindNanos) {
+                LOG.info("Scenario {}: back in step with the wall clock after {} ms of simulated time, having been "
+                        + "as much as {} ms behind", scenarioId, simulatedNanos / NANOS_PER_MILLI,
+                        mostBehindNanos / NANOS_PER_MILLI);
+            }
+        };
+    }
+
     private static RunSummary summarise(final Scenario scenario, final LocalScenario local, final FillTally tally,
-                                        final long simulated, final boolean stopped) {
+                                        final WallClockPacer.Pacing pacing, final boolean stopped) {
         final List<RunSummary.AgentLine> lines = new ArrayList<>();
         for (final Member member : local.members()) {
             final TradingAgent agent = member.agent();
@@ -254,7 +282,8 @@ public final class ScenarioRunner {
                     scenario.population(member.population()).kind().scenarioName(), tally.fills(agent.id()),
                     tally.tradedQuantity(agent.id()), positions, agent.state() == LifecycleState.FAILED));
         }
-        return new RunSummary(scenario.id(), simulated, stopped, lines);
+        return new RunSummary(scenario.id(), pacing.simulatedNanos(), pacing.wallNanos(), pacing.mostBehindNanos(),
+                stopped, lines);
     }
 
     /** The controller's clock in a single process: the kernel's scheduler. */

@@ -843,11 +843,12 @@ With `--expand`, the same lines are printed as YAML comments, each starting `# `
 `run`, on completion, prints one line for the run and one per agent:
 
 ```
-Scenario <id> ran <seconds> s of simulated time and <reached its duration | was stopped>.
+Scenario <id> ran <seconds> s of simulated time in <seconds> s and <reached its duration | was stopped>.
+  It fell behind the wall clock by as much as <seconds> s: it could not keep up, and its agents acted later than the scenario says.
   <agent id>  <population>[<index>] <kind>  fills=<n> traded=<n> positions={<instrument>=<n>, ...}  [FAILED]
 ```
 
-`fills` is the number of fill reports delivered to the agent and `traded` their total quantity. `FAILED` marks an agent the kernel took out of service.
+The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. `FAILED` marks an agent the kernel took out of service.
 
 Problems go to standard error. A refused file is reported as:
 

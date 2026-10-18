@@ -28,7 +28,7 @@ All Artio code is in `simulator-connector`. The rest of the system sees only the
 
 | Class | Role |
 |-------|------|
-| `ArtioConnectorBootstrap` | One per process. Owns the embedded Aeron `MediaDriver`, the Artio `FixEngine` and `FixLibrary`, the poll thread, the timer thread, and the library lock. Creates connectors |
+| `ArtioConnectorBootstrap` | One per process. Owns the embedded Aeron `MediaDriver`, the Artio `FixEngine`, several `FixLibrary`s (four by default), each with its own poll thread and lock, and the timer thread. Creates connectors |
 | `ArtioMarketConnector` | One per agent. Implements `MarketConnector`. Holds the connector state machine and turns agent requests into `FixOutboundMessage` values. Contains no Artio calls |
 | `SessionSender` | The seam between the two: `send`, `isLoggedOn`, `isConnected`, `logout`, `requestDisconnect`, `compId` |
 | `ArtioSessionSender` | The real `SessionSender`. Wraps one Artio `Session` and the generated encoders |
@@ -86,39 +86,46 @@ returning, because `initiate` throws until the library has attached to the engin
 | `reconnectPolicy` | `ReconnectPolicy.defaults()`, `null` disables reconnect |
 | `subscriptionConfirmPolicy` | `SubscriptionConfirmPolicy.defaults()` |
 | `subscriptionRequestMode` | `PER_INSTRUMENT` |
+| `libraries` | 4, each with its own lock and poll thread (T-0062) |
 
-### The poll thread
+### The poll threads
 
-A `FixLibrary` does nothing unless it is polled. The bootstrap runs one daemon thread,
-`simulator-artio-poll`, that polls in a loop and parks briefly when there was nothing to do:
+A `FixLibrary` does nothing unless it is polled. The bootstrap runs several libraries in its
+one engine, and gives each a daemon thread, `simulator-artio-poll-0`, `-1`, and so on, that
+polls it in a loop and parks briefly when there was nothing to do:
 
 ```java
 while (!shutdownRequested.get()) {
-    final FixLibrary lib = fixLibrary;
-    final int fragments = lib == null ? 0 : poll(lib);
-    if (fragments == 0) {
+    if (poll() == 0) {
         LockSupport.parkNanos(config.idleParkNanos);
     }
 }
 ```
 
-Every inbound callback in `ArtioInboundSessionHandler` runs on this thread, from inside
-`poll`. So does all the session traffic Artio sends on its own, such as heartbeats.
+Every inbound callback in `ArtioInboundSessionHandler` for a library's sessions runs on that
+library's thread, from inside `poll`. Each library reads the engine's whole inbound stream and
+skips, after reading only the header, what belongs to another library. So does all the session traffic Artio sends on its own, such as heartbeats.
 
 A second daemon thread, `simulator-artio-timer`, is a single-threaded scheduled executor.
 It runs reconnect attempts and market-data subscription confirmation checks on wall-clock
 time.
 
-### The library lock
+### The library locks
 
 An Artio `FixLibrary` and its `Session`s support only one thread at a time, and all of a
-library's sessions share one outbound publication. Three kinds of thread need the library:
-the poll thread, the thread creating connectors, and the agents' drain threads sending
-orders. So there is one lock, and every use of the library or a session holds it:
+library's sessions share one outbound publication. Three kinds of thread need a library:
+its poll thread, the thread creating connectors, and the agents' drain threads sending
+orders. So each library has one lock, held in the bootstrap's private `Library` class, and
+every use of the library or one of its sessions holds it:
 
 ```java
-private final ReentrantLock libraryLock = new ReentrantLock(true);
+private final ReentrantLock lock = new ReentrantLock(true);
 ```
+
+Each connector is given the next library in turn, and both its sessions belong to it. A send
+therefore waits only for its own library's poll and its own library's other senders. With one
+library for 84 agents, the scheduler thread spent almost all its time waiting for the lock
+(T-0062).
 
 - **Fair**, so a sender waits for at most the poll in progress instead of racing a loop
   that releases and immediately retakes the lock.
@@ -127,18 +134,21 @@ private final ReentrantLock libraryLock = new ReentrantLock(true);
 The poll loop takes it around each `poll` and re-checks the shutdown flag once inside:
 
 ```java
-libraryLock.lock();
+lock.lock();
 try {
+    got = System.nanoTime();
     if (shutdownRequested.get()) {
         return 0;
     }
-    return lib.poll(config.pollFragmentLimit);
+    fragments = fixLibrary.poll(config.pollFragmentLimit);
+    return fragments;
 } finally {
-    libraryLock.unlock();
+    lock.unlock();
+    lockTimes.poll(got - asked, System.nanoTime() - got, fragments);
 }
 ```
 
-`ArtioSessionSender` is handed the same lock at construction and takes it around
+`ArtioSessionSender` is handed its session's library lock at construction and takes it around
 `trySend`, `isActive`, `isConnected`, `startLogout`, and `requestDisconnect`. Encoding happens inside the lock too, so
 the sender's pre-allocated encoders are covered:
 
@@ -152,6 +162,8 @@ try {
 ```
 
 `initiate`, reading the `Reply`, `isConnected`, and closing the library take it as well.
+Polls and sends record how long they waited for the lock and held it (`LibraryLockTimes`,
+read through `ArtioConnectorBootstrap.libraryLockTimes()`), which the scale harness reports.
 
 The lock exists because without it a send from an agent's thread interleaved with the
 poll thread or another agent's send and corrupted the shared publication, which showed up
@@ -166,7 +178,7 @@ no other class in the connector calls `trySend` or `poll`, and the integration t
 
 ### Initiating a session
 
-`FixLibrary.initiate` returns a `Reply<Session>` that the poll thread completes. The
+`FixLibrary.initiate` returns a `Reply<Session>` that its library's poll thread completes. The
 calling thread waits on it with a deadline, then switches on the outcome:
 
 ```java
@@ -275,12 +287,12 @@ message is rejected before the book is touched.
 
 ### Shutdown
 
-`close()` is idempotent. It sets a flag, shuts the timer executor down, wakes the poll
-thread with `LockSupport.unpark`, and joins it for up to two seconds. Only once the poll
-thread has ended is the library closed, so no poll can run on a closed library. The thread
-is never interrupted, because an interrupt landing inside `poll` would look like a poll
-failure. If the poll thread does not stop in time, the engine and driver are closed anyway
-and the poll thread closes the library itself when it exits. The engine and the media
+`close()` is idempotent. It sets a flag, shuts the timer executor down, wakes every poll
+thread with `LockSupport.unpark`, and joins each for up to two seconds. Only once a poll
+thread has ended is its library closed, so no poll can run on a closed library. The threads
+are never interrupted, because an interrupt landing inside `poll` would look like a poll
+failure. If a poll thread does not stop in time, the engine and driver are closed anyway
+and that poll thread closes its library itself when it exits. The engine and the media
 driver are closed last. This ordering is task T-0024 in `BOARD-DONE.md`, tested by
 `ArtioConnectorBootstrapLifecycleTest` against a real driver, engine, and library.
 

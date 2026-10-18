@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -13,6 +14,8 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.BootstrapConfig;
 
@@ -25,7 +28,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * start the real embedded MediaDriver, FixEngine, and FixLibrary — no
  * FIX counterparty is needed — and check that shutdown stops the poll
  * thread without it ever failing, and that nothing the runtime wrote
- * is left on disk afterwards (T-0048).
+ * is left on disk afterwards (T-0048). With several libraries (T-0062),
+ * each has a poll thread of its own and close stops every one.
  */
 final class ArtioConnectorBootstrapLifecycleTest {
 
@@ -45,6 +49,38 @@ final class ArtioConnectorBootstrapLifecycleTest {
             assertThat(bootstrap.isPollThreadAlive()).as("poll thread stopped, iteration %d", i).isFalse();
             assertThat(bootstrap.pollFailure()).as("poll thread failure, iteration %d", i).isNull();
         }
+    }
+
+    @Test
+    void shouldPollEachLibraryOnAThreadOfItsOwnAndStopThemAllOnClose() {
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(BootstrapConfig.defaults()
+                .withLibraries(3));
+        bootstrap.ensureStarted();
+
+        assertThat(bootstrap.libraryCount()).isEqualTo(3);
+        assertThat(pollThreadNames()).as("live poll threads")
+                .containsAll(Set.of("simulator-artio-poll-0", "simulator-artio-poll-1", "simulator-artio-poll-2"));
+
+        bootstrap.close();
+
+        assertThat(bootstrap.isPollThreadAlive()).as("any poll thread after close").isFalse();
+        assertThat(bootstrap.pollFailure()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, ArtioConnectorBootstrap.MAX_LIBRARIES + 1})
+    void shouldRefuseANumberOfLibrariesOutOfRange(final int count) {
+        assertThatThrownBy(() -> BootstrapConfig.defaults().withLibraries(count))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("libraries");
+    }
+
+    private static List<String> pollThreadNames() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(Thread::isAlive)
+                .map(Thread::getName)
+                .filter(name -> name.startsWith("simulator-artio-poll-"))
+                .toList();
     }
 
     @Test
@@ -170,7 +206,10 @@ final class ArtioConnectorBootstrapLifecycleTest {
         assertThat(work.resolve("aeron")).as("Aeron directory").isDirectory();
         assertThat(work.resolve("engine-logs")).as("engine log directory").isDirectory();
         assertThat(work.resolve("engine-monitoring")).as("engine monitoring file").isRegularFile();
-        assertThat(work.resolve("library-monitoring")).as("library monitoring file").isRegularFile();
+        assertThat(bootstrap.libraryCount()).isEqualTo(ArtioConnectorBootstrap.DEFAULT_LIBRARIES);
+        for (int i = 0; i < bootstrap.libraryCount(); i++) {
+            assertThat(work.resolve("library-monitoring-" + i)).as("library %d's monitoring file", i).isRegularFile();
+        }
 
         bootstrap.close();
 
