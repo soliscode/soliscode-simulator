@@ -23,10 +23,20 @@ import static org.assertj.core.api.Assertions.assertThat;
  * target/scale/results.csv}, one row a run.
  *
  * <pre>
- * mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
+ * mvn -pl simulator-integration-test -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
  *     -Dtest=ScaleMeasurementTest -Dscale.run=true -Dscale.instruments=100 -Dscale.makers=4 \
  *     -Dscale.value=40 -Dscale.momentum=20 -Dscale.noise=20 -Dscale.seconds=60 test
  * </pre>
+ *
+ * <p>{@code -Djacoco.skip=true} keeps JaCoCo's coverage agent out of the
+ * test JVM, which it otherwise makes about three times slower (T-0062).
+ * The connector's settings under test are {@code scale.libraries} (the
+ * Artio libraries, four by default) and {@code scale.pollFragments} (the
+ * fragments a poll reads at most, ten by default). Besides the rates, the
+ * result says where the time went: how much of the scheduler thread's
+ * time was spent in sends, how long polls and sends waited for and held
+ * the library locks, and how long the market's first answer to an order
+ * took to reach the agent.
  *
  * <p>It asserts only that the run completed and produced a result. A
  * run that falls over under its load is a finding, reported in the

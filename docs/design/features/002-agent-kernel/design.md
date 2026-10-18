@@ -196,7 +196,7 @@ sequenceDiagram
 
 ADR-004 and the first wording of R-04 had a producer wait when the must-deliver lane was full. The first implementation dropped the event with a warning instead, which loses fills. Neither is right here, and waiting is not safe:
 
-- The producer of an execution report is the Artio poll thread. It delivers from inside `FixLibrary.poll`, holding the connector's library lock (F-003).
+- The producer of an execution report is the Artio poll thread. It delivers from inside `FixLibrary.poll`, holding its library's lock (F-003); there is one poll thread per library.
 - The agent's handler, on a pool worker or the scheduler thread, takes the same lock to send an order, a cancel, or a replace.
 - So if the poll thread waited for room in an agent's mailbox while that agent's handler was waiting for the lock to send, neither could proceed. The handler that would make room is the one blocked.
 - Even without that cycle, a poll thread that waits stops FIX traffic for every agent in the process, not only the slow one.

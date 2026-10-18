@@ -99,8 +99,8 @@ final class DeploymentSmokeTest {
         assertThat(status).isEqualTo(SimulatorCli.EXIT_OK);
         final List<String> lines = printed.lines().toList();
         assertThat(lines).hasSize(4);
-        assertThat(lines.get(0))
-                .isEqualTo("Scenario two-instruments-short ran 6.000 s of simulated time and reached its duration.");
+        assertThat(lines.get(0)).matches("Scenario two-instruments-short ran 6\\.000 s of simulated time"
+                + " in \\d+\\.\\d{3} s and reached its duration\\.");
         final long[] traded = TRADED.matcher(printed).results().mapToLong(m -> Long.parseLong(m.group(1))).toArray();
         assertThat(traded[0]).as("the maker traded").isPositive();
         assertThat(traded[0]).as("everything the value traders traded, they traded with the maker")

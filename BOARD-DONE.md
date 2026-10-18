@@ -4,6 +4,36 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0062
+
+id: T-0062
+feature: F-002 Agent kernel / F-003 MarketConnector (throughput)
+component: simulator-kernel + simulator-connector + simulator-app + docs
+tags: scale, scheduler, wall-clock, library-lock, performance
+blocked-by: []
+created: 2026-10-14
+updated: 2026-10-17
+
+**Keep simulated time in step with the wall clock when agents are busier**
+
+Found by T-0054. With 84 agents on 100 instruments, traders waking twice a second kept simulated time in step with the wall clock. Waking five times a second, 45 simulated seconds took 87 wall seconds; with four kernel threads in place of two, 55. Sends took longer (mean about 0.9 ms, slowest over 200 ms), more threads waited for the Artio library lock, and the scheduler thread used little processor time: it was waiting. Wakeups run inline on the scheduler thread, and an agent that sends from a wakeup takes the one library lock that the poll thread holds while it decodes and delivers market data for every session. Nothing reports that a run has fallen behind. The kernel's thread count and its lane capacities cannot be set from a scenario, a deployment, or the command line; more threads did not help here. NASDAQ Mini as first sized (about 85 agents waking twice a second) is within what works, so this is not needed for it; it bounds anything busier.
+
+Outcome (2026-10-17): Measured first, with lock timings added to the connector (`LibraryLockTimes`) and the scale harness reporting them, the scheduler thread's time in steps and in sends, and the delay to the market's first answer to each order. T-0054's figures were taken with JaCoCo's coverage agent attached to the test JVM, which made the simulator and the embedded market about three times slower; without it, on market 1.0.10, the 84-agent run at 2 Hz kept up but the market's first answer reached the agent 0.2 s late, and at 5 Hz 0.56 s late. The cause was the simulator's one Artio library: its poll thread held the one lock 73–79% of the time, decoding about 28 µs a message, sends waited about 300 µs for it, and the scheduler thread spent 98% of its working time waiting. The market was not the slower side.
+
+Decided with the user: several Artio libraries, each with its own lock and poll thread, a connector's sessions all on one of them, assigned in turn. Four by default (`BootstrapConfig.withLibraries`, 1 to 64, numbered explicitly because Artio draws unset ids at random). At 5 Hz, load 12–17, with 2 kernel threads: 1 library, scheduler busy 93%, send 346 µs, first answer 557 ms; 2, 50%, 198 µs, 126 ms; 4, 12%, 36 µs, 40 ms; 8, 8%, 22 µs, 43 ms. At 2 Hz with 4: 60.0 s of simulated time in 60.0 s, at most 0.1 s behind, first answer 22 ms. Makers requote on every update, so faster delivery raised their send rate three to four times. Kernel threads need no setting a user can reach: with 4 libraries, 1 thread dropped 1,930 best-effort events and 4 were no better than 2.
+
+A run now says when it falls behind: `WallClockPacer` tracks simulated, wall, and working time and how far behind it is, and tells a watcher; `ScenarioRunner` logs a WARN once a run is more than a second behind and an INFO when it catches up, and the summary gives the wall-clock time and, when the run fell more than a second behind, by how much. F-002, F-003, F-008, F-010, the architecture, the constitution, api-contracts, framework-patterns, CLAUDE.md and AGENTS.md updated. `ConcurrentSendStressTest` runs on one library so that it still stresses one lock; the lifecycle test covers several poll threads and the range; the embedded-market smoke test trades across two libraries.
+
+The first verify failed in `ArtioConnectorBootstrapLogonTest` when every Artio start took about 10 s, while a market test in another session was forcing its files to disk continuously; the second was stopped from outside; the third found three integration tests asserting the summary line's old text, fixed to allow the wall time. The fourth passed.
+
+Acceptance criteria:
+- [x] Where the time goes when the run falls behind is established by measurement: how long the poll thread holds the library lock per poll and per message, how long sends wait for it, how much of the scheduler thread's time is spent in handlers and how much waiting, and whether the market or the simulator is the slower side
+- [x] A run that falls behind the wall clock says so: the runner logs it once it is behind by more than a set margin, and the run summary reports by how much, so that a slow run is never mistaken for a normal one
+- [x] The change that lets the 84-agent, 100-instrument run keep up with traders waking five times a second is found and made, or it is shown that the limit is the market's and recorded for the market project; the user is asked before any change to how wakeups are dispatched (inline on the scheduler thread, F-002 R-07) or to the one-lock design of the connector (F-003)
+- [x] Whether the kernel's thread count needs a setting a user can reach is decided from the measurement, and if so it is added to the deployment file or the command line
+- [x] The scale harness of T-0054 is used to show the result, and the F-010 design's Scale section is updated
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0067
 
 id: T-0067

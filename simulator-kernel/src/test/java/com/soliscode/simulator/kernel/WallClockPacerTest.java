@@ -58,6 +58,46 @@ final class WallClockPacerTest {
     }
 
     @Test
+    void shouldCountHowFarBehindTheRunFellAndHowLongItsStepsWorked() {
+        // The first step's work takes 130 ms of wall time: the run is 80 ms behind after it.
+        scheduler.scheduleAt(10 * MILLI, () -> wall.now += 130 * MILLI);
+        final WallClockPacer pacer = new WallClockPacer(scheduler, STEP, wall);
+
+        pacer.run(200 * MILLI, () -> false);
+
+        final WallClockPacer.Pacing pacing = pacer.pacing();
+        assertThat(pacing.simulatedNanos()).isEqualTo(200 * MILLI);
+        assertThat(pacing.wallNanos()).isEqualTo(200 * MILLI);
+        assertThat(pacing.workingNanos()).as("the one step that did work").isEqualTo(130 * MILLI);
+        assertThat(pacing.mostBehindNanos()).isEqualTo(80 * MILLI);
+        assertThat(pacing.behindNanos()).as("caught up by the end").isZero();
+    }
+
+    @Test
+    void shouldTellTheWatcherOnceWhenTheRunFallsBehindByMoreThanTheMarginAndWhenItCatchesUp() {
+        // Steps two to four each work 100 ms: the run falls 50 ms further behind with each.
+        for (int step = 1; step <= 3; step++) {
+            scheduler.scheduleAt(step * STEP + MILLI, () -> wall.now += 100 * MILLI);
+        }
+        final Watching watcher = new Watching();
+        final WallClockPacer pacer = new WallClockPacer(scheduler, STEP, wall, 60 * MILLI, watcher);
+
+        pacer.run(1_000 * MILLI, () -> false);
+
+        // 50, 100, and 150 ms behind after steps two to four; steps five and six do no work and
+        // win back 50 ms each, so the run is within a step of the wall clock again after step six.
+        assertThat(watcher.told).as("behind by 100 ms after step three, more than the 60 ms margin, then caught up")
+                .containsExactly("behind 100 ms at 150 ms", "caught up at 300 ms, at most 150 ms behind");
+        assertThat(pacer.pacing().mostBehindNanos()).isEqualTo(150 * MILLI);
+    }
+
+    @Test
+    void shouldRejectANonPositiveMargin() {
+        assertThatThrownBy(() -> new WallClockPacer(scheduler, STEP, wall, 0L, WallClockPacer.UNWATCHED))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void shouldStopAtTheNextStepBoundaryWhenAsked() {
         final WallClockPacer pacer = new WallClockPacer(scheduler, STEP, wall);
 
@@ -90,6 +130,23 @@ final class WallClockPacerTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new WallClockPacer(scheduler, STEP, wall).run(-1L, () -> false))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** Writes down what it is told. */
+    private static final class Watching implements WallClockPacer.Watcher {
+
+        private final List<String> told = new ArrayList<>();
+
+        @Override
+        public void fellBehind(final long simulatedNanos, final long behindNanos) {
+            told.add("behind " + behindNanos / MILLI + " ms at " + simulatedNanos / MILLI + " ms");
+        }
+
+        @Override
+        public void caughtUp(final long simulatedNanos, final long mostBehindNanos) {
+            told.add("caught up at " + simulatedNanos / MILLI + " ms, at most " + mostBehindNanos / MILLI
+                    + " ms behind");
+        }
     }
 
     /** A wall clock on which waiting takes no real time. */

@@ -15,6 +15,13 @@ import java.util.function.BooleanSupplier;
  * run began. Pacing is against deadlines, not a fixed wait per step, so
  * a step whose work overran is not waited for and the run catches up.
  *
+ * <p>A run whose steps take longer than the wall clock allows falls
+ * behind it (T-0062). The pacer keeps count: how far behind it is at
+ * the end of each step, the most it has been, and how much of the run
+ * was spent working through steps rather than waiting for the wall
+ * clock ({@link #pacing}). A {@link Watcher} is told when the run first
+ * falls further behind than a margin, and when it has caught up again.
+ *
  * <p>Call {@link #run} from the scheduler's single driver thread.
  */
 public final class WallClockPacer {
@@ -32,9 +39,30 @@ public final class WallClockPacer {
         }
     };
 
+    /** A watcher that is told nothing. */
+    public static final Watcher UNWATCHED = new Watcher() {
+        @Override
+        public void fellBehind(final long simulatedNanos, final long behindNanos) {
+            // Nothing to tell.
+        }
+
+        @Override
+        public void caughtUp(final long simulatedNanos, final long mostBehindNanos) {
+            // Nothing to tell.
+        }
+    };
+
     private final Scheduler scheduler;
     private final long stepNanos;
     private final WallClock wallClock;
+    private final long marginNanos;
+    private final Watcher watcher;
+
+    private volatile long simulatedNanos;
+    private volatile long wallNanos;
+    private volatile long workingNanos;
+    private volatile long behindNanos;
+    private volatile long mostBehindNanos;
 
     /**
      * @param schedulerArg the scheduler to drive
@@ -47,12 +75,31 @@ public final class WallClockPacer {
 
     /** As the two-argument constructor, on a wall clock the caller supplies; for tests. */
     public WallClockPacer(final Scheduler schedulerArg, final long stepNanosArg, final WallClock wallClockArg) {
+        this(schedulerArg, stepNanosArg, wallClockArg, Long.MAX_VALUE, UNWATCHED);
+    }
+
+    /**
+     * @param schedulerArg   the scheduler to drive
+     * @param stepNanosArg   simulated time per step
+     * @param wallClockArg   the wall clock to keep step with
+     * @param marginNanosArg how far behind the wall clock the run may fall
+     *                       before the watcher is told
+     * @param watcherArg     told when the run falls behind by more than
+     *                       the margin, and when it has caught up
+     */
+    public WallClockPacer(final Scheduler schedulerArg, final long stepNanosArg, final WallClock wallClockArg,
+                          final long marginNanosArg, final Watcher watcherArg) {
         this.scheduler = Objects.requireNonNull(schedulerArg, "scheduler");
         this.wallClock = Objects.requireNonNull(wallClockArg, "wallClock");
+        this.watcher = Objects.requireNonNull(watcherArg, "watcher");
         if (stepNanosArg <= 0L) {
             throw new IllegalArgumentException("stepNanos must be positive, was: " + stepNanosArg);
         }
+        if (marginNanosArg <= 0L) {
+            throw new IllegalArgumentException("marginNanos must be positive, was: " + marginNanosArg);
+        }
         this.stepNanos = stepNanosArg;
+        this.marginNanos = marginNanosArg;
     }
 
     /**
@@ -73,17 +120,80 @@ public final class WallClockPacer {
         final long simulatedStart = scheduler.currentTime();
         final long wallStart = wallClock.nanoTime();
         long elapsed = 0L;
+        long working = 0L;
+        long most = 0L;
+        boolean behind = false;
         while (elapsed < durationNanos && !stop.getAsBoolean()) {
             elapsed += Math.min(stepNanos, durationNanos - elapsed);
+            final long stepStart = wallClock.nanoTime();
             scheduler.runUntil(simulatedStart + elapsed);
+            final long stepEnd = wallClock.nanoTime();
+            working += stepEnd - stepStart;
             // Wait until the wall clock has covered the same span. If the step's
             // own work took longer than the step, there is nothing left to wait.
-            final long ahead = wallStart + elapsed - wallClock.nanoTime();
+            final long ahead = wallStart + elapsed - stepEnd;
+            final long lag = Math.max(0L, -ahead);
+            most = Math.max(most, lag);
+            simulatedNanos = elapsed;
+            wallNanos = stepEnd - wallStart;
+            workingNanos = working;
+            behindNanos = lag;
+            mostBehindNanos = most;
+            if (!behind && lag > marginNanos) {
+                behind = true;
+                watcher.fellBehind(elapsed, lag);
+            } else if (behind && lag <= stepNanos) {
+                behind = false;
+                watcher.caughtUp(elapsed, most);
+            }
             if (ahead > 0L) {
                 wallClock.parkNanos(ahead);
             }
         }
+        wallNanos = wallClock.nanoTime() - wallStart;
         return elapsed;
+    }
+
+    /** How the run has kept pace so far; safe to call from any thread while it runs. */
+    public Pacing pacing() {
+        return new Pacing(simulatedNanos, wallNanos, workingNanos, behindNanos, mostBehindNanos);
+    }
+
+    /**
+     * How a run kept pace with the wall clock.
+     *
+     * @param simulatedNanos  simulated time covered
+     * @param wallNanos       wall-clock time taken
+     * @param workingNanos    wall-clock time spent running steps, the rest
+     *                        having been spent waiting for the wall clock
+     * @param behindNanos     how far behind the wall clock the run was at
+     *                        the end of its latest step
+     * @param mostBehindNanos the furthest behind it has been at the end of
+     *                        a step
+     */
+    public record Pacing(long simulatedNanos, long wallNanos, long workingNanos, long behindNanos,
+                         long mostBehindNanos) {
+    }
+
+    /** Told when a run falls behind the wall clock, and when it catches up; called on the driver thread. */
+    public interface Watcher {
+
+        /**
+         * The run is further behind the wall clock than the margin, for the
+         * first time or for the first time since it caught up.
+         *
+         * @param simulatedNanos simulated time covered so far
+         * @param behindNanos    how far behind it is
+         */
+        void fellBehind(long simulatedNanos, long behindNanos);
+
+        /**
+         * The run is back within a step of the wall clock.
+         *
+         * @param simulatedNanos  simulated time covered so far
+         * @param mostBehindNanos the furthest behind it has been
+         */
+        void caughtUp(long simulatedNanos, long mostBehindNanos);
     }
 
     /** The wall clock a pacer keeps step with. */

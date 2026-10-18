@@ -146,6 +146,10 @@ final class TopologyAEmbeddedMarketSmokeTest {
 
     @Test
     void crossingAgentsProduceAtLeastOneTrade() {
+        // The two agents' sessions belong to different Artio libraries, each read by its own poll
+        // thread: an order sent through one is matched against one sent through the other (T-0062).
+        assertThat(fixture().libraryOf(TopologyAFixture.AGENT1_ID))
+                .as("the agents' libraries").isNotEqualTo(fixture().libraryOf(TopologyAFixture.AGENT2_ID));
         registerNoiseAgents();
         // Drive simulated time forward — the scheduler dispatches each
         // wakeup synchronously. 2 s × 20 Hz × 2 agents → ~80 outbound

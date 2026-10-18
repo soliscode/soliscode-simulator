@@ -56,6 +56,7 @@ public final class ArtioSessionSender implements SessionSender {
     private volatile Session session;
     private final String compId;
     private final Lock libraryLock;
+    private final LibraryLockTimes lockTimes;
 
     // Pre-allocated encoders. Reused across calls; reset before each populate.
     private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
@@ -72,20 +73,34 @@ public final class ArtioSessionSender implements SessionSender {
      *                       invokes handlers that may send
      */
     public ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg) {
+        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes());
+    }
+
+    /**
+     * As the three-argument constructor, counting each send's wait for
+     * the lock and its time holding it in {@code lockTimesArg} (T-0062).
+     */
+    ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg,
+                       final LibraryLockTimes lockTimesArg) {
         this.session = Objects.requireNonNull(sessionArg, "session");
         this.compId = Objects.requireNonNull(compIdArg, "compId");
         this.libraryLock = Objects.requireNonNull(libraryLockArg, "libraryLock");
+        this.lockTimes = Objects.requireNonNull(lockTimesArg, "lockTimes");
     }
 
     @Override
     public boolean send(final FixOutboundMessage message) {
         Objects.requireNonNull(message, "message");
         final long result;
+        final long asked = System.nanoTime();
+        long got = asked;
         libraryLock.lock();
         try {
+            got = System.nanoTime();
             result = session.trySend(encode(message));
         } finally {
             libraryLock.unlock();
+            lockTimes.send(got - asked, System.nanoTime() - got);
         }
         if (result < 0) {
             // Artio's negative return codes signal back-pressure or session

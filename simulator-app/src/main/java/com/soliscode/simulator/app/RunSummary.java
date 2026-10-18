@@ -9,11 +9,24 @@ import java.util.Map;
  *
  * @param scenarioId      the scenario's id
  * @param simulatedNanos  simulated time run
+ * @param wallNanos       wall-clock time the simulated time took
+ * @param mostBehindNanos the furthest the run fell behind the wall clock
+ *                        (T-0062): simulated time is paced to the wall
+ *                        clock, and a run whose agents and connectors
+ *                        cannot keep up falls behind it
  * @param stoppedOnSignal whether the run ended because it was asked to,
  *                        as opposed to reaching its duration
  * @param agents          one line per agent, in the scenario's order
  */
-public record RunSummary(String scenarioId, long simulatedNanos, boolean stoppedOnSignal, List<AgentLine> agents) {
+public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos, long mostBehindNanos,
+                         boolean stoppedOnSignal, List<AgentLine> agents) {
+
+    /**
+     * How far a run may fall behind the wall clock before it is reported
+     * as having fallen behind: in the log as it happens, and in the
+     * summary. Twenty of the default pacing steps.
+     */
+    public static final long BEHIND_MARGIN_NANOS = 1_000_000_000L;
 
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
@@ -35,12 +48,26 @@ public record RunSummary(String scenarioId, long simulatedNanos, boolean stopped
         return agents.stream().filter(AgentLine::failed).count();
     }
 
-    /** The summary as text, one line for the run and one per agent; a failed agent's line says so. */
+    /** Whether the run fell further behind the wall clock than {@link #BEHIND_MARGIN_NANOS}. */
+    public boolean fellBehind() {
+        return mostBehindNanos > BEHIND_MARGIN_NANOS;
+    }
+
+    /**
+     * The summary as text: one line for the run, one saying how far it
+     * fell behind the wall clock if it fell further than the margin, and
+     * one per agent; a failed agent's line says so.
+     */
     public String describe() {
         final StringBuilder text = new StringBuilder();
-        text.append(String.format(Locale.ROOT, "Scenario %s ran %.3f s of simulated time and %s.%n",
-                scenarioId, simulatedNanos / NANOS_PER_SECOND,
+        text.append(String.format(Locale.ROOT, "Scenario %s ran %.3f s of simulated time in %.3f s and %s.%n",
+                scenarioId, simulatedNanos / NANOS_PER_SECOND, wallNanos / NANOS_PER_SECOND,
                 stoppedOnSignal ? "was stopped" : "reached its duration"));
+        if (fellBehind()) {
+            text.append(String.format(Locale.ROOT, "  It fell behind the wall clock by as much as %.3f s: it could "
+                    + "not keep up, and its agents acted later than the scenario says.%n",
+                    mostBehindNanos / NANOS_PER_SECOND));
+        }
         for (final AgentLine agent : agents) {
             text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%n",
                     agent.agentId(), agent.population(), agent.index(), agent.kind(), agent.fills(),

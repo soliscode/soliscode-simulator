@@ -91,7 +91,8 @@ final class ScenarioRunSmokeTest {
 
         assertThat(status).isEqualTo(SimulatorCli.EXIT_OK);
         assertThat(err.toString(StandardCharsets.UTF_8)).isEmpty();
-        assertThat(printed).contains("Scenario short-run ran 5.000 s of simulated time and reached its duration.");
+        assertThat(printed).containsPattern(
+                "Scenario short-run ran 5\\.000 s of simulated time in \\d+\\.\\d{3} s and reached its duration\\.");
         assertThat(wallSeconds).as("five simulated seconds take five on the wall clock").isGreaterThanOrEqualTo(5.0);
         assertThat(printed).contains("SIM_AGENT1").contains("market_maker[0]")
                 .contains("SIM_AGENT2").contains("momentum[0]")

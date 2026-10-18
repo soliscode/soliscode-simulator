@@ -77,7 +77,9 @@ final class UpCommandTest {
         final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
 
         assertThat(status).as(text(err)).isEqualTo(SimulatorCli.EXIT_OK);
-        assertThat(text(out)).contains("Scenario up-test ran 5.000 s of simulated time and reached its duration.")
+        assertThat(text(out))
+                .containsPattern("Scenario up-test ran 5\\.000 s of simulated time in \\d+\\.\\d{3} s"
+                        + " and reached its duration\\.")
                 .contains("SIM_AGENT1").contains("fills=");
         assertThat(text(err)).isEmpty();
         final Path run = runDirectory();

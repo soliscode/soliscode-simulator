@@ -34,6 +34,8 @@ Agents are numbered in the scenario's order: populations in file order, and with
 
 During a run simulated time advances at the rate of the wall clock (ADR-001 `WALL_CLOCK`). Time moves in steps of `--step-ms` (default 50): each step runs everything due within it, then waits until the wall clock has covered the same span since the run began. A step whose work overran is not waited for, so the run catches up instead of falling steadily behind.
 
+A run that cannot keep up says so (T-0062). Once it is more than a second behind the wall clock at the end of a step, the runner logs a warning naming how far behind it is; once it is back within a step it logs that it caught up, and how far behind it had been. The next time it falls behind it warns again. Its summary gives the wall-clock time the run took, and, if it was ever more than a second behind, a line saying by how much at most, so that a slow run is not taken for a normal one.
+
 A scenario with `time_mode: ACCELERATED` is refused by `run`, with a message that it is not supported yet. `validate` accepts it.
 
 ### R-06 — A run ends at its duration, or when asked
@@ -53,7 +55,7 @@ It then prints its summary and exits 0. After a signal the exit status is still 
 
 ### R-08 — A run reports what it did
 
-The summary gives the scenario id, the simulated time run, and whether the run reached its duration or was stopped. For each agent it gives the session name, population and index, kind, the number of fill reports the market delivered to it, the total quantity of those fills, its final position in each instrument it trades, and `FAILED` if the kernel took it out of service. Fill counts and quantities are taken from the reports as they arrive, independently of the agents' own bookkeeping.
+The summary gives the scenario id, the simulated time run, the wall-clock time it took, and whether the run reached its duration or was stopped; and, for a run that fell more than a second behind the wall clock, how far behind it fell (R-05). For each agent it gives the session name, population and index, kind, the number of fill reports the market delivered to it, the total quantity of those fills, its final position in each instrument it trades, and `FAILED` if the kernel took it out of service. Fill counts and quantities are taken from the reports as they arrive, independently of the agents' own bookkeeping.
 
 The two can differ by what trades in the last moments of a run. The fill count and traded quantity include every fill report the market delivered until the sessions were logged out. An agent's position includes the fills that reached it before its stop handler ran, and not ones after (F-002 R-05). So an order that fills in the short interval between an agent stopping and its cancel taking effect shows in that agent's traded quantity and not in its position.
 
@@ -111,6 +113,7 @@ The configuration is the resource `com/soliscode/simulator/cli/logging.xml` in `
 | AC-14 | Through the `run` command, a market that is not listening fails the run with a message naming the port, exit 1. | Integration (`ScenarioRunSmokeTest`) |
 | AC-15 | A market maker whose quotes both move up, or both down, keeps the trailing quote clear of its own leading quote's standing price and of a price a replace in flight asks for. | Unit (`MarketMakerAgentTest`, `MultiInstrumentAgentsTest`) |
 | AC-16 | `run`, started through `main` in a JVM of its own, prints the summary and nothing else on standard output and its log on standard error, at INFO; with `-Dsimulator.log.level=DEBUG` standard error carries DEBUG lines and standard output is unchanged. | Integration (`CommandLineOutputTest`) |
+| AC-20 | A run whose steps overran by more than a second warns once as it falls behind and logs when it catches up; its summary gives the wall-clock time it took and how far behind it fell at most. A run that keeps pace says nothing of falling behind. | Unit (`WallClockPacerTest`, `ScenarioRunnerTest`) |
 
 ## Configuration
 
