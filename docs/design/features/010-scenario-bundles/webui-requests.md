@@ -12,8 +12,8 @@ What was used: the framework's installed `0.1.0-SNAPSHOT` (host SPI 0.5.0, actio
 | W-2 Only a record view takes params, so a table view cannot be scoped by a selection | Proposed change | Per-run tables serve every run's rows; a `filter` link narrows them |
 | W-3 The stock REST plugin serves no pull table and cannot template a path | Proposed change | Two plugins of the simulator's own |
 | W-4 A shell and a monolith from different builds fail silently | Report | The shell rebuilt from the same checkout as the monolith, as the browser test requires |
-| W-5 The framework is not published, and the monolith and the shell must come from matching builds | Known (#208) | A local install, as the market does |
-| W-6 Numbered releases of the SPI jars, the monolith, and the built shell, installable beside each other | Proposed change (asked 2026-10-16) | Nothing yet: the simulator builds and tests against the live checkout, and a rebuild there breaks its `verify` (T-0068) |
+| W-5 The framework is not published, and the monolith and the shell must come from matching builds | Answered 2026-10-19 (releases, ADR-0043) | One release for the jars, the monolith, and the shell's source (T-0068) |
+| W-6 Numbered releases of the SPI jars, the monolith, and the built shell, installable beside each other | Answered 2026-10-19 (0.1.1), the shell excepted | The simulator pins 0.1.1 and builds the shell from its tag (T-0068) |
 
 ## W-1 — An action plugin cannot refresh a data source's tables
 
@@ -49,6 +49,8 @@ What was used: the framework's installed `0.1.0-SNAPSHOT` (host SPI 0.5.0, actio
 
 **Asked.** A version stamp the shell and the monolith exchange on connecting, refused clearly when they differ, would have turned W-4's timeout into a message.
 
+**Answered** (2026-10-19). The framework publishes releases (ADR-0043): one version for every Maven artifact and npm package, never changed once made, to a Maven repository on this machine (`~/.soliscode/maven-repo`) found through a settings profile. Since T-0068 the simulator takes the SPI jars, the test kit, and the monolith from one release, and builds the shell from that release's tag, so the three match without a checkout. The version stamp asked for above is not part of the answer.
+
 ## W-6 — Numbered releases a consumer can pin
 
 **Seen.** On 2026-10-16 the simulator's `verify` failed in `AdminUiBrowserTest`: the shell stayed at `init` and never connected to the monolith. It failed the same way on the simulator's main branch, so nothing in the simulator had changed. The webui checkout had uncommitted changes to the Vite configuration and `package.json` of several client packages, and its shell (`client/apps/demo/dist`) and monolith jar (`server/webui-monolith-app/target`) had been rebuilt minutes before, at 11:53 and 11:57. The simulator reaches the framework in two ways, and both follow whatever the checkout holds at the time: `simulator-admin-ui` compiles against `0.1.0-SNAPSHOT` in `~/.m2`, which any `mvn install` in `../webui` replaces, and the browser test runs the monolith jar from `target/`, the shell from `dist/`, and `vite` from the checkout's `node_modules`. Work in progress in the framework therefore breaks the simulator's build. The simulator met the same problem with the market and solved it by pinning numbered market releases (T-0056).
@@ -62,4 +64,6 @@ What was used: the framework's installed `0.1.0-SNAPSHOT` (host SPI 0.5.0, actio
 With W-4's version stamp, a shell and a monolith from one release would also be known to match.
 
 **Meanwhile.** Nothing; the simulator's browser test needs a consistent checkout. T-0068 in the simulator moves it to a pinned release once one exists.
+
+**Answered** (2026-10-19, release 0.1.1, `RELEASES.md` and `docs/consuming/README.md` in the framework). Releases are `0.1.N`, tagged `v0.1.N`, each with sources and javadoc jars, published to `~/.soliscode/maven-repo` (to move to GitLab later) and read through a `webui-release` profile in `~/.m2/settings.xml`. The monolith is the main jar of `webui-monolith-app:<version>`, not a classifier. The shell is not a release artifact: its gateway URL and OIDC settings are fixed when it is built, so a consumer builds it from the release's tag (`git worktree add --detach <dir> v0.1.N`, `pnpm install --frozen-lockfile`, `VITE_SWP_URL=... pnpm build`), and serves it with that worktree's `vite preview`. T-0068 moved the simulator to 0.1.1 this way; nothing in its build or tests reads a webui checkout now. Still open from the proposal: a shell that can be served without `node_modules`, or one built for a gateway URL given when it is served.
 

@@ -4,6 +4,34 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0068
+
+id: T-0068
+feature: F-010 Scenario bundles (admin interface)
+component: simulator-admin-ui + simulator-integration-test + root pom + docs
+tags: webui, admin-ui, build, release, browser-test
+blocked-by: []
+created: 2026-10-16
+updated: 2026-10-19
+
+**Build and test the admin interface against a pinned release of the webui framework, not the live checkout**
+
+On 2026-10-16 `verify` failed in `AdminUiBrowserTest` on the simulator's main branch as well as on T-0067's: the webui shell stayed at `init` and never connected to the monolith. Someone was changing `../webui` at the time (uncommitted edits to the client packages' Vite configuration and `package.json`, and the shell and monolith rebuilt minutes before). The simulator follows that checkout in two ways. `simulator-admin-ui` compiles against `com.soliscode.webui:*:0.1.0-SNAPSHOT`, which any install in `../webui` replaces. `AdminUiBrowserTest` runs the monolith jar from `server/webui-monolith-app/target`, the shell from `client/apps/demo/dist`, and `vite` from the checkout's `node_modules`, found through the root POM's `webui.dir`. So work in progress in the framework breaks the simulator's build. The market was moved off its snapshot to numbered releases for the same reason (T-0056). This task makes the webui framework the same: a release named in one place, installed from `~/.m2`, and nothing read from `../webui` at build or test time. It waits on the webui project: W-6 in `webui-requests.md` asks for numbered releases of the SPI jars, the monolith's boot jar, and the built shell. It can start when the framework publishes one, or answers W-6 with another way to pin a build.
+
+Outcome (2026-10-19): The webui framework published its first release, 0.1.1 (its ADR-0043), to a Maven repository on this machine, `~/.soliscode/maven-repo`, with the shell built by each consumer from the release's tag. The root POM names it once, `webui.version`, and `simulator-admin-ui` takes all five of its webui artifacts at that version. Maven finds the release through a `webui-release` profile added to `~/.m2/settings.xml` beside the existing `soliscode` profile, which was not touched; the POMs name no location. `simulator-integration-test` copies `webui-monolith-app:${webui.version}`, the release's executable jar, to `target/webui/` with `dependency:copy` (not a dependency, so never on the test classpath). The shell is built for port 8090 in `~/.soliscode/webui-src/0.1.1`, a detached worktree at tag `v0.1.1` (`pnpm install --frozen-lockfile`, `VITE_SWP_URL=ws://localhost:8090/swp pnpm build`), and `AdminUiBrowserTest` serves it with that worktree's `vite preview`. By the user's instruction of 2026-10-19 `webui.dir` was kept and now names that worktree, derived from `webui.version`. Without the monolith, the worktree, its dependencies, or a shell built for 8090, the test fails naming the release and the commands that set it up. `solis.spi.version` stays 0.5.0.
+
+Pinning the simulator's own webui dependencies was not enough: the market's published parent POM (`com.soliscode:market`, 1.0.10 and 1.0.11) imported `webui-bom:0.1.0-SNAPSHOT`, which Maven needs to read `market-app`'s POM, so a verify with every webui snapshot moved aside failed resolving the market. The market moved to webui 0.1.1 in its 1.0.12 (T-0267); the simulator moved from market 1.0.10 to 1.0.13 (`market.version` and NASDAQ Mini's `launch.release`; Spring Boot is 4.1.1 on both sides), and market-requests records 1.0.11 to 1.0.13.
+
+Checked once: `mvn dependency:tree` shows seven webui artifacts, all at 0.1.1 (the five declared, and `webui-expr` and `webui-transport-spi` through the plugin host), and none at 0.1.0-SNAPSHOT. Then `verify` of the integration tests and the admin interface was run with all 28 webui `0.1.0-SNAPSHOT` directories moved out of `~/.m2` and the webui checkout unreadable: `~/aidev/webui` could not be moved aside, because another session was working in it, so the run was made under a macOS sandbox profile denying every read and write beneath it. It passed, `AdminUiBrowserTest` included, and the snapshots were put back. CLAUDE.md, AGENTS.md, build-and-test.md (a new section, "The webui framework", with the profile, the commands, and how to move to a new release), dependency-management.md, architecture.md, the F-010 design, and W-5 and W-6 in webui-requests.md describe the release route.
+
+Acceptance criteria:
+- [x] The root POM names the webui release in one property (as `market.version` names the market's), and `simulator-admin-ui` and the integration tests take every webui artifact at that version from the local Maven repository; no build step or test reads `../webui`, and `webui.dir` names the release's source worktree (`~/.soliscode/webui-src/<version>`), derived from that property, never a checkout (the user's instruction of 2026-10-19, in place of removing it)
+- [x] `AdminUiBrowserTest` starts the monolith from the release's boot jar and serves the release's built shell, without the checkout's `node_modules`, and still checks what it checks today
+- [x] A test fails with a message naming the release and the command that installs it when the release is not installed, as the market's does
+- [x] The test passes with `../webui` moved aside or holding uncommitted changes, which is checked once and recorded in the outcome
+- [x] `CLAUDE.md`, `AGENTS.md`, `build-and-test.md`, `dependency-management.md`, and the F-010 design say how the admin interface's framework is pinned and how to move to a new release; W-5 and W-6 in `webui-requests.md` record the answer
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0062
 
 id: T-0062
