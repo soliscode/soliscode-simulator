@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0070
+Next task ID: T-0071
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -8,26 +8,30 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0052
+### T-0070
 
-id: T-0052
-feature: F-004 Topology A smoke (test stability)
-component: simulator-integration-test + simulator-connector
-tags: flake, tests, subscribe, reconnect
+id: T-0070
+feature: F-008 Command line / F-010 Scenario bundles / F-003 Market connector (test stability)
+component: simulator-integration-test + simulator-cli
+tags: flake, tests, load, up, serve, logon
 blocked-by: []
-created: 2026-10-13
-updated: 2026-10-13
+created: 2026-10-20
+updated: 2026-10-20
 
-**Find out why `FirstSubscribeSmokeTest` and `ReconnectSmokeTest` have each failed in a full run, and make them reliable**
+**Make four tests that fail under load reliable: two in `UpCommandTest`, `FailedLogonCleanupTest`, and `SimulatorCliTest`'s `serve` test**
 
-Two integration tests failed during the measurement runs of T-0047 and were not looked into. `FirstSubscribeSmokeTest.subscriptionSentBeforeMarketAcquiresSessionStillTakesEffect` failed once, on 2026-10-12, on its own precondition: "market had already acquired the MD session when the agent subscribed". The test means to subscribe in the instant between the logon completing and the market's market-data component acquiring the session, and asserts that it got there first; on a slow or loaded machine it may not. `ReconnectSmokeTest.connectorReconnectsAfterMarketDropsOrderEntrySession` errored twice on 2026-10-11, both times on the code from before T-0042, with "post-reconnect order acknowledged" not met within 15 seconds, in runs made while the disk was filling (T-0048), so it may have been the environment. The logs of all three runs are gone. Neither has failed in the twenty or so full runs since, several of them under a load average above 20.
+T-0052 ran `mvn -pl simulator-integration-test -am verify` 20 times on 2026-10-20 (logs in `runs/t0052/`, git-ignored; `summary.txt` gives each run's load). From about 13:00 the market project's session was running beside them and the load average was 30 to 57. Seven runs failed, none in the tests T-0052 was about, each in a test that assumes something happens within a fixed time:
+
+- `UpCommandTest.aMarketNotReadyInTimeFailsTheRunAndShowsItsLog` (m15, m19, m20): with a 3 s ready timeout the market's log was still empty, so `up` said, correctly, that the log "has nothing in it"; the test expects "the end of the market's log".
+- `UpCommandTest.aMarketThatExitsDuringTheRunFailsTheRunAndShowsItsLog` (m06, m16): in m06 the run failed with "cannot reach the market's order-entry port … (Connection refused)" after the market was ready, before the test killed it; in m16 the market was not ready within the test's 2 minutes at a load of 50.
+- `FailedLogonCleanupTest.aFailedMarketDataLogonShouldLogOrderEntryOutAndLetTheAgentTryAgain` line 85 (m19): `marketHasOrderEntrySession` was false the moment the new connector was `READY`; the market registers the session on its own thread after it answers the Logon.
+- `SimulatorCliTest.serveShouldRunTheServiceUntilStoppedAndTakeOnlyItsOptions` (m17): `serve` printed nothing within 30 s; its Spring service had not started at a load of 57.
 
 Acceptance criteria:
-- [ ] Each test's failure is reproduced, or its rate is measured over at least 20 full runs of `mvn -pl simulator-integration-test -am verify` on current code with the load recorded, and a failing run's log is kept for as long as the task is open
-- [ ] `FirstSubscribeSmokeTest`: it is established whether the precondition is a race the test can lose. If it is, the test is changed so that losing the race neither fails it nor quietly passes it without testing anything: it either makes the window certain, or retries until it wins, or reports the run as not having exercised the case. The user is shown the proposed change before the assertion is altered
-- [ ] `ReconnectSmokeTest`: if the failure recurs its cause is found from the log (which session dropped, what the reconnector did, what the market answered) and fixed in the connector or the test as the evidence says; if it does not recur in the measured runs, that is recorded with the number of runs, and the test is left alone
+- [ ] Each failure's cause is established from its kept log, and for m06 whether the market was ready and refused connections or had not bound the port (a fault to report to the market, as a market-requests entry, if it is the market's)
+- [ ] Each test is changed so that a slow machine neither fails it nor lets it pass without testing what it means to: waiting for a state rather than assuming it, or making the condition certain; where the test's assertion is altered, the user is shown the change first
 - [ ] No timeout is lengthened and no assertion loosened as the whole of a fix
-- [ ] After any change, 10 consecutive full runs pass
+- [ ] After the changes, 10 consecutive full runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ### T-0059

@@ -4,6 +4,36 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0052
+
+id: T-0052
+feature: F-004 Topology A smoke (test stability)
+component: simulator-integration-test + simulator-connector
+tags: flake, tests, subscribe, reconnect
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-20
+
+**Find out why `FirstSubscribeSmokeTest` and `ReconnectSmokeTest` have each failed in a full run, and make them reliable**
+
+Two integration tests failed during the measurement runs of T-0047 and were not looked into. `FirstSubscribeSmokeTest.subscriptionSentBeforeMarketAcquiresSessionStillTakesEffect` failed once, on 2026-10-12, on its own precondition: "market had already acquired the MD session when the agent subscribed". The test means to subscribe in the instant between the logon completing and the market's market-data component acquiring the session, and asserts that it got there first; on a slow or loaded machine it may not. `ReconnectSmokeTest.connectorReconnectsAfterMarketDropsOrderEntrySession` errored twice on 2026-10-11, both times on the code from before T-0042, with "post-reconnect order acknowledged" not met within 15 seconds, in runs made while the disk was filling (T-0048), so it may have been the environment. The logs of all three runs are gone. Neither has failed in the twenty or so full runs since, several of them under a load average above 20.
+
+Outcome (2026-10-20): Measured, and neither test changed. 20 full runs of `mvn -pl simulator-integration-test -am verify` on current code (market 0.1.13), load average from 2 to 57 over the runs (another session's market orchestrator ran beside them from about 13:00); every run's log is in `runs/t0052/` (git-ignored) with `summary.txt` giving each run's load and results. Both tests passed in all 19 runs that reached them (m17 stopped in `simulator-cli`, before the integration tests): `FirstSubscribeSmokeTest` 19 of 19, `ReconnectSmokeTest` 38 of 38 test runs.
+
+`FirstSubscribeSmokeTest`: the precondition that failed on 2026-10-12 ("market had already acquired the MD session when the agent subscribed") was a race the test could lose. It needed the agent's request to reach the market before the market's market-data library, slowed to poll every 3 s, noticed the session, and its own comment put the chance of losing at about one in a thousand. The race is gone: the market's release 1.0.4 (now 0.1.4, its T-0257) hands each market-data session to its library at logon, and T-0064 replaced the test with `subscriptionSentRightAfterLogonIsServed`, which has no precondition and checks that the first request is served with nothing sent again. So no change to its assertion was needed or made, and none was put to the user.
+
+`ReconnectSmokeTest`: "post-reconnect order acknowledged" did not recur in 19 runs. Its two failures, on 2026-10-11, were on code from before T-0042 and while the disk was filling (T-0048). An order lost straight after the reconnect's logon, the market-data fault's counterpart, is ruled out on the market's side: its order-entry engine already gives each accepted session to its library at logon (`InitialAcceptedSessionOwner.SOLE_LIBRARY`, `ArtioMarketAcceptor`). Left alone, as the task says. With no change made, the ten consecutive runs did not apply.
+
+Seven of the 20 runs failed in other tests, each assuming something happens within a fixed time on a machine at a load of 12 to 57: `UpCommandTest` (5 runs, two tests), `FailedLogonCleanupTest` (1), and `SimulatorCliTest`'s `serve` test (1). By the user's decision of 2026-10-20 they are T-0070, which records each failure.
+
+Acceptance criteria:
+- [x] Each test's failure is reproduced, or its rate is measured over at least 20 full runs of `mvn -pl simulator-integration-test -am verify` on current code with the load recorded, and a failing run's log is kept for as long as the task is open
+- [x] `FirstSubscribeSmokeTest`: it is established whether the precondition is a race the test can lose. If it is, the test is changed so that losing the race neither fails it nor quietly passes it without testing anything: it either makes the window certain, or retries until it wins, or reports the run as not having exercised the case. The user is shown the proposed change before the assertion is altered
+- [x] `ReconnectSmokeTest`: if the failure recurs its cause is found from the log (which session dropped, what the reconnector did, what the market answered) and fixed in the connector or the test as the evidence says; if it does not recur in the measured runs, that is recorded with the number of runs, and the test is left alone
+- [x] No timeout is lengthened and no assertion loosened as the whole of a fix
+- [x] After any change, 10 consecutive full runs pass
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0069
 
 id: T-0069
