@@ -16,13 +16,13 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question. **Answered** in 1.0.2 and 1.0.10 | Nothing |
 | M-7 Log lines for heartbeats and logouts | Request. **Answered** in 1.0.1 | Nothing |
 | M-8 Temporary directories left behind | Report. **Answered** in 1.0.7 | Nothing |
-| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.13 | Nothing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.13 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
 | M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | Nothing. The simulator chooses ports itself |
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 
-The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) at the end.
+The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) at the end. Those releases are now numbered `0.1.N`: see the note there.
 
 ## Configuration requested
 
@@ -184,6 +184,8 @@ Every 20 seconds the log has a line `Scale run: N s in, ... fills, M market data
 **Answered (release 1.0.6, 2026-10-14).** Two faults in the market: its market-data writer sent on its Artio library's publication without the lock that library's poller sends under, which wedged the publication for every session; and a book deeper than `market.market-data.depth` broke that instrument's snapshot cache. Both are fixed. Confirmed by the simulator below.
 
 ## The market's releases, 1.0.3 to 1.0.13
+
+**Renumbered (2026-10-20).** The market renumbered every release so far from `1.0.N` to `0.1.N`, N unchanged, each rebuilt from the same commit and tagged `v0.1.N` (its T-0268), so that versions starting `1.` are kept for public releases. The old numbers were deleted. This page keeps the numbers each release had when the simulator took it; 1.0.13 is 0.1.13, which the simulator has used since T-0069.
 
 On 2026-10-15 the market reported every request above done (its tasks T-0256 to T-0264) and released 1.0.10. The simulator moved from 1.0.2 to 1.0.10 in T-0064. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
 

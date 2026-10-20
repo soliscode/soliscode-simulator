@@ -29,12 +29,12 @@ final class MarketProcessTest {
 
     @Test
     void aReleaseShouldBeFoundInTheLocalRepository() {
-        final MarketLaunch launch = new MarketLaunch(null, "1.0.10", Path.of("market.yaml"), SECOND, SECOND, "1g");
+        final MarketLaunch launch = new MarketLaunch(null, "0.1.13", Path.of("market.yaml"), SECOND, SECOND, "1g");
         final String before = System.getProperty("maven.repo.local");
         try {
             System.setProperty("maven.repo.local", directory.toString());
             assertThat(MarketProcess.jar(launch)).isEqualTo(directory.resolve(
-                    "com/soliscode/market-app/1.0.10/market-app-1.0.10-boot.jar"));
+                    "com/soliscode/market-app/0.1.13/market-app-0.1.13-boot.jar"));
         } finally {
             if (before == null) {
                 System.clearProperty("maven.repo.local");

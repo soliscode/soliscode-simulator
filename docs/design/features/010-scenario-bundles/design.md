@@ -151,7 +151,7 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 
 # 2. The webui monolith, with the plugin jar and the definition
 mkdir -p /tmp/simulator-webui-plugins
-cp simulator-admin-ui/target/simulator-admin-ui-1.0-SNAPSHOT-plugin.jar /tmp/simulator-webui-plugins/
+cp simulator-admin-ui/target/simulator-admin-ui-0.1.0-SNAPSHOT-plugin.jar /tmp/simulator-webui-plugins/
 SIMULATOR_SERVICE_URL=http://127.0.0.1:8095 WEBUI_PLUGINS_DIR=/tmp/simulator-webui-plugins \
     java -jar simulator-integration-test/target/webui/webui-monolith-app-0.1.1.jar \
     --spring.profiles.active=dev --server.port=8090 \

@@ -72,7 +72,7 @@ command-line classpaths even though nothing calls them.
 | Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
 | SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
-| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 1.0.13, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
+| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 0.1.13, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
 | The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.1, `webui.version` in the root POM | `simulator-admin-ui` | The admin interface's plugins (T-0065). A release, from the framework's local release repository (T-0068); see below. The plugin jar shades in Jackson and nothing of the framework. |
 | Simulator modules at test scope | `simulator-kernel` | project version | `simulator-agents-core` | Agent tests that need a real kernel |
 
@@ -129,16 +129,16 @@ command-line tool (`exec:java` in `simulator-cli`) uses `exec-maven-plugin` by p
 The simulator trades against the Electronic Market, a separate Maven project expected in
 the directory `../market`, beside this repository. The two are connected in exactly one
 place: `simulator-integration-test/pom.xml` depends on
-`com.soliscode:market-app:${market.version}` at test scope, a release of the market (1.0.13).
+`com.soliscode:market-app:${market.version}` at test scope, a release of the market (0.1.13).
 
 What that means in practice:
 
 - **It is not part of this reactor.** Maven resolves `market-app` and the market modules
   it depends on from the local repository, `~/.m2/repository/com/soliscode/`. They are
   there only if the market project has been installed on this machine.
-- **It is a release.** The market installs numbered releases (`1.0.N`, listed in its
+- **It is a release.** The market installs numbered releases (`0.1.N`, listed in its
   `RELEASES.md`), and the simulator names one in `market.version`. The market's working
-  copy and its `1.0-SNAPSHOT` can change at any time without affecting the simulator's
+  copy and its `0.1-SNAPSHOT` can change at any time without affecting the simulator's
   tests; taking a new release is a deliberate change here. Until T-0056 the tests used the
   snapshot, which another session reinstalled module by module while measurements ran.
 - **Only the integration tests need it.** Every other module builds and tests without the

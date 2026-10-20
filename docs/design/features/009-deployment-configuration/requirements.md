@@ -108,7 +108,7 @@ The deployment file. Keys marked * are required.
 | | `port_b` | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | The market's CompID; default `MARKET`. |
 | `deployment.market.launch` | `jar` | Path to the market's executable jar. Either this or `release`. |
-| | `release` | A release of the market, such as `1.0.10`, whose jar is taken from the local Maven repository. Either this or `jar`. |
+| | `release` | A release of the market, such as `0.1.13`, whose jar is taken from the local Maven repository. Either this or `jar`. |
 | | `settings` | The market's own settings, passed through; default `market.yaml`. In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | How long the market has to become ready; default `60s`. |
 | | `stop_timeout` | How long the market has to exit when stopped, before it is killed; default `30s`. |

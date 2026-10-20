@@ -4,6 +4,35 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0069
+
+id: T-0069
+feature: F-009 Deployment configuration / F-010 Scenario bundles (versions)
+component: root pom + every module pom + simulator-config + simulator-integration-test + scenarios + docs
+tags: versions, release, market, build
+blocked-by: []
+created: 2026-10-20
+updated: 2026-10-20
+
+**Number the simulator and the market releases it uses from `0.`, keeping `1.` for public releases**
+
+The user decided on 2026-10-20 that versions starting `1.` are kept for public releases. Nothing so far has been distributed beyond this machine and its GitLab projects, so the versions made so far are renumbered (option 1 of the discussion): the market's releases `1.0.N` become `0.1.N`, rebuilt from the same commits and retagged, and the old ones are deleted. That is the market's [T-0268](https://gitlab.com/soliscode/soliscode-market/-/work_items/268). The webui framework already numbers its releases `0.1.N`. The simulator has no releases; its own version is `1.0-SNAPSHOT`, in the root POM and every module's `<parent>`.
+
+This task's second half can start once T-0268 has installed `0.1.13`. Its last step, the market's deletion of `1.0.N` from `~/.m2`, waits on this task: the simulator pins `1.0.13` until it moves, so the order is the market's `0.1.N` installed, then this task, then the market's deletion. Tell the market's T-0268 when the simulator builds on `0.1.13`.
+
+Outcome (2026-10-20): The simulator's own version is `0.1.0-SNAPSHOT`, in the root POM and every module's `<parent>`, and in the two docs that named it (the F-010 design's plugin jar, build-and-test.md). The market renumbered its releases `1.0.N` to `0.1.N` in T-0268, each rebuilt from the same commit; the simulator moved from `1.0.13` to `0.1.13`, the same build, in `market.version` and NASDAQ Mini's `launch.release`. The examples of a release (`DeploymentLoader`'s message and its tests, `MarketProcessTest`, `BundleLoaderTest`, F-009, F-010, api-contracts) say `0.1.13`, and the schema's pattern already accepted it. CLAUDE.md, AGENTS.md, build-and-test.md, and dependency-management.md name `0.1.13` and the `0.1.N` scheme. market-requests.md says once, at the head of its section on the releases, that they were renumbered; the `1.0.N` in its history, in the F-010 design's measurements, and in BOARD-DONE.md keep the numbers they had then.
+
+Checked: `mvn dependency:tree` shows the thirteen market artifacts the integration tests reach all at `0.1.13`, none at `1.0.*`. Then `verify` of the integration tests and the admin interface was run with every market `1.0.N` directory moved out of `~/.m2` (287 directories in 23 modules), and passed, `UpCommandTest` launching `market-app-0.1.13-boot.jar` and `AdminUiBrowserTest` included; they were put back for T-0268 to delete. The first such run failed in `PluginJarIT`, which expects one plugin jar in `simulator-admin-ui/target/` and found the `1.0-SNAPSHOT` one beside the new: the old version's jars were deleted from `target/`, and build-and-test.md's known pitfalls say so. T-0268 was told by a comment on the issue (note 4051078582) that the old releases can go.
+
+Acceptance criteria:
+- [x] The simulator's version is `0.1.0-SNAPSHOT` in the root POM and every module, and no doc names `1.0-SNAPSHOT` as its version (the F-010 design's plugin jar name, build-and-test.md, dependency-management.md)
+- [x] `market.version` is `0.1.13`, and so is `launch.release` in every bundle under `scenarios/` that names one (`BundleReleasesTest` agrees)
+- [x] The examples of a market release (`DeploymentLoader`'s "a release of the market is three numbers, like 1.0.10" and the tests that read it, the F-009 and F-010 requirements, api-contracts.md) use the new numbering; CLAUDE.md, AGENTS.md, build-and-test.md, and dependency-management.md name `0.1.13` as the release in use
+- [x] `market-requests.md` says once that the market's releases were renumbered from `1.0.N` to `0.1.N` (N unchanged), so that the `1.0.N` in its history and in BOARD-DONE.md still read correctly; those are not rewritten
+- [x] `mvn dependency:tree` shows every `com.soliscode` market artifact at `0.1.13` and nothing at `1.0.*`, and `verify` passes with the market's `1.0.N` directories moved out of `~/.m2` (put back afterwards unless T-0268 has deleted them)
+- [x] T-0268 is told, by a comment on the issue, that the simulator builds on `0.1.13`, so that it can delete the old releases
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` pass with 0 new Checkstyle / ErrorProne / NullAway findings
+
 ### T-0068
 
 id: T-0068

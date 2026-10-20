@@ -100,7 +100,7 @@ public final class DeploymentLoader {
                     + " is not supported in this version; only topology A, one process, can be deployed");
         }
         if ("pattern".equals(keyword) && "deployment.market.launch.release".equals(location)) {
-            return new Problem(location, "a release of the market is three numbers, like 1.0.10");
+            return new Problem(location, "a release of the market is three numbers, like 0.1.13");
         }
         if ("pattern".equals(keyword) && "deployment.market.launch.heap".equals(location)) {
             return new Problem(location, "a heap size is a number of megabytes or gigabytes, like 512m or 2g");

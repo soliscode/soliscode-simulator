@@ -176,7 +176,7 @@ final class BundleLoaderTest {
                 schema_version: 1
                 deployment:
                   market:
-                    launch: { release: 1.0.10, settings: ../elsewhere.yaml }
+                    launch: { release: 0.1.13, settings: ../elsewhere.yaml }
                 """);
 
         assertThat(problems()).containsExactly("deployment.yaml: deployment.market.launch.settings: in a bundle the "
