@@ -37,13 +37,42 @@
                              separate process, taken from the local repository. -->
                         <market.version>${market.version}</market.version>
                         <maven.repo.local>${settings.localRepository}</maven.repo.local>
-                        <!-- AdminUiBrowserTest: the webui checkout whose monolith and built shell it runs,
-                             and this build's plugin jar. -->
+                        <!-- AdminUiBrowserTest: the webui release's monolith, copied below, the source of
+                             that release where its shell is built, and this build's plugin jar. -->
+                        <webui.version>${webui.version}</webui.version>
+                        <webui.monolith.jar>${project.build.directory}/webui/webui-monolith-app-${webui.version}.jar</webui.monolith.jar>
                         <webui.dir>${webui.dir}</webui.dir>
                         <admin-ui.plugin.jar>${project.basedir}/../simulator-admin-ui/target/simulator-admin-ui-${project.version}-plugin.jar</admin-ui.plugin.jar>
                         <admin-ui.definition>${project.basedir}/../simulator-admin-ui/webui/simulator-admin.json</admin-ui.definition>
                     </systemPropertyVariables>
                 </configuration>
+            </plugin>
+            <!-- The webui monolith that AdminUiBrowserTest runs as a separate process: the release's
+                 executable jar, resolved like any artifact and copied out, never a checkout's target/
+                 (T-0068). Not a dependency, so it is never on the test classpath. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>copy-webui-monolith</id>
+                        <phase>process-test-resources</phase>
+                        <goals>
+                            <goal>copy</goal>
+                        </goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>com.soliscode.webui</groupId>
+                                    <artifactId>webui-monolith-app</artifactId>
+                                    <version>${webui.version}</version>
+                                    <type>jar</type>
+                                </artifactItem>
+                            </artifactItems>
+                            <outputDirectory>${project.build.directory}/webui</outputDirectory>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

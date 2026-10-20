@@ -16,13 +16,13 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question. **Answered** in 1.0.2 and 1.0.10 | Nothing |
 | M-7 Log lines for heartbeats and logouts | Request. **Answered** in 1.0.1 | Nothing |
 | M-8 Temporary directories left behind | Report. **Answered** in 1.0.7 | Nothing |
-| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.10 | Nothing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 1.0.13 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
 | M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | Nothing. The simulator chooses ports itself |
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 
-The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.10](#the-markets-releases-103-to-1010) at the end.
+The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) at the end.
 
 ## Configuration requested
 
@@ -183,7 +183,7 @@ Every 20 seconds the log has a line `Scale run: N s in, ... fills, M market data
 
 **Answered (release 1.0.6, 2026-10-14).** Two faults in the market: its market-data writer sent on its Artio library's publication without the lock that library's poller sends under, which wedged the publication for every session; and a book deeper than `market.market-data.depth` broke that instrument's snapshot cache. Both are fixed. Confirmed by the simulator below.
 
-## The market's releases, 1.0.3 to 1.0.10
+## The market's releases, 1.0.3 to 1.0.13
 
 On 2026-10-15 the market reported every request above done (its tasks T-0256 to T-0264) and released 1.0.10. The simulator moved from 1.0.2 to 1.0.10 in T-0064. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
 
@@ -197,6 +197,9 @@ On 2026-10-15 the market reported every request above done (its tasks T-0256 to 
 | 1.0.8 | `market.eod.continuous-settlement-enabled` and `-interval-ms` stop the market at start-up. Settlement mode per instrument. One file per date, `settlement_<date>_<shard>.csv` | Neither key was set anywhere, and the simulator reads no settlement file. Nothing to change |
 | 1.0.9 | The end of day catches up every missed trading day at start-up, one file each | The embedded market logs "no end of day on record; starting from 2026-01-02" and starts in under two seconds as before. Its files now go in the venue directory, not `/tmp/simulator-smoke-eod` |
 | 1.0.10 | Limit refusals are sent with `OrdRejReason=3`, not 0. The resting-order and exposure refusals have been 3 since 1.0.2 (M-6) | The simulator does not read `OrdRejReason` (tag 103): an execution report reaches an agent without it, and the scale harness counts refusals by their text. No test checked it. Nothing to change |
+| 1.0.11 | The schedule leaves a halted or suspended instrument alone; a halted instrument's day still ends; a resume follows the schedule | The simulator halts nothing, and its markets run continuous or on a fixed clock inside a trading day. Nothing to change |
+| 1.0.12 | The market's build depends on the webui release 0.1.1, not `0.1.0-SNAPSHOT`. No change to the venue | The reason for the move: until 1.0.12 the market's parent POM imported `webui-bom:0.1.0-SNAPSHOT`, so the simulator's build still needed a webui snapshot after it had pinned its own webui release (T-0068) |
+| 1.0.13 | Topologies C, D, and E match on an Aeron Cluster; A and B are unchanged. A session process accepts FIX connections only once its Artio library is connected | The simulator moved from 1.0.10 to 1.0.13 in T-0068. It runs Topology A, embedded or as one standalone process, and waits for the readiness file before connecting; the full `verify` passed unchanged |
 
 Earlier releases, from 1.0.1 to 1.0.2, were checked in T-0056: session messages are no longer logged as unsupported (M-7), an unhandled application message gets a BusinessMessageReject (the simulator sends only messages the market handles, and ignores a 35=j it receives, [api-contracts §2.11](../../system/api-contracts.md)), an illegal trading-state transition is refused (the fixture opens only the market-wide gate), and the resting-order limit is per session with its own refusal text (M-6, `market.yaml` in NASDAQ Mini sets it per session).
 

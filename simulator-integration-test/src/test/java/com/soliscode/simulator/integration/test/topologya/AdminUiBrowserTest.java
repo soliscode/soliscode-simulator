@@ -53,13 +53,16 @@ import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertTha
  * its agents trade, and stopped from the run's row.
  *
  * <p>Runs in every {@code verify}, by the user's decision of 2026-10-15,
- * and fails, saying what is missing, without its prerequisites: the webui
- * checkout ({@code webui.dir}, default {@code ../webui}) with its
- * monolith built ({@code server/webui-monolith-app/target}) and its shell
- * built for {@code ws://localhost:8090/swp}
- * ({@code client/apps/demo/dist}, with {@code node_modules} for {@code vite
- * preview}), Chrome, and ports 8090 and 4174 free. The shell's gateway port
- * is fixed when it is built, so the monolith must be on 8090.
+ * and fails, saying what is missing, without its prerequisites. Everything
+ * of the webui framework's comes from one release, {@code webui.version}
+ * (T-0068), never from a checkout: the monolith is the release's executable
+ * jar, which the build copies out of the local Maven repository
+ * ({@code webui.monolith.jar}), and the shell is built for
+ * {@code ws://localhost:8090/swp} in the release's source, checked out from
+ * its tag ({@code webui.dir}, {@code ~/.soliscode/webui-src/<version>}),
+ * whose {@code node_modules} provide {@code vite preview}. It also needs
+ * Chrome, and ports 8090 and 4174 free. The shell's gateway port is fixed
+ * when it is built, so the monolith must be on 8090.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 final class AdminUiBrowserTest {
@@ -88,20 +91,25 @@ final class AdminUiBrowserTest {
 
     @BeforeAll
     static void startTheStack() throws Exception {
+        final String release = property("webui.version");
         final Path webui = Path.of(property("webui.dir")).toAbsolutePath().normalize();
-        final Path monolithJar = webui.resolve(
-                "server/webui-monolith-app/target/webui-monolith-app-0.1.0-SNAPSHOT.jar");
+        final Path monolithJar = Path.of(property("webui.monolith.jar"));
         final Path demo = webui.resolve("client/apps/demo");
         final Path vite = demo.resolve("node_modules/.bin/vite");
         final Path pluginJar = Path.of(property("admin-ui.plugin.jar"));
         final Path definition = Path.of(property("admin-ui.definition"));
-        require(Files.isRegularFile(monolithJar), "the webui monolith is not built: " + monolithJar
-                + " (mvn -P consumer-artifacts install in " + webui + ")");
-        require(Files.isRegularFile(vite), "the webui client's dependencies are not installed: " + vite
-                + " (pnpm install in " + webui.resolve("client") + ")");
-        require(shellBuiltFor(demo.resolve("dist")), "the webui shell in " + demo.resolve("dist")
-                + " is not built for " + SWP_URL + " (in " + webui.resolve("client") + ": VITE_SWP_URL=" + SWP_URL
-                + " pnpm -w run build)");
+        require(Files.isRegularFile(monolithJar), "the monolith of webui release " + release + " is not at "
+                + monolithJar + ": the build copies com.soliscode.webui:webui-monolith-app:" + release
+                + " there from the local Maven repository, which needs the webui-release profile in"
+                + " ~/.m2/settings.xml (build-and-test.md)");
+        require(Files.isDirectory(webui), "the source of webui release " + release + " is not checked out at "
+                + webui + ": git -C <webui checkout> worktree add --detach " + webui + " v" + release
+                + ", then build the shell there (" + shellCommand() + ")");
+        require(Files.isRegularFile(vite), "the dependencies of webui release " + release
+                + " are not installed: " + vite + " (in " + webui + ": " + shellCommand() + ")");
+        require(shellBuiltFor(demo.resolve("dist")), "the shell of webui release " + release + " in "
+                + demo.resolve("dist") + " is not built for " + SWP_URL + " (in " + webui + ": " + shellCommand()
+                + ")");
         require(Files.isRegularFile(pluginJar), "the plugin jar is not built: " + pluginJar);
         require(free(MONOLITH_PORT) && free(SHELL_PORT), "ports " + MONOLITH_PORT + " and " + SHELL_PORT
                 + " must be free: the shell is built to reach the monolith on " + MONOLITH_PORT);
@@ -357,6 +365,11 @@ final class AdminUiBrowserTest {
 
     private static String javaCommand() {
         return Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    }
+
+    /** The commands that build the release's shell for the monolith's port, in its source. */
+    private static String shellCommand() {
+        return "pnpm install --frozen-lockfile && VITE_SWP_URL=" + SWP_URL + " pnpm build";
     }
 
     private static String property(final String name) {

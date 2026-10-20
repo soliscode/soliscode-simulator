@@ -8,6 +8,6 @@ deployment:
   topology: A
   market:
     launch:
-      release: 1.0.10
+      release: 1.0.13
       ready_timeout: 120s
       heap: 2g

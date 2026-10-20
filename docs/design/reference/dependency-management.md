@@ -72,8 +72,8 @@ command-line classpaths even though nothing calls them.
 | Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
 | SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
-| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 1.0.10, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
-| The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.0-SNAPSHOT, `webui.version` in `simulator-admin-ui/pom.xml` | `simulator-admin-ui` | The admin interface's plugins (T-0065). A local install of `../webui`; not published. The plugin jar shades in Jackson and nothing of the framework. |
+| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 1.0.13, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
+| The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.1, `webui.version` in the root POM | `simulator-admin-ui` | The admin interface's plugins (T-0065). A release, from the framework's local release repository (T-0068); see below. The plugin jar shades in Jackson and nothing of the framework. |
 | Simulator modules at test scope | `simulator-kernel` | project version | `simulator-agents-core` | Agent tests that need a real kernel |
 
 `simulator-integration-test` declares every simulator module it uses at test scope:
@@ -129,7 +129,7 @@ command-line tool (`exec:java` in `simulator-cli`) uses `exec-maven-plugin` by p
 The simulator trades against the Electronic Market, a separate Maven project expected in
 the directory `../market`, beside this repository. The two are connected in exactly one
 place: `simulator-integration-test/pom.xml` depends on
-`com.soliscode:market-app:${market.version}` at test scope, a release of the market (1.0.10).
+`com.soliscode:market-app:${market.version}` at test scope, a release of the market (1.0.13).
 
 What that means in practice:
 
@@ -161,6 +161,16 @@ happened in the move from Boot 3.5 to 4.1 recorded in
 [`BOARD-DONE.md`](../../../BOARD-DONE.md): set `spring.boot.version` to match, keep
 Micrometer and Jackson unpinned so the BOM manages them, and update the
 `spring.autoconfigure.exclude` class names in `application-topology-a.yml`.
+
+## The webui framework
+
+The admin interface's plugins (`simulator-admin-ui`, F-010) are built against the webui framework, another separate project, at one of its releases: `webui.version` in the root POM, 0.1.1 since T-0068. Before that the module used `0.1.0-SNAPSHOT`, whatever `mvn -P consumer-artifacts install` in `../webui` had last put in `~/.m2`, and `AdminUiBrowserTest` ran the monolith and shell built in that checkout, so changes in progress there broke this build.
+
+- **It is a release, from its own repository.** The framework publishes releases (`0.1.N`, one version for every artifact, listed in its `RELEASES.md` and tagged `v0.1.N`) to a Maven repository on this machine, `~/.soliscode/maven-repo`. A `webui-release` profile in `~/.m2/settings.xml` names that repository, so the POMs here name only the version; [build-and-test.md](build-and-test.md#the-webui-framework) has the block. When the releases move to a shared registry, only that profile changes.
+- **The framework's jars are provided or test-scoped.** `webui-datasource-spi` and `webui-common` are supplied by the monolith that loads the plugin; the conformance kit, plugin host, and metadata validator are for tests. `webui-plugin-host` brings `webui-expr` and `webui-transport-spi` at the same version.
+- **The monolith and the shell are the release's too.** The integration tests copy `webui-monolith-app:${webui.version}` out of the repository and serve a shell built from the release's tag (`webui.dir`, `~/.soliscode/webui-src/<version>`).
+- **The SPI has its own version.** `solis.spi.version` (0.5.0) in `simulator-admin-ui/pom.xml` is the data-source SPI's, independent of the release, and must equal the plugin's descriptor.
+- **Do not inherit `webui-parent`.** The framework's BOM manages only some of its modules, so each artifact is declared at `${webui.version}`.
 
 ## JUnit's version
 

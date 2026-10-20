@@ -107,7 +107,7 @@ The `up` command's shutdown hook, which stops `run` in order on `SIGINT` or `SIG
 
 ### The admin interface (built, T-0065)
 
-An admin interface over the orchestrator, built with the webui framework the market's admin interface uses (`../webui`, a local project; the market's is `../market/admin-ui`). Decided with the user on 2026-10-15: the orchestrator came first, and its design allowed the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework are proposed to it, in [webui-requests.md](webui-requests.md).
+An admin interface over the orchestrator, built with the webui framework the market's admin interface uses (a separate project, at `../webui` on this machine; the market's interface is `../market/admin-ui`). Since T-0068 it is built and tested against one release of the framework, `webui.version` in the root POM (0.1.1), never against a checkout: the jars come from the framework's local release repository, the monolith is that release's executable jar, and the shell is built from the release's tag. [build-and-test.md](../../reference/build-and-test.md#the-webui-framework) gives the settings profile, the commands, and how to move to a new release. Decided with the user on 2026-10-15: the orchestrator came first, and its design allowed the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework are proposed to it, in [webui-requests.md](webui-requests.md).
 
 **What the framework expects** (read on 2026-10-15, at its milestone M5). A separate process, the framework's monolith (Spring Boot 4.1, Java 25), serves the interface over its WebSocket protocol to a browser shell served apart from it (the framework's `client/apps/demo`), and loads **plugin jars** for the domain: a data-source plugin (`DataSourcePlugin`) that answers subscriptions or snapshots with rows, and an action plugin (`ActionPlugin`) that carries out commands, from forms the framework generates from a JSON application definition. Rows are keyed and flat. A pull table is read every `refreshMs`. The market follows the framework's rule that the interface never shares the venue's JVM, and so does the simulator.
 
@@ -142,7 +142,7 @@ The ids avoid `soliscode.simulator` and `soliscode.market-simulator`, which the 
 
 **Tested.** `RunService` and the HTTP API through a real server (`OrchestratorServiceTest`); `serve` (`SimulatorCliTest`); each plugin against a stub service (`SimulatorDataSourcePluginTest`, `SimulatorCommandPluginTest`); the framework's conformance kit against the data-source plugin, with a scope and two refusals that must read alike (6 of its 17 cases run; the rest need push); the definition through the framework's own validator (`AppDefinitionTest`); and the built jar through the host's real plugin discovery (`PluginJarIT`).
 
-**Running it.** Three processes, after `mvn install` here and `mvn -P consumer-artifacts install` in `../webui`:
+**Running it.** Three processes, after `mvn install` here (which copies the release's monolith to `simulator-integration-test/target/webui/`) and the release's shell built as build-and-test.md says:
 
 ```bash
 # 1. The orchestrator service (with the Artio flags of F-008 in MAVEN_OPTS)
@@ -153,16 +153,16 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 mkdir -p /tmp/simulator-webui-plugins
 cp simulator-admin-ui/target/simulator-admin-ui-1.0-SNAPSHOT-plugin.jar /tmp/simulator-webui-plugins/
 SIMULATOR_SERVICE_URL=http://127.0.0.1:8095 WEBUI_PLUGINS_DIR=/tmp/simulator-webui-plugins \
-    java -jar ~/.m2/repository/com/soliscode/webui/webui-monolith-app/0.1.0-SNAPSHOT/webui-monolith-app-0.1.0-SNAPSHOT.jar \
+    java -jar simulator-integration-test/target/webui/webui-monolith-app-0.1.1.jar \
     --spring.profiles.active=dev --server.port=8090 \
     --webui.metadata.bundled=file:$PWD/simulator-admin-ui/webui/simulator-admin.json
 
-# 3. The framework's browser shell, built for the monolith's port, as the market's browser tests do
-cd ../webui/client && VITE_SWP_URL=ws://localhost:8090/swp pnpm -w run build && cd apps/demo && pnpm preview
+# 3. The release's browser shell, built for the monolith's port in the release's source
+cd ~/.soliscode/webui-src/0.1.1/client/apps/demo && VITE_SWP_URL=ws://localhost:8090/swp pnpm preview
 # then open http://localhost:4174/shell.html and add the Bundles, Runs, Agents, and Market Log panels
 ```
 
-The monolith, the SPI the plugins were built against, and the shell must come from matching builds of the framework ([webui-requests.md](webui-requests.md), W-4, W-5).
+The monolith, the SPI the plugins were built against, and the shell must come from matching builds of the framework ([webui-requests.md](webui-requests.md), W-4, W-5); taking all three from one release makes them match.
 
 **Run end to end** (2026-10-15). `serve` over `scenarios/` and the monolith (`webui-monolith-app`, dev profile, port 8090) with the plugin jar and the definition: the monolith discovered both plugins. Through the service's API a NASDAQ Mini run was started (a second start was refused, `RUN_ACTIVE`), reached `RUNNING` with 84 agents in about 25 s, served its agents with fills climbing (24,014 after 20 s) and its market's log, and was stopped: `FINISHED` 2 s later, every agent `STOPPED`, the market's process gone. The browser shell then came up once rebuilt for the monolith's build ([webui-requests.md](webui-requests.md), W-4), and the user checked the panels in Chrome against a NASDAQ Mini run; at the user's request the four tables then became four panels. `AdminUiBrowserTest` (in `simulator-integration-test`, run in every `verify` by the user's decision) now drives the same steps in headless Chrome: it starts the service, the monolith with this build's plugin jar and definition, and the shell, opens the four panels, starts a run of a small launching bundle from its row, sees it reach `RUNNING`, selects it and sees its agents' fills climb and its market log, and stops it from its row.
 

@@ -165,7 +165,7 @@ Versions are properties in the root `pom.xml`.
 | JCTools | 4.0.5 | `simulator-kernel` | The mailbox lanes: `MpscUnboundedArrayQueue` and `MpscArrayQueue`. |
 | Jackson (YAML) and networknt `json-schema-validator` 1.5.2 | Jackson from the Spring Boot BOM | `simulator-config` | Parsing and validating configuration. |
 | Spring Boot | 4.1.1 | Declared by `simulator-app` and `simulator-cli`; used by `simulator-app`'s orchestrator service (web MVC, T-0065) and by `simulator-integration-test` to boot the market | Version alignment with the market. |
-| The webui framework | `0.1.0-SNAPSHOT`, a local install of `../webui` | `simulator-admin-ui`: its SPI and common types provided by the monolith, its conformance kit, plugin host, and metadata validator for tests | The admin interface (T-0065). Not published (the framework's #208). |
+| The webui framework | A release, `webui.version` in the root POM (0.1.1), from the framework's local release repository (T-0068) | `simulator-admin-ui`: its SPI and common types provided by the monolith, its conformance kit, plugin host, and metadata validator for tests | The admin interface (T-0065). `AdminUiBrowserTest` also runs the release's monolith and a shell built from its tag. |
 | Micrometer, Commons Math, Commons CSV | managed in the root `pom.xml` or the Spring Boot BOM | Declared by the empty `simulator-metrics` and by `simulator-report`, which uses none of them yet. | **Designed** uses only. |
 | LMAX Disruptor, SBE | not in the build | The ADRs give them roles (inbound routing, the control plane). Their entries were removed from the root `pom.xml` in T-0046. An SBE jar is still on the classpath, brought by Artio. | **Designed** uses only. |
 

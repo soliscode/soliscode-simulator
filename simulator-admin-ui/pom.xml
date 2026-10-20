@@ -15,9 +15,7 @@
         service over HTTP only. No simulator module is a dependency.</description>
 
     <properties>
-        <!-- The webui framework's version, from a local install of ../webui
-             (mvn -P consumer-artifacts install there); it is not published. -->
-        <webui.version>0.1.0-SNAPSHOT</webui.version>
+        <!-- webui.version, the framework's release, is set in the root POM (T-0068). -->
         <!-- The host's data-source SPI version. Written into the jar's manifest as SolisCode-SPI-Version,
              which the host requires to EQUAL SimulatorDataSourcePlugin's descriptor; PluginJarIT checks. -->
         <solis.spi.version>0.5.0</solis.spi.version>
