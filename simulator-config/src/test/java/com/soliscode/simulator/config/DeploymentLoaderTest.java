@@ -268,12 +268,12 @@ final class DeploymentLoaderTest {
                 schema_version: 1
                 deployment:
                   market:
-                    launch: { release: 1.0.10 }
+                    launch: { release: 0.1.13 }
                 """);
 
         final Deployment.MarketLaunch launch = deployment.launch();
         assertThat(launch).isNotNull();
-        assertThat(launch.release()).isEqualTo("1.0.10");
+        assertThat(launch.release()).isEqualTo("0.1.13");
         assertThat(launch.jar()).isNull();
         assertThat(launch.settings()).isEqualTo(Path.of("market.yaml"));
         assertThat(launch.readyTimeoutNanos()).isEqualTo(Deployment.MarketLaunch.DEFAULT_READY_TIMEOUT_NANOS);
@@ -289,7 +289,7 @@ final class DeploymentLoaderTest {
                 deployment:
                   market:
                     connect_to: { host: 127.0.0.1, port_a: 9876, port_b: 9877 }
-                    launch: { release: 1.0.10 }
+                    launch: { release: 0.1.13 }
                 """)).extracting(Problem::toString).containsExactly("deployment.market: give either connect_to, "
                 + "for a market already running, or launch, for one the simulator starts, not both");
         assertThat(problemsOf("""
@@ -309,7 +309,7 @@ final class DeploymentLoaderTest {
                   market:
                     launch:
                       jar: a.jar
-                      release: 1.0.10
+                      release: 0.1.13
                       ready_timeout: soon
                       ports: { order_entry: 9, market_data: 9 }
                 """)).extracting(Problem::toString).containsExactlyInAnyOrder(
@@ -325,7 +325,7 @@ final class DeploymentLoaderTest {
                   market:
                     launch: { heap: lots, release: latest }
                 """)).extracting(Problem::toString).containsExactlyInAnyOrder(
-                "deployment.market.launch.release: a release of the market is three numbers, like 1.0.10",
+                "deployment.market.launch.release: a release of the market is three numbers, like 0.1.13",
                 "deployment.market.launch.heap: a heap size is a number of megabytes or gigabytes, like 512m or 2g");
     }
 
