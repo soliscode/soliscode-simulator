@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -52,12 +54,16 @@ final class UpCommandTest {
             "market.version, which the build passes to the tests");
     private static final Duration RUN_LIMIT = Duration.ofSeconds(120);
     private static final long TRADING_SECONDS = 4L;
+    /** The agents in the test's bundle: a market maker and two noise traders. */
+    private static final int AGENTS = 3;
 
     @TempDir
     private Path directory;
 
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+    /** Agents whose sessions the market has accepted, counted by {@link OpenCounting}. */
+    private final AtomicInteger opened = new AtomicInteger();
 
     @AfterEach
     void nothingIsLeftRunning() throws IOException {
@@ -102,8 +108,8 @@ final class UpCommandTest {
         final StopSignal stop = new StopSignal();
 
         final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
-                () -> up(bundle, stop, ArtioMarketLink::connect));
-        awaitTrading();
+                () -> up(bundle, stop, this::counting));
+        awaitTrading(status);
         stop.request();
 
         assertThat(status.orTimeout(RUN_LIMIT.toSeconds(), TimeUnit.SECONDS).join()).as(text(err))
@@ -140,8 +146,10 @@ final class UpCommandTest {
         final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
 
         assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        // The market's log is shown: its end, or, on a machine too busy for the market to have
+        // written anything in 3 s, that it is empty (T-0070).
         assertThat(text(err)).contains("the market was not ready within 3 s")
-                .contains("the end of the market's log");
+                .containsPattern("the end of the market's log|the market's log, .*, has nothing in it");
     }
 
     @Test
@@ -149,8 +157,8 @@ final class UpCommandTest {
         final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s");
 
         final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
-                () -> up(bundle, new StopSignal(), ArtioMarketLink::connect));
-        awaitTrading();
+                () -> up(bundle, new StopSignal(), this::counting));
+        awaitTrading(status);
         final long marketPid = Long.parseLong(Files.readString(Objects.requireNonNull(pidFile())).trim());
         ProcessHandle.of(marketPid).ifPresent(ProcessHandle::destroyForcibly);
 
@@ -169,19 +177,24 @@ final class UpCommandTest {
         return status;
     }
 
-    /** Wait until the market is ready, then a few seconds more, in which the agents log on and trade. */
-    private void awaitTrading() {
-        Awaitility.await("the market ready").atMost(RUN_LIMIT)
-                .pollInterval(200, TimeUnit.MILLISECONDS)
-                .until(this::marketReady);
+    /**
+     * Wait until every agent's sessions are logged on, then a few seconds
+     * more, in which they trade. Not a fixed time after the market is
+     * ready: on a busy machine the agents can take longer than that to log
+     * on (T-0070). Fails at once if the run ends first.
+     */
+    private void awaitTrading(final CompletableFuture<Integer> status) {
+        Awaitility.await("every agent logged on").atMost(RUN_LIMIT)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(() -> opened.get() == AGENTS || status.isDone());
+        assertThat(status).as("the run ended before every agent logged on: %s", text(err)).isNotDone();
         Awaitility.await("the agents trading").pollDelay(Duration.ofSeconds(TRADING_SECONDS))
                 .atMost(Duration.ofSeconds(TRADING_SECONDS + 1)).until(() -> true);
     }
 
-    private boolean marketReady() throws IOException {
-        final Path run = runDirectoryOrNull();
-        return run != null && Files.exists(run.resolve(MarketProcess.LOG))
-                && Files.readString(run.resolve(MarketProcess.LOG)).contains("VENUE_READY");
+    /** The real link to the market, counting the agents it has opened. */
+    private MarketLink counting(final ArtioMarketLink.Address address) {
+        return new OpenCounting(ArtioMarketLink.connect(address), opened);
     }
 
     /**
@@ -253,6 +266,35 @@ final class UpCommandTest {
 
     private static String text(final ByteArrayOutputStream stream) {
         return stream.toString(StandardCharsets.UTF_8);
+    }
+
+    /** A link that counts the agents whose sessions it has opened. */
+    private static final class OpenCounting implements MarketLink {
+
+        private final MarketLink link;
+        private final AtomicInteger count;
+
+        OpenCounting(final MarketLink linkArg, final AtomicInteger countArg) {
+            this.link = linkArg;
+            this.count = countArg;
+        }
+
+        @Override
+        public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
+            final MarketConnector connector = link.open(agent, kernel, mailbox);
+            count.incrementAndGet();
+            return connector;
+        }
+
+        @Override
+        public void onLost(final Consumer<String> listener) {
+            link.onLost(listener);
+        }
+
+        @Override
+        public void close() {
+            link.close();
+        }
     }
 
     /** A market that refuses every logon. */

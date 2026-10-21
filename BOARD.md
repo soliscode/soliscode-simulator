@@ -8,32 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0070
-
-id: T-0070
-feature: F-008 Command line / F-010 Scenario bundles / F-003 Market connector (test stability)
-component: simulator-integration-test + simulator-cli
-tags: flake, tests, load, up, serve, logon
-blocked-by: []
-created: 2026-10-20
-updated: 2026-10-20
-
-**Make four tests that fail under load reliable: two in `UpCommandTest`, `FailedLogonCleanupTest`, and `SimulatorCliTest`'s `serve` test**
-
-T-0052 ran `mvn -pl simulator-integration-test -am verify` 20 times on 2026-10-20 (logs in `runs/t0052/`, git-ignored; `summary.txt` gives each run's load). From about 13:00 the market project's session was running beside them and the load average was 30 to 57. Seven runs failed, none in the tests T-0052 was about, each in a test that assumes something happens within a fixed time:
-
-- `UpCommandTest.aMarketNotReadyInTimeFailsTheRunAndShowsItsLog` (m15, m19, m20): with a 3 s ready timeout the market's log was still empty, so `up` said, correctly, that the log "has nothing in it"; the test expects "the end of the market's log".
-- `UpCommandTest.aMarketThatExitsDuringTheRunFailsTheRunAndShowsItsLog` (m06, m16): in m06 the run failed with "cannot reach the market's order-entry port … (Connection refused)" after the market was ready, before the test killed it; in m16 the market was not ready within the test's 2 minutes at a load of 50.
-- `FailedLogonCleanupTest.aFailedMarketDataLogonShouldLogOrderEntryOutAndLetTheAgentTryAgain` line 85 (m19): `marketHasOrderEntrySession` was false the moment the new connector was `READY`; the market registers the session on its own thread after it answers the Logon.
-- `SimulatorCliTest.serveShouldRunTheServiceUntilStoppedAndTakeOnlyItsOptions` (m17): `serve` printed nothing within 30 s; its Spring service had not started at a load of 57.
-
-Acceptance criteria:
-- [ ] Each failure's cause is established from its kept log, and for m06 whether the market was ready and refused connections or had not bound the port (a fault to report to the market, as a market-requests entry, if it is the market's)
-- [ ] Each test is changed so that a slow machine neither fails it nor lets it pass without testing what it means to: waiting for a state rather than assuming it, or making the condition certain; where the test's assertion is altered, the user is shown the change first
-- [ ] No timeout is lengthened and no assertion loosened as the whole of a fix
-- [ ] After the changes, 10 consecutive full runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0059
 
 id: T-0059

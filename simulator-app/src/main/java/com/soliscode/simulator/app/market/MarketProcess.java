@@ -2,6 +2,7 @@ package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -12,8 +13,10 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
@@ -53,7 +56,13 @@ public final class MarketProcess implements AutoCloseable {
     /** How many lines of the market's log a failure shows. */
     public static final int LOG_TAIL_LINES = 20;
 
+    /** The lowest port {@link #freePorts} chooses. */
+    static final int FIRST_PORT = 20_000;
+    /** The highest port {@link #freePorts} chooses: below Linux's ephemeral range. */
+    static final int LAST_PORT = 32_767;
+
     private static final Logger LOGGER = LoggerFactory.getLogger(MarketProcess.class);
+    private static final int PORT_ATTEMPTS = 1_000;
     private static final long POLL_MILLIS = 100L;
     private static final List<String> JVM_FLAGS = List.of(
             // What the market's Agrona, Aeron, and Artio need (the market's standalone-venue.md).
@@ -98,15 +107,30 @@ public final class MarketProcess implements AutoCloseable {
                 "market-app-" + release + "-boot.jar"));
     }
 
-    /** Four ports nothing is listening on now: the market binds them a moment later. */
+    /**
+     * Four ports nothing holds now: the market binds them a moment later.
+     * The market cannot be given 0 and report what it bound (M-12), so
+     * the simulator chooses, and there is a moment in which another
+     * process can take a port. They are chosen from {@value #FIRST_PORT}
+     * to {@value #LAST_PORT}, below the ranges the operating systems hand
+     * out for other processes' connections (49152 up on macOS, 32768 up on
+     * Linux), so that only a process naming the port itself can (T-0070).
+     */
     public static MarketConfiguration.Ports freePorts(final int orderEntry, final int marketData) {
+        return freePorts(orderEntry, marketData,
+                () -> ThreadLocalRandom.current().nextInt(FIRST_PORT, LAST_PORT + 1));
+    }
+
+    /** {@link #freePorts(int, int)}, trying the candidates given. */
+    static MarketConfiguration.Ports freePorts(final int orderEntry, final int marketData,
+                                               final IntSupplier candidates) {
         final List<ServerSocket> held = new ArrayList<>();
         try {
             return new MarketConfiguration.Ports(
-                    orderEntry > 0 ? orderEntry : free(held),
-                    marketData > 0 ? marketData : free(held),
-                    free(held),
-                    free(held));
+                    orderEntry > 0 ? orderEntry : free(held, candidates),
+                    marketData > 0 ? marketData : free(held, candidates),
+                    free(held, candidates),
+                    free(held, candidates));
         } finally {
             for (final ServerSocket socket : held) {
                 try {
@@ -118,15 +142,30 @@ public final class MarketProcess implements AutoCloseable {
         }
     }
 
-    private static int free(final List<ServerSocket> held) {
-        try {
-            // Held until all are chosen, so the four differ.
-            final ServerSocket socket = new ServerSocket(0);
-            held.add(socket);
-            return socket.getLocalPort();
-        } catch (final IOException e) {
-            throw new UncheckedIOException("no free port", e);
+    private static int free(final List<ServerSocket> held, final IntSupplier candidates) {
+        @Nullable IOException last = null;
+        for (int attempt = 0; attempt < PORT_ATTEMPTS; attempt++) {
+            final int port = candidates.getAsInt();
+            try {
+                // Without SO_REUSEADDR the bind fails if any socket holds the port, one bound to
+                // 127.0.0.1 alone included, which the market's own bind would not notice. Held
+                // until all are chosen, so the four differ.
+                final ServerSocket socket = new ServerSocket();
+                socket.setReuseAddress(false);
+                try {
+                    socket.bind(new InetSocketAddress(port));
+                } catch (final IOException e) {
+                    socket.close();
+                    throw e;
+                }
+                held.add(socket);
+                return port;
+            } catch (final IOException e) {
+                last = e;
+            }
         }
+        throw new UncheckedIOException("no free port in " + PORT_ATTEMPTS + " tries",
+                Objects.requireNonNull(last, "last"));
     }
 
     /**

@@ -1,8 +1,12 @@
 package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.PrimitiveIterator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -69,6 +73,29 @@ final class MarketProcessTest {
             assertThat(p.orderEntry()).isEqualTo(9880);
             assertThat(p.marketData()).isEqualTo(9881);
         });
+    }
+
+    @Test
+    void portsShouldBeChosenBelowTheRangesOtherConnectionsAreGiven() {
+        final MarketConfiguration.Ports chosen = MarketProcess.freePorts(0, 0);
+        assertThat(IntStream.of(chosen.orderEntry(), chosen.marketData(), chosen.dropCopy(), chosen.web()))
+                .allSatisfy(port -> assertThat(port).isBetween(MarketProcess.FIRST_PORT, MarketProcess.LAST_PORT));
+    }
+
+    @Test
+    void aPortHeldOnlyOnTheLoopbackAddressShouldNotBeChosen() throws IOException {
+        // Bound, not listening: the market's own bind to every address would succeed beside it, and
+        // a connection to 127.0.0.1 would then reach this socket and be refused (T-0070).
+        try (ServerSocket held = new ServerSocket()) {
+            held.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            final int taken = held.getLocalPort();
+            final PrimitiveIterator.OfInt candidates = IntStream.iterate(taken, p -> p + 1).iterator();
+
+            final MarketConfiguration.Ports chosen = MarketProcess.freePorts(0, 0, candidates::nextInt);
+
+            assertThat(IntStream.of(chosen.orderEntry(), chosen.marketData(), chosen.dropCopy(), chosen.web()))
+                    .doesNotContain(taken);
+        }
     }
 
     @Test

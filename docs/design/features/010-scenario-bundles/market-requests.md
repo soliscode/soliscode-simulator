@@ -19,7 +19,7 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.13 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
-| M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | Nothing. The simulator chooses ports itself |
+| M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | The simulator chooses ports itself, from 20000 to 32767 since T-0070, which narrows the race to a process that names the port |
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 
 The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) at the end. Those releases are now numbered `0.1.N`: see the note there.
@@ -221,6 +221,8 @@ No change in these releases behaved differently from its notes, so no new reques
 - **Received:** the readiness file said `order-entry-port=0` and `market-data-port=0`. The log said `Session-layer Artio FixEngine[oe] launched: 0.0.0.0:9876`, and the process was listening on 9876, the default, not on a free port.
 
 **Requested.** One of the two above. The simulator does not depend on it: it chooses free ports itself and passes them, which leaves a short race between choosing a port and the market binding it, and a market started with 0 by mistake would clash with another on 9876.
+
+**Seen again** (2026-10-20, T-0070, release 0.1.13): the race happens. In T-0052's twenty runs of the integration tests, at load averages up to 57, one market launched by `up` failed to start because another process had taken the HTTP port chosen for it ("Web server failed to start. Port 50054 was already in use"), and another reported itself ready and then refused a connection to its order-entry port on `127.0.0.1`. Starting the 0.1.13 jar 40 times and connecting the moment it was ready gave each once again. The second is the market binding `0.0.0.0` with `SO_REUSEADDR` beside a socket another process held on `127.0.0.1:<port>` without listening: shown by holding such a socket and starting the market on that port, which bound it, logged `VENUE_READY`, and did not answer on `127.0.0.1` (it did on `localhost`, over IPv6). The simulator now chooses ports below the operating systems' ephemeral ranges (T-0070), which leaves only a process that names the port. Filed with the market as its [T-0270](https://gitlab.com/soliscode/soliscode-market/-/work_items/270).
 
 ## M-13 — A market whose parent is killed keeps running
 
