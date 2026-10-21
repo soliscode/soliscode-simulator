@@ -409,7 +409,10 @@ final class SimulatorCliTest {
                         print(err), stop, address -> {
                             throw new ScenarioRunException("not used");
                         }));
-        final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        // A guard against a service that hangs, not a measure of how fast it starts: on a busy machine
+        // its Spring application has taken more than 30 s (T-0070). The wait ends with the start line,
+        // or with the command if it ends first.
+        final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(120);
         while (!text(out).contains("Orchestrator service on http://127.0.0.1:") && System.nanoTime() < deadline
                 && !status.isDone()) {
             java.util.concurrent.locks.LockSupport.parkNanos(20_000_000L);

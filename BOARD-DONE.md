@@ -4,6 +4,34 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0070
+
+id: T-0070
+feature: F-008 Command line / F-010 Scenario bundles / F-003 Market connector (test stability)
+component: simulator-integration-test + simulator-cli
+tags: flake, tests, load, up, serve, logon
+blocked-by: []
+created: 2026-10-20
+updated: 2026-10-20
+
+**Make four tests that fail under load reliable: two in `UpCommandTest`, `FailedLogonCleanupTest`, and `SimulatorCliTest`'s `serve` test**
+
+T-0052 ran `mvn -pl simulator-integration-test -am verify` 20 times on 2026-10-20 (logs in `runs/t0052/`, git-ignored; `summary.txt` gives each run's load). From about 13:00 the market project's session was running beside them and the load average was 30 to 57. Seven runs failed, none in the tests T-0052 was about, each in a test that assumes something happens within a fixed time:
+
+- `UpCommandTest.aMarketNotReadyInTimeFailsTheRunAndShowsItsLog` (m15, m19, m20): with a 3 s ready timeout the market's log was still empty, so `up` said, correctly, that the log "has nothing in it"; the test expects "the end of the market's log".
+- `UpCommandTest.aMarketThatExitsDuringTheRunFailsTheRunAndShowsItsLog` (m06, m16): in m06 the run failed with "cannot reach the market's order-entry port … (Connection refused)" after the market was ready, before the test killed it; in m16 the market was not ready within the test's 2 minutes at a load of 50.
+- `FailedLogonCleanupTest.aFailedMarketDataLogonShouldLogOrderEntryOutAndLetTheAgentTryAgain` line 85 (m19): `marketHasOrderEntrySession` was false the moment the new connector was `READY`; the market registers the session on its own thread after it answers the Logon.
+- `SimulatorCliTest.serveShouldRunTheServiceUntilStoppedAndTakeOnlyItsOptions` (m17): `serve` printed nothing within 30 s; its Spring service had not started at a load of 57.
+
+Acceptance criteria:
+- [x] Each failure's cause is established from its kept log, and for m06 whether the market was ready and refused connections or had not bound the port (a fault to report to the market, as a market-requests entry, if it is the market's)
+- [x] Each test is changed so that a slow machine neither fails it nor lets it pass without testing what it means to: waiting for a state rather than assuming it, or making the condition certain; where the test's assertion is altered, the user is shown the change first
+- [x] No timeout is lengthened and no assertion loosened as the whole of a fix
+- [x] After the changes, 10 consecutive full runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome (2026-10-20): Every cause found and fixed, and 10 consecutive full runs passed. **m06 and m16 were one fault, a race in how `MarketProcess` chose the market's ports**: `freePorts` bound port 0, released it, and handed the number to the market, which binds it some seconds later; meanwhile the operating system could give the same port, from its ephemeral range (macOS 49152–65535), to another connection. m16's market failed with "Port 50054 was already in use"; in m06 the market was ready and alive, and the connection to its order-entry port on 127.0.0.1 was refused. Reproduced outside the tests, 2 launches in 40 of the market release at a load of 22–54 (one not ready, one with the market-data port refusing connections after ready); and a socket bound but not listening on 127.0.0.1:P beside the market's `SO_REUSEADDR` bind of 0.0.0.0:P gives exactly m06, a market that says it is ready and cannot be reached on 127.0.0.1. `MarketProcess` now chooses ports at random from 20000–32767, below the ephemeral ranges of macOS and Linux, and accepts one only if a bind to every address without `SO_REUSEADDR` succeeds, holding it until all four are chosen (two new `MarketProcessTest` tests). The market cannot be given port 0; that is M-12 in market-requests.md, seen again here, and filed with the market as [T-0270](https://gitlab.com/soliscode/soliscode-market/-/work_items/270). `UpCommandTest` no longer kills the market after a fixed 4 s: it counts the agents' successful logons and waits until all three are on (or `up` has ended, which fails the test) before letting them trade. **m15, m19, m20**: with a 3 s ready timeout the market had not yet written its log, and `up` reported, correctly, that the log was empty; with the user's approval the not-ready test accepts either message. **m19, `FailedLogonCleanupTest`**: the market registers a session on its own thread after it answers the Logon, so the test now waits up to 2 s for both sessions instead of checking at once. **m17, `serve`**: the Spring service took over 30 s to start at a load of 57; the test already waits for its state (the line `serve` prints), and with the user's approval its 30 s limit is now a 120 s guard against a hang: a lengthened timeout, recorded as such. F-010's design, api-contracts step 3, and market-requests M-12 say how the ports are chosen and why. 10 consecutive runs of `mvn -pl simulator-integration-test -am verify` (p01–p10, logs and `summary.txt` in `runs/t0070/`, git-ignored) all passed, load average 54 down to 7 across them. The install gate passes with 0 ErrorProne findings and no Checkstyle errors.
+
 ### T-0052
 
 id: T-0052

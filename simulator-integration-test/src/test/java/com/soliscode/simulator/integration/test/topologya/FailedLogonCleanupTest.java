@@ -82,8 +82,11 @@ final class FailedLogonCleanupTest {
         final ArtioMarketConnector again = f.createSplitConnector(AGENT, f.marketDataPort(), (target, event) -> { });
 
         assertThat(again.state()).isEqualTo(MarketConnectorState.READY);
-        assertThat(f.marketHasOrderEntrySession(OE)).isTrue();
-        assertThat(f.marketHasMarketDataSession(MD)).isTrue();
+        // The market records a session on its own poll thread just after it sends the Logon reply,
+        // so a moment after the connector is READY (T-0070).
+        Awaitility.await("both sessions at the market").atMost(PROMPTLY)
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> f.marketHasOrderEntrySession(OE) && f.marketHasMarketDataSession(MD));
         again.disconnect();
         assertThat(f.awaitLogouts(TimeUnit.SECONDS.toNanos(10))).isTrue();
     }
