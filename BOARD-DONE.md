@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0059
+
+id: T-0059
+feature: F-006 Fundamental value / F-010 (return behaviour)
+component: simulator-controller + simulator-config + docs
+tags: fundamental, volatility, correlation, calibration
+blocked-by: []
+created: 2026-10-13
+updated: 2026-10-22
+
+**Decide from measurement whether the fundamental value model needs fat tails, clustering, or co-movement**
+
+Each instrument's fundamental value is an independent mean-reverting process with Gaussian increments. Real returns have fat tails and volatility that clusters, and NASDAQ symbols move together. The user decided on 2026-10-13 that matching each symbol's volatility is enough for the first NASDAQ Mini and that the rest waits until a run can be measured. This task is that decision point. It is an investigation that ends in a recommendation to the user; it changes the model only if the user then says so, and what it would change is written as criteria of a task filed at that point, not assumed here.
+
+Acceptance criteria:
+- [x] From NASDAQ Mini runs of at least 3 hours (amended 2026-10-22 by the user from "a full session's length": stable at 3 hours is enough), the report's figures are compared with the table: per-symbol volatility, and where they can be computed from the tape, the kurtosis of returns, the autocorrelation of absolute returns, and the correlation of returns between symbols
+- [x] What produces each gap is identified: the fundamental process, the agents' behaviour, or the smallness of the population
+- [x] The options are set out for the user with what each costs: jumps or stochastic volatility in the fundamental, a common factor across instruments (which the design documents put out of scope, so the constitution would change), more or different agents, or leaving it
+- [x] The user decides. If the model is to change, a task is filed with its own criteria; if not, F-010 records that the behaviour was measured and accepted, with the figures
+- [x] No production code is changed by this task
+
+Outcome (2026-10-22): The user chose jumps and a variance that moves over time in the fundamental, filed as T-0073 (blocked by T-0072, since its 3-hour measurement needs market 0.1.17); a common factor, more agents, and leaving it were declined. **The first full-length run failed on the market**: on 0.1.13 the venue's session layer kept every order's context and ran out of its 2 GB heap after 55 minutes, while `up` waited for an hour on agents retrying their logons. Class histograms showed about 500 bytes kept per order; this is M-14 in market-requests.md, filed with the market as [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271) and fixed in its release 0.1.17. Moving the simulator to 0.1.17 is T-0072; failing a run whose market is alive but no longer answering is T-0071. The user amended the first criterion: stable at 3 hours is enough. **Runs** (on 0.1.17 from a copy of the bundle naming that release; directories, scripts, `analyze.py` and its output in `runs/t0059/`, git-ignored): s1 and s2, the bundle unchanged (4 makers, 50 value, 30 momentum agents, the same seed), 3 h 4 m each, about 570 trades a second, the venue's old generation level at about 400 MB; `flat`, 1 h with the fundamental's volatility at 1% of the table's; `pop2`, 1 h with the value and momentum agents doubled. All exited cleanly. Figures from 1-minute returns after 5 minutes' warm-up, s1 / s2, against approximate real figures for large US stocks (general knowledge, not a dataset): volatility from 30 s mid returns 1.34 / 1.30 times the table, from 1-minute VWAP 0.77 / 0.95; variance ratio at 30 minutes 0.66 / 0.65 and the whole-run move 0.57 / 0.59 of a random walk's, as the fundamental's reversion predicts (0.64); excess kurtosis median 1.43 / 0.52, pooled 4.1 / 3.8 (real about 5 to 20 or more); autocorrelation of absolute returns 0.31 / 0.16 at 1 minute, 0.13 / 0.07 at 10, 0.01 / 0.02 at 30 (real 0.1 to 0.3, decaying over hours); mean correlation between symbols 0.000 / 0.000 at 1 minute and 0.002 / 0.002 at 5 (real about 0.1 to 0.35). **Causes**: the level of volatility and its reversion over hours are the fundamental's, as configured. The tails are thin trading, not a mechanism: the busiest symbols are Gaussian, the fat-tailed ones are those trading sparsely, and which those are changes between s1 and s2 with the same fundamental (16 symbols' trade counts differ more than threefold, CSCO 95,305 against 874); doubling the population made returns more Gaussian (median 0.38, pooled 3.3). Clustering follows market-wide swings in activity, halves between two runs of one fundamental, and cannot last hours while the fundamental's volatility is constant. The zero correlation is the fundamental's design, each instrument drawing from its own random stream, with no agent linking instruments (constitution row 108). The agents add no movement of their own: in `flat` 91 of 100 symbols stopped trading; in the other 6 the makers traded among themselves, as the bundle's comment on makers leaning against inventory describes. No production code was changed. The task also added the rule to push main to GitLab after each merge to CLAUDE.md and AGENTS.md.
+
 ### T-0070
 
 id: T-0070

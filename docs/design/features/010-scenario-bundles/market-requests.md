@@ -21,6 +21,7 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
 | M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | The simulator chooses ports itself, from 20000 to 32767 since T-0070, which narrows the race to a process that names the port |
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
+| M-14 The session layer keeps every order's context: a continuous market runs out of memory | Report and request. **Answered** in 0.1.17 (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)) | On 0.1.13, which the simulator still builds against, a run of NASDAQ Mini longer than about 55 minutes on the bundle's 2 GB heap |
 
 The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) at the end. Those releases are now numbered `0.1.N`: see the note there.
 
@@ -37,6 +38,7 @@ The simulator reaches the market only through the configuration file it starts t
 | M-3 | A readiness signal that works with the web server off: a file written, or a log line, once the acceptors are bound and the market-data engine is serving, at a configured path | The orchestrator waits for the market to be ready, not for its ports to open, which happens before market data is served |
 | M-8 | A base directory for the market's Artio and Aeron working files, all removed on shutdown | One market run leaves nothing behind, and the orchestrator can put the files in its run directory |
 | M-10 | A configurable Aeron driver timeout, for development | A development machine can sleep without the market aborting, while a production configuration keeps the strict default |
+| M-14 | A retention for closed orders and used ClOrdIDs, as a time or a count, beyond which the session layer keeps nothing of them | A continuous market runs for as long as it is left, on a fixed heap |
 
 M-7 (session messages logged as unsupported) could be hidden by a logger level, but the request is that they not be logged as unsupported at all. M-2 and M-9 are not configuration.
 
@@ -232,3 +234,25 @@ No change in these releases behaved differently from its notes, so no new reques
 
 **If no.** The orchestrator records the market's process id in `market.pid`, and a market left behind is stopped by hand. A later `up` does not find or stop it.
 
+## M-14 — The session layer keeps every order's context: a continuous market runs out of memory
+
+**Seen** (2026-10-21, T-0059, release 0.1.13). NASDAQ Mini launched by `up`: Topology A, `-Xmx2g` (the bundle's `heap: 2g`), `market.trading-schedule.mode: CONTINUOUS`, 100 instruments, 84 sessions, about 960 orders and 216 trades a second (mostly the makers' re-quotes every 250 ms).
+
+- **What happened.** The market's old generation grew by about 30 MB a minute and its heap ran out after 55 minutes (`java.lang.OutOfMemoryError: Java heap space`).
+  - The process stayed alive but answered nothing: the sessions timed out on heartbeats, and logons were refused.
+  - From the fourth minute the market had also logged `FillEntryPool exhausted; fill N will not be bustable` for every fill, 1.48 million lines and 345 MB of `market.log` by then.
+- **The cause.** Class histograms of the market 18 minutes apart showed about 1.04 million each of `OrderContext` and `MutableOrderContext` added and none freed, with their strings and map entries: about 500 bytes an order. `OrderContextStore` removes a context only when dispatch to matching fails. Nothing removes the context of a closed order, and nothing clears the store, so every session-layer process grows for as long as it runs.
+- **Why a day boundary isn't the answer.** The market is meant to run 24/7, so the fix can't rely on an end of day or a restart. A bigger heap only postpones the failure: at this rate a 6.5-hour session needs about 12 GB.
+
+**Requested** (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)).
+- Session-layer memory bounded by the open orders plus a configured retention for closed orders and used ClOrdIDs, with what a client sees outside that retention documented.
+- The in-memory settlement capture bounded too.
+- The `FillEntryPool` warning no longer flooding the log.
+
+**Until then.** A run of NASDAQ Mini longer than about 55 minutes needs a larger heap, or fewer orders. `up` does not notice a market that is alive but no longer answering: the run goes on, its agents retrying their logons.
+
+**Answered** (release 0.1.17, 2026-10-22, the market's ADR 044).
+- A closed order's context is kept for 60 s and its ClOrdID for 10 minutes (`market.session.closed-orders.*`). After both windows the ClOrdID may be reused, and a cancel or replace of the order is answered unknown order (`CxlRejReason=1`).
+- Busts apply to each shard's last `order-state-pool-size` fills, and the pool's warning is logged once and then counted.
+- Fills carry their order's instrument, account and side, so settlement no longer needs the context. Without persistence, settlement still keeps 64 bytes a fill in a venue that never runs end of day: about 330 MB over a NASDAQ Mini session.
+- The market's own 25-minute soak levelled off at about 370 MB of live heap. T-0059 ran NASDAQ Mini on 0.1.17 from a copy of the bundle. The simulator itself still builds and launches 0.1.13 until it moves to the new release. `up` not noticing a market that has stopped answering is T-0071.
