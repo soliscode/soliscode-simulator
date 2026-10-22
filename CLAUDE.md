@@ -117,7 +117,7 @@ updated: YYYY-MM-DD
 
 **Scope of the branch.** All work for the task — code changes, design docs, BOARD-edits moving the task from Planned → In Progress, BOARD-DONE updates moving it to Done, reconciliation note, sibling-link annotations on related tasks — lives on the task branch. Any out-of-band fix discovered during execution that the task body covers stays on the task branch too (per the no-decomposition rule).
 
-**Merging.** Land the branch back to main only after every acceptance checkbox is ticked and BOARD-DONE.md has the closing entry. Use a regular merge or squash per the user's preference; either way the branch name preserves the T-#### tag in `git log --first-parent`.
+**Merging.** Land the branch back to main only after every acceptance checkbox is ticked and BOARD-DONE.md has the closing entry. Use a regular merge or squash per the user's preference; either way the branch name preserves the T-#### tag in `git log --first-parent`. After the merge, push main to the repository's GitLab project, [`soliscode/soliscode-simulator`](https://gitlab.com/soliscode/soliscode-simulator) (`git push origin main`, `origin` tracking `main`). Only main is pushed: task branches stay local, their names kept in main's merge commits.
 
 **Sub-tasks / handoff branches.** Sub-tasks created mid-execution to track session-level progress (the harness `TaskCreate` items) live entirely on the parent task's branch; they don't get their own branches. The "one branch per top-level task" rule applies only to tasks filed in BOARD.md.
 
