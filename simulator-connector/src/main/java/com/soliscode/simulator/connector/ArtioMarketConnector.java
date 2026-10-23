@@ -1,7 +1,10 @@
 package com.soliscode.simulator.connector;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -76,7 +79,9 @@ import com.soliscode.simulator.agent.api.TimeInForce;
  * So after each logon of the session carrying order entry, at the start
  * and after a reconnect, the connector sends a check the market always
  * answers and has nothing to act on: a one-share order for a symbol no
- * market lists, which it rejects. The connector is not {@code READY}
+ * market lists, which it rejects. Its ClOrdIDs come from the same
+ * source as the agent's (R-19) and are remembered, so that their answers
+ * are known. The connector is not {@code READY}
  * until a check has been answered; one unanswered within the policy's
  * timeout is sent again, and when the allowed checks run out the
  * session is dropped for the reconnect cycle to try again. The answers
@@ -91,6 +96,8 @@ public final class ArtioMarketConnector implements MarketConnector {
     private static final long NANOS_PER_MILLI = 1_000_000L;
     private static final long CHECK_QUANTITY = 1L;
     private static final long CHECK_PRICE_TICKS = 1L;
+    /** Checks whose answers are still recognised: many more than one logon sends by default. */
+    private static final int CHECK_IDS_KEPT = 256;
 
     private final AgentId agentId;
     private final KernelHandle kernel;
@@ -98,11 +105,17 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final SessionSender orderEntrySession;
     private final SessionSender marketDataSession;
     private final SessionMode sessionMode;
-    private final AtomicLong clOrdSequence = new AtomicLong();
+    /** Every ClOrdID this connector sends, the agent's and the checks' (R-19). */
+    private final ClOrdIdSource clOrdIds = new ClOrdIdSource();
     private final AtomicLong mdReqSequence = new AtomicLong();
-    private final AtomicLong checkSequence = new AtomicLong();
-    /** The start of every order-entry check's ClOrdID; an agent's own are {@code <agent>-<n>}. */
-    private final String checkPrefix;
+    /** The ClOrdIDs of the latest checks sent, so that late answers to them are known for what they are. */
+    private final Set<ClOrdId> checkIds = Collections.synchronizedSet(Collections.newSetFromMap(
+            new LinkedHashMap<ClOrdId, Boolean>() {
+                @Override
+                protected boolean removeEldestEntry(final Map.Entry<ClOrdId, Boolean> eldest) {
+                    return size() > CHECK_IDS_KEPT;
+                }
+            }));
     private final AtomicReference<MarketConnectorState> state =
             new AtomicReference<>(MarketConnectorState.NEW);
 
@@ -150,7 +163,6 @@ public final class ArtioMarketConnector implements MarketConnector {
         this.orderEntrySession = Objects.requireNonNull(orderEntryArg, "orderEntry");
         this.marketDataSession = Objects.requireNonNull(marketDataArg, "marketData");
         this.sessionMode = SessionMode.SPLIT;
-        this.checkPrefix = agentId.value() + "-CHECK-";
     }
 
     /**
@@ -170,7 +182,6 @@ public final class ArtioMarketConnector implements MarketConnector {
         this.orderEntrySession = shared;
         this.marketDataSession = shared;
         this.sessionMode = SessionMode.SHARED;
-        this.checkPrefix = agentId.value() + "-CHECK-";
     }
 
     /** The session topology this connector was constructed for. */
@@ -452,7 +463,7 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     public void onExecutionReport(final ExecutionReportEvent event) {
         Objects.requireNonNull(event, "event");
-        if (event.clOrdId().value().startsWith(checkPrefix)) {
+        if (checkIds.contains(event.clOrdId())) {
             // The answer to an order-entry check, or a late answer to an earlier one: never the agent's.
             onCheckAnswered(event.clOrdId());
             return;
@@ -784,7 +795,8 @@ public final class ArtioMarketConnector implements MarketConnector {
     /** Send a check under a new ClOrdID, and schedule the look at whether it was answered. */
     private void sendCheck(final OrderEntryCheck check) {
         final int sendNumber = check.sends.incrementAndGet();
-        final ClOrdId id = new ClOrdId(checkPrefix + checkSequence.incrementAndGet());
+        final ClOrdId id = clOrdIds.next();
+        checkIds.add(id);
         try {
             send(orderEntrySession, new FixOutboundMessage.NewOrder(id, CHECK_SYMBOL, Side.BUY, OrderType.LIMIT,
                     TimeInForce.IMMEDIATE_OR_CANCEL, CHECK_QUANTITY, CHECK_PRICE_TICKS, null), "OE");
@@ -863,7 +875,7 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     private ClOrdId nextClOrdId() {
-        return new ClOrdId(agentId.value() + "-" + clOrdSequence.incrementAndGet());
+        return clOrdIds.next();
     }
 
     private String nextMdReqId() {

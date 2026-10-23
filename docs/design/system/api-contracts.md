@@ -56,7 +56,7 @@ Sent on the order-entry session by `MarketConnector.submit`.
 
 | Tag | Field | Sent | Value | Notes |
 |-----|-------|------|-------|-------|
-| 11 | `ClOrdID` | Always | `<agent id>-<n>` | `n` counts from 1 for each connector. Orders, cancels, and replaces share the counter. |
+| 11 | `ClOrdID` | Always | 18 digits | Never repeated for the session name, and each greater than the last, across reconnects, connectors, and runs (F-003 R-19). Orders, cancels, replaces, and the checks of order entry share the counter. |
 | 55 | `Symbol` | Always | The order's instrument id | |
 | 54 | `Side` | Always | `1` buy, `2` sell | The enumeration also carries `3` to `9`, written unchanged if an agent uses them. Built-in agents send only `1` and `2`. |
 | 40 | `OrdType` | Always | `1` market, `2` limit | `3` stop and `4` stop limit are written unchanged if used, but no stop price is sent. |
@@ -74,7 +74,7 @@ Sent on the order-entry session by `MarketConnector.cancel`.
 
 | Tag | Field | Sent | Value | Notes |
 |-----|-------|------|-------|-------|
-| 11 | `ClOrdID` | Always | `<agent id>-<n>` | A fresh id for the request itself. |
+| 11 | `ClOrdID` | Always | 18 digits | A fresh id for the request itself. |
 | 41 | `OrigClOrdID` | Always | The order's current `ClOrdID` | |
 | 55 | `Symbol` | Always | Instrument id | |
 | 54 | `Side` | Always | As on the order | |
@@ -87,7 +87,7 @@ Sent on the order-entry session by `MarketConnector.replace`. The request restat
 
 | Tag | Field | Sent | Value | Notes |
 |-----|-------|------|-------|-------|
-| 11 | `ClOrdID` | Always | `<agent id>-<n>` | Identifies the order once the market accepts the replace. |
+| 11 | `ClOrdID` | Always | 18 digits | Identifies the order once the market accepts the replace. |
 | 41 | `OrigClOrdID` | Always | The order's current `ClOrdID` | |
 | 55 | `Symbol` | Always | Instrument id | Must match the original order. |
 | 54 | `Side` | Always | As on the order | Must match the original order. |

@@ -84,7 +84,7 @@ final class ArtioMarketConnectorTest {
 
         final ClOrdId id = connector.submit(order);
 
-        assertThat(id.value()).startsWith("AGENT01-");
+        assertThat(id.value()).matches("[0-9]{18}");
         assertThat(oe.sent()).hasSize(1);
         assertThat(oe.sent().get(0)).isInstanceOf(FixOutboundMessage.NewOrder.class);
         final FixOutboundMessage.NewOrder no = (FixOutboundMessage.NewOrder) oe.sent().get(0);
