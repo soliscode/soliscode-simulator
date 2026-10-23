@@ -28,9 +28,12 @@ import com.soliscode.simulator.agent.api.MarketDataSubscriptionFailedEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.TimeInForce;
 
 /**
  * Artio-backed {@link MarketConnector}. One instance per agent; holds
@@ -66,11 +69,28 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
  * sends them again when that session is re-established; these restored
  * subscriptions are pending like any other, and the connector does not
  * report {@code READY} again until they are confirmed.
+ *
+ * <p>Order entry (F-003 R-18, T-0076). The market can lose, without a
+ * reject, a message that reaches its order-entry engine in the instant
+ * after the Logon reply, before its library holds the session (M-16).
+ * So after each logon of the session carrying order entry, at the start
+ * and after a reconnect, the connector sends a check the market always
+ * answers and has nothing to act on: a one-share order for a symbol no
+ * market lists, which it rejects. The connector is not {@code READY}
+ * until a check has been answered; one unanswered within the policy's
+ * timeout is sent again, and when the allowed checks run out the
+ * session is dropped for the reconnect cycle to try again. The answers
+ * are not delivered to the agent. A {@code TestRequest} would not do:
+ * the market answers it even in that instant.
  */
 public final class ArtioMarketConnector implements MarketConnector {
 
+    /** The symbol of the order-entry check: one no market lists, so that the check is rejected. */
+    static final String CHECK_SYMBOL = "SIM-ORDER-ENTRY-CHECK";
     private static final Logger LOG = LoggerFactory.getLogger(ArtioMarketConnector.class);
     private static final long NANOS_PER_MILLI = 1_000_000L;
+    private static final long CHECK_QUANTITY = 1L;
+    private static final long CHECK_PRICE_TICKS = 1L;
 
     private final AgentId agentId;
     private final KernelHandle kernel;
@@ -80,6 +100,9 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final SessionMode sessionMode;
     private final AtomicLong clOrdSequence = new AtomicLong();
     private final AtomicLong mdReqSequence = new AtomicLong();
+    private final AtomicLong checkSequence = new AtomicLong();
+    /** The start of every order-entry check's ClOrdID; an agent's own are {@code <agent>-<n>}. */
+    private final String checkPrefix;
     private final AtomicReference<MarketConnectorState> state =
             new AtomicReference<>(MarketConnectorState.NEW);
 
@@ -98,9 +121,19 @@ public final class ArtioMarketConnector implements MarketConnector {
 
     @Nullable private Reconnector reconnector;
 
+    /** Runs order-entry check timeouts; without one, order entry is not checked after a logon. */
+    @Nullable private ReconnectScheduler orderEntryScheduler;
+    private OrderEntryConfirmPolicy orderEntryPolicy = OrderEntryConfirmPolicy.defaults();
+    /** The check of the present order-entry logon, until it is answered; {@code null} when none is awaited. */
+    private final AtomicReference<@Nullable OrderEntryCheck> orderEntryCheck = new AtomicReference<>();
+    private final AtomicLong orderEntryChecksSentAgain = new AtomicLong();
+
     /** Runs the logout timeout; without one, a session whose Logout is never answered stays open. */
     @Nullable private ReconnectScheduler logoutScheduler;
     private long logoutTimeoutNanos;
+    /** Whether each session's connection has been reported closed since {@link #disconnect}. */
+    private volatile boolean orderEntryClosed;
+    private volatile boolean marketDataClosed;
 
     /**
      * Construct a {@link SessionMode#SPLIT}-mode connector with distinct
@@ -117,6 +150,7 @@ public final class ArtioMarketConnector implements MarketConnector {
         this.orderEntrySession = Objects.requireNonNull(orderEntryArg, "orderEntry");
         this.marketDataSession = Objects.requireNonNull(marketDataArg, "marketData");
         this.sessionMode = SessionMode.SPLIT;
+        this.checkPrefix = agentId.value() + "-CHECK-";
     }
 
     /**
@@ -136,6 +170,7 @@ public final class ArtioMarketConnector implements MarketConnector {
         this.orderEntrySession = shared;
         this.marketDataSession = shared;
         this.sessionMode = SessionMode.SHARED;
+        this.checkPrefix = agentId.value() + "-CHECK-";
     }
 
     /** The session topology this connector was constructed for. */
@@ -178,6 +213,30 @@ public final class ArtioMarketConnector implements MarketConnector {
                                             final SubscriptionConfirmPolicy policyArg) {
         this.confirmationScheduler = Objects.requireNonNull(schedulerArg, "scheduler");
         this.confirmPolicy = Objects.requireNonNull(policyArg, "policy");
+    }
+
+    /**
+     * Check order entry after each logon (F-003 R-18): the connector is
+     * not {@code READY} until the market has answered a check sent on
+     * the order-entry session. Must be called before the session's
+     * logon is reported through {@link #onSessionStateChange}.
+     *
+     * @param schedulerArg runs the timeouts, on the same clock as
+     *                     reconnect backoff
+     * @param policyArg    timeout and number of checks
+     */
+    public void setOrderEntryConfirmation(final ReconnectScheduler schedulerArg,
+                                          final OrderEntryConfirmPolicy policyArg) {
+        this.orderEntryScheduler = Objects.requireNonNull(schedulerArg, "scheduler");
+        this.orderEntryPolicy = Objects.requireNonNull(policyArg, "policy");
+    }
+
+    /**
+     * Number of times an order-entry check has been sent again because
+     * the market had not answered the one before.
+     */
+    public long orderEntryChecksSentAgain() {
+        return orderEntryChecksSentAgain.get();
     }
 
     /**
@@ -259,6 +318,8 @@ public final class ArtioMarketConnector implements MarketConnector {
             return;
         }
         transitionTo(MarketConnectorState.STOPPING);
+        orderEntryClosed = false;
+        marketDataClosed = false;
         // A Logout on each session; the connection closes when the market
         // answers. A session that is not logged on has nobody to tell and
         // is simply closed.
@@ -281,10 +342,19 @@ public final class ArtioMarketConnector implements MarketConnector {
         }
     }
 
-    /** The logout timeout: the market did not answer in time, so stop waiting for it. */
+    /**
+     * The logout timeout: the market did not answer in time, so stop
+     * waiting for it. A session whose connection has been reported
+     * closed since {@link #disconnect} is left alone: Artio gives the
+     * same {@code Session} to the next logon of the same name on the
+     * library, so by now this connector's sender may hold another
+     * connector's live session (T-0076).
+     */
     private void dropSessionsStillConnected() {
-        dropIfStillConnected(orderEntrySession);
-        if (marketDataSession != orderEntrySession) {
+        if (!orderEntryClosed) {
+            dropIfStillConnected(orderEntrySession);
+        }
+        if (marketDataSession != orderEntrySession && !marketDataClosed) {
             dropIfStillConnected(marketDataSession);
         }
     }
@@ -382,6 +452,11 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     public void onExecutionReport(final ExecutionReportEvent event) {
         Objects.requireNonNull(event, "event");
+        if (event.clOrdId().value().startsWith(checkPrefix)) {
+            // The answer to an order-entry check, or a late answer to an earlier one: never the agent's.
+            onCheckAnswered(event.clOrdId());
+            return;
+        }
         mailbox.enqueue(agentId, event);
     }
 
@@ -476,19 +551,41 @@ public final class ArtioMarketConnector implements MarketConnector {
     public void onSessionStateChange(final SessionRole role, final boolean nowLoggedOn) {
         Objects.requireNonNull(role, "role");
         if (!nowLoggedOn) {
+            if (sessionMode == SessionMode.SHARED) {
+                orderEntryClosed = true;
+                marketDataClosed = true;
+            } else if (role == SessionRole.ORDER_ENTRY) {
+                orderEntryClosed = true;
+            } else {
+                marketDataClosed = true;
+            }
+            if (carriesOrderEntry(role)) {
+                // An unanswered check went down with the session; the next logon sends its own.
+                orderEntryCheck.set(null);
+            }
             if (carriesMarketData(role)) {
                 // Whatever was pending went down with the session; the
                 // restore after re-logon starts every subscription afresh.
                 marketDataSessionDropped = true;
                 pendingSubscriptions.clear();
             }
-        } else if (marketDataSessionDropped && marketDataSession.isLoggedOn()) {
-            marketDataSessionDropped = false;
-            restoreSubscriptions();
+        } else {
+            if (role == SessionRole.ORDER_ENTRY) {
+                startOrderEntryCheck();
+            }
+            if (marketDataSessionDropped && marketDataSession.isLoggedOn()) {
+                marketDataSessionDropped = false;
+                restoreSubscriptions();
+            }
         }
         final MarketConnectorState before = currentState();
         recomputeAggregateState();
         notifyReconnectorOfSessions(before, nowLoggedOn);
+    }
+
+    /** In shared mode the single session carries order entry whatever role it reports. */
+    private boolean carriesOrderEntry(final SessionRole role) {
+        return role == SessionRole.ORDER_ENTRY || sessionMode == SessionMode.SHARED;
     }
 
     /** In shared mode the single session carries market data whatever role it reports. */
@@ -667,6 +764,76 @@ public final class ArtioMarketConnector implements MarketConnector {
         }
     }
 
+    // ---- Order-entry check (F-003 R-18) ------------------------------------
+
+    /** Begin checking a session that has just logged on: hold back {@code READY} and send the first check. */
+    private void startOrderEntryCheck() {
+        if (orderEntryScheduler == null) {
+            return;
+        }
+        final MarketConnectorState current = currentState();
+        if (current == MarketConnectorState.STOPPING || current == MarketConnectorState.STOPPED
+                || current == MarketConnectorState.FAILED) {
+            return;
+        }
+        final OrderEntryCheck check = new OrderEntryCheck();
+        orderEntryCheck.set(check);
+        sendCheck(check);
+    }
+
+    /** Send a check under a new ClOrdID, and schedule the look at whether it was answered. */
+    private void sendCheck(final OrderEntryCheck check) {
+        final int sendNumber = check.sends.incrementAndGet();
+        final ClOrdId id = new ClOrdId(checkPrefix + checkSequence.incrementAndGet());
+        try {
+            send(orderEntrySession, new FixOutboundMessage.NewOrder(id, CHECK_SYMBOL, Side.BUY, OrderType.LIMIT,
+                    TimeInForce.IMMEDIATE_OR_CANCEL, CHECK_QUANTITY, CHECK_PRICE_TICKS, null), "OE");
+        } catch (final ConnectorNotReadyException e) {
+            // Not taken; the timeout sends another, as for one the market lost.
+            LOG.debug("Connector for agent {}: order-entry check {} not sent: {}", agentId, id, e.getMessage());
+        }
+        final ReconnectScheduler scheduler = orderEntryScheduler;
+        if (scheduler != null) {
+            scheduler.scheduleIn(orderEntryPolicy.timeoutNanos(), () -> checkAnswered(check, sendNumber));
+        }
+    }
+
+    /**
+     * Runs when a check's timeout passes. If none of the session's checks
+     * has been answered, send another, or drop the session once the
+     * allowed checks are used up.
+     */
+    private void checkAnswered(final OrderEntryCheck check, final int sendNumber) {
+        if (orderEntryCheck.get() != check || check.sends.get() != sendNumber || !orderEntrySession.isLoggedOn()) {
+            return;
+        }
+        if (sendNumber >= orderEntryPolicy.maxSends()) {
+            LOG.error("Connector for agent {}: the market answered none of {} order-entry checks on {}; "
+                    + "dropping the session so reconnect retries", agentId, sendNumber, orderEntrySession.compId());
+            orderEntrySession.requestDisconnect();
+            return;
+        }
+        LOG.info("Connector for agent {}: no answer yet to the order-entry check on {}; sending another ({} of {})",
+                agentId, orderEntrySession.compId(), sendNumber + 1, orderEntryPolicy.maxSends());
+        orderEntryChecksSentAgain.incrementAndGet();
+        sendCheck(check);
+    }
+
+    /** An answer to a check: order entry is open, whichever of the session's checks it answers. */
+    private void onCheckAnswered(final ClOrdId id) {
+        final OrderEntryCheck check = orderEntryCheck.get();
+        if (check != null && orderEntryCheck.compareAndSet(check, null)) {
+            LOG.debug("Connector for agent {}: order entry confirmed by the answer to {} after {} check(s)",
+                    agentId, id, check.sends.get());
+            recomputeAggregateState();
+        }
+    }
+
+    /** The checks of one order-entry logon, until one is answered. */
+    private static final class OrderEntryCheck {
+        private final AtomicInteger sends = new AtomicInteger();
+    }
+
     // ---- Internals ---------------------------------------------------------
 
     private void sendOrderEntry(final FixOutboundMessage msg) {
@@ -728,12 +895,13 @@ public final class ArtioMarketConnector implements MarketConnector {
             return;
         }
 
-        if (oeUp && mdUp && !awaitingRestoredSubscription()) {
+        if (oeUp && mdUp && !awaitingRestoredSubscription() && orderEntryCheck.get() == null) {
             transitionTo(MarketConnectorState.READY);
         } else {
-            // A session not LoggedOn, or restored subscriptions with no
-            // market data yet (and we're not stopping): CONNECTING if we
-            // haven't yet seen a successful logon, else DEGRADED.
+            // A session not LoggedOn, restored subscriptions with no market
+            // data yet, or order entry not yet confirmed (and we're not
+            // stopping): CONNECTING if we haven't yet seen a successful
+            // logon, else DEGRADED.
             if (current == MarketConnectorState.NEW || current == MarketConnectorState.CONNECTING) {
                 transitionTo(MarketConnectorState.CONNECTING);
             } else {
@@ -755,6 +923,18 @@ public final class ArtioMarketConnector implements MarketConnector {
             mailbox.enqueue(agentId,
                     new SessionStateEvent(kernel.currentTime(), MarketConnectorState.FAILED.name()));
         }
+    }
+
+    /**
+     * Give up a connector that was never handed to its agent: it becomes
+     * {@link MarketConnectorState#FAILED}, telling nobody, so that its
+     * sessions closing does not start the reconnect cycle, and no check
+     * of order entry is sent again. Its sessions are logged out by the
+     * caller.
+     */
+    void abandon() {
+        state.set(MarketConnectorState.FAILED);
+        orderEntryCheck.set(null);
     }
 
     private void transitionTo(final MarketConnectorState target) {

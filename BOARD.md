@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0078
+Next task ID: T-0083
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -8,26 +8,67 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0076
+### T-0078
 
-id: T-0076
+id: T-0078
 feature: F-003 Market connector
-component: simulator-connector + simulator-app + docs
-tags: connector, logon, reconnect, orders
+component: simulator-connector + docs
+tags: clordid, connector, fix
 blocked-by: []
-created: 2026-10-22
-updated: 2026-10-22
+created: 2026-10-23
+updated: 2026-10-23
 
-**Hold order entry until the market has answered, so that an order sent just after a logon is not lost**
+**ClOrdIDs that never repeat: the simulator's own order identity, whatever market it runs against**
 
-Found in T-0075 (2026-10-22). The market loses, without a reject, a message that reaches its order-entry engine after the Logon reply and before its library holds the session (its `standalone-venue.md`, "After a logon"; the simulator's M-16). The connector reports `READY` when its own side of the logon completes, so an order sent at once can be lost: in `ReconnectSmokeTest` an order sent 22 to 58 ms before the market's library took the session was never answered. Real runs meet this after a reconnect, and at the start of a run, when the last agents to connect log on just before every agent is started. A lost order is held by its agent as working: a maker clears it at its next requote, which the market answers unknown order; an agent that sends an order and leaves it keeps it until the run ends. The user agreed on 2026-10-22 to file this rather than handle it in T-0075.
+Found in T-0076 (2026-10-23): a connector made again for the same agent starts its ClOrdIDs at `<agent>-1` again, and the market project's venue refused the repeats as duplicates (`ordRejReason=6`). The simulator identifies its orders only by the ClOrdIDs it chooses (the connector issues them for the agent; the market's `OrderID`, tag 37, identifies nothing on the simulator's side), so its order identity is already independent of the market's IDs. But it must run against any FIX market, not only the market project's (user, 2026-10-23), and FIX venues commonly refuse a ClOrdID repeated on a session within a trading day, some for longer, some require it to increase. Today the IDs repeat with each new connector: a second `run` against the same market, a connector made again after a failed start, two runs using the same session names. The order-entry check's ClOrdIDs (F-003 R-18) repeat the same way.
 
 Acceptance criteria:
-- [ ] What the market answers in the window is established by test: an order, a session-level request such as a `TestRequest` (35=1), and a request the market always answers (for example an order for an unknown symbol, as the market's reference test uses), each sent at once after the logon
-- [ ] The connector does not report `READY`, after a logon or a reconnect, until its order-entry session has had an answer from the market to something that is always answered, or reports the agent's first orders as unconfirmed and sends again one unanswered after a few seconds; the choice, and what it costs at the start of an 84-agent run, are stated in F-003
-- [ ] An order sent the moment the connector is `READY`, after a logon and after a reconnect, is answered: tested repeatedly, so that the window would be met if it were open; and `ReconnectSmokeTest`'s resend (T-0075) is either kept as a guard or removed, with the reason stated
-- [ ] F-003 (the edge case T-0075 recorded, and R-04 or R-10 as changed) and market-requests M-16 say what the connector now does
+- [ ] Every ClOrdID the simulator sends, the agent's and the order-entry check's, is unique for its session name across reconnects, connectors made again, and separate runs and processes, without asking the market anything or depending on how any one market numbers or retains IDs; and later IDs on a session sort after earlier ones, for venues that require it
+- [ ] The scheme, its length against FIX's and common venues' limits on ClOrdID (tag 11), and what it assumes (for example a clock that does not go backwards between runs), are stated in F-003 and api-contracts; agents still see `ClOrdId` values only as opaque identifiers
+- [ ] Tested: two connectors made one after another for the same agent, and two runs against the same embedded market, send no ClOrdID twice, and the market accepts the second's orders
 - [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
+
+### T-0082
+
+id: T-0082
+feature: F-003 Market connector + F-010 Scenario bundles
+component: simulator-connector + simulator-app + docs
+tags: market, release, sequence-numbers, resend, end-of-day
+blocked-by: []
+created: 2026-10-23
+updated: 2026-10-23
+
+**Move to the market's release 0.1.20: sequence numbers kept across logons, missed reports resent, and the end-of-day reset**
+
+Split from T-0078 on 2026-10-23, when the user pointed out that the simulator's order identity must not depend on the market project's. Release 0.1.20 (T-0237) keeps an order-entry session's sequence numbers across logons within a trading day; a client that logs on continuing its numbers is resent, marked `PossDupFlag=Y`, the reports made while it was logged off; a Logon with `ResetSeqNumFlag=Y` or at `MsgSeqNum=1` starts afresh and receives nothing missed; and at each end of day (`EOD_CUT`) a logged-on client is sent a Logon with `ResetSeqNumFlag=Y`. These are standard FIX session behaviours that other venues have too, so the connector should handle them as FIX says, not as this market happens to. How the connector numbers a reconnect today, and whether a resent report could reach an agent twice, has not been looked at.
+
+Acceptance criteria:
+- [ ] What the connector does at a reconnect (continue its numbers or reset them) is established, and decided with the user where it is a choice: resent reports already delivered do not reach the agent twice, and one made while the session was down reaches it, or the choice to start afresh and lose them is stated
+- [ ] A Logon with `ResetSeqNumFlag=Y` from the market during a run, as at an end of day, is answered as FIX requires and the run goes on (tested with the market's administrative cut, 0.1.19's `ADMIN_CUT`)
+- [ ] `market.version` and NASDAQ Mini's `launch.release` move to 0.1.20 or later, with `spring.boot.version` matching; F-003, F-010's market-requests, and the docs that name the release are updated
+- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+### T-0079
+
+id: T-0079
+feature: F-010 Scenario bundles (market settings)
+component: simulator-config + simulator-app + scenarios + docs
+tags: bundles, market, configuration, defaults
+blocked-by: []
+created: 2026-10-23
+updated: 2026-10-23
+
+**Pin every market setting in a bundle's `market.yaml`, rather than relying on the market's defaults**
+
+The user asked on 2026-10-23 that each market's YAML configuration set every property explicitly, rather than rely on the market's defaults, which might change. NASDAQ Mini's `market.yaml` sets 13 keys (queues, the order pool, resting orders, risk limits out of the way); everything else, from matching rules to market-data depth, rate limits and the end of day, is whatever the launched release defaults to. A release that changes a default changes the bundle's market without any file of the bundle changing. The release's own `application.yml` (in its boot jar) holds some defaults; others are in the market's code.
+
+Acceptance criteria:
+- [ ] The set of settings a launched market reads is established for the release the build tests against: from the release's `application.yml`, its docs, and its code where those are silent; anything that cannot be found without reading the market's code is asked of the market in market-requests.md (for example, a published list of keys and defaults)
+- [ ] NASDAQ Mini's `market.yaml` sets every one of them explicitly, each with its value and, where it is not obvious, why; settings that do not apply to a bundle's market (for example another topology's) are named as left out, and why
+- [ ] A check fails when a bundle that launches a market leaves a setting unset: in `validate`, in `up` before the market starts, and in a test over every bundle in `scenarios/`, without naming any bundle in code (F-010's rule); a setting the release does not know is refused as before
+- [ ] Moving to a new market release says which settings are new or gone, so that each bundle is brought up to date on purpose; build-and-test.md's steps for a new release include it
+- [ ] F-010's requirements and design say the rule, the check, and how it was established
+- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
 
 ### T-0077
 
@@ -76,6 +117,51 @@ Acceptance criteria:
 ## In Progress
 
 ## Blocked
+
+### T-0080
+
+id: T-0080
+feature: F-010 Scenario bundles (a new market)
+component: scenarios + docs (+ simulator modules where the market needs it)
+tags: bundles, nyse, equities, auctions
+blocked-by: [T-0079]
+created: 2026-10-23
+updated: 2026-10-23
+
+**An NYSE bundle: NYSE-listed stocks with NYSE's trading day, auctions, and market structure**
+
+The user asked on 2026-10-23 for simulations of other markets, NYSE first. NASDAQ Mini (T-0057) is the pattern: a scenario bundle in `scenarios/`, with an instrument table, a scenario, a deployment that launches the market, and a `market.yaml`, run by `up`. NYSE differs from NASDAQ in ways the market may or may not be able to model: a trading day with a pre-open and an opening auction at 9:30 ET, continuous trading to a closing auction at 16:00 ET, one designated market maker per symbol alongside other liquidity providers, round lots of 100 shares with odd lots, tick sizes of $0.01 (smaller below $1), and limit-up/limit-down price bands. Blocked by T-0079 so that its `market.yaml` pins every setting from the start.
+
+Acceptance criteria:
+- [ ] What NYSE's market structure needs is set against what the market can do (its features 016 and 035 for phases and auctions, 033 for instrument groups, its price bands and lot sizes) and what the simulator's agents can do; what is modelled, what is approximated, and what is left out is written in the bundle's description and F-010, and anything the market lacks is asked of it in market-requests.md
+- [ ] `scenarios/<name>/` holds the bundle: an instrument table of NYSE-listed stocks with figures typical of each, marked approximate and where they came from, as NASDAQ Mini's is; a scenario whose populations give each symbol a designated maker and other liquidity; a deployment that launches the release the build tests against; and a `market.yaml` setting every market setting (T-0079), with NYSE's trading day, auctions, and bands where the market supports them
+- [ ] `validate` passes on it, and no class, schema, or production resource names it or its symbols (`BundlesNotNamedInCodeTest`)
+- [ ] It is run by `up` long enough to pass through the opening auction, continuous trading, and the closing auction (or as much of the day as the market models), with the load and the timings recorded; its report shows every symbol traded, with spreads and volatilities against the table's; whatever falls short is explained
+- [ ] F-010's requirements and design describe the bundle, as they do NASDAQ Mini
+- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+### T-0081
+
+id: T-0081
+feature: F-010 Scenario bundles (a new market)
+component: scenarios + docs (+ simulator modules where the market needs it)
+tags: bundles, treasuries, fixed-income, rates
+blocked-by: [T-0079]
+created: 2026-10-23
+updated: 2026-10-23
+
+**A U.S. Treasury market bundle: on-the-run Treasuries on a general interdealer order book, not a particular venue**
+
+The user asked on 2026-10-23 for a simulation of the U.S. Treasury market, a general one rather than a specific venue (BrokerTec, eSpeed, and the like). It differs from an equity market throughout: prices in points and fractions of a point (32nds, and halves and quarters of a 32nd), quantities in face value (typically $1 million lots), near-24-hour trading from Sunday evening to Friday evening New York time with an end of day at 17:00 New York (the market's administrative cut, 0.1.19), a handful of benchmark securities (the on-the-run 2-, 3-, 5-, 7-, 10-, 20-, and 30-year notes and bonds, perhaps bills) whose prices move together along the yield curve, and dealers as the main liquidity providers. The market holds prices as the wire price times 10,000, which cannot represent a 32nd of a point (0.03125) or smaller fractions exactly. Blocked by T-0079 so that its `market.yaml` pins every setting from the start.
+
+Acceptance criteria:
+- [ ] How Treasury prices and quantities are represented, between the scenario, the agents, FIX, and the market, is decided with the user: for example prices in a unit of a fraction of a point, or decimal prices rounded to the market's precision, and face value in lots; the choice and what it costs are written in F-010, and anything the market lacks is asked of it in market-requests.md
+- [ ] What the Treasury market's structure needs is set against what the market and the agents can do (continuous trading through the week, the daily administrative cut, tick sizes by tenor, moves correlated along the curve, dealer quoting, and the market's RFQ engine, feature 011, if client-to-dealer trading is in scope); what is modelled, approximated, or left out is written in the bundle's description and F-010, with simulator work it needs either done here or filed with the user's agreement
+- [ ] `scenarios/<name>/` holds the bundle: an instrument table of the benchmark securities (coupon, maturity, price or yield, typical spread and volatility), marked approximate and where it came from; a scenario of dealers and other participants; a deployment that launches the release the build tests against; and a `market.yaml` setting every market setting (T-0079), with the market's week and end of day
+- [ ] `validate` passes on it, and no class, schema, or production resource names it or its securities (`BundlesNotNamedInCodeTest`)
+- [ ] It is run by `up` across at least one end of day, with the load and the timings recorded; its report shows every security traded, with spreads and volatilities against the table's; whatever falls short is explained
+- [ ] F-010's requirements and design describe the bundle
+- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
 
 ## Done
 

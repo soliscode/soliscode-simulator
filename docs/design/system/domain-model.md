@@ -174,15 +174,15 @@ Sources: [ADR-004](decisions/004-agent-architecture.md), [F-002](../features/002
 
 ### 6.2 Market connector
 
-A connector has one aggregate state, computed from its sessions and its restored subscriptions.
+A connector has one aggregate state, computed from its sessions, its check of order entry, and its restored subscriptions.
 
 ```mermaid
 stateDiagram-v2
     [*] --> NEW
     NEW --> CONNECTING: connect
-    CONNECTING --> READY: every session logged on
+    CONNECTING --> READY: every session logged on, order entry checked
     READY --> DEGRADED: a session dropped
-    DEGRADED --> READY: sessions back and restored subscriptions confirmed
+    DEGRADED --> READY: sessions back, order entry checked, restored subscriptions confirmed
     NEW --> STOPPING: disconnect
     CONNECTING --> STOPPING: disconnect
     READY --> STOPPING: disconnect
@@ -197,7 +197,7 @@ stateDiagram-v2
 |-------|---------|----------------|
 | `NEW` | Created, nothing attempted | Refused |
 | `CONNECTING` | Logon in progress, no session has yet been up | Refused |
-| `READY` | Every session logged on, and no restored subscription still unconfirmed | Accepted |
+| `READY` | Every session logged on, the market's answer to the check of order entry since its last logon received (F-003 R-18), and no restored subscription still unconfirmed | Accepted |
 | `DEGRADED` | A session is down, or a subscription restored after a reconnect has no market data yet | Refused |
 | `STOPPING` | Logout requested | Refused |
 | `STOPPED` | Terminal | Refused |

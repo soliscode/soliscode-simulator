@@ -23,7 +23,7 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 | M-14 The session layer keeps every order's context: a continuous market runs out of memory | Report and request. **Answered** in 0.1.17 (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)) | Nothing since T-0072, which moved the simulator to 0.1.19 |
 | M-15 Unknown order (`CxlRejReason=1`) for an order placed seconds earlier | Report (the market's [T-0274](https://gitlab.com/soliscode/soliscode-market/-/work_items/274)) | Nothing. An agent drops the order; fills of it still count in its position |
-| M-16 An order sent just after an order-entry logon can be lost without a reject | Request | Nothing. The connector holding order entry until the market has answered once is T-0076 |
+| M-16 An order sent just after an order-entry logon can be lost without a reject | Request | Nothing. The connector checks order entry after each logon and is `READY` only once the market has answered (T-0076, F-003 R-18) |
 
 The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) and [0.1.14 to 0.1.19](#the-markets-releases-0114-to-0119). The first of those are now numbered `0.1.N`: see the note there.
 
@@ -297,5 +297,7 @@ This is the window the market documents in `docs/tech-design/reference/standalon
 
 **Requested.** That order entry closes the window as market data did: a message sent after the Logon reply is processed, or refused, never dropped. Failing that, a signal a client can wait for, such as the Logon reply sent only once the library holds the session.
 
-**Until then.** The simulator's test sends the order again after 3 s unanswered (T-0075), as the market advises. Real runs can meet the window after a reconnect and at the start of a run (F-003, Edge Cases); the connector holding order entry until the market has answered once is the simulator's T-0076.
+**Measured** (2026-10-23, T-0076, `PostLogonWindowTest`, a FIX client sending the moment it has read the Logon): an order went unanswered in up to 4 of 40 logons, and an order for an unknown symbol in up to 7 of 40. A `TestRequest` sent with an order was answered every time, while the order behind it was lost in up to 6 of 40, so a client cannot wait on a `Heartbeat`. An order sent after a reject had been answered was answered every time.
+
+**Until then.** The simulator's connector checks order entry after each logon (T-0076, [F-003 R-18](../003-market-connector/requirements.md#r-18--order-entry-is-confirmed-after-each-logon)): it sends an order for a symbol no market lists, sends it again every 500 ms until the market rejects it, and is `READY` only then. The market logs one rejected order per agent logon. If the window closes, the check can go: it would then only cost a round trip per logon.
 

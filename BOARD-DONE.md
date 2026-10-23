@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0076
+
+id: T-0076
+feature: F-003 Market connector
+component: simulator-connector + simulator-app + docs
+tags: connector, logon, reconnect, orders
+blocked-by: []
+created: 2026-10-22
+updated: 2026-10-23
+
+**Hold order entry until the market has answered, so that an order sent just after a logon is not lost**
+
+Found in T-0075 (2026-10-22). The market loses, without a reject, a message that reaches its order-entry engine after the Logon reply and before its library holds the session (its `standalone-venue.md`, "After a logon"; the simulator's M-16). The connector reports `READY` when its own side of the logon completes, so an order sent at once can be lost: in `ReconnectSmokeTest` an order sent 22 to 58 ms before the market's library took the session was never answered. Real runs meet this after a reconnect, and at the start of a run, when the last agents to connect log on just before every agent is started. A lost order is held by its agent as working: a maker clears it at its next requote, which the market answers unknown order; an agent that sends an order and leaves it keeps it until the run ends. The user agreed on 2026-10-22 to file this rather than handle it in T-0075.
+
+Acceptance criteria:
+- [x] What the market answers in the window is established by test: an order, a session-level request such as a `TestRequest` (35=1), and a request the market always answers (for example an order for an unknown symbol, as the market's reference test uses), each sent at once after the logon
+- [x] The connector does not report `READY`, after a logon or a reconnect, until its order-entry session has had an answer from the market to something that is always answered, or reports the agent's first orders as unconfirmed and sends again one unanswered after a few seconds; the choice, and what it costs at the start of an 84-agent run, are stated in F-003
+- [x] An order sent the moment the connector is `READY`, after a logon and after a reconnect, is answered: tested repeatedly, so that the window would be met if it were open; and `ReconnectSmokeTest`'s resend (T-0075) is either kept as a guard or removed, with the reason stated
+- [x] F-003 (the edge case T-0075 recorded, and R-04 or R-10 as changed) and market-requests M-16 say what the connector now does
+- [x] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
+
+Outcome (2026-10-23): **What the market answers in the window** (`PostLogonWindowTest`, a FIX client of the test's own that sends the moment it has read the market's Logon, 40 logons each): an order went unanswered in 0 to 4 of 40, an order for an unknown symbol in 3 to 7; a `TestRequest` sent together with an order was answered every time while the order behind it was lost in 4 and 6 of 40, so the engine answers a `TestRequest` even in the window and its `Heartbeat` proves nothing; an order sent once a reject had been answered was answered every time. **The connector** (F-003 R-18): after each logon of the session carrying order entry, at creation and after a reconnect, `ArtioMarketConnector` sends a check, a one-share IOC buy of `SIM-ORDER-ENTRY-CHECK` under the ClOrdID `<agent>-CHECK-<n>`, which the market rejects as an unknown symbol, and is not `READY` until a check is answered. One unanswered after 500 ms is sent again under a new ClOrdID; after 20 the session is dropped for the reconnect cycle; no answer to a check reaches the agent (`OrderEntryConfirmPolicy`, `BootstrapConfig.orderEntryConfirmPolicy`). `createSplitConnector` and `createSharedConnector` wait for the answer up to the logon timeout, and otherwise abandon the connector without a reconnect, log its sessions out, and throw. Holding `READY` was chosen over marking the agent's first orders unconfirmed: it reuses the state machine that already holds `READY` for restored subscriptions, and keeps agents ignorant of the window. **Cost**: the scale harness on NASDAQ Mini, 84 agents, alternating builds at load 11 to 16, connected in a mean of 10.1 s without the check and 9.8 s with it, within the spread; every run's 84 checks were answered at the first send. **Tests**: `OrderAtReadyTest` sends an order the moment the connector is `READY`, 30 times after a logon and 30 after a reconnect: before the check 2 of the 30 after a reconnect went unanswered; with it, none of 240 in four runs. `OrderEntryCheckResendTest` sets a check timeout shorter than the market's answer, so checks are sent again, and shows the first answer confirms and the late ones reach no agent. `ArtioMarketConnectorOrderEntryCheckTest` covers the rules in unit tests. **`ReconnectSmokeTest`'s resend (T-0075) is removed**: the order is sent once at `READY`, because a resend would hide a connector that let the window through. **Found on the way and fixed**: a stopped connector's logout timeout dropped a later connector's live session, because Artio gives a library the same `Session` object for the next logon of the same name; the timeout now leaves alone a session whose close it has heard of (F-003 AC-31, design). Also seen, not changed: a connector made again for the same agent starts its ClOrdIDs at 1, which the market refuses as duplicates; with the user's agreement on 2026-10-23 that is T-0078. **Docs**: F-003 R-04, R-05, R-10, R-18, AC-02, AC-08, AC-31, AC-35 to AC-37, the configuration rows and the edge case; the F-003 design ("Checking order entry"); the domain model's connector states; api-contracts; F-004's reconnect test; build-and-test and the constitution's test lists; market-requests M-16, with the measurements. The install gate passed with 0 ErrorProne findings, and `mvn -pl simulator-integration-test -am verify` passed (50 tests, load average 10).
+
 ### T-0075
 
 id: T-0075
