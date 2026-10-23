@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0075
+
+id: T-0075
+feature: F-003 Market connector (test stability)
+component: simulator-integration-test
+tags: flake, tests, reconnect, logon
+blocked-by: []
+created: 2026-10-22
+updated: 2026-10-23
+
+**Make `ReconnectSmokeTest` reliable: its first order after a reconnect can be lost in the market's post-logon window**
+
+In T-0071's first `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` (2026-10-22, load average about 21 to 31, log `runs/t0071-verify.log`, git-ignored), `ReconnectSmokeTest.connectorReconnectsAfterMarketDropsOrderEntrySession` failed at line 124: "post-reconnect order acknowledged" did not complete within 15 s. The market dropped `SIM_AGENT1.OE`, the connector logged it on again 0.6 s later (22:28:57.506, `intSessionId=3`), and the agent's first order on the new session was never answered. Run alone afterwards it passed 3 times in 3. The market's `docs/tech-design/reference/standalone-venue.md` ("After a logon") says order entry still has a short window after each logon in which a message can be lost without a reject, and that a client should treat its first order as unconfirmed and send it again if no answer comes within a few seconds, or first send a request that is always answered. The test sends one order and waits for it.
+
+Acceptance criteria:
+- [x] The failure's cause is confirmed from its kept log as the post-logon window, or another cause is found
+- [x] The test is changed so that the window neither fails it nor lets it pass without showing that the new session carries orders: for example, the agent sends again an order unanswered after a few seconds, or the test first waits for a request that is always answered; no timeout is lengthened as the whole of the fix
+- [x] If the agents themselves can lose their first order after a reconnect in a real run, that is recorded (F-003) and either handled or filed with the user's agreement; and if the window is the market's to close, it is recorded in market-requests.md
+- [x] 10 consecutive runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded (amended with the user on 2026-10-23: `ReconnectSmokeTest` passes in each of 10 consecutive runs; failures in other tests are filed, as T-0077)
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
+
+Outcome (2026-10-23): **Cause.** The kept log confirms the market's post-logon window: the connector's re-logon completed at 22:28:57.448 and the agent sent its order at once; the market's library took the session at 57.470 and logged it on at 57.506, and the order was never answered, mentioned in neither side's log. **Test.** `ReconnectProbeAgent` keeps every order it sends after the reconnect (`ordersAfterReconnect`) and can send it again (`resubmit`); `ReconnectSmokeTest` waits up to 3 s for any of them to be acknowledged and sends again if none is, at most 3 sends, so the window cannot fail it and it still passes only on an order the new session carried. No timeout was lengthened: the worst case is 9 s, where one 15 s wait was before. **Real agents.** An agent's first order after a reconnect, or at the start of a run, can be lost the same way and be held as working; recorded as the first edge case in F-003, and as M-16 in market-requests.md (the market closed the same window for market data, not for order entry). With the user's agreement the connector's handling is T-0076. The window does not explain M-15: the runs that showed it had no reconnects. **Runs.** The install gate passed with 0 ErrorProne findings. 10 consecutive `mvn -pl simulator-integration-test -am verify` runs (2026-10-22 23:18 to 2026-10-23 01:25, logs and `summary.txt` in `runs/t0075/`, git-ignored): `ReconnectSmokeTest` passed in all 10, with a load average between 7.8 and 55 (about 9 to 16 in eight of them). Seven runs passed whole. Three failed in other tests: in v02 (load 14 to 9) `ScenarioRunSmokeTest`'s maker counted 2,120 shares traded against the takers' 2,190 though the positions net to zero; in v07 and v08 (load rising to 55 from other work on the machine) `ScenarioRunSmokeTest` dropped a session at a fixed 2 s before the agent had logged on, and `UpCommandTest`'s launched market took more than its 60 s to become ready (its web context alone took 25 to 29 s). The user decided on 2026-10-23 to file those as T-0077 and close this task on these runs.
+
 ### T-0071
 
 id: T-0071

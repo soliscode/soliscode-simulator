@@ -5,6 +5,7 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import org.awaitility.Awaitility;
+import org.awaitility.core.ConditionTimeoutException;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +51,11 @@ final class ReconnectSmokeTest {
     /// Budget for the first attempt: its backoff, plus generous room for the
     /// FIX logon round-trip on a loaded build machine.
     private static final long FIRST_ATTEMPT_BUDGET_MS = INITIAL_BACKOFF_MS + 5_000L;
+    /// How long an order sent after the reconnect may go unanswered before it is sent again: the
+    /// market can lose one sent in the moments after a logon, without a reject (T-0075).
+    private static final long ANSWER_WAIT_MS = 3_000L;
+    /// Sends of the post-reconnect order, the first included.
+    private static final int MAX_SENDS = 3;
     private static final long ORDER_QTY = 100L;
     /// Nothing else quotes in this test, so a buy at this price rests.
     private static final long RESTING_PRICE_TICKS = 50L;
@@ -117,11 +123,18 @@ final class ReconnectSmokeTest {
         assertThat(downMs).as("no reconnect before the initial backoff").isGreaterThanOrEqualTo(INITIAL_BACKOFF_MS);
 
         // 4. The new session carries orders: the agent's post-reconnect order
-        //    is acknowledged by the market.
-        Awaitility.await("post-reconnect order acknowledged")
-                .atMost(15, TimeUnit.SECONDS)
-                .pollInterval(50, TimeUnit.MILLISECONDS)
-                .until(() -> acknowledged(agent));
+        //    is acknowledged by the market. One sent in the moments after the
+        //    logon can be lost without a reject, as the market documents; it is
+        //    then sent again, as a client should, and any acknowledgement shows
+        //    the session works (T-0075).
+        Awaitility.await("post-reconnect order sent")
+                .atMost(5, TimeUnit.SECONDS)
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> !agent.ordersAfterReconnect().isEmpty());
+        for (int sends = 1; !awaitAcknowledged(agent) && sends < MAX_SENDS; sends++) {
+            agent.resubmit();
+        }
+        assertThat(acknowledged(agent)).as("one of %s acknowledged", agent.ordersAfterReconnect()).isTrue();
         assertThat(agent.sessionStates())
                 .as("states delivered to the agent")
                 .containsSubsequence(MarketConnectorState.DEGRADED.name(), MarketConnectorState.READY.name());
@@ -193,9 +206,22 @@ final class ReconnectSmokeTest {
                 && event.bids().contains(new MarketDataEvent.DepthLevel(RESTING_PRICE_TICKS, ORDER_QTY));
     }
 
+    /** Whether an order sent after the reconnect is acknowledged within {@link #ANSWER_WAIT_MS}. */
+    private static boolean awaitAcknowledged(final ReconnectProbeAgent agent) {
+        try {
+            Awaitility.await("post-reconnect order acknowledged")
+                    .atMost(ANSWER_WAIT_MS, TimeUnit.MILLISECONDS)
+                    .pollInterval(50, TimeUnit.MILLISECONDS)
+                    .until(() -> acknowledged(agent));
+            return true;
+        } catch (final ConditionTimeoutException e) {
+            return false;
+        }
+    }
+
     private static boolean acknowledged(final ReconnectProbeAgent agent) {
-        final ClOrdId id = agent.orderAfterReconnect();
-        return id != null && agent.reports().stream()
-                .anyMatch(r -> r.clOrdId().equals(id) && r.execType() == ExecType.NEW);
+        final List<ClOrdId> sent = agent.ordersAfterReconnect();
+        return agent.reports().stream()
+                .anyMatch(r -> sent.contains(r.clOrdId()) && r.execType() == ExecType.NEW);
     }
 }
