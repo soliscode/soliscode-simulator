@@ -1,5 +1,5 @@
 # Where NASDAQ Mini runs: a market the simulator starts on this machine (F-010 R-05), from the
-# market's release jar in the local Maven repository, with its ports chosen when it starts and its
+# market's release jar in the local Maven repository, with its ports chosen by the market as it starts and its
 # configuration derived from the scenario and market.yaml. The release is the one the simulator's
 # build tests against (market.version in the root pom.xml); a test checks that they agree.
 # Sessions are named SIM_AGENT1 to SIM_AGENT84, in the scenario's order: makers first.

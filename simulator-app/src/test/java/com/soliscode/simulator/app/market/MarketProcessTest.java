@@ -1,12 +1,10 @@
 package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.PrimitiveIterator;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -20,7 +18,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 /**
  * Unit tests for the parts of {@link MarketProcess} that start nothing:
- * finding the jar, choosing ports, and reading the end of the log. Starting
+ * finding the jar, reading the readiness file and the ports it gives, and
+ * reading the end of the log. Starting
  * and stopping the market is covered by the integration tests ({@code
  * UpCommandTest}).
  */
@@ -57,7 +56,7 @@ final class MarketProcessTest {
                 SECOND, "1g");
 
         final MarketProcessException refused = catchThrowableOfType(MarketProcessException.class,
-                () -> MarketProcess.start(launch, "", MarketProcess.freePorts(0, 0), directory, () -> false));
+                () -> MarketProcess.start(launch, "", directory, () -> false));
 
         assertThat(refused.getMessage()).startsWith("the market's jar " + directory.resolve("none.jar")
                 + " does not exist");
@@ -65,37 +64,65 @@ final class MarketProcessTest {
     }
 
     @Test
-    void portsShouldBeFourDifferentOnesUnlessGiven() {
-        final MarketConfiguration.Ports chosen = MarketProcess.freePorts(0, 0);
-        assertThat(IntStream.of(chosen.orderEntry(), chosen.marketData(), chosen.dropCopy(), chosen.web())
-                .distinct().count()).isEqualTo(4);
-        assertThat(MarketProcess.freePorts(9880, 9881)).satisfies(p -> {
-            assertThat(p.orderEntry()).isEqualTo(9880);
-            assertThat(p.marketData()).isEqualTo(9881);
-        });
+    void theReadinessFileShouldCountOnlyOnceItSaysReady() throws IOException {
+        final Path ready = directory.resolve("market.ready");
+        assertThat(MarketProcess.readiness(ready)).isNull();
+
+        Files.writeString(ready, "pid=12345\norder-entry-port=20001\n");
+        assertThat(MarketProcess.readiness(ready)).isNull();
+
+        Files.writeString(ready, "ready=true\npid=12345\norder-entry-port=20001\n");
+        assertThat(MarketProcess.readiness(ready)).containsEntry("ready", "true")
+                .containsEntry("order-entry-port", "20001");
     }
 
     @Test
-    void portsShouldBeChosenBelowTheRangesOtherConnectionsAreGiven() {
-        final MarketConfiguration.Ports chosen = MarketProcess.freePorts(0, 0);
-        assertThat(IntStream.of(chosen.orderEntry(), chosen.marketData(), chosen.dropCopy(), chosen.web()))
-                .allSatisfy(port -> assertThat(port).isBetween(MarketProcess.FIRST_PORT, MarketProcess.LAST_PORT));
+    void thePortsShouldBeTheOnesTheMarketBoundReadByKey() throws IOException {
+        // Lines in another order, and one this release does not know: read by key (market release 0.1.18).
+        final Path ready = directory.resolve("market.ready");
+        Files.writeString(ready, String.join("\n", "ready=true", "pid=12345", "since=2026-10-22T19:29:46Z",
+                "http-port=51003", "market-data-port=51001", "order-entry-port=51000", "drop-copy-port=51002",
+                "some-later-line=x", ""));
+
+        final MarketConfiguration.Ports ports = MarketProcess.boundPorts(ready, readiness(ready));
+
+        assertThat(ports).isEqualTo(new MarketConfiguration.Ports(51000, 51001, 51002, 51003));
     }
 
     @Test
-    void aPortHeldOnlyOnTheLoopbackAddressShouldNotBeChosen() throws IOException {
-        // Bound, not listening: the market's own bind to every address would succeed beside it, and
-        // a connection to 127.0.0.1 would then reach this socket and be refused (T-0070).
-        try (ServerSocket held = new ServerSocket()) {
-            held.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-            final int taken = held.getLocalPort();
-            final PrimitiveIterator.OfInt candidates = IntStream.iterate(taken, p -> p + 1).iterator();
+    void portsTheRunDoesNotUseMayBeMissing() throws IOException {
+        final Path ready = directory.resolve("market.ready");
+        Files.writeString(ready, "ready=true\norder-entry-port=51000\nmarket-data-port=51001\n");
 
-            final MarketConfiguration.Ports chosen = MarketProcess.freePorts(0, 0, candidates::nextInt);
+        assertThat(MarketProcess.boundPorts(ready, readiness(ready)))
+                .isEqualTo(new MarketConfiguration.Ports(51000, 51001, 0, 0));
+    }
 
-            assertThat(IntStream.of(chosen.orderEntry(), chosen.marketData(), chosen.dropCopy(), chosen.web()))
-                    .doesNotContain(taken);
-        }
+    @Test
+    void aMissingPortShouldFailNamingTheFileAndTheKey() throws IOException {
+        final Path ready = directory.resolve("market.ready");
+        Files.writeString(ready, "ready=true\norder-entry-port=51000\n");
+
+        final MarketProcessException refused = catchThrowableOfType(MarketProcessException.class,
+                () -> MarketProcess.boundPorts(ready, readiness(ready)));
+
+        assertThat(refused.getMessage()).isEqualTo("the market's readiness file " + ready
+                + " does not give market-data-port, the port it bound");
+    }
+
+    @Test
+    void aPortOfZeroOrNotANumberShouldFailNamingTheFileAndTheKey() throws IOException {
+        // An older market reports a port it was given as 0 as 0, and binds its default (M-12).
+        final Path ready = directory.resolve("market.ready");
+        Files.writeString(ready, "ready=true\norder-entry-port=0\nmarket-data-port=51001\n");
+        assertThat(catchThrowableOfType(MarketProcessException.class,
+                () -> MarketProcess.boundPorts(ready, readiness(ready))).getMessage())
+                .isEqualTo("the market's readiness file " + ready + " gives order-entry-port=0, the port it bound");
+
+        Files.writeString(ready, "ready=true\norder-entry-port=51000\nmarket-data-port=x\n");
+        assertThat(catchThrowableOfType(MarketProcessException.class,
+                () -> MarketProcess.boundPorts(ready, readiness(ready))).getMessage())
+                .isEqualTo("the market's readiness file " + ready + " gives market-data-port=x, the port it bound");
     }
 
     @Test
@@ -107,5 +134,9 @@ final class MarketProcessTest {
         assertThat(MarketProcess.tail(log)).hasSize(MarketProcess.LOG_TAIL_LINES)
                 .startsWith("line 11").endsWith("line 30");
         assertThat(MarketProcess.tail(directory.resolve("missing.log"))).isEmpty();
+    }
+
+    private static Map<String, String> readiness(final Path ready) {
+        return Objects.requireNonNull(MarketProcess.readiness(ready), "not ready");
     }
 }

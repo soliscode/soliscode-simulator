@@ -109,8 +109,10 @@ final class MarketConfigurationTest {
                 "market.firms: the simulator writes it, from the scenario's agents and the deployment's session "
                         + "names; remove it",
                 "market.instruments: the simulator writes it, from the scenario's instruments; remove it",
-                "market.market-data.port: the simulator writes it, from the ports the simulator chooses; remove it",
-                "market.order-entry.port: the simulator writes it, from the ports the simulator chooses; remove it",
+                "market.market-data.port: the simulator writes it, from the deployment, or 0 for a port the market "
+                        + "chooses; remove it",
+                "market.order-entry.port: the simulator writes it, from the deployment, or 0 for a port the market "
+                        + "chooses; remove it",
                 "market.readiness-file: the simulator writes it, from the run directory; remove it",
                 "market.sessions: the simulator writes it, from the scenario's agents and the deployment's session "
                         + "names; remove it",

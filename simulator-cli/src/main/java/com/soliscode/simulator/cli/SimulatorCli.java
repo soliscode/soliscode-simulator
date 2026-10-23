@@ -95,7 +95,7 @@ public final class SimulatorCli {
                             [--expand]                  also print the scenario written out in full: every
                                                         instrument, and every parameter in ticks and shares
                             [--market-config]           also print the configuration a market the bundle
-                                                        launches is started with (ports chosen at start)
+                                                        launches is started with (0 for ports it chooses)
               simulator up <bundle directory> [--step-ms <n>] [--runs <dir>] [--report-every <duration>]
                             [--runs <dir>]              where the run's directory is made (default runs)
                             [--report-every <duration>] how often the report is written while the run goes on
@@ -457,8 +457,8 @@ public final class SimulatorCli {
         if (deployment.launch() != null) {
             return deployment.sessionMode().name().toLowerCase(Locale.ROOT) + " sessions to " + market.compId()
                     + ", a market the simulator starts on this machine"
-                    + (market.orderEntryPort() == 0 ? ", on ports it chooses" : " on ports " + market.orderEntryPort()
-                    + " and " + market.marketDataPort());
+                    + (market.orderEntryPort() == 0 ? ", on ports the market chooses"
+                    : " on ports " + market.orderEntryPort() + " and " + market.marketDataPort());
         }
         return deployment.sessionMode().name().toLowerCase(Locale.ROOT) + " sessions to " + market.compId() + " at "
                 + market.host() + ":" + market.orderEntryPort()

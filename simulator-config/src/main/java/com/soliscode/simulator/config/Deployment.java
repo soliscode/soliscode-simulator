@@ -30,7 +30,7 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *                           simulator starts, the loopback address and
  *                           the CompID it gives the market, with the
  *                           ports the deployment fixes or zero where the
- *                           simulator chooses them when it starts it
+ *                           market chooses them when it is started
  * @param marketDataRequests how a subscription to several instruments
  *                           is requested
  * @param naming             what each agent's sessions are called

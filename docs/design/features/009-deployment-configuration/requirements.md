@@ -114,7 +114,7 @@ The deployment file. Keys marked * are required.
 | | `stop_timeout` | How long the market has to exit when stopped, before it is killed; default `30s`. |
 | | `heap` | The market's maximum heap, like `512m` or `2g`; default `1g`. |
 | | `comp_id` | The CompID the market answers to; default `MARKET`. |
-| | `ports` | `order_entry` and `market_data`; chosen when the market starts unless given. |
+| | `ports` | `order_entry` and `market_data`; chosen by the market when it starts unless given. |
 
 An example, for a market on the local machine whose sessions are `DESK1.OE`, `DESK1.MD`, and so on, with the market maker on a session of its own name:
 
