@@ -4,6 +4,28 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0078
+
+id: T-0078
+feature: F-003 Market connector
+component: simulator-connector + docs
+tags: clordid, connector, fix
+blocked-by: []
+created: 2026-10-23
+updated: 2026-10-23
+
+**ClOrdIDs that never repeat: the simulator's own order identity, whatever market it runs against**
+
+Found in T-0076 (2026-10-23): a connector made again for the same agent starts its ClOrdIDs at `<agent>-1` again, and the market project's venue refused the repeats as duplicates (`ordRejReason=6`). The simulator identifies its orders only by the ClOrdIDs it chooses (the connector issues them for the agent; the market's `OrderID`, tag 37, identifies nothing on the simulator's side), so its order identity is already independent of the market's IDs. But it must run against any FIX market, not only the market project's (user, 2026-10-23), and FIX venues commonly refuse a ClOrdID repeated on a session within a trading day, some for longer, some require it to increase. Today the IDs repeat with each new connector: a second `run` against the same market, a connector made again after a failed start, two runs using the same session names. The order-entry check's ClOrdIDs (F-003 R-18) repeat the same way.
+
+Acceptance criteria:
+- [x] Every ClOrdID the simulator sends, the agent's and the order-entry check's, is unique for its session name across reconnects, connectors made again, and separate runs and processes, without asking the market anything or depending on how any one market numbers or retains IDs; and later IDs on a session sort after earlier ones, for venues that require it
+- [x] The scheme, its length against FIX's and common venues' limits on ClOrdID (tag 11), and what it assumes (for example a clock that does not go backwards between runs), are stated in F-003 and api-contracts; agents still see `ClOrdId` values only as opaque identifiers
+- [x] Tested: two connectors made one after another for the same agent, and two runs against the same embedded market, send no ClOrdID twice, and the market accepts the second's orders
+- [x] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
+
+Outcome (2026-10-23): The connector's ClOrdIDs (agent orders, cancels, replaces, and the order-entry checks of F-003 R-18) now come from a `ClOrdIdSource` per connector: 18 decimal digits, a 12-digit base and a 6-digit counter (F-003 R-19). The base is the wall-clock time in milliseconds since 2020-01-01 UTC when the connector is made, kept later than every base taken before it in the process (the last plus one when the clock has not moved on), and a counter that runs out takes a new one. So no ID repeats for a session name across reconnects, connectors made again, or runs, and each sorts after the last as text and as a number, without asking the market anything; across processes this assumes the wall clock does not go back between runs. Digits only, fixed width, and 18 characters, so that venues that want numeric, increasing, or at most 20-character IDs take them; the IDs no longer carry the agent's name, which the session name gives. The checks' answers are now recognised by the connector remembering its latest 256 check IDs, not by a prefix. `ClOrdId`'s Javadoc calls it opaque. **Tests**: `ClOrdIdSourceTest` (format, order, a source made in the same millisecond, the clock going back, the counter running out, four threads, a clock out of range); `ClOrdIdsNeverRepeatTest` against the market: a connector made again for the same agent, and two `run` commands one after the other, with a link that records every ClOrdID sent, send none twice, each after the last, and the market refuses none (before, it refused the second connector's as `Duplicate ClOrdID`, seen in T-0076). **Docs**: F-003 R-18, R-19, AC-38, AC-39 and the design; the domain model; api-contracts' tag 11 rows; build-and-test's test list. The user pointed out on 2026-10-23 that the simulator must run against any market, so the move to release 0.1.20, sequence numbers and resends was split from this task as T-0082. The install gate passed with 0 ErrorProne findings, and `mvn -pl simulator-integration-test -am verify` passed (52 integration tests, load average 31 falling to 13).
+
 ### T-0076
 
 id: T-0076

@@ -8,26 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0078
-
-id: T-0078
-feature: F-003 Market connector
-component: simulator-connector + docs
-tags: clordid, connector, fix
-blocked-by: []
-created: 2026-10-23
-updated: 2026-10-23
-
-**ClOrdIDs that never repeat: the simulator's own order identity, whatever market it runs against**
-
-Found in T-0076 (2026-10-23): a connector made again for the same agent starts its ClOrdIDs at `<agent>-1` again, and the market project's venue refused the repeats as duplicates (`ordRejReason=6`). The simulator identifies its orders only by the ClOrdIDs it chooses (the connector issues them for the agent; the market's `OrderID`, tag 37, identifies nothing on the simulator's side), so its order identity is already independent of the market's IDs. But it must run against any FIX market, not only the market project's (user, 2026-10-23), and FIX venues commonly refuse a ClOrdID repeated on a session within a trading day, some for longer, some require it to increase. Today the IDs repeat with each new connector: a second `run` against the same market, a connector made again after a failed start, two runs using the same session names. The order-entry check's ClOrdIDs (F-003 R-18) repeat the same way.
-
-Acceptance criteria:
-- [ ] Every ClOrdID the simulator sends, the agent's and the order-entry check's, is unique for its session name across reconnects, connectors made again, and separate runs and processes, without asking the market anything or depending on how any one market numbers or retains IDs; and later IDs on a session sort after earlier ones, for venues that require it
-- [ ] The scheme, its length against FIX's and common venues' limits on ClOrdID (tag 11), and what it assumes (for example a clock that does not go backwards between runs), are stated in F-003 and api-contracts; agents still see `ClOrdId` values only as opaque identifiers
-- [ ] Tested: two connectors made one after another for the same agent, and two runs against the same embedded market, send no ClOrdID twice, and the market accepts the second's orders
-- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
-
 ### T-0082
 
 id: T-0082
