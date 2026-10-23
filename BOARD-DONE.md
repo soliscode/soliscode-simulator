@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0072
+
+id: T-0072
+feature: F-009 Deployment configuration / F-010 Scenario bundles (versions)
+component: root pom + scenarios + simulator-integration-test + docs
+tags: versions, release, market, build, memory
+blocked-by: []
+created: 2026-10-22
+updated: 2026-10-22
+
+**Move the simulator to the market's release 0.1.19**
+
+The simulator builds and launches the market's 0.1.13 (`market.version` in the root POM, NASDAQ Mini's `launch.release`). On 0.1.13 the session layer keeps every order's context, and a launched NASDAQ Mini market runs out of its 2 GB heap after about 55 minutes (M-14, found in T-0059). 0.1.17 (the market's T-0271, ADR 044) bounds that memory. It also changes what a participant sees after the retention windows: a closed order's context is kept 60 s and its ClOrdID 10 minutes, after which a ClOrdID may be reused and a cancel or replace is answered unknown order (`CxlRejReason=1`). Busts apply to each shard's last `order-state-pool-size` fills. 0.1.14 to 0.1.16 changed nothing for Topology A, as their release notes say, but this task checks that. 0.1.18 lets the venue's ports be given as 0 (the market's T-0270, the simulator's M-12): it binds free ports and reports the ones bound in the readiness file and `VENUE_READY`; an explicit 0 no longer means the default. 0.1.19 adds an administrative end of day for a market that never closes and an `EOD_CUT` event, and refuses at start-up the retired keys `market.eod.trigger-mode` and `market.eod.reset-time`. The user amended the target from 0.1.17 to 0.1.19 on 2026-10-22, the latest release. Making `MarketProcess` give the market port 0 instead of choosing ports itself is not part of this task.
+
+Acceptance criteria:
+- [x] `market.version` and `scenarios/nasdaq-mini/deployment.yaml`'s `launch.release` are 0.1.19 (amended 2026-10-22 by the user from 0.1.17), and `BundleReleasesTest` passes
+- [x] The release notes from 0.1.14 to 0.1.19 are read for changes a Topology A caller can see, and each is either handled or recorded as not affecting the simulator, in `market-requests.md`'s history of releases; M-12 is recorded as answered in 0.1.18
+- [x] The simulator's handling of a cancel or replace answered unknown order (`CxlRejReason=1`, after the retention windows) is checked against what an agent does today with "too late" (`CxlRejReason=0`), and changed if an agent would treat its order wrongly
+- [x] CLAUDE.md and AGENTS.md (in step), build-and-test.md, dependency-management.md, and the docs that give 0.1.13 as the current release say 0.1.19; history keeps the numbers it had then
+- [x] A NASDAQ Mini run through `up` from the bundle itself, for at least 90 minutes, shows the market's heap levelling off, recorded in the F-010 design
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+Outcome (2026-10-22): The simulator builds against and launches the market's 0.1.19 (amended from 0.1.17 by the user, the latest release). `market.version` and NASDAQ Mini's `launch.release` are 0.1.19 and `BundleReleasesTest` passes; `spring.boot.version` 4.1.1 is 0.1.19's. **Release notes** 0.1.14 to 0.1.19 are tabled in market-requests.md with what each means here: 0.1.15 and 0.1.16 touch only Topologies C to E; 0.1.18's port 0 answers M-12 (the simulator never sets 0 and only waits for the readiness file to exist; using it is T-0074, filed at the user's request); 0.1.19's administrative end of day and `EOD_CUT` event change nothing for a FIX client, and no configuration the simulator writes or keeps sets the two keys it retires. Nothing in the simulator needed changing. **Unknown order** (`CxlRejReason=1`): an agent drops the order as gone, which is right after the retention windows, when the order closed at least 10 minutes earlier and its final report has long since closed it at the agent; "too late" is unchanged (the agent waits for the final report). No change. Checking it found **M-15**: the market answers unknown order for ClOrdIDs issued seconds earlier, inside the windows, 14 times in T-0059's `pop2` hour on 0.1.17 and 4 times in this task's run on 0.1.19 with the unchanged bundle. The cause was traced in the market's source only as far as the paths that take a ClOrdID out of its index; it is recorded as a report in market-requests.md and has not been filed with the market (the GitLab connector was down). An agent's later fills of such an order still count in its position. **Docs**: CLAUDE.md and AGENTS.md (in step), build-and-test.md (with the history of versions), dependency-management.md, api-contracts, and the F-009 and F-010 requirements say 0.1.19. **Heap**: `up` on the bundle itself ran 5,702 s (3.5 million trades, about 620 a second, load average 9 to 84) and exited 0; the market's old generation rose to about 380 MB in 13 minutes and then held between 370 and 405 MB for 80 minutes, recorded in the F-010 design, "Running for hours". The install gate passes with 0 ErrorProne findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes (including `AdminUiBrowserTest`). Runs, heap samples and logs are in `runs/t0072/` (git-ignored). T-0073 and T-0074, blocked only by this task, move to Planned.
+
 ### T-0059
 
 id: T-0059

@@ -687,7 +687,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
 | `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
-| | `release` | three numbers, `0.1.13` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
+| | `release` | three numbers, `0.1.19` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
 | | `settings` | path | `market.yaml` | The market's own settings, passed through ([F-010](../features/010-scenario-bundles/requirements.md) R-06). In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | duration | `60s` | How long the market has to write its readiness file. |
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
