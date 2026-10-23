@@ -21,6 +21,7 @@ import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
+import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
@@ -52,6 +53,8 @@ public final class ScenarioRunner {
     private static final Logger LOG = LoggerFactory.getLogger(ScenarioRunner.class);
     private static final long STOP_POLL_NANOS = 5_000_000L;
     private static final long NANOS_PER_MILLI = 1_000_000L;
+    /** How often, in simulated time, the run looks for a market that has stopped answering. */
+    private static final long REACH_CHECK_NANOS = 1_000_000_000L;
 
     private final Options options;
     private final WallClockPacer.WallClock wallClock;
@@ -99,13 +102,8 @@ public final class ScenarioRunner {
         final ReportSettings reporting = options.report();
         MarketTape tape = null;
         boolean started = false;
-        final AtomicReference<@Nullable String> lost = new AtomicReference<>();
-        link.onLost(why -> {
-            if (lost.compareAndSet(null, why)) {
-                LOG.error("Scenario {}: {}; stopping the run", scenario.id(), why);
-                stop.request();
-            }
-        });
+        final AtomicReference<@Nullable ScenarioRunException> lost = new AtomicReference<>();
+        link.onLost(why -> lose(lost, new ScenarioRunException(why), scenario, stop));
         try {
             if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED) {
                 throw new ScenarioRunException("scenario " + scenario.id() + " asks for time_mode ACCELERATED, "
@@ -135,6 +133,8 @@ public final class ScenarioRunner {
             }
             local.startObservations();
             started = true;
+            watchReach(scheduler, new MarketReachWatch(() -> connectors, options.unreachableLimitNanos(),
+                    wallClock), lost, scenario, stop);
             if (tape != null && reporting != null) {
                 reportEvery(scheduler, tape, new ReportWriter(reporting.directory(), reporting.targets()),
                         reporting.intervalNanos());
@@ -154,9 +154,9 @@ public final class ScenarioRunner {
 
             local.fundamentals().stop();
             stopAgents(kernel, local.members());
-            final String why = lost.get();
+            final ScenarioRunException why = lost.get();
             if (why != null) {
-                throw new ScenarioRunException(why);
+                throw why;
             }
             return summarise(scenario, local, tally, pacing, stopped);
         } finally {
@@ -200,6 +200,36 @@ public final class ScenarioRunner {
     private static boolean hasStopped(final TradingAgent agent) {
         final LifecycleState state = agent.state();
         return state == LifecycleState.STOPPED || state == LifecycleState.FAILED;
+    }
+
+    /** The first reason the run cannot go on ends it; later ones are dropped. */
+    private static void lose(final AtomicReference<@Nullable ScenarioRunException> lost,
+                             final ScenarioRunException why, final Scenario scenario, final StopSignal stop) {
+        if (lost.compareAndSet(null, why)) {
+            LOG.error("Scenario {}: {}; stopping the run", scenario.id(), why.getMessage());
+            stop.request();
+        }
+    }
+
+    /**
+     * Every second of simulated time, on the pacing thread, look for a
+     * market with which no agent has held its sessions for longer than the
+     * limit, and end the run if there is one (T-0071).
+     */
+    private static void watchReach(final DefaultScheduler scheduler, final MarketReachWatch watch,
+                                   final AtomicReference<@Nullable ScenarioRunException> lost,
+                                   final Scenario scenario, final StopSignal stop) {
+        scheduler.scheduleAt(scheduler.currentTime() + REACH_CHECK_NANOS, new Runnable() {
+            @Override
+            public void run() {
+                final String why = watch.check();
+                if (why != null) {
+                    lose(lost, new MarketUnreachableException(why), scenario, stop);
+                    return;
+                }
+                scheduler.scheduleAt(scheduler.currentTime() + REACH_CHECK_NANOS, this);
+            }
+        });
     }
 
     /** The market tape for a run that reports, in front of the fill tally. */
@@ -338,9 +368,12 @@ public final class ScenarioRunner {
      * @param kernelThreads      threads that run agent handlers
      * @param report             how the run reports on its instruments
      *                           (F-010 R-08), or {@code null} for no report
+     * @param unreachableLimitNanos how long, of wall-clock time, the run
+     *                           goes on with no agent holding its sessions
+     *                           with the market before it fails (T-0071)
      */
     public record Options(Function<Scenario, List<String>> sessionNames, long stepNanos, long stopTimeoutNanos,
-                          int kernelThreads, @Nullable ReportSettings report) {
+                          int kernelThreads, @Nullable ReportSettings report, long unreachableLimitNanos) {
 
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         public static final long DEFAULT_STEP_NANOS = 50_000_000L;
@@ -349,15 +382,19 @@ public final class ScenarioRunner {
 
         public Options {
             Objects.requireNonNull(sessionNames, "sessionNames");
-            if (stepNanos <= 0L || stopTimeoutNanos <= 0L || kernelThreads < 1) {
-                throw new IllegalArgumentException("stepNanos, stopTimeoutNanos and kernelThreads must be positive");
+            if (stepNanos <= 0L || stopTimeoutNanos <= 0L || kernelThreads < 1 || unreachableLimitNanos <= 0L) {
+                throw new IllegalArgumentException(
+                        "stepNanos, stopTimeoutNanos, kernelThreads and unreachableLimitNanos must be positive");
             }
         }
 
-        /** Sessions {@code SIM_AGENT1}, {@code SIM_AGENT2}, ... and 50 ms steps. */
+        /**
+         * Sessions {@code SIM_AGENT1}, {@code SIM_AGENT2}, ..., 50 ms steps,
+         * and the deployment's default unreachable limit.
+         */
         public static Options defaults() {
             return new Options(numbered(DEFAULT_SESSION_PREFIX, 1), DEFAULT_STEP_NANOS, DEFAULT_STOP_TIMEOUT_NANOS,
-                    DEFAULT_KERNEL_THREADS, null);
+                    DEFAULT_KERNEL_THREADS, null, Deployment.DEFAULT_UNREACHABLE_LIMIT_NANOS);
         }
 
         /** Agents named by a prefix and a running number from {@code firstNumber}. */
@@ -367,16 +404,22 @@ public final class ScenarioRunner {
 
         /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
         public Options withSessionNames(final Function<Scenario, List<String>> names) {
-            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report);
+            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos);
         }
 
         public Options withStepNanos(final long nanos) {
-            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report);
+            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos);
         }
 
         /** Report on the instruments as the settings say. */
         public Options withReport(final @Nullable ReportSettings settings) {
-            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings);
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings,
+                    unreachableLimitNanos);
+        }
+
+        /** Fail the run once no agent has held its sessions with the market for this long. */
+        public Options withUnreachableLimitNanos(final long nanos) {
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report, nanos);
         }
 
         private static Function<Scenario, List<String>> numbered(final String prefix, final int firstNumber) {

@@ -232,7 +232,8 @@ public final class SimulatorCli {
             final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
                     .withSessionNames(deployment::sessionNames)
                     .withStepNanos(arguments.stepNanos())
-                    .withReport(runReport(arguments, scenario));
+                    .withReport(runReport(arguments, scenario))
+                    .withUnreachableLimitNanos(deployment.unreachableLimitNanos());
             final RunSummary summary = new ScenarioRunner(options)
                     .run(scenario, markets.apply(ArtioMarketLink.Address.of(deployment)), stop);
             out.print(summary.describe());

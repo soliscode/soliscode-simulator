@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.app.AgentStatus;
 import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
+import com.soliscode.simulator.app.MarketUnreachableException;
 import com.soliscode.simulator.app.RunSummary;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.ScenarioRunner;
@@ -102,7 +103,8 @@ public final class BundleRun {
         final String scenarioId = bundle.scenario().id();
         this.runDirectory = RunDirectories.create(runsDirectory, scenarioId, clock);
         this.options = optionsArg.withSessionNames(scenario -> bundle.sessionNames())
-                .withReport(reportSettings(optionsArg.report(), runDirectory, bundle));
+                .withReport(reportSettings(optionsArg.report(), runDirectory, bundle))
+                .withUnreachableLimitNanos(bundle.deployment().unreachableLimitNanos());
         final String runId = runDirectory.getFileName().toString();
         this.status = new AtomicReference<>(new RunStatus(runId, bundle.directory().toString(), scenarioId,
                 RunState.CREATED, clock.instant(), runDirectory.toString(), bundle.deployment().launch() != null,
@@ -198,6 +200,10 @@ public final class BundleRun {
             writeSummary(summary);
         } catch (final MarketProcessException e) {
             return end(market, summary, e);
+        } catch (final MarketUnreachableException e) {
+            // The market stopped answering (T-0071): shown with the end of its log, as a market that exits is.
+            return end(market, summary, new MarketProcessException(e.getMessage(),
+                    market == null ? List.of() : market.logTail()));
         } catch (final ScenarioRunException e) {
             return end(market, summary, e.getMessage());
         } catch (final RuntimeException e) {

@@ -150,6 +150,45 @@ final class ScenarioRunSmokeTest {
     }
 
     @Test
+    void aSessionDroppedByTheMarketDoesNotFailTheRun() throws IOException {
+        // T-0071: the run fails only when no agent holds its sessions for longer than the limit. Here
+        // the market drops one agent's order-entry session; the others stay on, so the run goes on past
+        // the 2 s limit to its stop, and the dropped agent reconnects (F-003 R-10).
+        final TopologyAFixture f = fixture;
+        assertThat(f).isNotNull();
+        final Path deployment = directory.resolve("deployment.yaml");
+        Files.writeString(deployment, """
+                schema_version: 1
+                deployment:
+                  market:
+                    unreachable_limit: 2s
+                    connect_to: { host: 127.0.0.1, port_a: %d, port_b: %d }
+                """.formatted(f.orderEntryPort(), f.marketDataPort()));
+        final StopSignal stop = new StopSignal();
+        final boolean[] dropped = new boolean[1];
+        final Thread operator = new Thread(() -> {
+            pause(2_000_000_000L);
+            dropped[0] = f.dropSessionFromMarket("SIM_AGENT1.OE");
+            pause(6_000_000_000L);
+            stop.request();
+        }, "operator");
+        operator.start();
+
+        final int status = SimulatorCli.execute(
+                new String[] {"run", scenarioFile("scenarios/agent-behaviours.yaml").toString(), deployment.toString(),
+                        "--runs", directory.resolve("runs").toString()},
+                print(out), print(err), stop, ArtioMarketLink::connect);
+        joinQuietly(operator);
+
+        assertThat(dropped[0]).as("the market had the session to drop").isTrue();
+        assertThat(status).as(err.toString(StandardCharsets.UTF_8)).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(out.toString(StandardCharsets.UTF_8)).contains("Scenario agent-behaviours ran")
+                .contains("and was stopped.");
+        assertThat(f.dropSessionFromMarket("SIM_AGENT1.OE"))
+                .as("the dropped agent reconnected and was logged out at the end").isFalse();
+    }
+
+    @Test
     void startsNoAgentWhenASessionCannotLogOn() throws IOException {
         final TopologyAFixture f = fixture;
         assertThat(f).isNotNull();
@@ -185,6 +224,21 @@ final class ScenarioRunSmokeTest {
         assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
         assertThat(err.toString(StandardCharsets.UTF_8))
                 .contains("cannot reach the market's order-entry port at 127.0.0.1:" + nothingListening);
+    }
+
+    private static void pause(final long nanos) {
+        final long until = System.nanoTime() + nanos;
+        while (System.nanoTime() < until) {
+            LockSupport.parkNanos(50_000_000L);
+        }
+    }
+
+    private static void joinQuietly(final Thread thread) {
+        try {
+            thread.join();
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private int run(final TopologyAFixture f, final Path scenario, final StopSignal stop) {

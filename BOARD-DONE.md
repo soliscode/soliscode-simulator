@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0071
+
+id: T-0071
+feature: F-010 Scenario bundles (up and the orchestrator service)
+component: simulator-app + simulator-connector + docs
+tags: up, serve, orchestrator, market, liveness
+blocked-by: []
+created: 2026-10-22
+updated: 2026-10-22
+
+**Fail a run whose market is alive but no longer answering**
+
+Seen in T-0059 (2026-10-21): the market launched by `up` for NASDAQ Mini ran out of heap after 55 minutes (release 0.1.13, M-14, the market's T-0271, fixed in 0.1.17). Its process stayed alive but answered nothing: every session dropped on `FIX_HEARTBEAT_TIMEOUT`, and each agent's reconnector retried its logon ("Unable to connect to any of the addresses specified") every few seconds for the next hour, 505 warnings, until the run was stopped by hand. `BundleRun` fails a run only when the market's process exits ("the market exited during the run"), so a run with a duration goes on to its end with no market, and an ongoing run (`duration: ongoing`, as NASDAQ Mini is) never ends. The run's report and summary give no sign that most of it ran against nothing.
+
+Acceptance criteria:
+- [x] A run that `up` or the orchestrator service started fails, and stops what it started, when no agent has held a session with the market for longer than a limit (default chosen and stated, configurable in the deployment if it needs to be), saying so and showing the end of the market's log, as for a market that exits
+- [x] A market that drops some sessions while others stay up does not fail the run; the agents' reconnects behave as F-003 R-10 says
+- [x] A run against a market the simulator did not launch (`run`) reports the same condition; whether it fails the run or only warns is decided with the user and written in F-008 or F-010
+- [x] Tested: an integration test with a launched market that stops answering without exiting (for example sent `SIGSTOP`), and one where a single session drops
+- [x] The F-010 design, api-contracts section 6.6, and F-008 say what happens
+- [x] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
+
+Outcome (2026-10-22): A run fails when its market stops answering, whether or not the market's process is alive. `ScenarioRunner` checks the agents' connectors once a second of simulated time (`MarketReachWatch`): while any connector is `READY` the run goes on, however many others are reconnecting; once none has been `READY` for longer than the new deployment key `market.unreachable_limit` (a duration, default `60s`, wall-clock time, read by `DeploymentLoader` and carried in `Deployment` and `ScenarioRunner.Options`), the run stops in order and fails with `no agent has held its sessions with the market for more than <limit> (deployment.market.unreachable_limit): the market is not answering` (`MarketUnreachableException`, a `ScenarioRunException`). Under `up` and `serve`, `BundleRun` shows it with the end of the market's log, as for a market that exits, and stops the market. **`run`**: the user decided on 2026-10-22 that it fails as `up` does rather than only warning; recorded in F-008 R-14. **Tests**: `MarketReachWatchTest` (one ready is enough; up to the limit and not beyond; a connector ready again restarts the count; a limit in milliseconds), `ScenarioRunnerTest` (every connector reconnecting fails an ongoing run at the first check past a 3 s limit and logs out in order; two of three reconnecting for a whole run do not), `DeploymentLoaderTest` (the default, a given limit, and two refused); `UpCommandTest` sends a launched 0.1.19 market `SIGSTOP` with the agents proposing a 2 s heartbeat and a 5 s limit: the sessions timed out about 4 s later, the run failed about 6 s after that with the end of the market's log, and the market, which could not answer `SIGTERM`, was killed after its 5 s stop timeout; `ScenarioRunSmokeTest` has the embedded market drop one agent's order-entry session under a 2 s limit, and the run goes on to its stop with the agent reconnected. **Docs**: F-008 R-14, its edge case, and AC-21; api-contracts (the `unreachable_limit` row, `run`'s step 6, and 6.6 step 4); F-009's key; the F-010 design, with the timings. The install gate passes with 0 ErrorProne findings. The first `verify` failed once in `ReconnectSmokeTest`, which this task did not touch: its first order after a reconnect went unanswered, as the market's documented post-logon window allows; it passed 3 times in 3 alone, the second full `verify` (including `AdminUiBrowserTest`) passed, and with the user's agreement the flake is T-0075.
+
 ### T-0074
 
 id: T-0074

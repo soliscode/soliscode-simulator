@@ -168,6 +168,29 @@ final class UpCommandTest {
                 .contains("the end of the market's log");
     }
 
+    @Test
+    void aMarketThatStopsAnsweringFailsTheRunAndShowsItsLog() throws IOException, InterruptedException {
+        // The market's process stays alive but answers nothing, as one out of heap did in T-0059 (T-0071).
+        // The agents propose a 2 s heartbeat, so they find the silence within seconds, and the run gives
+        // them 5 s to reach the market again.
+        final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s",
+                "  sessions: { heartbeat_interval: 2s }\n", "    unreachable_limit: 5s\n", "5s");
+
+        final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
+                () -> up(bundle, new StopSignal(), this::counting));
+        awaitTrading(status);
+        final long marketPid = Long.parseLong(Files.readString(Objects.requireNonNull(pidFile())).trim());
+        assertThat(new ProcessBuilder("kill", "-STOP", Long.toString(marketPid)).start().waitFor()).isZero();
+
+        assertThat(status.orTimeout(RUN_LIMIT.toSeconds(), TimeUnit.SECONDS).join())
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("no agent has held its sessions with the market for more than 5 s "
+                        + "(deployment.market.unreachable_limit): the market is not answering")
+                .contains("the end of the market's log");
+        assertThat(ProcessHandle.of(marketPid).map(ProcessHandle::isAlive).orElse(false))
+                .as("the stopped market was killed after its stop timeout").isFalse();
+    }
+
     private int up(final Path bundle, final StopSignal stop,
                    final Function<ArtioMarketLink.Address, MarketLink> markets) {
         final int status = SimulatorCli.execute(new String[] {"up", bundle.toString(), "--runs",
@@ -203,6 +226,16 @@ final class UpCommandTest {
      * two noise traders, launching the market's release.
      */
     private Path bundle(final String duration, final String readyTimeout) {
+        return bundle(duration, readyTimeout, "", "", "30s");
+    }
+
+    /**
+     * As {@link #bundle(String, String)}, with lines added to the
+     * deployment: under {@code deployment} and under {@code market}, each
+     * indented and ending in a newline; and the market's stop timeout.
+     */
+    private Path bundle(final String duration, final String readyTimeout, final String deploymentLines,
+                        final String marketLines, final String stopTimeout) {
         final Path bundle = directory.resolve("bundle");
         try {
             Files.createDirectories(bundle);
@@ -228,9 +261,9 @@ final class UpCommandTest {
             Files.writeString(bundle.resolve("deployment.yaml"), """
                     schema_version: 1
                     deployment:
-                      market:
-                        launch: { release: %s, %s, stop_timeout: 30s }
-                    """.formatted(RELEASE, readyTimeout));
+                    %s  market:
+                    %s    launch: { release: %s, %s, stop_timeout: %s }
+                    """.formatted(deploymentLines, marketLines, RELEASE, readyTimeout, stopTimeout));
             Files.writeString(bundle.resolve("market.yaml"), "market:\n  market-data:\n    depth: 5\n");
         } catch (final IOException e) {
             throw new IllegalStateException(e);

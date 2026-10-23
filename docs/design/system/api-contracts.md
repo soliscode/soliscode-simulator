@@ -682,6 +682,7 @@ Unknown keys are refused. Keys marked * are required.
 | `deployment.market` | `connect_to` | mapping | | The address of a market already running. Exactly one of `connect_to` and `launch`. |
 | | `launch` | mapping | | How the simulator starts the market itself ([F-010](../features/010-scenario-bundles/requirements.md) R-05). Exactly one of `connect_to` and `launch`. |
 | | `market_data_requests` | `per-instrument` or `combined` | `per-instrument` | See [2.5](#25-marketdatarequest-35v-out). |
+| | `unreachable_limit` | duration | `60s` | How long a run goes on, of wall-clock time, with no agent holding its sessions with the market, before it fails ([6.3](#63-what-run-does) step 6, F-008 R-14). |
 | `deployment.market.connect_to` | `host` * | text | | |
 | | `port_a` * | integer 1 to 65535 | | FIX order entry. In shared mode, the one port. |
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
@@ -809,7 +810,7 @@ Each option takes one value and may be given once.
 3. Refuses a scenario with `time_mode: ACCELERATED`, before any session is opened.
 4. Opens every agent's sessions, one agent after another, and waits for each connector to be `READY`. If any session fails to log on, the sessions already open are logged out and the run fails. No agent has started.
 5. Starts the agents and the private signals.
-6. Advances simulated time in step with the wall clock, `--step-ms` at a time, until the scenario's duration is reached or the process is interrupted (`SIGINT`, `SIGTERM`).
+6. Advances simulated time in step with the wall clock, `--step-ms` at a time, until the scenario's duration is reached or the process is interrupted (`SIGINT`, `SIGTERM`). Once a second of simulated time it looks at the agents' connectors: if none has been `READY` for longer than `market.unreachable_limit`, the market is taken to have stopped answering, and the run stops in order (step 7) and fails: `no agent has held its sessions with the market for more than <limit> (deployment.market.unreachable_limit): the market is not answering`. One agent holding its sessions is enough to go on, whatever the others are doing.
 7. Shuts down in order: private signals, then agents (each cancels its working orders, with up to 10 s allowed for all to stop), then sessions, then the FIX runtime.
 8. Prints the summary.
 
@@ -874,7 +875,7 @@ where the place is a path of keys and list indices such as `populations.makers.p
 1. Loads the bundle, checks its files against each other and its `market.yaml` against what the simulator derives, and refuses it with every problem before anything starts.
 2. Makes the run directory, `<runs>/<scenario id>-<yyyyMMdd-HHmmss>` (with `-2`, `-3` for a second run in the same second).
 3. If the deployment launches the market: writes `market.yml`, with the ports the deployment fixes and 0 for the rest, deletes any `venue/` left by a market killed from outside, and starts `<java.home>/bin/java` with the market's JVM flags, `-Xmx<heap>`, and `-jar <jar> --spring.config.additional-location=file:<market.yml>`, in the run directory, its output to `market.log` and its process id to `market.pid`. It waits, polling every 100 ms, until the market writes `venue/market.ready` with `ready=true`, and takes the ports the market bound from that file's `order-entry-port` and `market-data-port` lines, read by key; a file without either, or giving 0 or something not a port, fails the run, naming the file and the key. A market that exits first, or is not ready within `ready_timeout`, fails the run; so does a stop requested meanwhile.
-4. Runs the scenario as [6.3](#63-what-run-does) steps 2 to 7 against the market's address. If a market it started exits during the run, the run is stopped and fails.
+4. Runs the scenario as [6.3](#63-what-run-does) steps 2 to 7 against the market's address. If a market it started exits during the run, the run is stopped and fails. If the market stops answering without exiting (no agent has held its sessions for longer than `market.unreachable_limit`, step 6 of 6.3), the run is stopped and fails in the same way, with the end of the market's log.
 5. Stops a market it started: `SIGTERM`, and `SIGKILL` if it has not exited within `stop_timeout`. A market it did not start is left running.
 6. Prints the summary, or the failure.
 

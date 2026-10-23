@@ -3,7 +3,7 @@ package com.soliscode.simulator.app;
 import org.jspecify.annotations.Nullable;
 
 /** A scenario that could not be run: the reason is the message, written for the person running it. */
-public final class ScenarioRunException extends RuntimeException {
+public class ScenarioRunException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 

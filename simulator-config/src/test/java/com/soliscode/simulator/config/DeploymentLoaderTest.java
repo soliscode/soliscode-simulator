@@ -166,6 +166,24 @@ final class DeploymentLoaderTest {
                         .isEqualTo("deployment.sessions.heartbeat_interval"));
     }
 
+    @Test
+    void shouldReadTheUnreachableLimitOrDefaultIt() {
+        assertThat(DeploymentLoader.parse("minimal.yaml", MINIMAL).unreachableLimitNanos())
+                .as("60 s by default").isEqualTo(60_000_000_000L);
+        assertThat(DeploymentLoader.parse("limit.yaml", MINIMAL.replace("    connect_to:",
+                "    unreachable_limit: 2m\n    connect_to:")).unreachableLimitNanos()).isEqualTo(120_000_000_000L);
+        for (final String bad : List.of("soon", "0s")) {
+            assertThat(problemsOf(MINIMAL.replace("    connect_to:", "    unreachable_limit: " + bad
+                    + "\n    connect_to:")))
+                    .as("unreachable_limit: %s", bad)
+                    .singleElement().satisfies(p -> {
+                        assertThat(p.location()).isEqualTo("deployment.market.unreachable_limit");
+                        assertThat(p.message()).isEqualTo("'" + bad + "' is not a positive duration; write it like "
+                                + "60s or 2m");
+                    });
+        }
+    }
+
     private static Deployment withHeartbeat(final String interval) {
         return DeploymentLoader.parse("heartbeat.yaml", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { heartbeat_interval: " + interval + " }\n"));

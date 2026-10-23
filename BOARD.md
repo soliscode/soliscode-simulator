@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0075
+Next task ID: T-0076
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -8,27 +8,26 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0071
+### T-0075
 
-id: T-0071
-feature: F-010 Scenario bundles (up and the orchestrator service)
-component: simulator-app + simulator-connector + docs
-tags: up, serve, orchestrator, market, liveness
+id: T-0075
+feature: F-003 Market connector (test stability)
+component: simulator-integration-test
+tags: flake, tests, reconnect, logon
 blocked-by: []
 created: 2026-10-22
 updated: 2026-10-22
 
-**Fail a run whose market is alive but no longer answering**
+**Make `ReconnectSmokeTest` reliable: its first order after a reconnect can be lost in the market's post-logon window**
 
-Seen in T-0059 (2026-10-21): the market launched by `up` for NASDAQ Mini ran out of heap after 55 minutes (release 0.1.13, M-14, the market's T-0271, fixed in 0.1.17). Its process stayed alive but answered nothing: every session dropped on `FIX_HEARTBEAT_TIMEOUT`, and each agent's reconnector retried its logon ("Unable to connect to any of the addresses specified") every few seconds for the next hour, 505 warnings, until the run was stopped by hand. `BundleRun` fails a run only when the market's process exits ("the market exited during the run"), so a run with a duration goes on to its end with no market, and an ongoing run (`duration: ongoing`, as NASDAQ Mini is) never ends. The run's report and summary give no sign that most of it ran against nothing.
+In T-0071's first `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` (2026-10-22, load average about 21 to 31, log `runs/t0071-verify.log`, git-ignored), `ReconnectSmokeTest.connectorReconnectsAfterMarketDropsOrderEntrySession` failed at line 124: "post-reconnect order acknowledged" did not complete within 15 s. The market dropped `SIM_AGENT1.OE`, the connector logged it on again 0.6 s later (22:28:57.506, `intSessionId=3`), and the agent's first order on the new session was never answered. Run alone afterwards it passed 3 times in 3. The market's `docs/tech-design/reference/standalone-venue.md` ("After a logon") says order entry still has a short window after each logon in which a message can be lost without a reject, and that a client should treat its first order as unconfirmed and send it again if no answer comes within a few seconds, or first send a request that is always answered. The test sends one order and waits for it.
 
 Acceptance criteria:
-- [ ] A run that `up` or the orchestrator service started fails, and stops what it started, when no agent has held a session with the market for longer than a limit (default chosen and stated, configurable in the deployment if it needs to be), saying so and showing the end of the market's log, as for a market that exits
-- [ ] A market that drops some sessions while others stay up does not fail the run; the agents' reconnects behave as F-003 R-10 says
-- [ ] A run against a market the simulator did not launch (`run`) reports the same condition; whether it fails the run or only warns is decided with the user and written in F-008 or F-010
-- [ ] Tested: an integration test with a launched market that stops answering without exiting (for example sent `SIGSTOP`), and one where a single session drops
-- [ ] The F-010 design, api-contracts section 6.6, and F-008 say what happens
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
+- [ ] The failure's cause is confirmed from its kept log as the post-logon window, or another cause is found
+- [ ] The test is changed so that the window neither fails it nor lets it pass without showing that the new session carries orders: for example, the agent sends again an order unanswered after a few seconds, or the test first waits for a request that is always answered; no timeout is lengthened as the whole of the fix
+- [ ] If the agents themselves can lose their first order after a reconnect in a real run, that is recorded (F-003) and either handled or filed with the user's agreement; and if the window is the market's to close, it is recorded in market-requests.md
+- [ ] 10 consecutive runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded
+- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
 ### T-0073
 
