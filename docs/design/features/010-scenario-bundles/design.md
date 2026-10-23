@@ -213,6 +213,12 @@ Median spread ratio over all symbols 1.14 and median volatility ratio 1.14, both
 
 **A symbol called `ON` became `true`.** YAML 1.1, which the market reads its configuration with, takes a bare `ON`, `YES`, or `NO` as a boolean, so the market listed ON Semiconductor as `true` and refused every order and subscription for it. The harness quotes symbols; T-0057's derived configuration must quote every string it writes.
 
+### Running for hours (T-0059, T-0072)
+
+NASDAQ Mini is continuous and has no end of day, so a run lasts as long as it is left. On the market's release 0.1.13 it could not last an hour: the venue kept every order's context, its old generation grew about 30 MB a minute, and its 2 GB heap ran out after 55 minutes ([M-14](market-requests.md#m-14--the-session-layer-keeps-every-orders-context-a-continuous-market-runs-out-of-memory)). 0.1.17 bounds that memory, and the simulator builds and launches 0.1.19 since T-0072.
+
+**Measured** (2026-10-22, T-0072, release 0.1.19): `up` on `scenarios/nasdaq-mini` itself, 5,702 s, stopped by `SIGTERM`, exit 0, at a load average of 9 rising to 84 from other work. 3,545,297 trades, about 620 a second; the report's 30 s volatility a median 1.24 of the table's. The launched market's old generation (`jstat -gc` every 2.5 minutes) rose to about 380 MB in the first 13 minutes, as the retention windows and the bust window filled, then stayed between 370 and 405 MB for the next 80 minutes, with no trend. T-0059's two 3-hour runs on 0.1.17 (from a copy of the bundle naming that release) levelled off at about 400 MB the same way. The market's notes say a venue that never runs end of day without persistence keeps 64 bytes of settlement record a fill, which over this run's fills would be some hundreds of megabytes; no such growth shows in the old generation, and why was not looked into. A run of days, not hours, has not been tried. The market's log held no warning but the bust window filling once, the usual "too late" cancel refusals, and four unknown-order answers ([M-15](market-requests.md#m-15--unknown-order-for-an-order-placed-seconds-earlier)). Run directory, heap samples, and scripts are in `runs/t0072/` (git-ignored).
+
 ### NASDAQ Mini, as first sketched
 
 To be settled by measurement (T-0054) and by the first reports. As a starting point:

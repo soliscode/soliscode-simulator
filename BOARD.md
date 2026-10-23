@@ -1,34 +1,12 @@
 # Simulator BOARD
 
-Next task ID: T-0074
+Next task ID: T-0075
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
 Status is determined solely by which `## Column` heading a task sits under; there is no separate status field. See [CLAUDE.md](CLAUDE.md) for the full task-tracking and per-task branching rules.
 
 ## Planned
-
-### T-0072
-
-id: T-0072
-feature: F-009 Deployment configuration / F-010 Scenario bundles (versions)
-component: root pom + scenarios + simulator-integration-test + docs
-tags: versions, release, market, build, memory
-blocked-by: []
-created: 2026-10-22
-updated: 2026-10-22
-
-**Move the simulator to the market's release 0.1.17**
-
-The simulator builds and launches the market's 0.1.13 (`market.version` in the root POM, NASDAQ Mini's `launch.release`). On 0.1.13 the session layer keeps every order's context, and a launched NASDAQ Mini market runs out of its 2 GB heap after about 55 minutes (M-14, found in T-0059). 0.1.17 (the market's T-0271, ADR 044) bounds that memory. It also changes what a participant sees after the retention windows: a closed order's context is kept 60 s and its ClOrdID 10 minutes, after which a ClOrdID may be reused and a cancel or replace is answered unknown order (`CxlRejReason=1`). Busts apply to each shard's last `order-state-pool-size` fills. 0.1.14 to 0.1.16 changed nothing for Topology A, as their release notes say, but this task checks that. `spring.boot.version` (4.1.1) matches 0.1.17's.
-
-Acceptance criteria:
-- [ ] `market.version` and `scenarios/nasdaq-mini/deployment.yaml`'s `launch.release` are 0.1.17, and `BundleReleasesTest` passes
-- [ ] The release notes from 0.1.14 to 0.1.17 are read for changes a Topology A caller can see, and each is either handled or recorded as not affecting the simulator, in `market-requests.md`'s history of releases
-- [ ] The simulator's handling of a cancel or replace answered unknown order (`CxlRejReason=1`, after the retention windows) is checked against what an agent does today with "too late" (`CxlRejReason=0`), and changed if an agent would treat its order wrongly
-- [ ] CLAUDE.md and AGENTS.md (in step), build-and-test.md, dependency-management.md, and the docs that give 0.1.13 as the current release say 0.1.17; history keeps the numbers it had then
-- [ ] A NASDAQ Mini run through `up` from the bundle itself, for at least 90 minutes, shows the market's heap levelling off, recorded in the F-010 design
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
 
 ### T-0071
 
@@ -52,17 +30,13 @@ Acceptance criteria:
 - [ ] The F-010 design, api-contracts section 6.6, and F-008 say what happens
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
 
-## In Progress
-
-## Blocked
-
 ### T-0073
 
 id: T-0073
 feature: F-006 Fundamental value / F-010 (return behaviour)
 component: simulator-controller + simulator-config + docs
 tags: fundamental, volatility, jumps, stochastic-volatility
-blocked-by: [T-0072]
+blocked-by: []
 created: 2026-10-22
 updated: 2026-10-22
 
@@ -78,6 +52,32 @@ Acceptance criteria:
 - [ ] Unit tests check the processes' moments against the parameters: the jump rate and size distribution, the long-run variance, and the decay of the autocorrelation of absolute increments, all seeded and deterministic
 - [ ] NASDAQ Mini is given values for both, chosen and justified in the bundle's comments, and a run of at least 3 hours is measured with T-0059's analysis: kurtosis and clustering are compared with T-0059's figures and the approximate real ones, and per-symbol volatility still matches the table. The figures go in F-010
 - [ ] The install gate, with no new ErrorProne findings, and `verify` of the integration tests pass
+
+### T-0074
+
+id: T-0074
+feature: F-010 Scenario bundles (launching the market)
+component: simulator-app + docs
+tags: market, ports, launch, up, serve
+blocked-by: []
+created: 2026-10-22
+updated: 2026-10-22
+
+**Let a launched market choose its own ports**
+
+A market that `up` or `serve` launches is given ports the simulator chose (`MarketProcess.freePorts`, called by `BundleRun`): since T-0070, at random from 20000 to 32767, each checked by a bind and held until all four are chosen. The market binds them some seconds later, so another process can still take one in between (M-12, seen in T-0052's runs as a market that failed to start or was ready and refused connections). The market's release 0.1.18 (its T-0270) answers M-12: each of `market.order-entry.port`, `market.market-data.port`, `market.drop-copy.port` and `server.port` may be 0, the venue binds a free port, and its readiness file and `VENUE_READY` line give the ports it bound (read by key, since lines may be added; `http-port` and `drop-copy-port` are new lines). An explicit 0 no longer means the default. T-0072 moves the simulator to 0.1.19; the user asked on 2026-10-22 for this change as a task of its own.
+
+Acceptance criteria:
+- [ ] A market launched by `up` or `serve` is given port 0 for each port the simulator sets, and the run reads the ports it bound from the readiness file, by key; the agents and the report use those ports
+- [ ] `freePorts`, and the port range and checks T-0070 added, are removed, unless something still needs to choose a port, in which case what and why is stated in the F-010 design
+- [ ] A readiness file that lacks a port the run needs, or gives 0, fails the run naming the file and the key
+- [ ] Tests: `MarketProcessTest`'s port tests are replaced by ones that read the bound ports from a readiness file, including a missing or 0 port; `UpCommandTest` still passes with the market on ports it chose itself
+- [ ] F-010's design, api-contracts (`up`'s steps), and market-requests M-12 (answered in 0.1.18, and what the simulator now does) say how the ports are chosen
+- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+## In Progress
+
+## Blocked
 
 ## Done
 

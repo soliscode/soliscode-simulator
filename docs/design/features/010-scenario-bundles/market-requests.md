@@ -16,14 +16,15 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question. **Answered** in 1.0.2 and 1.0.10 | Nothing |
 | M-7 Log lines for heartbeats and logouts | Request. **Answered** in 1.0.1 | Nothing |
 | M-8 Temporary directories left behind | Report. **Answered** in 1.0.7 | Nothing |
-| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.13 | Nothing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.19 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
-| M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request | The simulator chooses ports itself, from 20000 to 32767 since T-0070, which narrows the race to a process that names the port |
+| M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request. **Answered** in 0.1.18 (the market's [T-0270](https://gitlab.com/soliscode/soliscode-market/-/work_items/270)) | Nothing. The simulator still chooses ports itself, from 20000 to 32767 since T-0070; giving a launched market port 0 instead is T-0074 |
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
-| M-14 The session layer keeps every order's context: a continuous market runs out of memory | Report and request. **Answered** in 0.1.17 (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)) | On 0.1.13, which the simulator still builds against, a run of NASDAQ Mini longer than about 55 minutes on the bundle's 2 GB heap |
+| M-14 The session layer keeps every order's context: a continuous market runs out of memory | Report and request. **Answered** in 0.1.17 (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)) | Nothing since T-0072, which moved the simulator to 0.1.19 |
+| M-15 Unknown order (`CxlRejReason=1`) for an order placed seconds earlier | Report | Nothing. An agent drops the order; fills of it still count in its position |
 
-The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) at the end. Those releases are now numbered `0.1.N`: see the note there.
+The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) and [0.1.14 to 0.1.19](#the-markets-releases-0114-to-0119). The first of those are now numbered `0.1.N`: see the note there.
 
 ## Configuration requested
 
@@ -215,6 +216,19 @@ The harness now checks this itself: a run counts as healthy only if market data 
 
 No change in these releases behaved differently from its notes, so no new request is filed.
 
+## The market's releases, 0.1.14 to 0.1.19
+
+The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22). Its `spring.boot.version`, 4.1.1, is 0.1.19's. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
+
+| Release | Change for a caller | In the simulator |
+|---------|---------------------|------------------|
+| 0.1.14 | Releases numbered `0.1.N`, not `1.0.N` (the market's T-0268). An ordinary build installs `0.1-SNAPSHOT`. No change to the venue | Taken in T-0069. Nothing to change |
+| 0.1.15 | Market data from the matching cluster through a scaled-out market-data layer (Topologies C, D, E), with a manifest section, slot ports, and new keys. "No change for Topologies A and B" | The simulator runs Topology A and sets none of the keys. Nothing to change |
+| 0.1.16 | Order-entry sessions survive the loss of their host (Topology D): a cold spare, sequence numbers kept across logons, ExecIDs from `2^62` and from `epoch × 2^20`, orders kept across a failover | Topology D only. The simulator logs on with `ResetSeqNumFlag=Y` and treats an ExecID as an opaque string. Nothing to change |
+| 0.1.17 | Memory bounded for continuous running (ADR 044). A closed order's context is kept 60 s and its ClOrdID 10 minutes (`market.session.closed-orders.*`); after both, a cancel or replace is answered unknown order (`CxlRejReason=1`) and the ClOrdID may be reused. Busts apply to each shard's last `order-state-pool-size` fills. Settlement fields travel with the fill. Answers M-14 | NASDAQ Mini's heap levels off: see [M-14](#m-14--the-session-layer-keeps-every-orders-context-a-continuous-market-runs-out-of-memory) and the [F-010 design](design.md). An agent drops an order answered unknown order: the market has no such working order, and no report is coming. That is right after the windows, where the order closed at least 10 minutes earlier and its final report has long since closed it at the agent, so it does not arise in practice. Outside them it arose 14 times in one run: [M-15](#m-15--unknown-order-for-an-order-placed-seconds-earlier). A "too late" (`CxlRejReason=0`) is unchanged: the agent waits for the report that finished the order. The simulator reuses no ClOrdID and busts nothing. Nothing to change |
+| 0.1.18 | Port 0 for `market.order-entry.port`, `market-data.port`, `drop-copy.port` and `server.port`: the venue binds a free port, and the readiness file and `VENUE_READY` give the ports bound (new lines `drop-copy-port`, `http-port`). An explicit 0 no longer means the default. Answers M-12 | The simulator never sets a port to 0, and waits only for the readiness file to exist. Nothing to change now; giving a launched market port 0 is T-0074 |
+| 0.1.19 | An administrative end of day for a market that never closes (`market.eod.trigger: ADMIN_CUT`, `admin-cut-time`, `admin-cut-check-interval-ms`). An `EOD_CUT` event (type 7) in the event log and event streams. `market.eod.trigger-mode` and `market.eod.reset-time` retired: setting either stops the venue at start-up. Soak tests | No configuration the simulator writes or keeps sets an end-of-day trigger or either retired key; the integration tests' `admin-cut-time` acts only with `ADMIN_CUT`. The simulator reads FIX only, not the event log or streams. A launched NASDAQ Mini has no end of day, as before. Nothing to change |
+
 ## M-12 — Port 0: the readiness file says 0, and order entry binds 9876
 
 **Seen** (2026-10-15, T-0057, release 1.0.10, started from its jar as `standalone-venue.md` describes). The scenario: one instrument, one firm with one order-entry session, one market-data session, `market.readiness-file` and `market.work-dir` set, and the ports given on the command line as `--market.order-entry.port=0 --market.market-data.port=0`.
@@ -225,6 +239,8 @@ No change in these releases behaved differently from its notes, so no new reques
 **Requested.** One of the two above. The simulator does not depend on it: it chooses free ports itself and passes them, which leaves a short race between choosing a port and the market binding it, and a market started with 0 by mistake would clash with another on 9876.
 
 **Seen again** (2026-10-20, T-0070, release 0.1.13): the race happens. In T-0052's twenty runs of the integration tests, at load averages up to 57, one market launched by `up` failed to start because another process had taken the HTTP port chosen for it ("Web server failed to start. Port 50054 was already in use"), and another reported itself ready and then refused a connection to its order-entry port on `127.0.0.1`. Starting the 0.1.13 jar 40 times and connecting the moment it was ready gave each once again. The second is the market binding `0.0.0.0` with `SO_REUSEADDR` beside a socket another process held on `127.0.0.1:<port>` without listening: shown by holding such a socket and starting the market on that port, which bound it, logged `VENUE_READY`, and did not answer on `127.0.0.1` (it did on `localhost`, over IPv6). The simulator now chooses ports below the operating systems' ephemeral ranges (T-0070), which leaves only a process that names the port. Filed with the market as its [T-0270](https://gitlab.com/soliscode/soliscode-market/-/work_items/270).
+
+**Answered** (release 0.1.18, 2026-10-22). Each of the venue's port keys may be 0: the venue binds a free port and its readiness file and `VENUE_READY` line give the ports it bound. Where it could not report the port (a cold spare's order entry, a scaled-out market-data process), 0 is refused at start-up. The simulator moved to 0.1.19 in T-0072 and still chooses ports itself; letting the market choose them is T-0074.
 
 ## M-13 — A market whose parent is killed keeps running
 
@@ -255,4 +271,20 @@ No change in these releases behaved differently from its notes, so no new reques
 - A closed order's context is kept for 60 s and its ClOrdID for 10 minutes (`market.session.closed-orders.*`). After both windows the ClOrdID may be reused, and a cancel or replace of the order is answered unknown order (`CxlRejReason=1`).
 - Busts apply to each shard's last `order-state-pool-size` fills, and the pool's warning is logged once and then counted.
 - Fills carry their order's instrument, account and side, so settlement no longer needs the context. Without persistence, settlement still keeps 64 bytes a fill in a venue that never runs end of day: about 330 MB over a NASDAQ Mini session.
-- The market's own 25-minute soak levelled off at about 370 MB of live heap. T-0059 ran NASDAQ Mini on 0.1.17 from a copy of the bundle. The simulator itself still builds and launches 0.1.13 until it moves to the new release. `up` not noticing a market that has stopped answering is T-0071.
+- The market's own 25-minute soak levelled off at about 370 MB of live heap. T-0059 ran NASDAQ Mini on 0.1.17 from a copy of the bundle. The simulator moved to 0.1.19 in T-0072, whose run of NASDAQ Mini from the bundle itself is recorded in the [F-010 design](design.md). `up` not noticing a market that has stopped answering is T-0071.
+
+## M-15 — Unknown order for an order placed seconds earlier
+
+**Seen** (2026-10-22, T-0059's `pop2` run, release 0.1.17). NASDAQ Mini from a copy of the bundle with the value and momentum agents doubled (164 agents), about 690 trades a second, on a machine at a load average of 22 to 30. Fourteen times in the hour, a maker's `OrderCancelRequest` was answered `CxlRejReason=1`, "Unknown OrigClOrdID", for an order the maker held as working. The first came 2 minutes into the run, nine came within half a second (13:26:34) from three makers, and the last at 28 minutes. The ClOrdIDs were the makers' latest, issued seconds before (each maker was issuing about 770 a second, for new orders and replaces). The two 3-hour runs of the unchanged bundle, at about 570 trades a second, had none, against about a million "too late" refusals each.
+
+**Seen again** (2026-10-22, T-0072, release 0.1.19, NASDAQ Mini unchanged, launched by `up` from the bundle itself, 95 minutes at about 620 trades a second and a load average of 16 to 84). Four times: two makers within 0.15 s at 20:24:57 (42 minutes in), one at 20:27:38, one at 21:03:44, each for the maker's latest ClOrdID. So it is not particular to the larger population, nor fixed by 0.1.18 or 0.1.19.
+
+- **Expected.** Within the retention windows, a cancel of an order the venue has had is answered too late (`CxlRejReason=0`) if the order has closed, or accepted if not. 0.1.17's notes give unknown order only after both windows.
+- **Received.** Unknown order, for ClOrdIDs from seconds earlier.
+- **What the simulator can say of the cause.** In 0.1.19's source, read and not run: unknown order is answered when the ClOrdID is missing from `OrderContextStore`'s index. Taking it out of the index happens on retention, on a failed dispatch to matching (logged at ERROR, and not logged in this run), on the replication paths of Topology D, and in `updateClOrdId` and `restoreAfterRefusal`, when a cancel or replace moves the order to a new ClOrdID or back. Which of these happened is not known: the makers replace most of their quotes, so a race between a replace and the cancel that follows it is a candidate. The simulator's logs give the agent's side only.
+- **What an agent does.** It drops the order as gone and counts it (`TradingAgent.ordersGoneAtMarket`). If the order was in fact still working, the agent no longer manages it: its later fills are still counted in the agent's position, as fills of an untracked order, and it rests until filled or the run ends.
+
+**Requested.** That the cause is found, and either fixed or documented as what a client can see. The runs' `market.log` and the simulator's logs are at `runs/t0059/pop2*` and `runs/t0072/h1*` in the simulator's working copy (git-ignored).
+
+**If no.** Fourteen in an hour (and four in 95 minutes of the unchanged bundle) in which the market answered 337,070 cancels and replaces too late. Nothing in the simulator depends on it.
+

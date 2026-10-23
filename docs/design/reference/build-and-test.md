@@ -13,7 +13,7 @@ Related: [dependency-management.md](dependency-management.md),
 |------|--------|
 | JDK 25 | The compiler is set to `--release 25`. |
 | Maven | No wrapper is checked in, use an installed `mvn`. |
-| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (0.1.13), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
+| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (0.1.19), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
 | A release of the webui framework, and its shell built | `simulator-admin-ui` builds against a release of the framework, `com.soliscode.webui:*:${webui.version}` (0.1.1, set in the root POM), which Maven takes from the framework's local release repository, `~/.soliscode/maven-repo`, through a `webui-release` profile in `~/.m2/settings.xml` (the block is in the framework's `docs/consuming/README.md`, section 1). `AdminUiBrowserTest` in `simulator-integration-test`, which runs in every `verify`, runs the release's monolith, `webui-monolith-app:${webui.version}`, which the build copies to `target/webui/`, and serves the release's browser shell, built for the monolith on port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`): see [The webui framework](#the-webui-framework). It fails naming the release and the commands for whichever is missing. Nothing is read from a webui checkout. |
 | Google Chrome, and ports 8090 and 4174 free | `AdminUiBrowserTest` drives the admin interface in headless Chrome through Playwright for Java, which uses the installed Chrome and downloads no browser. The shell's gateway port is fixed when it is built, so the monolith runs on 8090 and the shell on 4174. |
 
@@ -308,7 +308,7 @@ depends on it as an ordinary Maven artifact at test scope:
 ```
 
 `market.version` is set in the root POM to one of the market's releases (1.0.2 from
-T-0056, 1.0.10 from T-0064, 1.0.13 from T-0068, the first whose parent POM names a webui release rather than its snapshot, 0.1.13 from T-0069, the same build renumbered: the market's releases `1.0.N` became `0.1.N` on 2026-10-20, its T-0268, so that versions starting `1.` are kept for public releases). Maven resolves it, and the market modules it pulls in at the same version, from
+T-0056, 1.0.10 from T-0064, 1.0.13 from T-0068, the first whose parent POM names a webui release rather than its snapshot, 0.1.13 from T-0069, the same build renumbered: the market's releases `1.0.N` became `0.1.N` on 2026-10-20, its T-0268, so that versions starting `1.` are kept for public releases, and 0.1.19 from T-0072, whose venue's memory is bounded for continuous running, as it is from 0.1.17). Maven resolves it, and the market modules it pulls in at the same version, from
 `~/.m2`. A release gets there when the market project's release script installs it; the
 releases, and what each changes for a caller, are listed in `../market/RELEASES.md`.
 Taking a new release is a change to `market.version`, and to `launch.release` in every
