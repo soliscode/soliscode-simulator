@@ -4,6 +4,30 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0074
+
+id: T-0074
+feature: F-010 Scenario bundles (launching the market)
+component: simulator-app + docs
+tags: market, ports, launch, up, serve
+blocked-by: []
+created: 2026-10-22
+updated: 2026-10-22
+
+**Let a launched market choose its own ports**
+
+A market that `up` or `serve` launches is given ports the simulator chose (`MarketProcess.freePorts`, called by `BundleRun`): since T-0070, at random from 20000 to 32767, each checked by a bind and held until all four are chosen. The market binds them some seconds later, so another process can still take one in between (M-12, seen in T-0052's runs as a market that failed to start or was ready and refused connections). The market's release 0.1.18 (its T-0270) answers M-12: each of `market.order-entry.port`, `market.market-data.port`, `market.drop-copy.port` and `server.port` may be 0, the venue binds a free port, and its readiness file and `VENUE_READY` line give the ports it bound (read by key, since lines may be added; `http-port` and `drop-copy-port` are new lines). An explicit 0 no longer means the default. T-0072 moves the simulator to 0.1.19; the user asked on 2026-10-22 for this change as a task of its own.
+
+Acceptance criteria:
+- [x] A market launched by `up` or `serve` is given port 0 for each port the simulator sets, and the run reads the ports it bound from the readiness file, by key; the agents and the report use those ports
+- [x] `freePorts`, and the port range and checks T-0070 added, are removed, unless something still needs to choose a port, in which case what and why is stated in the F-010 design
+- [x] A readiness file that lacks a port the run needs, or gives 0, fails the run naming the file and the key
+- [x] Tests: `MarketProcessTest`'s port tests are replaced by ones that read the bound ports from a readiness file, including a missing or 0 port; `UpCommandTest` still passes with the market on ports it chose itself
+- [x] F-010's design, api-contracts (`up`'s steps), and market-requests M-12 (answered in 0.1.18, and what the simulator now does) say how the ports are chosen
+- [x] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+Outcome (2026-10-22): A market launched by `up` or `serve` chooses its own ports. `BundleRun` writes `market.yml` with the order-entry and market-data ports the deployment fixes, or 0, and drop copy and the HTTP server always 0; `MarketProcess.start` no longer takes ports, and once the readiness file says `ready=true` reads `order-entry-port`, `market-data-port`, `drop-copy-port` and `http-port` from it by key (`readiness`, `boundPorts`). The run's status, the agents' market address and the report use those. A file without order entry or market data, or giving 0 or something not a port (as a market before 0.1.18 does for a port given as 0), fails the start, naming the file and the key, and the market is stopped. `freePorts`, the 20000 to 32767 range and T-0070's bind checks are removed: nothing in the simulator chooses a port for a launched market. The embedded market of the integration tests (`TopologyAFixture`) still binds free ports of its own, as test code outside this task. Messages follow: a `market.yaml` setting a port is refused as written "from the deployment, or 0 for a port the market chooses", `validate` says "on ports the market chooses", and the usage text says `--market-config` prints 0 for the ports the market chooses. **Tests**: `MarketProcessTest`'s three port tests are replaced by five on the readiness file (ready only with `ready=true`; ports read by key, in any order, with an unknown line; drop copy and HTTP optional; a missing port, a 0, and a non-number each fail naming the file and key); `MarketConfigurationTest`'s refusal texts are updated; `UpCommandTest` passes with the 0.1.19 market on ports it chose (63004 and 62997, for example, from the operating system's range). **Docs**: the F-010 design ("Starting and stopping"), api-contracts (the `launch` table, 5.5, `validate`'s line, and `up`'s step 3), F-009's `ports`, the bundle's comment, and market-requests M-12 and the 0.1.18 row. The install gate passes with 0 ErrorProne findings and no Checkstyle errors, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes, `AdminUiBrowserTest` included. The task's branch also carries M-15's link to the market's [T-0274](https://gitlab.com/soliscode/soliscode-market/-/work_items/274), filed 2026-10-22.
+
 ### T-0072
 
 id: T-0072

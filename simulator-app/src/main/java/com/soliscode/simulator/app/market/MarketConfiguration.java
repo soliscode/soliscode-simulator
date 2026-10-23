@@ -71,9 +71,9 @@ public final class MarketConfiguration {
             "instruments", "the scenario's instruments",
             "firms", "the scenario's agents and the deployment's session names",
             "sessions", "the scenario's agents and the deployment's session names",
-            "order-entry.port", "the ports the simulator chooses",
-            "market-data.port", "the ports the simulator chooses",
-            "drop-copy.port", "the ports the simulator chooses",
+            "order-entry.port", "the deployment, or 0 for a port the market chooses",
+            "market-data.port", "the deployment, or 0 for a port the market chooses",
+            "drop-copy.port", "0, for a port the market chooses",
             "readiness-file", "the run directory",
             "work-dir", "the run directory");
 
@@ -142,7 +142,7 @@ public final class MarketConfiguration {
      *                      and {@code .MD}
      * @param marketCompId  the CompID the market answers to
      * @param marketYaml    the bundle's {@code market.yaml}, or {@code null}
-     * @param ports         the market's ports
+     * @param ports         the market's ports, 0 for each it chooses
      * @param readinessFile where the market writes that it is ready
      * @param workDirectory where the market puts its working files
      * @throws IllegalArgumentException if {@code marketYaml} has {@link
@@ -251,7 +251,8 @@ public final class MarketConfiguration {
     }
 
     /**
-     * The market's ports.
+     * The market's ports: those it is given, 0 for one it chooses itself,
+     * or those it bound.
      *
      * @param orderEntry its FIX order-entry acceptor
      * @param marketData its FIX market-data acceptor

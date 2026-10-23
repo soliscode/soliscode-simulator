@@ -2,8 +2,6 @@ package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,12 +9,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import java.util.function.IntSupplier;
 import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
@@ -34,7 +32,9 @@ import com.soliscode.simulator.config.Deployment.MarketLaunch;
  *
  * <p>The market is ready when it writes its readiness file (market
  * release 1.0.4), not when its ports open: it binds its acceptors
- * before it has finished recovering. It is stopped with {@code SIGTERM},
+ * before it has finished recovering. A port it is given as 0 it chooses
+ * itself, and the readiness file gives the ports it bound (market
+ * release 0.1.18): those are the ones the run uses. It is stopped with {@code SIGTERM},
  * which it answers by logging its sessions out and exiting, and killed
  * if it has not exited within the stop timeout.
  *
@@ -56,13 +56,7 @@ public final class MarketProcess implements AutoCloseable {
     /** How many lines of the market's log a failure shows. */
     public static final int LOG_TAIL_LINES = 20;
 
-    /** The lowest port {@link #freePorts} chooses. */
-    static final int FIRST_PORT = 20_000;
-    /** The highest port {@link #freePorts} chooses: below Linux's ephemeral range. */
-    static final int LAST_PORT = 32_767;
-
     private static final Logger LOGGER = LoggerFactory.getLogger(MarketProcess.class);
-    private static final int PORT_ATTEMPTS = 1_000;
     private static final long POLL_MILLIS = 100L;
     private static final List<String> JVM_FLAGS = List.of(
             // What the market's Agrona, Aeron, and Artio need (the market's standalone-venue.md).
@@ -108,82 +102,23 @@ public final class MarketProcess implements AutoCloseable {
     }
 
     /**
-     * Four ports nothing holds now: the market binds them a moment later.
-     * The market cannot be given 0 and report what it bound (M-12), so
-     * the simulator chooses, and there is a moment in which another
-     * process can take a port. They are chosen from {@value #FIRST_PORT}
-     * to {@value #LAST_PORT}, below the ranges the operating systems hand
-     * out for other processes' connections (49152 up on macOS, 32768 up on
-     * Linux), so that only a process naming the port itself can (T-0070).
-     */
-    public static MarketConfiguration.Ports freePorts(final int orderEntry, final int marketData) {
-        return freePorts(orderEntry, marketData,
-                () -> ThreadLocalRandom.current().nextInt(FIRST_PORT, LAST_PORT + 1));
-    }
-
-    /** {@link #freePorts(int, int)}, trying the candidates given. */
-    static MarketConfiguration.Ports freePorts(final int orderEntry, final int marketData,
-                                               final IntSupplier candidates) {
-        final List<ServerSocket> held = new ArrayList<>();
-        try {
-            return new MarketConfiguration.Ports(
-                    orderEntry > 0 ? orderEntry : free(held, candidates),
-                    marketData > 0 ? marketData : free(held, candidates),
-                    free(held, candidates),
-                    free(held, candidates));
-        } finally {
-            for (final ServerSocket socket : held) {
-                try {
-                    socket.close();
-                } catch (final IOException e) {
-                    LOGGER.debug("closing a probe socket", e);
-                }
-            }
-        }
-    }
-
-    private static int free(final List<ServerSocket> held, final IntSupplier candidates) {
-        @Nullable IOException last = null;
-        for (int attempt = 0; attempt < PORT_ATTEMPTS; attempt++) {
-            final int port = candidates.getAsInt();
-            try {
-                // Without SO_REUSEADDR the bind fails if any socket holds the port, one bound to
-                // 127.0.0.1 alone included, which the market's own bind would not notice. Held
-                // until all are chosen, so the four differ.
-                final ServerSocket socket = new ServerSocket();
-                socket.setReuseAddress(false);
-                try {
-                    socket.bind(new InetSocketAddress(port));
-                } catch (final IOException e) {
-                    socket.close();
-                    throw e;
-                }
-                held.add(socket);
-                return port;
-            } catch (final IOException e) {
-                last = e;
-            }
-        }
-        throw new UncheckedIOException("no free port in " + PORT_ATTEMPTS + " tries",
-                Objects.requireNonNull(last, "last"));
-    }
-
-    /**
      * Start the market and wait until it is ready.
      *
      * @param launch        how to start it
-     * @param configuration its configuration file's text
-     * @param ports         the ports the configuration gives it
+     * @param configuration its configuration file's text, giving each
+     *                      port as a number or as 0 for the market to
+     *                      choose
      * @param runDirectory  the run's directory, which exists
      * @param abandon       checked while waiting: when it says so, the
      *                      start is abandoned and the market stopped
      * @throws MarketProcessException if it cannot be started, exits, or
      *                                is not ready within the launch's
-     *                                ready timeout; it is not left running
+     *                                ready timeout, or its readiness file
+     *                                does not give the ports it bound; it
+     *                                is not left running
      */
     public static MarketProcess start(final MarketLaunch launch, final String configuration,
-                                      final MarketConfiguration.Ports ports, final Path runDirectory,
-                                      final BooleanSupplier abandon) {
+                                      final Path runDirectory, final BooleanSupplier abandon) {
         final Path jar = jar(launch);
         if (!Files.isRegularFile(jar)) {
             throw new MarketProcessException("the market's jar " + jar + " does not exist"
@@ -221,16 +156,17 @@ public final class MarketProcess implements AutoCloseable {
             throw new MarketProcessException("cannot start the market from " + jar + ": " + e.getMessage(),
                     tail(log));
         }
-        final MarketProcess market = new MarketProcess(process, runDirectory, ports, launch.stopTimeoutNanos());
         LOGGER.info("Market started from {}, process {}; waiting up to {} s for it to be ready", jar, process.pid(),
                 TimeUnit.NANOSECONDS.toSeconds(launch.readyTimeoutNanos()));
+        final MarketConfiguration.Ports ports;
         try {
-            market.awaitReady(venue.resolve("market.ready"), launch.readyTimeoutNanos(), abandon);
-            return market;
+            ports = awaitReady(process, runDirectory, launch.readyTimeoutNanos(), abandon);
         } catch (final RuntimeException e) {
-            market.close();
+            stop(process, launch.stopTimeoutNanos());
             throw e;
         }
+        LOGGER.info("Market ready: order entry on {}, market data on {}", ports.orderEntry(), ports.marketData());
+        return new MarketProcess(process, runDirectory, ports, launch.stopTimeoutNanos());
     }
 
     /** The configuration's readiness file, for {@link MarketConfiguration#write}. */
@@ -243,13 +179,14 @@ public final class MarketProcess implements AutoCloseable {
         return runDirectory.toAbsolutePath().resolve(VENUE).resolve("work");
     }
 
-    private void awaitReady(final Path readyFile, final long timeoutNanos, final BooleanSupplier abandon) {
+    private static MarketConfiguration.Ports awaitReady(final Process process, final Path runDirectory,
+                                                        final long timeoutNanos, final BooleanSupplier abandon) {
+        final Path readyFile = readinessFile(runDirectory);
         final long deadline = System.nanoTime() + timeoutNanos;
         while (true) {
-            if (isReady(readyFile)) {
-                LOGGER.info("Market ready: order entry on {}, market data on {}", ports.orderEntry(),
-                        ports.marketData());
-                return;
+            final @Nullable Map<String, String> ready = readiness(readyFile);
+            if (ready != null) {
+                return boundPorts(readyFile, ready);
             }
             if (!process.isAlive()) {
                 throw new MarketProcessException("the market exited with status " + process.exitValue()
@@ -271,14 +208,61 @@ public final class MarketProcess implements AutoCloseable {
         }
     }
 
-    private static boolean isReady(final Path readyFile) {
+    /** The readiness file's lines, by key, once it says {@code ready=true}; {@code null} until then. */
+    static @Nullable Map<String, String> readiness(final Path readyFile) {
+        final List<String> lines;
         try {
-            return Files.isRegularFile(readyFile)
-                    && Files.readAllLines(readyFile, StandardCharsets.UTF_8).contains("ready=true");
+            if (!Files.isRegularFile(readyFile)) {
+                return null;
+            }
+            lines = Files.readAllLines(readyFile, StandardCharsets.UTF_8);
         } catch (final IOException e) {
             // Being written: read it again on the next poll.
-            return false;
+            return null;
         }
+        final Map<String, String> values = new HashMap<>();
+        for (final String line : lines) {
+            final int equals = line.indexOf('=');
+            if (equals > 0) {
+                values.put(line.substring(0, equals).trim(), line.substring(equals + 1).trim());
+            }
+        }
+        return "true".equals(values.get("ready")) ? values : null;
+    }
+
+    /**
+     * The ports the market bound, from its readiness file, read by key:
+     * later releases may add lines. Order entry and market data are
+     * needed; drop copy and the HTTP server are 0 if the file does not
+     * give them.
+     *
+     * @throws MarketProcessException if order entry or market data is
+     *                                missing, not a port, or 0
+     */
+    static MarketConfiguration.Ports boundPorts(final Path readyFile, final Map<String, String> ready) {
+        return new MarketConfiguration.Ports(port(readyFile, ready, "order-entry-port", true),
+                port(readyFile, ready, "market-data-port", true),
+                port(readyFile, ready, "drop-copy-port", false),
+                port(readyFile, ready, "http-port", false));
+    }
+
+    private static int port(final Path readyFile, final Map<String, String> ready, final String key,
+                            final boolean needed) {
+        final String value = ready.get(key);
+        int port = 0;
+        if (value != null) {
+            try {
+                port = Integer.parseInt(value);
+            } catch (final NumberFormatException e) {
+                port = -1;
+            }
+        }
+        if (port < 0 || port > 65_535 || needed && port == 0) {
+            throw new MarketProcessException("the market's readiness file " + readyFile
+                    + (value == null ? " does not give " + key : " gives " + key + "=" + value)
+                    + ", the port it bound", List.of());
+        }
+        return port;
     }
 
     /** The market's process id. */
@@ -286,6 +270,7 @@ public final class MarketProcess implements AutoCloseable {
         return process.pid();
     }
 
+    /** The ports the market bound, from its readiness file. */
     public MarketConfiguration.Ports ports() {
         return ports;
     }
@@ -325,6 +310,10 @@ public final class MarketProcess implements AutoCloseable {
     @Override
     public void close() {
         stopping = true;
+        stop(process, stopTimeoutNanos);
+    }
+
+    private static void stop(final Process process, final long stopTimeoutNanos) {
         if (!process.isAlive()) {
             return;
         }

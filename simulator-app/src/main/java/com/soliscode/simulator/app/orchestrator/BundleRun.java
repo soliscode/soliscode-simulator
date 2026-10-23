@@ -215,8 +215,10 @@ public final class BundleRun {
         } catch (final IOException e) {
             throw new MarketProcessException("cannot read " + settings + ": " + e.getMessage(), List.of());
         }
-        final MarketConfiguration.Ports ports = MarketProcess.freePorts(deployment.market().orderEntryPort(),
-                deployment.market().marketDataPort());
+        // The ports the deployment fixes, and 0 for the rest: the market chooses those, and its readiness
+        // file says which it bound (market release 0.1.18).
+        final MarketConfiguration.Ports ports = new MarketConfiguration.Ports(deployment.market().orderEntryPort(),
+                deployment.market().marketDataPort(), 0, 0);
         final String configuration;
         try {
             configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
@@ -225,7 +227,7 @@ public final class BundleRun {
         } catch (final IllegalArgumentException e) {
             throw new MarketProcessException(e.getMessage(), List.of());
         }
-        return MarketProcess.start(launch, configuration, ports, runDirectory, stop::isRequested);
+        return MarketProcess.start(launch, configuration, runDirectory, stop::isRequested);
     }
 
     /** The market died during the run: end the run, with the cause. */

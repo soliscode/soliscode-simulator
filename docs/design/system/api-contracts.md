@@ -693,7 +693,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
 | | `heap` | `<n>m` or `<n>g` | `1g` | The market's `-Xmx`. |
 | | `comp_id` | text | `MARKET` | The CompID the market answers to. |
-| | `ports` | `{ order_entry, market_data }`, integers 1 to 65535, different | chosen at start | The market's FIX ports. Its drop-copy and HTTP ports are always chosen at start. |
+| | `ports` | `{ order_entry, market_data }`, integers 1 to 65535, different | chosen by the market | The market's FIX ports. Without them, and always for its drop-copy and HTTP ports, the market is given 0 and chooses a free port, which its readiness file reports (market release 0.1.18). |
 
 A launched market is on this machine (`127.0.0.1`) and needs `sessions.mode: split`. Relative paths are relative to the deployment file's directory. `deployment.controller` and `deployment.processes` are refused, each with a message saying it is not supported in this version.
 
@@ -725,9 +725,9 @@ What a launched market is started with, written by `MarketConfiguration` in `sim
 
 1. Defaults: `spring.config.import: classpath:application-features-full.yml` (the market's feature catalog), `market.trading-schedule.mode: CONTINUOUS`, and every `market.risk` limit at 4×10^18.
 2. The bundle's `market.yaml`, merged key by key.
-3. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0; one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+3. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0; one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
-Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it, with 0 for the ports chosen at start.
+Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 
 ### 5.6 Example
 
@@ -834,7 +834,7 @@ For a bundle:
   market.yaml: settings passed through to the market[ when the simulator starts it (this deployment connects to a market already running)]
 ```
 
-The `launches` line appears only for a deployment with `launch`, and the last only if the bundle has a `market.yaml`. For a launched market the deployment's line says `<mode> sessions to <comp id>, a market the simulator starts on this machine, on ports it chooses`.
+The `launches` line appears only for a deployment with `launch`, and the last only if the bundle has a `market.yaml`. For a launched market the deployment's line says `<mode> sessions to <comp id>, a market the simulator starts on this machine, on ports the market chooses`, or `on ports <order entry> and <market data>` where the deployment fixes them.
 
 With `--market-config` the lines are printed as YAML comments, followed by one more comment line and the market's configuration ([5.5](#55-the-markets-configuration)); with `--expand` as well, the scenario comes first, then a `---` line.
 
@@ -873,7 +873,7 @@ where the place is a path of keys and list indices such as `populations.makers.p
 
 1. Loads the bundle, checks its files against each other and its `market.yaml` against what the simulator derives, and refuses it with every problem before anything starts.
 2. Makes the run directory, `<runs>/<scenario id>-<yyyyMMdd-HHmmss>` (with `-2`, `-3` for a second run in the same second).
-3. If the deployment launches the market: chooses free ports for those not given, from 20000 to 32767 (below the operating systems' ranges for outgoing connections), writes `market.yml`, deletes any `venue/` left by a market killed from outside, and starts `<java.home>/bin/java` with the market's JVM flags, `-Xmx<heap>`, and `-jar <jar> --spring.config.additional-location=file:<market.yml>`, in the run directory, its output to `market.log` and its process id to `market.pid`. It waits, polling every 100 ms, until the market writes `venue/market.ready` with `ready=true`. A market that exits first, or is not ready within `ready_timeout`, fails the run; so does a stop requested meanwhile.
+3. If the deployment launches the market: writes `market.yml`, with the ports the deployment fixes and 0 for the rest, deletes any `venue/` left by a market killed from outside, and starts `<java.home>/bin/java` with the market's JVM flags, `-Xmx<heap>`, and `-jar <jar> --spring.config.additional-location=file:<market.yml>`, in the run directory, its output to `market.log` and its process id to `market.pid`. It waits, polling every 100 ms, until the market writes `venue/market.ready` with `ready=true`, and takes the ports the market bound from that file's `order-entry-port` and `market-data-port` lines, read by key; a file without either, or giving 0 or something not a port, fails the run, naming the file and the key. A market that exits first, or is not ready within `ready_timeout`, fails the run; so does a stop requested meanwhile.
 4. Runs the scenario as [6.3](#63-what-run-does) steps 2 to 7 against the market's address. If a market it started exits during the run, the run is stopped and fails.
 5. Stops a market it started: `SIGTERM`, and `SIGKILL` if it has not exited within `stop_timeout`. A market it did not start is left running.
 6. Prints the summary, or the failure.
