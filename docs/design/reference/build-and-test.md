@@ -286,6 +286,9 @@ loopback, and runs agents against it. Background is in
 | `TopologyAEmbeddedMarketSmokeTest` | Order round-trips, market data, cancel and replace |
 | `ReconnectSmokeTest` | Session drops and recovery |
 | `FirstSubscribeSmokeTest` | A market-data request lost at first subscribe |
+| `PostLogonWindowTest` | What the market answers in the instant after an order-entry logon, from a FIX client of the test's own |
+| `OrderAtReadyTest` | An order sent the moment a connector is `READY`, after a logon and after a reconnect, is answered |
+| `OrderEntryCheckResendTest` | The connector's check of order entry sent again before the market answers |
 | `ConcurrentSendStressTest` | Two threads sending through separate connectors against the live poll thread |
 | `AgentBehavioursSmokeTest` | Market maker, momentum, and noise agents from a scenario file |
 | `FundamentalValueSmokeTest` | Price discovery around the fundamental value |

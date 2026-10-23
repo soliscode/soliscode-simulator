@@ -808,7 +808,7 @@ Each option takes one value and may be given once.
 1. Loads and validates the files. Nothing is connected if they are not valid.
 2. Checks that the market's ports accept a TCP connection (2 s timeout).
 3. Refuses a scenario with `time_mode: ACCELERATED`, before any session is opened.
-4. Opens every agent's sessions, one agent after another, and waits for each connector to be `READY`. If any session fails to log on, the sessions already open are logged out and the run fails. No agent has started.
+4. Opens every agent's sessions, one agent after another, and waits for each connector to be `READY`: logged on, and its order entry answered by the market (F-003 R-18). If any session fails to log on, or the market answers no check of order entry within the logon timeout, the sessions already open are logged out and the run fails. No agent has started.
 5. Starts the agents and the private signals.
 6. Advances simulated time in step with the wall clock, `--step-ms` at a time, until the scenario's duration is reached or the process is interrupted (`SIGINT`, `SIGTERM`). Once a second of simulated time it looks at the agents' connectors: if none has been `READY` for longer than `market.unreachable_limit`, the market is taken to have stopped answering, and the run stops in order (step 7) and fails: `no agent has held its sessions with the market for more than <limit> (deployment.market.unreachable_limit): the market is not answering`. One agent holding its sessions is enough to go on, whatever the others are doing.
 7. Shuts down in order: private signals, then agents (each cancels its working orders, with up to 10 s allowed for all to stop), then sessions, then the FIX runtime.
@@ -930,7 +930,7 @@ A refusal is `{"code": ..., "message": ...}`: 400 `MISSING_BUNDLE`; 404 `NO_SUCH
 | Java API | Market refuses an order | `ExecutionReportEvent` with `REJECTED` | The order is closed. |
 | Java API | Market refuses a cancel or replace | `OrderCancelRejectEvent` | The order continues. See [2.7](#27-ordercancelreject-359-in). |
 | Java API | Subscription rejected or never confirmed | `MarketDataSubscriptionFailedEvent` | Subscribe again, or run without market data. |
-| Java API | Session dropped | `SessionStateEvent` with `DEGRADED`, then `READY` when restored | Sends are refused in between. `TradingAgent` cancels its orders on return to `READY`. |
+| Java API | Session dropped | `SessionStateEvent` with `DEGRADED`, then `READY` when restored | Sends are refused in between. `READY` comes once the sessions are back, the market has answered the connector's check of order entry, and restored subscriptions have market data (F-003 R-10, R-18). `TradingAgent` cancels its orders on return to `READY`. |
 | Java API | A handler throws | Logged. Twice within 10 simulated seconds fails the agent. | Fix the agent. |
 | Wire | Inbound message cannot be decoded | Logged, counted, dropped | Check the market's output against section 2. |
 | Files | Invalid scenario, deployment, instrument table, or bundle | Every problem listed with its file and place, exit 1 | Fix the file. |

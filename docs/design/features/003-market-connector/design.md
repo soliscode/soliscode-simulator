@@ -141,9 +141,9 @@ private void transition(MarketConnectorState target) {
 
 Transition triggers:
 - `connect()` called: `NEW` → `CONNECTING`
-- All sessions logged on: `CONNECTING` → `READY`
+- All sessions logged on and the check of order entry answered (R-18): `CONNECTING` → `READY`
 - Any session disconnects: `READY` → `DEGRADED`
-- All sessions logged on after reconnect: `DEGRADED` → `READY`
+- All sessions logged on after reconnect, the check answered if order entry logged on again, and every restored subscription confirmed: `DEGRADED` → `READY`
 - `disconnect()` called: any → `STOPPING` (only valid from `READY` or `DEGRADED`)
 - Logout acks received: `STOPPING` → `STOPPED`
 - Reconnect attempts exhausted: any → `FAILED`
@@ -244,6 +244,18 @@ The trigger is the existing state machine: Artio's `onDisconnect` callback repor
 The reconnector is told about sessions, not states: `sessionRecovered` when every session is logged on, `sessionDropped` on the `READY → DEGRADED` transition or on a drop while already `DEGRADED`. A connector waiting for a restored subscription is `DEGRADED` with nothing left to reconnect, and should not be using up reconnect attempts.
 
 Each scheduled attempt carries the number of the drop-and-recover cycle it belongs to, so a task left over from a cycle that has already recovered does nothing if it fires during a later one.
+
+### Checking order entry
+
+Added by T-0076 (R-18). `ArtioConnectorBootstrap` gives every connector it makes an `OrderEntryConfirmPolicy` and its timer (`setOrderEntryConfirmation`); a connector without one, as in most unit tests, is `READY` at logon as before.
+
+- **Starting a check.** `onSessionStateChange(ORDER_ENTRY, true)` creates an `OrderEntryCheck` and sends the first check through the ordinary `send` path, as a `NewOrder` for `CHECK_SYMBOL` under the ClOrdID `<agent>-CHECK-<n>`. The check is held in an `AtomicReference`; `recomputeAggregateState` reports `READY` only while it is empty. A shared-mode connector reports its one session up under both roles; the check starts on the `ORDER_ENTRY` report only. A connector that is stopping, stopped or failed sends none.
+- **The answer.** `onExecutionReport` looks at the ClOrdID before anything else. One starting with `<agent>-CHECK-` is a check's: it clears the check, if one is waiting, and recomputes the state, and is never enqueued. The answer arrives on the library's poll thread, so `READY` is reported from there.
+- **The timeout.** Each send schedules a look on the bootstrap's timer after the policy's timeout. It does nothing if the check has been answered or replaced, a later send has been made, or the session is down. Otherwise it sends another check, or, when the checks are used up, calls `requestDisconnect` on the session, whose drop starts the reconnect cycle.
+- **A drop.** `onSessionStateChange(ORDER_ENTRY, false)` discards the waiting check, so its timeouts do nothing; the next logon starts a new one.
+- **At creation.** `createSplitConnector` and `createSharedConnector` report the sessions up and then park, as the logon wait does, until the connector is `READY` or the logon timeout passes. On timeout they call `abandon()`, which sets `FAILED` without an event and discards the check, so that closing the sessions starts no reconnect, and throw; the caller's existing clean-up logs the sessions out (R-05). `ArtioMarketLink.open`'s own wait for `READY` is then already satisfied.
+
+**The logout timeout and a reused `Session`.** Found while testing T-0076: Artio gives a library the same `Session` object for the next logon of the same session name. A connector that had stopped, whose logout timeout fired 5 s later, found its sender's `Session` connected again, now another connector's, and dropped it. `disconnect()` now clears two flags, one per session, that `onSessionStateChange(role, false)` sets when the session's connection closes, and the timeout drops only a session whose close it has not heard of. Within one run an agent's connector is made once, so this showed only in tests that make the same agent's connector again and again.
 
 ## Data Flow
 

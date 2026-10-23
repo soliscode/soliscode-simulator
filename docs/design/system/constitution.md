@@ -215,6 +215,7 @@ Each criterion names the test that demonstrates it. All of them run against the 
 | Cancel, cancel-replace, and their rejections round-trip with the right order identifiers. | `TopologyAEmbeddedMarketSmokeTest` ([F-004 R-12](../features/004-topology-a-smoke/requirements.md)) |
 | A session the market drops is re-established, and a market-data subscription survives the drop. | `ReconnectSmokeTest` |
 | A subscription sent before the market is ready for it still takes effect. | `FirstSubscribeSmokeTest` |
+| An order sent the moment a connector is `READY`, after a logon or a reconnect, is answered: the market cannot lose it in the instant after the logon. | `OrderAtReadyTest` ([F-003 R-18](../features/003-market-connector/requirements.md)) |
 | Concurrent sends from two agents against the running poll thread do not corrupt the FIX session. | `ConcurrentSendStressTest` |
 | A market maker, a momentum agent, and a noise agent form a two-sided book and trade. Each agent's tracked position equals the fills the market reported to it, and positions net to zero. | `AgentBehavioursSmokeTest` |
 | A market that opens far from fundamental value is traded to it by value agents and held near it, in one instrument and in two at once. | `FundamentalValueSmokeTest`, `TwoInstrumentSmokeTest` |

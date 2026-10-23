@@ -173,13 +173,15 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * Create a {@link SessionMode#SPLIT}-mode connector for an agent.
      * Synchronously initiates two FIX sessions (OE + MD) at the supplied
      * host:port pairs and waits for both logons up to the configured
-     * timeout.
+     * timeout, then for the market to answer the connector's check of
+     * order entry (F-003 R-18), up to the same timeout again.
      *
      * @return a connector in {@link
      *         com.soliscode.simulator.agent.api.MarketConnectorState#READY}
      *         on return
      * @throws ArtioInitiationException if either logon does not complete
-     *         within the configured timeout. A session that had logged
+     *         within the configured timeout, or the market answers no
+     *         check of order entry within it. A session that had logged
      *         on is logged out before this is thrown, as it is if making
      *         the connector fails after both logons (T-0050)
      */
@@ -202,12 +204,13 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                     new SessionLink(SessionRole.ORDER_ENTRY, library, oeSender, oeCompId, orderEntry),
                     new SessionLink(SessionRole.MARKET_DATA, library, mdSender, mdCompId, marketData)));
             route(connector, loggedOn);
-            // Sessions are already LoggedOn — drive the connector to READY
+            // Sessions are already LoggedOn — drive the connector towards READY
             // explicitly since the I/O-thread state callbacks fired before
-            // the connector existed.
+            // the connector existed. It is READY once order entry is confirmed.
             connector.connect();
             connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
             connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+            awaitOrderEntryConfirmed(connector);
             return connector;
         } catch (final RuntimeException e) {
             logOutAbandoned(agentId, loggedOn);
@@ -238,10 +241,30 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             connector.connect();
             connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
             connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+            awaitOrderEntryConfirmed(connector);
             return connector;
         } catch (final RuntimeException e) {
             logOutAbandoned(agentId, loggedOn);
             throw e;
+        }
+    }
+
+    /**
+     * Wait for a new connector's check of order entry to be answered
+     * (F-003 R-18), up to the logon timeout. If it is not, the connector
+     * is abandoned, so that it does not reconnect, and this throws; the
+     * caller logs its sessions out.
+     */
+    private void awaitOrderEntryConfirmed(final ArtioMarketConnector connector) {
+        final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;
+        while (connector.state() != MarketConnectorState.READY) {
+            if (System.nanoTime() - deadlineNs > 0L || shutdownRequested.get()) {
+                connector.abandon();
+                throw new ArtioInitiationException("the sessions of " + connector.agentId().value()
+                        + " logged on, but the market answered no check of order entry within "
+                        + Duration.ofNanos(config.logonTimeoutNanos), null);
+            }
+            LockSupport.parkNanos(POLL_PARK_NANOS);
         }
     }
 
@@ -753,6 +776,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     private void attachReconnector(final ArtioMarketConnector connector, final List<SessionLink> links) {
         connector.setSubscriptionConfirmation(this::scheduleOnTimer, config.subscriptionConfirmPolicy);
+        connector.setOrderEntryConfirmation(this::scheduleOnTimer, config.orderEntryConfirmPolicy);
         connector.setSubscriptionRequestMode(config.subscriptionRequestMode);
         connector.setLogoutTimeout(this::scheduleOnTimer, config.logoutTimeoutNanos);
         final ReconnectPolicy policy = config.reconnectPolicy;
@@ -1012,6 +1036,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param subscriptionConfirmPolicy how long to wait for market data
      *                        to confirm a subscription and how many
      *                        times to request it (F-003 R-14)
+     * @param orderEntryConfirmPolicy how long to wait for the market to
+     *                        answer the check of order entry after each
+     *                        logon and how many checks to send (F-003 R-18)
      * @param subscriptionRequestMode whether a subscription to several
      *                        instruments is one request each or one for
      *                        all (F-003 R-07)
@@ -1032,6 +1059,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             long logonTimeoutNanos,
             @Nullable ReconnectPolicy reconnectPolicy,
             SubscriptionConfirmPolicy subscriptionConfirmPolicy,
+            OrderEntryConfirmPolicy orderEntryConfirmPolicy,
             SubscriptionRequestMode subscriptionRequestMode,
             int heartbeatIntervalSeconds,
             long logoutTimeoutNanos,
@@ -1054,6 +1082,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                         "idleParkNanos must be non-negative, was: " + idleParkNanos);
             }
             Objects.requireNonNull(subscriptionConfirmPolicy, "subscriptionConfirmPolicy");
+            Objects.requireNonNull(orderEntryConfirmPolicy, "orderEntryConfirmPolicy");
             Objects.requireNonNull(subscriptionRequestMode, "subscriptionRequestMode");
             if (logonTimeoutNanos <= 0L) {
                 throw new IllegalArgumentException(
@@ -1084,64 +1113,71 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public static BootstrapConfig defaults() {
             return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
                     ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults(),
-                    SubscriptionRequestMode.PER_INSTRUMENT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-                    DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES);
+                    OrderEntryConfirmPolicy.defaults(), SubscriptionRequestMode.PER_INSTRUMENT,
+                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS, DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES);
         }
 
         /** This configuration with a different heartbeat interval, proposed as {@code HeartBtInt} at logon. */
         public BootstrapConfig withHeartbeatIntervalSeconds(final int seconds) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode, seconds,
-                    logoutTimeoutNanos, libraries);
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    seconds, logoutTimeoutNanos, libraries);
         }
 
         /** This configuration with a different wait for the market's answer to a {@code Logout}. */
         public BootstrapConfig withLogoutTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     heartbeatIntervalSeconds, nanos, libraries);
         }
 
         /** This configuration with a different wait for a logon to complete. */
         public BootstrapConfig withLogonTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, nanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
         }
 
         /** This configuration with the engine's log files in a directory of the caller's. */
         public BootstrapConfig withEngineLogDir(final Path directory) {
             return new BootstrapConfig(directory, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
         }
 
         /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    policy, subscriptionConfirmPolicy, subscriptionRequestMode, heartbeatIntervalSeconds,
-                    logoutTimeoutNanos, libraries);
+                    policy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
         }
 
         /** This configuration with a different subscription-confirmation policy. */
         public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, policy, subscriptionRequestMode, heartbeatIntervalSeconds,
-                    logoutTimeoutNanos, libraries);
+                    reconnectPolicy, policy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+        }
+
+        /** This configuration with a different check of order entry after each logon. */
+        public BootstrapConfig withOrderEntryConfirmPolicy(final OrderEntryConfirmPolicy policy) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, policy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
         }
 
         /** This configuration with a different subscription request mode. */
         public BootstrapConfig withSubscriptionRequestMode(final SubscriptionRequestMode mode) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, mode, heartbeatIntervalSeconds,
-                    logoutTimeoutNanos, libraries);
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, mode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
         }
 
         /** This configuration with a different number of FixLibraries, each with its own lock and poll thread. */
         public BootstrapConfig withLibraries(final int count) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
-                    reconnectPolicy, subscriptionConfirmPolicy, subscriptionRequestMode, heartbeatIntervalSeconds,
-                    logoutTimeoutNanos, count);
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, count);
         }
     }
 }

@@ -352,6 +352,27 @@ final class ArtioMarketConnectorTest {
     }
 
     @Test
+    void shouldLeaveAloneASessionThatIsConnectedAgainAfterTheConnectorStopped() {
+        // T-0076: Artio gives the same Session to the next logon of the same name on a library, so
+        // a stopped connector's sender can hold a later connector's live session when its timer fires.
+        final DeterministicScheduler timer = new DeterministicScheduler();
+        connector.setLogoutTimeout(timer, 5_000_000_000L);
+        bringConnectorToReady();
+        connector.disconnect();
+        oe.setLoggedOn(false);
+        md.setLoggedOn(false);
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.STOPPED);
+        oe.setLoggedOn(true);
+        md.setLoggedOn(true);
+
+        timer.fireAll();
+
+        assertThat(oe.disconnectRequests() + md.disconnectRequests()).as("another connector's sessions").isZero();
+    }
+
+    @Test
     void shouldRefuseALogoutTimeoutThatIsNotPositive() {
         assertThatThrownBy(() -> connector.setLogoutTimeout(new DeterministicScheduler(), 0L))
                 .isInstanceOf(IllegalArgumentException.class);

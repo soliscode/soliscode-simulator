@@ -30,11 +30,6 @@ import com.soliscode.simulator.agent.api.TimeInForce;
  *       resting LIMIT buy and records the id.</li>
  * </ul>
  *
- * <p>The market can lose an order sent in the moments after a logon,
- * without a reject (its {@code standalone-venue.md}, "After a logon";
- * T-0075), so the test can have the agent send it again ({@link
- * #resubmit}). Every id sent after the reconnect is recorded.</p>
- *
  * <p>It records every session state and execution report it is handed.
  * Handlers run on the kernel's drain thread; the recorded values are
  * read from the test thread.
@@ -49,7 +44,7 @@ final class ReconnectProbeAgent extends Agent {
     private volatile boolean degradedSeen;
     @Nullable private volatile ConnectorNotReadyException submitFailureWhileDegraded;
     @Nullable private volatile ClOrdId unexpectedlyAcceptedWhileDegraded;
-    private final List<ClOrdId> ordersAfterReconnect = new CopyOnWriteArrayList<>();
+    @Nullable private volatile ClOrdId orderAfterReconnect;
 
     ReconnectProbeAgent(final AgentId idArg,
                         final MarketConnector connectorArg,
@@ -81,18 +76,9 @@ final class ReconnectProbeAgent extends Agent {
         return unexpectedlyAcceptedWhileDegraded;
     }
 
-    /** Ids of the orders submitted once the connector was {@code READY} again, the first first. */
-    List<ClOrdId> ordersAfterReconnect() {
-        return List.copyOf(ordersAfterReconnect);
-    }
-
-    /**
-     * Send the post-reconnect order again, as a client should when the
-     * market has not answered it. Called from the test thread; the
-     * connector's sends are safe from any thread.
-     */
-    void resubmit() {
-        ordersAfterReconnect.add(connector.submit(order));
+    /** Id of the order submitted once the connector was {@code READY} again, or {@code null}. */
+    @Nullable ClOrdId orderAfterReconnect() {
+        return orderAfterReconnect;
     }
 
     @Override
@@ -106,8 +92,8 @@ final class ReconnectProbeAgent extends Agent {
                 submitFailureWhileDegraded = failure;
             }
         } else if (MarketConnectorState.READY.name().equals(e.newState())
-                && degradedSeen && ordersAfterReconnect.isEmpty()) {
-            ordersAfterReconnect.add(connector.submit(order));
+                && degradedSeen && orderAfterReconnect == null) {
+            orderAfterReconnect = connector.submit(order);
         }
     }
 

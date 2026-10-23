@@ -144,8 +144,8 @@ final class ScaleHarness {
                 new ArtioConnectorBootstrap.BootstrapConfig(
                 defaults.engineLogDir(), Integer.getInteger("scale.pollFragments", defaults.pollFragmentLimit()),
                 defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
-                defaults.subscriptionConfirmPolicy(), defaults.subscriptionRequestMode(),
-                defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
+                defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
+                defaults.subscriptionRequestMode(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
                 Integer.getInteger("scale.libraries", defaults.libraries())));
         final List<CountingConnector> connectors = new ArrayList<>();
         try {
