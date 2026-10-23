@@ -103,6 +103,7 @@ The deployment file. Keys marked * are required.
 | `deployment.market` * | `connect_to` | The market's address, below. Either this or `launch`. |
 | | `launch` | How the simulator starts the market, below. Either this or `connect_to`. |
 | | `market_data_requests` | `per-instrument` (default) or `combined`. |
+| | `unreachable_limit` | How long a run goes on with no agent holding its sessions with the market before it fails ([F-008 R-14](../008-running-a-scenario/requirements.md)); a positive duration, default `60s`. Added by T-0071. |
 | `deployment.market.connect_to` | `host` * | The market's host. |
 | | `port_a` * | FIX order entry; in shared mode, the one port. |
 | | `port_b` | FIX market data. Required in split mode, refused in shared mode. |

@@ -26,6 +26,9 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *                           and market-data sessions or one for both
  * @param heartbeatIntervalSeconds the FIX heartbeat interval every
  *                           session proposes at logon, in seconds
+ * @param unreachableLimitNanos how long a run goes on with no agent
+ *                           holding its sessions with the market before
+ *                           it fails ({@code market.unreachable_limit})
  * @param market             the market's address. For a market the
  *                           simulator starts, the loopback address and
  *                           the CompID it gives the market, with the
@@ -43,6 +46,7 @@ public record Deployment(
         String source,
         SessionMode sessionMode,
         int heartbeatIntervalSeconds,
+        long unreachableLimitNanos,
         MarketAddress market,
         MarketDataRequests marketDataRequests,
         SessionNaming naming,
@@ -54,6 +58,8 @@ public record Deployment(
     public static final int DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
     /** The longest heartbeat interval a deployment may ask for. */
     public static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 3_600;
+    /** How long a run goes on with no agent connected when a deployment gives no limit: 60 s. */
+    public static final long DEFAULT_UNREACHABLE_LIMIT_NANOS = 60_000_000_000L;
     /** The CompID assumed for the market when a deployment gives none. */
     public static final String DEFAULT_MARKET_COMP_ID = "MARKET";
     /** The address of a market the simulator starts: this machine. */
@@ -69,26 +75,30 @@ public record Deployment(
             throw new IllegalArgumentException("heartbeatIntervalSeconds must be between 1 and "
                     + MAX_HEARTBEAT_INTERVAL_SECONDS + ", was: " + heartbeatIntervalSeconds);
         }
+        if (unreachableLimitNanos <= 0L) {
+            throw new IllegalArgumentException("unreachableLimitNanos must be positive, was: "
+                    + unreachableLimitNanos);
+        }
     }
 
     /**
      * A deployment without a file: split sessions to a market at the
      * given address, agents named by a prefix and a running number,
-     * the default heartbeat interval.
+     * the default heartbeat interval and unreachable limit.
      */
     public static Deployment local(final MarketAddress market,
                                    final MarketDataRequests marketDataRequests,
                                    final String sessionPrefix,
                                    final int firstNumber) {
-        return new Deployment("command line", SessionMode.SPLIT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS, market,
-                marketDataRequests,
+        return new Deployment("command line", SessionMode.SPLIT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+                DEFAULT_UNREACHABLE_LIMIT_NANOS, market, marketDataRequests,
                 new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()), null);
     }
 
     /** This deployment with the market at another address: a launched market, once its ports are chosen. */
     public Deployment withMarket(final MarketAddress address) {
-        return new Deployment(source, sessionMode, heartbeatIntervalSeconds, address, marketDataRequests, naming,
-                launch);
+        return new Deployment(source, sessionMode, heartbeatIntervalSeconds, unreachableLimitNanos, address,
+                marketDataRequests, naming, launch);
     }
 
     /**

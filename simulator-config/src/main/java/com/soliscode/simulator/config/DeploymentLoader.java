@@ -155,6 +155,8 @@ public final class DeploymentLoader {
                 source,
                 mode,
                 heartbeatSeconds(sessions.path("heartbeat_interval"), problems),
+                timeout(market.path("unreachable_limit"), "deployment.market.unreachable_limit",
+                        Deployment.DEFAULT_UNREACHABLE_LIMIT_NANOS, problems),
                 launch == null
                         ? new MarketAddress(
                                 address.path("host").asText(""),

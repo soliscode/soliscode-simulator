@@ -155,6 +155,38 @@ final class ScenarioRunnerTest {
     }
 
     @Test
+    void aRunWithWhichNoAgentHoldsItsSessionsShouldFailOnceTheLimitPasses() {
+        // After a second every connector is reconnecting, as against a market that has stopped answering.
+        wall.afterParks(20, () -> link.allDown = true);
+        final ScenarioRunner limited = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withUnreachableLimitNanos(3 * SECOND), wall);
+
+        assertThatThrownBy(() -> limited.run(scenario(""), link, stop))
+                .isInstanceOf(MarketUnreachableException.class)
+                .hasMessage("no agent has held its sessions with the market for more than 3 s "
+                        + "(deployment.market.unreachable_limit): the market is not answering");
+        assertThat(stop.isRequested()).isTrue();
+        assertThat(wall.now).as("the ongoing run ended at the first check past the limit, 1 s + 4 s")
+                .isEqualTo(5 * SECOND);
+        assertThat(log).as("and still logged out in order")
+                .endsWith("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "close link");
+    }
+
+    @Test
+    void aRunWithOneAgentStillConnectedShouldGoOn() {
+        // Two of the three are reconnecting for the whole run; one holds its sessions.
+        link.downAgents.add("TEST7");
+        link.downAgents.add("TEST9");
+        final ScenarioRunner limited = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withUnreachableLimitNanos(SECOND), wall);
+
+        final RunSummary summary = limited.run(scenario(", duration: 5s"), link, stop);
+
+        assertThat(summary.simulatedNanos()).isEqualTo(5 * SECOND);
+        assertThat(summary.stoppedOnSignal()).isFalse();
+    }
+
+    @Test
     void aRunThatNeverStartsShouldWriteNoReport(@TempDir final Path directory) {
         link.failOn = "TEST8";
         final ScenarioRunner reporting = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
@@ -331,6 +363,9 @@ final class ScenarioRunnerTest {
         private final List<Consumer<String>> lostListeners = new CopyOnWriteArrayList<>();
         private String failOn = "";
         private String breakOrdersOf = "";
+        /** Agents whose connectors say they are reconnecting, and whether every connector does. */
+        private final List<String> downAgents = new CopyOnWriteArrayList<>();
+        private volatile boolean allDown;
         /** A fill, on an order the agent never sent, delivered as the connector opens; none if zero. */
         private long fillOnOpen;
 
@@ -425,7 +460,8 @@ final class ScenarioRunnerTest {
 
         @Override
         public MarketConnectorState state() {
-            return MarketConnectorState.READY;
+            return link.allDown || link.downAgents.contains(agent.value())
+                    ? MarketConnectorState.DEGRADED : MarketConnectorState.READY;
         }
 
         @Override

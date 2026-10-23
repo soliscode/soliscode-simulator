@@ -71,7 +71,8 @@
                 "comp_id": { "type": "string", "minLength": 1 }
               }
             },
-            "market_data_requests": { "enum": ["per-instrument", "combined"] }
+            "market_data_requests": { "enum": ["per-instrument", "combined"] },
+            "unreachable_limit": { "type": "string", "minLength": 1 }
           }
         }
       }

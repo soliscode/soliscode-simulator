@@ -89,6 +89,12 @@ The configuration is the resource `com/soliscode/simulator/cli/logging.xml` in `
 
 `run` was first run this way in T-0060, against a market started by hand from its release jar. Before the change standard output held 26 log lines, INFO from the connector's session handler and WARN from the kernel, ahead of the four lines of summary, and standard error held nothing.
 
+### R-14 — A run against a market that no longer answers fails
+
+Added by T-0071. While a run goes on, once a second of simulated time, it looks at its agents' connectors. While at least one is `READY` (all its sessions logged on) the market is answering, however many others are reconnecting (F-003 R-10): a market that drops some sessions does not end the run. Once none has been `READY` for longer than `deployment.market.unreachable_limit` (default `60s`, wall-clock time), the run stops in order and fails: `cannot run <scenario>: no agent has held its sessions with the market for more than <limit> (deployment.market.unreachable_limit): the market is not answering`, exit 1. This is the same for `run`, `up` and the runs of `serve`; for `run`, against a market the simulator did not start, the user decided on 2026-10-22 that it fails as `up` does rather than only warning, since an ongoing run against nothing would never end, and a deployment that expects its market to be restarted can raise the limit. For a market the simulator started, the failure also shows the end of the market's log, and the market is stopped (F-010 R-07).
+
+The limit runs from the last moment any connector was seen `READY`, so the time to notice a market that has stopped answering is how long the sessions take to find the silence, about two heartbeat intervals (F-003 R-06), plus the limit. In T-0059 a market out of heap stayed alive but answered nothing for an hour, while every agent retried its logon, before the run was stopped by hand.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -114,6 +120,7 @@ The configuration is the resource `com/soliscode/simulator/cli/logging.xml` in `
 | AC-15 | A market maker whose quotes both move up, or both down, keeps the trailing quote clear of its own leading quote's standing price and of a price a replace in flight asks for. | Unit (`MarketMakerAgentTest`, `MultiInstrumentAgentsTest`) |
 | AC-16 | `run`, started through `main` in a JVM of its own, prints the summary and nothing else on standard output and its log on standard error, at INFO; with `-Dsimulator.log.level=DEBUG` standard error carries DEBUG lines and standard output is unchanged. | Integration (`CommandLineOutputTest`) |
 | AC-20 | A run whose steps overran by more than a second warns once as it falls behind and logs when it catches up; its summary gives the wall-clock time it took and how far behind it fell at most. A run that keeps pace says nothing of falling behind. | Unit (`WallClockPacerTest`, `ScenarioRunnerTest`) |
+| AC-21 | A run with which no agent has held its sessions for longer than the limit fails, saying so, and logs out in order; a run in which some agents are reconnecting and one holds its sessions goes on. Through `up`, a launched market sent `SIGSTOP` fails the run with the end of its log and is stopped; through `run`, a session the market drops does not fail the run, and the agent reconnects. The limit is read from the deployment, with its default. | Unit (`MarketReachWatchTest`, `ScenarioRunnerTest`, `DeploymentLoaderTest`); integration (`UpCommandTest`, `ScenarioRunSmokeTest`) |
 
 ## Configuration
 
@@ -158,7 +165,7 @@ Without them `up` fails with "Failed to start Artio runtime" after starting the 
 - **A scenario asking for more agents than the market has sessions for** — depends on the market. The sibling market lets an unknown CompID log on and warns in its own log, so the run starts and that agent's orders are refused. The run does not detect this.
 - **A stop requested before the first step** — the run starts its agents, covers no simulated time, and shuts down in order.
 - **A run interrupted while agents are still connecting** — the stop takes effect at the first step. Connecting is not interrupted.
-- **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues and still ends at its duration or on a signal.
+- **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues while any agent holds its sessions, and ends at its duration or on a signal; once none has for longer than the limit, it fails (R-14).
 - **The simulator's own FIX runtime is lost mid-run** (its Aeron media driver given up for dead, as when the machine sleeps; T-0066) — no session can work again, so the run stops in order and fails: `cannot run <scenario>: the FIX runtime lost its Aeron media driver (...)`, exit 1. Closing the runtime then takes at most 15 s a part ([F-003](../003-market-connector/requirements.md) R-17).
 - **An agent that fails** — the kernel takes it out of service after two handler errors within its window (F-002 R-08), having let it cancel its orders, and the run continues with the rest. At the end it counts as stopped, its summary line ends `FAILED`, and its figures are as of when it failed. The exit status is still 0: the run completed.
 - **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out, and a stopped agent is not told of the confirmations or of a fill that beat its cancel (R-08).

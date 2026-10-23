@@ -116,7 +116,8 @@ public final class BundleLoader {
         }
         final Path jar = launch.jar();
         return new Deployment(deployment.source(), deployment.sessionMode(), deployment.heartbeatIntervalSeconds(),
-                deployment.market(), deployment.marketDataRequests(), deployment.naming(),
+                deployment.unreachableLimitNanos(), deployment.market(), deployment.marketDataRequests(),
+                deployment.naming(),
                 new Deployment.MarketLaunch(jar == null ? null : directory.resolve(jar).normalize(), launch.release(),
                         directory.resolve(Bundle.MARKET), launch.readyTimeoutNanos(), launch.stopTimeoutNanos(),
                         launch.heap()));
