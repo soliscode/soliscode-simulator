@@ -23,6 +23,7 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 | M-14 The session layer keeps every order's context: a continuous market runs out of memory | Report and request. **Answered** in 0.1.17 (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)) | Nothing since T-0072, which moved the simulator to 0.1.19 |
 | M-15 Unknown order (`CxlRejReason=1`) for an order placed seconds earlier | Report (the market's [T-0274](https://gitlab.com/soliscode/soliscode-market/-/work_items/274)) | Nothing. An agent drops the order; fills of it still count in its position |
+| M-16 An order sent just after an order-entry logon can be lost without a reject | Request | Nothing. The connector holding order entry until the market has answered once is T-0076 |
 
 The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) and [0.1.14 to 0.1.19](#the-markets-releases-0114-to-0119). The first of those are now numbered `0.1.N`: see the note there.
 
@@ -287,4 +288,14 @@ The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22). Its `spring.bo
 **Requested.** That the cause is found, and either fixed or documented as what a client can see. Filed with the market as its [T-0274](https://gitlab.com/soliscode/soliscode-market/-/work_items/274). The runs' `market.log` and the simulator's logs are at `runs/t0059/pop2*` and `runs/t0072/h1*` in the simulator's working copy (git-ignored).
 
 **If no.** Fourteen in an hour (and four in 95 minutes of the unchanged bundle) in which the market answered 337,070 cancels and replaces too late. Nothing in the simulator depends on it.
+
+## M-16 — An order sent just after an order-entry logon can be lost without a reject
+
+**Seen** (2026-10-22, T-0071, release 0.1.19, the market embedded in the integration tests). `ReconnectSmokeTest`: the market drops an agent's order-entry session, the connector logs on again, and the agent sends an order the moment its side of the logon completes. The client's logon completed at 22:28:57.448; the market's log has `Session-layer Artio[oe] session exists at engine` at 57.470 and `Session logged on … intSessionId=3` at 57.506. The order was never answered, with nothing in either log, and the test failed after 15 s. It passed 3 times in 3 alone.
+
+This is the window the market documents in `docs/tech-design/reference/standalone-venue.md` ("After a logon"): its order-entry engine hands the session to its library just after the Logon reply, and a message in between is lost without a reject. Market data closed the same window in 1.0.4 and the market's T-0257 (`market.artio.market-data.sole-library`).
+
+**Requested.** That order entry closes the window as market data did: a message sent after the Logon reply is processed, or refused, never dropped. Failing that, a signal a client can wait for, such as the Logon reply sent only once the library holds the session.
+
+**Until then.** The simulator's test sends the order again after 3 s unanswered (T-0075), as the market advises. Real runs can meet the window after a reconnect and at the start of a run (F-003, Edge Cases); the connector holding order entry until the market has answered once is the simulator's T-0076.
 

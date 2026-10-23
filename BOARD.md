@@ -1,6 +1,6 @@
 # Simulator BOARD
 
-Next task ID: T-0076
+Next task ID: T-0078
 
 This is the active board for the agent-based market simulator. All outstanding work — planned, in progress, blocked — lives here. Completed tasks are archived in [BOARD-DONE.md](BOARD-DONE.md).
 
@@ -8,24 +8,45 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0075
+### T-0076
 
-id: T-0075
-feature: F-003 Market connector (test stability)
-component: simulator-integration-test
-tags: flake, tests, reconnect, logon
+id: T-0076
+feature: F-003 Market connector
+component: simulator-connector + simulator-app + docs
+tags: connector, logon, reconnect, orders
 blocked-by: []
 created: 2026-10-22
 updated: 2026-10-22
 
-**Make `ReconnectSmokeTest` reliable: its first order after a reconnect can be lost in the market's post-logon window**
+**Hold order entry until the market has answered, so that an order sent just after a logon is not lost**
 
-In T-0071's first `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` (2026-10-22, load average about 21 to 31, log `runs/t0071-verify.log`, git-ignored), `ReconnectSmokeTest.connectorReconnectsAfterMarketDropsOrderEntrySession` failed at line 124: "post-reconnect order acknowledged" did not complete within 15 s. The market dropped `SIM_AGENT1.OE`, the connector logged it on again 0.6 s later (22:28:57.506, `intSessionId=3`), and the agent's first order on the new session was never answered. Run alone afterwards it passed 3 times in 3. The market's `docs/tech-design/reference/standalone-venue.md` ("After a logon") says order entry still has a short window after each logon in which a message can be lost without a reject, and that a client should treat its first order as unconfirmed and send it again if no answer comes within a few seconds, or first send a request that is always answered. The test sends one order and waits for it.
+Found in T-0075 (2026-10-22). The market loses, without a reject, a message that reaches its order-entry engine after the Logon reply and before its library holds the session (its `standalone-venue.md`, "After a logon"; the simulator's M-16). The connector reports `READY` when its own side of the logon completes, so an order sent at once can be lost: in `ReconnectSmokeTest` an order sent 22 to 58 ms before the market's library took the session was never answered. Real runs meet this after a reconnect, and at the start of a run, when the last agents to connect log on just before every agent is started. A lost order is held by its agent as working: a maker clears it at its next requote, which the market answers unknown order; an agent that sends an order and leaves it keeps it until the run ends. The user agreed on 2026-10-22 to file this rather than handle it in T-0075.
 
 Acceptance criteria:
-- [ ] The failure's cause is confirmed from its kept log as the post-logon window, or another cause is found
-- [ ] The test is changed so that the window neither fails it nor lets it pass without showing that the new session carries orders: for example, the agent sends again an order unanswered after a few seconds, or the test first waits for a request that is always answered; no timeout is lengthened as the whole of the fix
-- [ ] If the agents themselves can lose their first order after a reconnect in a real run, that is recorded (F-003) and either handled or filed with the user's agreement; and if the window is the market's to close, it is recorded in market-requests.md
+- [ ] What the market answers in the window is established by test: an order, a session-level request such as a `TestRequest` (35=1), and a request the market always answers (for example an order for an unknown symbol, as the market's reference test uses), each sent at once after the logon
+- [ ] The connector does not report `READY`, after a logon or a reconnect, until its order-entry session has had an answer from the market to something that is always answered, or reports the agent's first orders as unconfirmed and sends again one unanswered after a few seconds; the choice, and what it costs at the start of an 84-agent run, are stated in F-003
+- [ ] An order sent the moment the connector is `READY`, after a logon and after a reconnect, is answered: tested repeatedly, so that the window would be met if it were open; and `ReconnectSmokeTest`'s resend (T-0075) is either kept as a guard or removed, with the reason stated
+- [ ] F-003 (the edge case T-0075 recorded, and R-04 or R-10 as changed) and market-requests M-16 say what the connector now does
+- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test -am verify` passes
+
+### T-0077
+
+id: T-0077
+feature: F-008 Command line + F-010 Scenario bundles (test stability)
+component: simulator-integration-test
+tags: flake, tests, load
+blocked-by: []
+created: 2026-10-23
+updated: 2026-10-23
+
+**Make `ScenarioRunSmokeTest` and `UpCommandTest` reliable: a traded-count mismatch, and fixed timings under load**
+
+Found in T-0075's 10 consecutive `mvn -pl simulator-integration-test -am verify` runs (2026-10-22 to 23, logs in `runs/t0075/`, git-ignored), three of which failed in tests other than the one T-0075 changed. (1) v02, load average 14 to 9: `ScenarioRunSmokeTest.runsABoundedScenarioToItsDurationAndLeavesCleanly`, line 104, "everything the takers traded, they traded with the maker": the maker's summary said 62 fills and 2,120 shares, the momentum and noise agents' 21 + 43 fills and 580 + 1,610 shares, while the positions (-180, +10, +170) net to zero. Either the two takers traded 35 shares with each other (the momentum agent sends IOC limits and the noise agent market orders, so neither should rest, unless the market rests a market order's remainder), or the maker missed one buy and one sell report. (2) v07, load rising to 55 from other work on the machine: `aSessionDroppedByTheMarketDoesNotFailTheRun`, line 183, "the market had the session to drop": the test drops `SIM_AGENT1.OE` at a fixed 2 s after starting the run, before the agent had logged on. (3) v08, the same load: `UpCommandTest.aStopEndsAnOpenEndedRunInOrder` and `aFailedLogonStopsTheMarket`: the launched market was not ready within 60 s; its web context alone took 25 to 29 s to start.
+
+Acceptance criteria:
+- [ ] The v02 mismatch's cause is found, from a run that reproduces it with each fill's counterparty or ClOrdID logged: a trade between the takers (then the assertion is corrected to what the scenario allows), or a fill report the maker did not count (then that is fixed, in the simulator or filed against the market in market-requests.md)
+- [ ] `aSessionDroppedByTheMarketDoesNotFailTheRun` drops the session once the agent holds it, not at a fixed time
+- [ ] `UpCommandTest`'s launched markets have a ready timeout that a loaded machine meets, or the tests wait on readiness some other way; the reason for the value is stated
 - [ ] 10 consecutive runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded
 - [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
 
