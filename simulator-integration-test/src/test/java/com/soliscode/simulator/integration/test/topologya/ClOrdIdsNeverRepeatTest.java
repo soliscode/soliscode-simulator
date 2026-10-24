@@ -226,6 +226,11 @@ final class ClOrdIdsNeverRepeatTest {
         }
 
         @Override
+        public boolean awaitDisconnected() {
+            return link.awaitDisconnected();
+        }
+
+        @Override
         public void close() {
             link.close();
         }

@@ -94,6 +94,11 @@ public final class ArtioMarketLink implements MarketLink {
     }
 
     @Override
+    public boolean awaitDisconnected() {
+        return bootstrap.awaitLogouts();
+    }
+
+    @Override
     public void close() {
         bootstrap.close();
     }

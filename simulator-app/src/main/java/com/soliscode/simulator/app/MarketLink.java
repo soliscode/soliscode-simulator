@@ -34,6 +34,19 @@ public interface MarketLink extends AutoCloseable {
         // Nothing to report.
     }
 
+    /**
+     * Wait until every session of the connectors the caller has
+     * disconnected has closed: the market answered its {@code Logout},
+     * or the link gave up on it. Nothing more reaches the agents'
+     * mailboxes from those sessions after this returns (T-0077). A link
+     * whose sessions close as they are disconnected returns at once.
+     *
+     * @return {@code true} if every one has closed
+     */
+    default boolean awaitDisconnected() {
+        return true;
+    }
+
     /** Release everything the link holds. Connectors are disconnected by the caller first. */
     @Override
     void close();

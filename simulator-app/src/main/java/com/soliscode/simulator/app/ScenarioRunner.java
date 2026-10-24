@@ -16,9 +16,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agents.core.OpenOrder;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.config.Deployment;
@@ -112,7 +114,8 @@ public final class ScenarioRunner {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final FillTally tally = new FillTally(kernel);
             tape = reporting == null ? null : tape(scenario, tally, scheduler, reporting);
-            final MailboxSink sink = tape == null ? tally : tape;
+            final FinalReports finals = new FinalReports(tape == null ? tally : tape);
+            final MailboxSink sink = finals;
             final List<String> names = options.sessionNames().apply(scenario);
             final int[] next = {0};
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
@@ -153,16 +156,24 @@ public final class ScenarioRunner {
             observer.stopping();
 
             local.fundamentals().stop();
+            finals.arm();
             stopAgents(kernel, local.members());
             final ScenarioRunException why = lost.get();
             if (why != null) {
                 throw why;
             }
+            awaitFinalReports(finals, scenario, local.members());
+            // The summary is taken once the sessions are logged out (T-0077). A trade's two reports
+            // come on two sessions, at moments of their own: taken sooner, it could count one side of
+            // the last trade and not the other.
+            disconnect(connectors);
+            if (!link.awaitDisconnected()) {
+                LOG.warn("Scenario {}: a session was still open after its logout timeout; the summary may not "
+                        + "count every fill", scenario.id());
+            }
             return summarise(scenario, local, tally, pacing, stopped);
         } finally {
-            for (final MarketConnector connector : connectors) {
-                quietly("disconnect " + connector.agentId().value(), connector::disconnect);
-            }
+            disconnect(connectors);
             // Once the sessions are logged out, so that it counts every fill the summary does, and
             // before the link closes, which a dead FIX runtime can keep from returning.
             final MarketTape ended = tape;
@@ -180,6 +191,56 @@ public final class ScenarioRunner {
      * its working orders in its stop handler, and those cancels must be
      * on the wire before its sessions are logged out.
      */
+    /** Log out the connectors not yet logged out; each is disconnected once, however the run ends. */
+    private static void disconnect(final List<MarketConnector> connectors) {
+        for (final MarketConnector connector : connectors) {
+            quietly("disconnect " + connector.agentId().value(), connector::disconnect);
+        }
+        connectors.clear();
+    }
+
+    /**
+     * Wait for the final report of every order whose report was due when
+     * its agent stopped: those the agents cancelled, as they do when they
+     * stop, and those the market had said were finished (T-0077). FIX
+     * obliges a market to answer a cancel, but a market can answer a
+     * {@code Logout} before sending reports already due, so logging out
+     * first can lose them, and with them a run's last fills. The wait is
+     * as long as an agent gives a final report before it counts the order
+     * as stranded, or the stop timeout if that is shorter: a market can
+     * say an order is finished and never send the report (the sibling
+     * market's T-0273). Orders the agent already counts as stranded are
+     * not waited for. An agent that has not stopped is not read: its state
+     * is its own until it has.
+     */
+    private void awaitFinalReports(final FinalReports finals, final Scenario scenario, final List<Member> members) {
+        final List<ClOrdId> due = new ArrayList<>();
+        for (final Member member : members) {
+            final TradingAgent agent = member.agent();
+            if (hasStopped(agent)) {
+                for (int i = 0; i < agent.openOrderCount(); i++) {
+                    final OpenOrder order = agent.openOrder(i);
+                    if (order.isFinalReportDue() && !agent.isStranded(order)) {
+                        due.add(order.clOrdId());
+                    }
+                }
+            }
+        }
+        final long patience = Math.min(options.stopTimeoutNanos(), TradingAgent.FINAL_REPORT_PATIENCE_NANOS);
+        final long deadline = System.nanoTime() + patience;
+        due.removeIf(finals::isAnswered);
+        while (!due.isEmpty()) {
+            if (System.nanoTime() - deadline > 0L) {
+                LOG.warn("Scenario {}: the market had not sent the final report of {} order(s), {} among them, "
+                        + "{} ms after the agents stopped; logging out regardless", scenario.id(), due.size(),
+                        due.get(0).value(), patience / 1_000_000L);
+                return;
+            }
+            LockSupport.parkNanos(STOP_POLL_NANOS);
+            due.removeIf(finals::isAnswered);
+        }
+    }
+
     private void stopAgents(final AgentKernel kernel, final List<Member> members) {
         for (final Member member : members) {
             kernel.requestStop(member.agent().id(), "scenario-end");

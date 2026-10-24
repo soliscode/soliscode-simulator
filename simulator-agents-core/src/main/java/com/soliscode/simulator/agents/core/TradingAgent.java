@@ -65,14 +65,16 @@ public abstract class TradingAgent extends Agent {
     /** Returned by price queries when there is no such price. */
     public static final long NO_PRICE = Long.MIN_VALUE;
 
-    /** Book levels kept per side for each instrument. */
-    protected static final int MAX_DEPTH = 10;
-
     /**
      * How long, in simulated time, an order may wait for the report
-     * that finished it before it counts as stranded.
+     * that finished it before it counts as stranded. A run waits as long,
+     * of wall-clock time, for the final reports of the orders its agents
+     * cancelled as they stopped (T-0077).
      */
-    protected static final long FINAL_REPORT_PATIENCE_NANOS = 2_000_000_000L;
+    public static final long FINAL_REPORT_PATIENCE_NANOS = 2_000_000_000L;
+
+    /** Book levels kept per side for each instrument. */
+    protected static final int MAX_DEPTH = 10;
 
     private static final Logger LOG = LoggerFactory.getLogger(TradingAgent.class);
 

@@ -10,7 +10,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
@@ -145,10 +147,6 @@ final class TopologyAFixture implements AutoCloseable {
      */
     static TopologyAFixture startWithoutConnectors(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
                                                    final String... extraMarketArgs) {
-        final int oePort = FreePort.allocate();
-        final int mdPort = FreePort.allocate();
-        final int dcPort = FreePort.allocate();
-        LOG.info("Topology A fixture: OE port={} MD port={} DC port={}", oePort, mdPort, dcPort);
 
         // application-topology-a.yml lives at the root of this module's
         // test classpath; Spring loads it automatically on top of the
@@ -162,23 +160,27 @@ final class TopologyAFixture implements AutoCloseable {
             market = new SpringApplicationBuilder(MarketApplication.class)
                     .profiles("topology-a")
                     .web(WebApplicationType.NONE)
-                    .run(marketArgs(oePort, mdPort, dcPort, venue, extraMarketArgs));
+                    .run(marketArgs(venue, extraMarketArgs));
         } catch (final RuntimeException e) {
             deleteQuietly(venue);
             throw e;
         }
 
+        final Map<String, String> ready;
         try {
             // Open the market so submitted orders book / match instead of
             // rejecting with "Market not open for trading".
             market.getBean(MarketStateManager.class).open();
-            awaitReady(venue.resolve(READY_FILE));
+            ready = awaitReady(venue.resolve(READY_FILE));
         } catch (final RuntimeException e) {
             closeQuietly("market context", market::close);
             deleteQuietly(venue);
             throw e;
         }
 
+        final int oePort = Integer.parseInt(ready.get("order-entry-port"));
+        final int mdPort = Integer.parseInt(ready.get("market-data-port"));
+        LOG.info("Topology A fixture: OE port={} MD port={} DC port={}", oePort, mdPort, ready.get("drop-copy-port"));
         final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(bootstrapConfig);
         try {
             return new TopologyAFixture(market, bootstrap, oePort, mdPort, venue);
@@ -196,13 +198,14 @@ final class TopologyAFixture implements AutoCloseable {
      * under {@code venue},
      * which the fixture removes when it closes (releases 1.0.4, 1.0.7).
      */
-    private static String[] marketArgs(final int oePort, final int mdPort, final int dcPort, final Path venue,
-                                       final String... extra) {
+    private static String[] marketArgs(final Path venue, final String... extra) {
         final List<String> args = new ArrayList<>(List.of(
                 "--spring.main.banner-mode=off",
-                "--market.order-entry.port=" + oePort,
-                "--market.market-data.port=" + mdPort,
-                "--market.drop-copy.port=" + dcPort,
+                // Port 0: the market binds free ports and gives them in its readiness file. A port found free
+                // beforehand can be taken before the market binds it, as one was under load (T-0077).
+                "--market.order-entry.port=0",
+                "--market.market-data.port=0",
+                "--market.drop-copy.port=0",
                 "--market.readiness-file=" + venue.resolve(READY_FILE),
                 "--market.work-dir=" + venue.resolve("work"),
                 "--market.eod.output-dir=" + venue.resolve("eod"),
@@ -369,12 +372,18 @@ final class TopologyAFixture implements AutoCloseable {
 
     /**
      * Whether the market holds a registered order-entry session of the
-     * given client, without disturbing it.
+     * given client that is still connected, without disturbing it. The
+     * market can register a session whose connection has already closed,
+     * and keep it registered (M-18, T-0077): registered alone, it is
+     * not one the simulator left open.
      *
      * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
      */
     boolean marketHasOrderEntrySession(final String clientCompId) {
-        return marketContext.getBean(ArtioMarketAcceptor.class).isSessionRegistered(MARKET_COMP_ID, clientCompId);
+        final ArtioMarketAcceptor acceptor = marketContext.getBean(ArtioMarketAcceptor.class);
+        return acceptor.isSessionRegistered(MARKET_COMP_ID, clientCompId)
+                && acceptor.idToSessionMap().values().stream().anyMatch(session ->
+                        clientCompId.equals(session.compositeKey().remoteCompId()) && session.isConnected());
     }
 
     /**
@@ -496,11 +505,31 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /** Wait for the market to say it takes logons: its readiness file, not its ports opening. */
-    private static void awaitReady(final Path readyFile) {
-        Awaitility.await("market ready (" + readyFile + ")")
+    /** The readiness file's lines, by key, once it says the market is ready and gives the ports it bound. */
+    private static Map<String, String> awaitReady(final Path readyFile) {
+        return Awaitility.await("market ready (" + readyFile + ")")
                 .atMost(30, TimeUnit.SECONDS)
                 .pollInterval(50, TimeUnit.MILLISECONDS)
-                .until(() -> Files.exists(readyFile));
+                .until(() -> readiness(readyFile), ready -> "true".equals(ready.get("ready"))
+                        && ready.containsKey("order-entry-port") && ready.containsKey("market-data-port"));
+    }
+
+    private static Map<String, String> readiness(final Path readyFile) {
+        final Map<String, String> values = new HashMap<>();
+        try {
+            if (Files.isRegularFile(readyFile)) {
+                for (final String line : Files.readAllLines(readyFile, StandardCharsets.UTF_8)) {
+                    final int equals = line.indexOf('=');
+                    if (equals > 0) {
+                        values.put(line.substring(0, equals).trim(), line.substring(equals + 1).trim());
+                    }
+                }
+            }
+        } catch (final IOException e) {
+            // Being written: read it again on the next poll.
+            values.clear();
+        }
+        return values;
     }
 
     private static void deleteQuietly(final Path directory) {

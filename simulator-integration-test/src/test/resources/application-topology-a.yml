@@ -21,8 +21,8 @@
 # as wire prices, so a tick-size of 10000 is one simulator tick, and
 # AAPL and MSFT trade from 1 to 1,000 ticks.
 #
-# Ports default to 0 here; the smoke test overrides them with Spring
-# properties allocated via ServerSocket(0) at @BeforeEach time.
+# Ports are 0: the market binds free ports, and the fixture reads them
+# from the market's readiness file (T-0077).
 
 market:
   config:

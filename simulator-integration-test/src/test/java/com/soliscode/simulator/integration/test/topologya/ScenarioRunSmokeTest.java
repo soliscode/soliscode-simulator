@@ -9,7 +9,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -23,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.StopSignal;
 import com.soliscode.simulator.cli.SimulatorCli;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
@@ -40,6 +45,8 @@ final class ScenarioRunSmokeTest {
     private static final Logger LOG = LoggerFactory.getLogger(ScenarioRunSmokeTest.class);
     private static final Pattern FILLS = Pattern.compile("fills=(\\d+)");
     private static final Pattern TRADED = Pattern.compile("traded=(\\d+)");
+    /** How long a run's agents may take to log on, with room for a loaded machine. */
+    private static final long SESSIONS_OPEN_WITHIN_SECONDS = 60L;
 
     @TempDir
     private Path directory;
@@ -82,8 +89,10 @@ final class ScenarioRunSmokeTest {
         final TopologyAFixture f = fixture;
         assertThat(f).isNotNull();
 
+        final Queue<String> reports = ObservedMarketLink.newRecord();
         final long started = System.nanoTime();
-        final int status = run(f, scenarioFile("scenarios/short-run.yaml"), new StopSignal());
+        final int status = run(f, scenarioFile("scenarios/short-run.yaml"), new StopSignal(),
+                ObservedMarketLink.observing(reports, agent -> { }));
         final double wallSeconds = (System.nanoTime() - started) / 1e9;
         final String printed = out.toString(StandardCharsets.UTF_8);
         LOG.info("Run-command smoke: exit={} wall={}s output:\n{}{}", status, String.format("%.1f", wallSeconds),
@@ -98,10 +107,6 @@ final class ScenarioRunSmokeTest {
                 .contains("SIM_AGENT2").contains("momentum[0]")
                 .contains("SIM_AGENT3").contains("noise[0]");
         assertThat(totalFills(printed)).as("fill reports across the three agents").isPositive();
-        final long[] traded = tradedQuantities(printed);
-        assertThat(traded).hasSize(3);
-        assertThat(traded[0]).as("everything the takers traded, they traded with the maker")
-                .isEqualTo(traded[1] + traded[2]);
         // The report (F-010 R-08), in the run's own directory; its trades count each trade once.
         final Path run;
         try (Stream<Path> runs = Files.list(directory.resolve("runs"))) {
@@ -112,6 +117,11 @@ final class ScenarioRunSmokeTest {
         assertThat(report.get(0)).startsWith("from_s,to_s,symbol,observed,trades,volume,");
         assertThat(report).hasSize(2);
         final String[] aapl = report.get(1).split(",", -1);
+        final long[] traded = tradedQuantities(printed);
+        assertThat(traded).hasSize(3);
+        assertThat(traded[0]).as("everything the takers traded, they traded with the maker; the market's trades: %s "
+                + "in %s, and the reports each agent was given:%n%s", aapl[5], aapl[4], String.join("\n", reports))
+                .isEqualTo(traded[1] + traded[2]);
         assertThat(aapl[2]).isEqualTo("AAPL");
         assertThat(aapl[3]).isEqualTo("true");
         assertThat(Long.parseLong(aapl[4]) * 2).as("trades, against the fill reports the summary counts")
@@ -165,19 +175,32 @@ final class ScenarioRunSmokeTest {
                     connect_to: { host: 127.0.0.1, port_a: %d, port_b: %d }
                 """.formatted(f.orderEntryPort(), f.marketDataPort()));
         final StopSignal stop = new StopSignal();
+        final CountDownLatch holding = new CountDownLatch(1);
         final boolean[] dropped = new boolean[1];
+        // Dropped once the agent holds its sessions, however long logging on takes (T-0077): at a fixed
+        // time it could still be logging on, on a loaded machine.
         final Thread operator = new Thread(() -> {
-            pause(2_000_000_000L);
-            dropped[0] = f.dropSessionFromMarket("SIM_AGENT1.OE");
-            pause(6_000_000_000L);
-            stop.request();
+            try {
+                if (holding.await(SESSIONS_OPEN_WITHIN_SECONDS, TimeUnit.SECONDS)) {
+                    dropped[0] = f.dropSessionFromMarket("SIM_AGENT1.OE");
+                    pause(6_000_000_000L);
+                }
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                stop.request();
+            }
         }, "operator");
         operator.start();
 
         final int status = SimulatorCli.execute(
                 new String[] {"run", scenarioFile("scenarios/agent-behaviours.yaml").toString(), deployment.toString(),
                         "--runs", directory.resolve("runs").toString()},
-                print(out), print(err), stop, ArtioMarketLink::connect);
+                print(out), print(err), stop, ObservedMarketLink.observing(ObservedMarketLink.newRecord(), agent -> {
+                    if ("SIM_AGENT1".equals(agent.value())) {
+                        holding.countDown();
+                    }
+                }));
         joinQuietly(operator);
 
         assertThat(dropped[0]).as("the market had the session to drop").isTrue();
@@ -242,12 +265,17 @@ final class ScenarioRunSmokeTest {
     }
 
     private int run(final TopologyAFixture f, final Path scenario, final StopSignal stop) {
+        return run(f, scenario, stop, ArtioMarketLink::connect);
+    }
+
+    private int run(final TopologyAFixture f, final Path scenario, final StopSignal stop,
+                    final Function<ArtioMarketLink.Address, MarketLink> markets) {
         return SimulatorCli.execute(
                 new String[] {"run", scenario.toString(), "--host", "127.0.0.1",
                         "--oe-port", Integer.toString(f.orderEntryPort()),
                         "--md-port", Integer.toString(f.marketDataPort()), "--runs",
                         directory.resolve("runs").toString()},
-                print(out), print(err), stop, ArtioMarketLink::connect);
+                print(out), print(err), stop, markets);
     }
 
     /** Copy a scenario from the test classpath to a file, since the command takes a path. */

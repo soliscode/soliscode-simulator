@@ -212,6 +212,11 @@ final class OrderTracker {
             return pendingRequestId != null || awaitingFinalReport;
         }
 
+        @Override
+        public boolean isFinalReportDue() {
+            return (pendingRequestId != null && !pendingIsReplace) || awaitingFinalReport;
+        }
+
         int instrumentIndex() {
             return instrumentIndex;
         }

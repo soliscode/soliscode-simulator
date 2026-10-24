@@ -287,6 +287,8 @@ final class TopologyAEmbeddedMarketSmokeTest {
 }
 ```
 
+Since T-0077 `TopologyAFixture` gives the market port 0 for order entry, market data, and drop copy, and reads the ports it bound from its readiness file. A port found free with `FreePort` beforehand was once taken before the market bound it, under load, and the market-data logon failed.
+
 ### Market-data smoke
 
 `NoiseAgent` takes an optional `MarketDataSubscriptionRequest`. When one is supplied it calls `connector.subscribe(...)` from `onStart` and counts the `MarketDataEvent`s delivered to `onMarketData`, exposing `receivedMarketData()` and `lastMarketData()`. The events do not influence its orders.

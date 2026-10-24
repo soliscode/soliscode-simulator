@@ -66,7 +66,7 @@ The third exists because the market can report a fill under the id of a request 
 
 A `TrackedOrder` returns to a pool when its order closes, and the working orders are also held in a dense array for iteration by index. An `OpenOrder` view is therefore live while the order works and must not be kept after `onOrderClosed`.
 
-An order is "not to be touched" (`hasPendingRequest()`) while a request is in flight, and also once a cancel reject has said it is already finished but the report that finished it has not arrived. That second case is real: the market's reject and its fill report come from different components, and in the smoke the reject often arrives first.
+An order is "not to be touched" (`hasPendingRequest()`) while a request is in flight, and also once a cancel reject has said it is already finished but the report that finished it has not arrived. That second case is real: the market's reject and its fill report come from different components, and in the smoke the reject often arrives first. `isFinalReportDue()` is narrower: a cancel in flight, or that second case, but not a replace in flight, which leaves the order working. A run waits for the final reports of such orders before logging its sessions out (F-008, T-0077).
 
 The wait is bounded. `TradingAgent.isStranded(order)` is true once an order has awaited its final report for `FINAL_REPORT_PATIENCE_NANOS`, two simulated seconds. This too is real: the F-006 smoke met a market defect in which the market refuses every request for an order as "already terminal" while the order is still resting in its book, so no final report ever comes. A stranded order stays in the tracker. `LiquidityProviderAgent` treats a stranded quote as no quote, and posts a new one beside it.
 

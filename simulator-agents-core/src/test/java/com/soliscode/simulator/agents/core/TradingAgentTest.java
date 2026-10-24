@@ -147,6 +147,7 @@ final class TradingAgentTest {
         final ClOrdId cancelId = connector.last().id();
         assertThat(connector.cancels().get(0).origClOrdId()).isEqualTo(orderId);
         assertThat(order.hasPendingRequest()).isTrue();
+        assertThat(order.isFinalReportDue()).as("a cancel is answered by the order's final report").isTrue();
         assertThat(agent.openOrderCount()).as("still working until confirmed").isEqualTo(1);
 
         agent.onExecutionReport(Events.cancelled(cancelId, orderId, Side.BUY));
@@ -176,6 +177,7 @@ final class TradingAgentTest {
 
         assertThat(agent.openOrderCount()).isEqualTo(1);
         assertThat(order.hasPendingRequest()).isFalse();
+        assertThat(order.isFinalReportDue()).as("refused, so working again").isFalse();
         assertThat(agent.cancelOrder(order)).as("free to try again").isTrue();
     }
 
@@ -197,6 +199,7 @@ final class TradingAgentTest {
         final OpenOrder order = agent.buy(100, 50);
         final ClOrdId id = order.clOrdId();
         agent.replaceOrder(order, 150, 52);
+        assertThat(order.isFinalReportDue()).as("a replace in flight leaves the order working").isFalse();
         final int sentSoFar = connector.sent().size();
 
         // The order filled as the replace went out. The market's reject comes from
@@ -206,6 +209,7 @@ final class TradingAgentTest {
         assertThat(agent.openOrderCount()).as("kept until the report that finished it arrives").isEqualTo(1);
         assertThat(agent.ordersGoneAtMarket()).isZero();
         assertThat(order.hasPendingRequest()).as("not to be touched meanwhile").isTrue();
+        assertThat(order.isFinalReportDue()).as("the report that finished it is on its way").isTrue();
         assertThat(agent.cancelOrder(order)).isFalse();
         assertThat(agent.replaceOrder(order, 150, 52)).isFalse();
         assertThat(connector.sent()).hasSize(sentSoFar);
