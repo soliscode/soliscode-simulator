@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.app.market.MarketProcess;
+import com.soliscode.simulator.app.market.MarketSettings;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.BundleLoader;
 import com.soliscode.simulator.config.Deployment;
@@ -23,8 +24,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * market from a release starts the release the build tests against
  * ({@code market.version}), and that release's jar is installed (T-0057).
  * So moving the build to a new release of the market fails here until
- * the bundles move with it. The bundles are found, not named (F-010
- * AC-11).
+ * the bundles move with it. And each such bundle sets every setting of
+ * that release, or names it as left out (T-0079), so moving to a new
+ * release lists here the settings that are new and gone. The bundles are
+ * found, not named (F-010 AC-11).
  */
 final class BundleReleasesTest {
 
@@ -47,6 +50,32 @@ final class BundleReleasesTest {
                 }
             }
         }
+        assertThat(found).isEmpty();
+    }
+
+    /**
+     * Every bundle that launches the market sets every setting the
+     * launched release lists, or names it as left out with the reason
+     * (T-0079), as {@code validate} and {@code up} check.
+     */
+    @Test
+    void everyBundleThatLaunchesTheMarketSetsEverySetting() throws IOException {
+        final List<String> found = new ArrayList<>();
+        int launching = 0;
+        try (Stream<Path> entries = Files.list(repositoryRoot().resolve("scenarios"))) {
+            for (final Path directory : entries.filter(BundleLoader::isBundle).sorted().toList()) {
+                final Bundle bundle = BundleLoader.load(directory);
+                final Deployment.MarketLaunch launch = bundle.deployment().launch();
+                if (launch == null) {
+                    continue;
+                }
+                launching++;
+                final Path settings = bundle.marketSettings();
+                MarketSettings.refusals(settings == null ? null : Files.readString(settings), launch)
+                        .forEach(refusal -> found.add(directory.getFileName() + ": market.yaml: " + refusal));
+            }
+        }
+        assertThat(launching).as("bundles that launch the market").isPositive();
         assertThat(found).isEmpty();
     }
 

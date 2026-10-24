@@ -4,6 +4,41 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0079
+
+id: T-0079
+feature: F-010 Scenario bundles (market settings)
+component: simulator-config + simulator-app + scenarios + docs
+tags: bundles, market, configuration, defaults
+blocked-by: []
+created: 2026-10-23
+updated: 2026-10-23
+
+**Pin every market setting in a bundle's `market.yaml`, rather than relying on the market's defaults**
+
+The user asked on 2026-10-23 that each market's YAML configuration set every property explicitly, rather than rely on the market's defaults, which might change. NASDAQ Mini's `market.yaml` sets 13 keys (queues, the order pool, resting orders, risk limits out of the way); everything else, from matching rules to market-data depth, rate limits and the end of day, is whatever the launched release defaults to. A release that changes a default changes the bundle's market without any file of the bundle changing. The release's own `application.yml` (in its boot jar) holds some defaults; others are in the market's code.
+
+Started 2026-10-23 and stopped at the first criterion, for want of a list of the market's settings. On 0.1.19:
+- no `spring-configuration-metadata.json` in any jar;
+- `/actuator/configprops`, with the actuator switched on by launch flags (`--management.endpoints.web.exposure.include=configprops`, `--management.endpoint.configprops.show-values=always`), lists about 130 bound settings, each with its value's origin: the settings file, the release's `application.yml`, or none, which means a default in code. That is usable as a runtime check. But it omits null-valued settings and the roughly 100 keys read in code with `@Value`, `getProperty`, and `@ConditionalOnProperty` (see M-17).
+
+**The user decided (2026-10-23):**
+- The market project publishes every setting with its type, default, and description in each release: filed as the market's T-0277, M-17. This task builds on that list, and is blocked until a release has it.
+- The defaults `MarketConfiguration` writes beneath `market.yaml` move into each bundle's `market.yaml`: the feature-catalog import, the `CONTINUOUS` trading schedule, and the risk limits out of the way. The simulator then writes only what it derives: instruments, firms, sessions, ports, and files.
+
+Unblocked 2026-10-23 by the market's release 0.1.22, which publishes the list (and 0.1.21, which answers M-15).
+
+Acceptance criteria:
+- [x] The set of settings a launched market reads is taken from the list the market publishes with the release the build tests against (M-17, the market's T-0277), and the build moves to that release
+- [x] The defaults `MarketConfiguration` writes beneath `market.yaml` (the feature-catalog import, the trading schedule, the risk limits) move into the bundles, and the simulator writes only what it derives (the user's decision, 2026-10-23)
+- [x] NASDAQ Mini's `market.yaml` sets every one of them explicitly, each with its value and, where it is not obvious, why; settings that do not apply to a bundle's market (for example another topology's) are named as left out, and why
+- [x] A check fails when a bundle that launches a market leaves a setting unset: in `validate`, in `up` before the market starts, and in a test over every bundle in `scenarios/`, without naming any bundle in code (F-010's rule); a setting the release does not know is refused as before
+- [x] Moving to a new market release says which settings are new or gone, so that each bundle is brought up to date on purpose; build-and-test.md's steps for a new release include it
+- [x] F-010's requirements and design say the rule, the check, and how it was established
+- [x] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+Outcome (2026-10-23): The build and NASDAQ Mini moved to market release 0.1.22 (`market.version`, `launch.release`; Spring Boot 4.1.1 in both), which publishes every setting it reads in `META-INF/market-settings.json` in its jar (389 settings). `MarketSettings` (simulator-app) reads that list from the jar a bundle's deployment launches, not from a build dependency, and checks `market.yaml` against it: every listed setting is set under `market:`, written by the simulator, or named under a new `left-out:` mapping with the reason (a key, `{n}` included, or a prefix ending `.*`); a setting the release lacks, a null value, a left-out name that covers nothing, and a key both set and left out are refused, each named, with the release's default for one not set. A jar with no list is refused. `validate`, `up` (before the market starts), and the `serve` service's bundle list all apply it through `MarketSettings.refusals`; `validate` on a good bundle reports the coverage ("every one of market 0.1.22's 389 settings: 194 set, 186 left out, 9 written by the simulator" for NASDAQ Mini). `MarketConfiguration` no longer writes defaults of its own: the feature-catalog import, the continuous schedule, and the risk limits are in NASDAQ Mini's `market.yaml`, and the simulator writes only what it derives; `sessions` is no longer owned whole, only `sessions.list` and `sessions.acceptor-comp-id`, so a bundle can set the rest. NASDAQ Mini's `market.yaml` was drafted from the list (the release's defaults, its own 13 settings, and the three the simulator used to supply) and commented where a value is not obvious; it leaves out other topologies' settings, switched-off features' settings by prefix (the switch itself set), settings with no default whose absence is what is wanted, ports and paths, and settings bound but read by nothing and without a default (the market's T-0279). Checked to change nothing: 0.1.22 started with the old and the new configuration, its `env` and `configprops` endpoints compared; every differing key was absent before and is now the release's default, and the seven bound properties that differed were 0 or false before in ways the market reads as the same (its admin switch matches a missing key; 0 is read as 20, 5, 256; the other three are read only when drop copy or RFQ is on). A 40 s scale run of the bundle traded 97 of 100 symbols. Tests: `MarketSettingsTest` (new), `MarketConfigurationTest`, `SimulatorCliTest` (a jar holding a small list; `validate` and `up` refuse an unset setting and an unreadable jar), `UpCommandTest.aBundleThatLeavesAMarketSettingUnsetStartsNothing`, and `BundleReleasesTest.everyBundleThatLaunchesTheMarketSetsEverySetting`; the tests' launching bundles take a full `market.yaml` from the resource `market/market.yaml`. `BundlesNotNamedInCodeTest` read `META-INF` as NASDAQ Mini's symbol META; its symbol pattern now needs a symbol not joined to a word or a hyphen, tested both ways. Docs: F-010 R-06a, AC-12, the design's "Every setting given", R-02 and an edge case; api-contracts 5.3, a new 5.4, and 5.5; build-and-test's steps for moving to a new release; market-requests M-15 and M-17 answered, the releases table to 0.1.22, and the market's known burst problem (its T-0273); architecture, dependency-management, F-009, CLAUDE.md and AGENTS.md. T-0082's third criterion is annotated: the move to 0.1.22 is done, F-003 is left to it. Install gate 0 ErrorProne findings; `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passed, 54 integration tests. Logs in `runs/t0079/` (git-ignored).
+
 ### T-0078
 
 id: T-0078

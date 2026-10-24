@@ -24,16 +24,14 @@ import com.soliscode.simulator.config.Scenario;
  * R-06), in the market's own format. This is the one class that knows
  * that format: a change of it is a change here.
  *
- * <p>The file has three layers, each overriding the one before:
+ * <p>The file has two parts:
  *
  * <ol>
- *   <li><b>defaults</b> a run needs and the market does not give: the
- *       market's feature catalog, continuous trading with no daily
- *       schedule (market release 1.0.5), and risk limits out of the
- *       way, since no scenario tests them yet;</li>
- *   <li><b>the bundle's {@code market.yaml}</b>, passed through, which
- *       may change any of those defaults;</li>
- *   <li><b>what the simulator owns</b>: the instruments, from the
+ *   <li><b>the bundle's {@code market.yaml}</b>, passed through. It sets
+ *       every setting the market reads, or names it as left out ({@link
+ *       MarketSettings}, T-0079): the simulator adds no settings of its
+ *       own choosing, so the market is what the bundle says;</li>
+ *   <li><b>what the simulator derives</b>: the instruments, from the
  *       scenario; a firm with an order-entry session for each agent and
  *       a market-data session for each, named as the deployment names
  *       them; the acceptor's CompID; the ports; and the readiness file
@@ -41,6 +39,9 @@ import com.soliscode.simulator.config.Scenario;
  *       these ({@link #refusals}): there would be two sources for one
  *       fact.</li>
  * </ol>
+ *
+ * <p>{@code market.yaml}'s {@value MarketSettings#LEFT_OUT} part, which
+ * names the settings it leaves out, is not passed on.
  *
  * <p>Every string is written quoted. The market reads YAML 1.1, in which
  * a bare {@code YES}, {@code NO}, and a few other words are booleans,
@@ -57,10 +58,6 @@ public final class MarketConfiguration {
     /** The highest price an instrument may trade at, in the simulator's ticks: $1,000,000 at a cent. */
     static final long MAX_PRICE_TICKS = 100_000_000L;
     static final long MAX_ORDER_QUANTITY = 100_000_000L;
-    private static final String NO_LIMIT = "4000000000000000000";
-    private static final List<String> RISK_LIMITS = List.of("max-net-long-position", "max-net-short-position",
-            "max-gross-position", "max-daily-qty", "max-daily-notional", "max-open-exposure",
-            "max-firm-open-exposure", "max-order-notional");
     private static final int HEARTBEAT_SECONDS = 30;
 
     /**
@@ -70,7 +67,8 @@ public final class MarketConfiguration {
     private static final Map<String, String> OWNED = Map.of(
             "instruments", "the scenario's instruments",
             "firms", "the scenario's agents and the deployment's session names",
-            "sessions", "the scenario's agents and the deployment's session names",
+            "sessions.list", "the scenario's agents and the deployment's session names",
+            "sessions.acceptor-comp-id", "the deployment's comp_id",
             "order-entry.port", "the deployment, or 0 for a port the market chooses",
             "market-data.port", "the deployment, or 0 for a port the market chooses",
             "drop-copy.port", "0, for a port the market chooses",
@@ -85,10 +83,18 @@ public final class MarketConfiguration {
 
     private MarketConfiguration() { }
 
+    /** The keys the simulator writes, in full: {@code market.instruments} and the rest. */
+    static List<String> ownedKeys() {
+        return OWNED.keySet().stream().map(key -> "market." + key).sorted().toList();
+    }
+
     /**
      * What is wrong with a bundle's {@code market.yaml} as settings to
-     * pass through: anything but one {@code market:} mapping, and any
-     * key the simulator derives. Empty if nothing is.
+     * pass through: anything but one {@code market:} mapping and the
+     * {@value MarketSettings#LEFT_OUT} mapping of names to reasons, and
+     * any key the simulator derives. Empty if nothing is. Whether it
+     * covers every setting of a release is {@link MarketSettings}'s
+     * check.
      *
      * @param marketYaml the file's text
      */
@@ -109,8 +115,21 @@ public final class MarketConfiguration {
         }
         for (final Iterator<String> keys = root.fieldNames(); keys.hasNext(); ) {
             final String key = keys.next();
-            if (!"market".equals(key)) {
+            if (!"market".equals(key) && !MarketSettings.LEFT_OUT.equals(key)) {
                 refusals.add(key + ": only market: settings are passed to the market");
+            }
+        }
+        final JsonNode leftOut = root.path(MarketSettings.LEFT_OUT);
+        if (!leftOut.isMissingNode()) {
+            if (!leftOut.isObject()) {
+                refusals.add(MarketSettings.LEFT_OUT + ": must be a mapping of settings to why each is left out");
+            } else {
+                for (final Iterator<Map.Entry<String, JsonNode>> names = leftOut.fields(); names.hasNext(); ) {
+                    final Map.Entry<String, JsonNode> name = names.next();
+                    if (!name.getValue().isTextual()) {
+                        refusals.add(MarketSettings.LEFT_OUT + ": " + name.getKey() + ": must be the reason, as text");
+                    }
+                }
             }
         }
         final JsonNode market = root.path("market");
@@ -158,14 +177,7 @@ public final class MarketConfiguration {
         Objects.requireNonNull(readinessFile, "readinessFile");
         Objects.requireNonNull(workDirectory, "workDirectory");
         final ObjectNode root = NODES.objectNode();
-        root.putObject("spring").putObject("config").put("import", "classpath:application-features-full.yml");
         final ObjectNode market = root.putObject("market");
-        market.putObject("trading-schedule").put("mode", "CONTINUOUS");
-        final ObjectNode risk = market.putObject("risk");
-        for (final String limit : RISK_LIMITS) {
-            risk.put(limit, Long.parseLong(NO_LIMIT));
-        }
-
         if (marketYaml != null) {
             final List<String> refusals = refusals(marketYaml);
             if (!refusals.isEmpty()) {
@@ -190,7 +202,7 @@ public final class MarketConfiguration {
             session(firm.putArray("sessions").addObject(), name + ".OE").put("allowed-instruments", "*");
             session(marketData.addObject(), name + ".MD").put("session-type", "MARKET_DATA");
         }
-        final ObjectNode sessions = market.putObject("sessions");
+        final ObjectNode sessions = market.withObjectProperty("sessions");
         sessions.put("acceptor-comp-id", marketCompId);
         sessions.set("list", marketData);
         root.putObject("server").put("port", ports.web());

@@ -688,7 +688,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
 | `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
-| | `release` | three numbers, `0.1.19` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
+| | `release` | three numbers, `0.1.22` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
 | | `settings` | path | `market.yaml` | The market's own settings, passed through ([F-010](../features/010-scenario-bundles/requirements.md) R-06). In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | duration | `60s` | How long the market has to write its readiness file. |
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
@@ -718,15 +718,36 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 ### 5.3 In a bundle
 
-A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping and may not set what the simulator derives: `instruments`, `firms`, `sessions`, the order-entry, market-data, and drop-copy ports, `readiness-file`, and `work-dir`.
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping and a `left-out:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, the order-entry, market-data, and drop-copy ports, `readiness-file`, and `work-dir`.
+
+### 5.4 A launched market's settings
+
+A bundle whose deployment launches the market sets every setting the launched release lists ([F-010](../features/010-scenario-bundles/requirements.md) R-06a). The list is `META-INF/market-settings.json` in the market's jar (market release 0.1.22 on); the simulator reads it from the jar the launch names. Each listed key is either given a value under `market:`, written by the simulator (5.5, item 2), or named under `left-out:` with the reason:
+
+```yaml
+market:
+  trading-schedule:
+    mode: "CONTINUOUS"
+  market-data:
+    depth: 10
+left-out:
+  market.cluster.*: Only a ROLE_DRIVEN market reads these; this one is SINGLE_PROCESS.
+  market.clock.start: Unset, the venue time is the machine's.
+```
+
+| Under `left-out:` | Means |
+|-------------------|-------|
+| a key, as the list writes it (`{n}` included) | that setting |
+| a prefix ending `.*` | every setting under it; one given a value under `market:` is still set |
+
+The value is the reason, as text, and may not be empty. Refused: a listed setting neither set nor left out (the refusal gives the release's default); a key under `market:` the release does not list, and one set to null; a name under `left-out:` that covers no listed setting; a key both set and named. A list's or a mapping's whole value is one setting. A jar without the list is refused, since nothing can be checked. `left-out:` is not passed to the market. A bundle that connects to a market already running is not checked.
 
 ### 5.5 The market's configuration
 
-What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. In order, each layer overriding the one before:
+What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
-1. Defaults: `spring.config.import: classpath:application-features-full.yml` (the market's feature catalog), `market.trading-schedule.mode: CONTINUOUS`, and every `market.risk` limit at 4×10^18.
-2. The bundle's `market.yaml`, merged key by key.
-3. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0; one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+1. The bundle's `market.yaml`'s `market:` mapping (5.4).
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0; one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 

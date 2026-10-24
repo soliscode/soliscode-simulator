@@ -2,12 +2,15 @@ package com.soliscode.simulator.cli;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +25,7 @@ import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.app.market.MarketSettings;
 import com.soliscode.simulator.config.BundleLoader;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.SubscriptionRequestMode;
@@ -47,6 +51,19 @@ final class SimulatorCliTest {
                 count: 3
                 instruments: ALL
                 parameters: { wakeup_rate_hz: 1, order_size: 1 }
+            """;
+
+    /** A market release's list of its settings (T-0079), in the market's format, for a jar the tests write. */
+    private static final String SETTINGS = """
+            { "venue": "market", "version": "9.9.9", "format": 1, "settings": [
+              { "key": "market.instruments", "default": null },
+              { "key": "market.firms", "default": null },
+              { "key": "market.sessions.list", "default": null },
+              { "key": "market.sessions.acceptor-comp-id", "default": "MARKET" },
+              { "key": "market.matching.order-state-pool-size", "default": "10000" },
+              { "key": "market.market-data.depth", "default": "10" },
+              { "key": "market.clock.start", "default": null }
+            ] }
             """;
 
     private static final String DEPLOYMENT = """
@@ -335,9 +352,11 @@ final class SimulatorCliTest {
         assertThat(execute("validate", bundle.toString(), "--market-config")).isEqualTo(SimulatorCli.EXIT_OK);
 
         assertThat(text(out)).contains("#   the deployment launches the market from " + directory.resolve("market.jar")
-                        + ", which does not exist yet\n")
+                        + "\n")
+                .contains("#   market.yaml: every one of market 9.9.9's 7 settings: 2 set, 1 left out, 4 written by "
+                        + "the simulator\n")
                 .contains("# the market's configuration follows; a port of 0 is chosen when the market starts\n")
-                .contains("    order-state-pool-size: 100000\n")
+                .contains("    order-state-pool-size: 100000\n").doesNotContain("left-out")
                 .contains("    symbol: \"BBB\"\n")
                 .contains("  - target-comp-id: \"DESK2.OE\"\n")
                 .contains("    acceptor-comp-id: \"VENUE\"\n");
@@ -357,6 +376,41 @@ final class SimulatorCliTest {
                 + "writes it, from the scenario's instruments; remove it\n");
         assertThat(dialled).isEmpty();
         assertThat(directory.resolve("runs")).doesNotExist();
+    }
+
+    @Test
+    void validateAndUpShouldRefuseABundleThatLeavesAMarketSettingUnset() throws IOException {
+        final Path bundle = bundle();
+        launching(bundle);
+        Files.writeString(bundle.resolve("market.yaml"), "market:\n  matching: { order-state-pool-size: 100000 }\n"
+                + "  clock: { start: 2026-10-23T00:00:00Z }\n");
+
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(execute("up", bundle.toString(), "--runs", directory.resolve("runs").toString()))
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+
+        final String refusal = bundle + ": 1 problem\n  market.yaml: market.market-data.depth: not set; set it, or "
+                + "name it under left-out: with the reason (market 9.9.9's default: 10)\n";
+        assertThat(text(err)).isEqualTo(refusal + refusal);
+        assertThat(dialled).isEmpty();
+        assertThat(directory.resolve("runs")).doesNotExist();
+    }
+
+    @Test
+    void validateShouldRefuseABundleWhoseMarketCannotBeChecked() throws IOException {
+        final Path bundle = bundle();
+        launching(bundle);
+        Files.delete(directory.resolve("market.jar"));
+
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).isEqualTo(bundle + ": 1 problem\n  market.yaml: the market's jar "
+                + directory.resolve("market.jar") + " does not exist, so its settings cannot be checked\n");
+
+        Files.delete(bundle.resolve("market.yaml"));
+        err.reset();
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).startsWith(bundle + ": 1 problem\n  market.yaml: is missing: a bundle that launches "
+                + "the market sets every one of the market's settings in it");
     }
 
     @Test
@@ -428,6 +482,10 @@ final class SimulatorCliTest {
         assertUsage("--port must be a whole number from 0 to 65535, was: web", "serve", "--port", "web");
     }
 
+    /**
+     * Make the bundle launch the market from a jar beside it, which lists
+     * the release's settings, and set every one in its {@code market.yaml}.
+     */
     private void launching(final Path bundle) throws IOException {
         Files.writeString(bundle.resolve("deployment.yaml"), """
                 schema_version: 1
@@ -435,6 +493,19 @@ final class SimulatorCliTest {
                   sessions: { name_pattern: "DESK{n}" }
                   market:
                     launch: { jar: ../market.jar, comp_id: VENUE }
+                """);
+        try (OutputStream file = Files.newOutputStream(directory.resolve("market.jar"));
+             JarOutputStream jar = new JarOutputStream(file)) {
+            jar.putNextEntry(new JarEntry(MarketSettings.CATALOG));
+            jar.write(SETTINGS.getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        }
+        Files.writeString(bundle.resolve("market.yaml"), """
+                market:
+                  matching: { order-state-pool-size: 100000 }
+                  market-data: { depth: 5 }
+                left-out:
+                  market.clock.start: the machine's time
                 """);
     }
 

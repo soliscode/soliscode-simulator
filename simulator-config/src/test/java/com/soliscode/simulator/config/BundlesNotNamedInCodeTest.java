@@ -49,8 +49,7 @@ final class BundlesNotNamedInCodeTest {
             final String name = bundle.getFileName().toString();
             final Pattern bundleName = namePattern(name);
             final List<String> symbols = symbols(bundle.resolve(Bundle.INSTRUMENTS));
-            final @Nullable Pattern symbol = symbols.isEmpty() ? null
-                    : Pattern.compile("\\b(" + String.join("|", symbols) + ")\\b");
+            final @Nullable Pattern symbol = symbols.isEmpty() ? null : symbolPattern(symbols);
             for (final Path file : sources(root, "main")) {
                 final String text = Files.readString(file, StandardCharsets.UTF_8);
                 report(found, root, file, name, bundleName, text);
@@ -76,6 +75,25 @@ final class BundlesNotNamedInCodeTest {
         assertThat(List.of("some-bundle", "SOME_BUNDLE", "SomeBundle", "some bundle", "someBundle"))
                 .allMatch(text -> pattern.matcher(text).find());
         assertThat(pattern.matcher("somebody bundled").find()).isFalse();
+    }
+
+    @Test
+    void theScanFindsASymbolButNotAWordThatHasItInside() {
+        final Pattern pattern = symbolPattern(List.of(Pattern.quote("META"), Pattern.quote("ON")));
+
+        assertThat(List.of("\"META\"", "symbol: META", "(ON)", "ON,"))
+                .allMatch(text -> pattern.matcher(text).find());
+        // T-0079: the market's jar keeps its settings list under META-INF.
+        assertThat(List.of("META-INF/market-settings.json", "METADATA", "ONE", "PRE-ON"))
+                .noneMatch(text -> pattern.matcher(text).find());
+    }
+
+    /**
+     * The symbols, each as a word of its own: not part of a longer word,
+     * nor joined to one by a hyphen, as {@code META} is in {@code META-INF}.
+     */
+    private static Pattern symbolPattern(final List<String> quotedSymbols) {
+        return Pattern.compile("(?<![\\w-])(" + String.join("|", quotedSymbols) + ")(?![\\w-])");
     }
 
     /** The bundle's name, in any case, with its words joined by a hyphen, an underscore, a space, or nothing. */

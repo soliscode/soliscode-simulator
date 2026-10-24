@@ -26,8 +26,8 @@ import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunner;
 import com.soliscode.simulator.app.StopSignal;
-import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.app.market.MarketProcess;
+import com.soliscode.simulator.app.market.MarketSettings;
 import com.soliscode.simulator.app.orchestrator.BundleRun;
 import com.soliscode.simulator.app.orchestrator.RunStatus;
 import com.soliscode.simulator.config.Bundle;
@@ -272,15 +272,13 @@ public final class RunService implements AutoCloseable {
             return null;
         }
         final Path settings = bundle.marketSettings();
-        if (settings != null) {
-            try {
-                for (final String refusal : MarketConfiguration.refusals(
-                        Files.readString(settings, StandardCharsets.UTF_8))) {
-                    problems.add(Bundle.MARKET + ": " + refusal);
-                }
-            } catch (final IOException e) {
-                problems.add(Bundle.MARKET + ": cannot be read: " + e.getMessage());
+        try {
+            for (final String refusal : MarketSettings.refusals(settings == null ? null
+                    : Files.readString(settings, StandardCharsets.UTF_8), bundle.deployment().launch())) {
+                problems.add(Bundle.MARKET + ": " + refusal);
             }
+        } catch (final IOException e) {
+            problems.add(Bundle.MARKET + ": cannot be read: " + e.getMessage());
         }
         return problems.isEmpty() ? bundle : null;
     }

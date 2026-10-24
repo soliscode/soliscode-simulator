@@ -1,0 +1,170 @@
+package com.soliscode.simulator.app.market;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.soliscode.simulator.config.Deployment;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Unit tests for {@link MarketSettings} (T-0079): a bundle that launches
+ * the market sets every setting the release lists, or names it as left
+ * out with the reason; a setting the release does not have, and a name
+ * left out that names nothing, are refused.
+ */
+final class MarketSettingsTest {
+
+    /** A release's list, in the market's format (market release 0.1.22). */
+    static final String CATALOG = """
+            { "venue": "market", "version": "9.9.9", "format": 1, "settings": [
+              { "key": "market.instruments", "type": "list", "default": null },
+              { "key": "market.sessions.list", "type": "list", "default": null },
+              { "key": "market.sessions.acceptor-comp-id", "type": "string", "default": "MARKET" },
+              { "key": "market.sessions.max-auth-failures", "type": "integer", "default": "5" },
+              { "key": "market.market-data.depth", "type": "integer", "default": "10" },
+              { "key": "market.md-fix.dialects", "type": "map", "default": "{}" },
+              { "key": "market.cluster.base-port", "type": "integer", "default": null },
+              { "key": "market.cluster.shard-{n}.dir", "type": "string", "default": null },
+              { "key": "market.clock.start", "type": "java.time.Instant", "default": null }
+            ] }
+            """;
+    private static final MarketSettings SETTINGS = MarketSettings.parse("test", CATALOG.getBytes(
+            StandardCharsets.UTF_8));
+    private static final long SECOND = 1_000_000_000L;
+
+    @TempDir
+    private Path directory;
+
+    @Test
+    void shouldAcceptEverySettingSetOrLeftOut() {
+        final MarketSettings.Check check = SETTINGS.check("""
+                market:
+                  market-data: { depth: 5 }
+                  sessions: { max-auth-failures: 3 }
+                  md-fix:
+                    dialects: { custom: { base: fix.4.4.standard } }
+                left-out:
+                  market.cluster.*: only a cluster reads them
+                  market.clock.start: the machine's time
+                """);
+
+        assertThat(check.refusals()).isEmpty();
+        assertThat(check.set()).isEqualTo(3);
+        assertThat(check.leftOut()).isEqualTo(3);
+        assertThat(check.owned()).isEqualTo(3);
+        assertThat(SETTINGS.release()).isEqualTo("market 9.9.9");
+        assertThat(SETTINGS.size()).isEqualTo(9);
+    }
+
+    @Test
+    void shouldNameEverySettingNeitherSetNorLeftOut() {
+        final MarketSettings.Check check = SETTINGS.check("""
+                market:
+                  md-fix: { dialects: {} }
+                left-out:
+                  market.cluster.*: only a cluster reads them
+                """);
+
+        assertThat(check.refusals()).containsExactly(
+                "market.sessions.max-auth-failures: not set; set it, or name it under left-out: with the reason "
+                        + "(market 9.9.9's default: 5)",
+                "market.market-data.depth: not set; set it, or name it under left-out: with the reason "
+                        + "(market 9.9.9's default: 10)",
+                "market.clock.start: not set; set it, or name it under left-out: with the reason "
+                        + "(market 9.9.9 gives it no default)");
+    }
+
+    @Test
+    void shouldRefuseWhatTheReleaseDoesNotHave() {
+        final MarketSettings.Check check = SETTINGS.check("""
+                market:
+                  market-data: { depth: 5, dpeth: 5 }
+                  sessions: { max-auth-failures: ~ }
+                  md-fix: { dialects: {} }
+                  gone: true
+                left-out:
+                  market.cluster.*: only a cluster reads them
+                  market.clock.start: ""
+                  market.market-data.depth: set as well
+                  market.gone.*: gone
+                """);
+
+        assertThat(check.refusals()).containsExactly(
+                "market.market-data.dpeth: market 9.9.9 has no such setting",
+                "market.sessions.max-auth-failures: has no value; give it one, or name it under left-out:",
+                "market.gone: market 9.9.9 has no such setting",
+                "left-out: market.clock.start: say why it is left out",
+                "left-out: market.market-data.depth: it is set as well",
+                "left-out: market.gone.*: market 9.9.9 has no such setting",
+                "market.sessions.max-auth-failures: not set; set it, or name it under left-out: with the reason "
+                        + "(market 9.9.9's default: 5)");
+    }
+
+    @Test
+    void shouldReadANumberedKeyAsAnyNumber() {
+        final MarketSettings.Check check = SETTINGS.check("""
+                market:
+                  market-data: { depth: 5 }
+                  sessions: { max-auth-failures: 3 }
+                  md-fix: { dialects: {} }
+                  cluster:
+                    base-port: 9000
+                    shard-2: { dir: /cluster/2 }
+                    shard-x: { dir: /cluster/x }
+                left-out:
+                  market.clock.start: the machine's time
+                """);
+
+        assertThat(check.refusals()).containsExactly("market.cluster.shard-x: market 9.9.9 has no such setting");
+        assertThat(check.set()).isEqualTo(5);
+    }
+
+    @Test
+    void shouldReadTheListFromTheMarketsJar() throws IOException {
+        final Path jar = jar("with.jar", CATALOG);
+
+        assertThat(MarketSettings.of(jar).size()).isEqualTo(9);
+        assertThatThrownBy(() -> MarketSettings.of(jar("without.jar", null)))
+                .isInstanceOf(MarketSettingsException.class)
+                .hasMessageContaining("publishes no list of its settings (META-INF/market-settings.json)");
+        assertThatThrownBy(() -> MarketSettings.of(directory.resolve("none.jar")))
+                .isInstanceOf(MarketSettingsException.class).hasMessageContaining("does not exist");
+    }
+
+    @Test
+    void shouldCheckABundleAgainstTheReleaseItLaunches() throws IOException {
+        final Deployment.MarketLaunch launch = new Deployment.MarketLaunch(jar("market.jar", CATALOG), null,
+                directory.resolve("market.yaml"), SECOND, SECOND, "1g");
+
+        assertThat(MarketSettings.refusals(null, null)).isEmpty();
+        assertThat(MarketSettings.refusals("market:\n  anything: 1\n", null)).as("a market already running")
+                .isEmpty();
+        assertThat(MarketSettings.refusals(null, launch)).singleElement().asString().startsWith("is missing");
+        assertThat(MarketSettings.refusals("market:\n  instruments: []\n", launch)).singleElement().asString()
+                .startsWith("market.instruments: the simulator writes it");
+        assertThat(MarketSettings.refusals("market:\n  market-data: { depth: 5 }\n", launch))
+                .hasSize(5).allMatch(refusal -> refusal.contains(": not set;"));
+    }
+
+    /** A jar holding the list, or nothing much. */
+    private Path jar(final String name, final @Nullable String catalog) throws IOException {
+        final Path jar = directory.resolve(name);
+        try (OutputStream file = Files.newOutputStream(jar); JarOutputStream out = new JarOutputStream(file)) {
+            out.putNextEntry(new JarEntry(catalog == null ? "META-INF/other.txt" : MarketSettings.CATALOG));
+            out.write((catalog == null ? "" : catalog).getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        return jar;
+    }
+}

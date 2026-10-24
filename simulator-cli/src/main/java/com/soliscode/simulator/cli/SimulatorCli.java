@@ -30,6 +30,7 @@ import com.soliscode.simulator.app.ScenarioRunner;
 import com.soliscode.simulator.app.StopSignal;
 import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.app.market.MarketProcess;
+import com.soliscode.simulator.app.market.MarketSettings;
 import com.soliscode.simulator.app.orchestrator.BundleRun;
 import com.soliscode.simulator.app.orchestrator.RunDirectories;
 import com.soliscode.simulator.app.orchestrator.RunState;
@@ -278,19 +279,18 @@ public final class SimulatorCli {
             return null;
         }
         final Path settings = bundle.marketSettings();
-        if (settings != null) {
-            final List<String> refusals;
-            try {
-                refusals = MarketConfiguration.refusals(Files.readString(settings, StandardCharsets.UTF_8));
-            } catch (final IOException e) {
-                err.println(directory + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
-                return null;
-            }
-            if (!refusals.isEmpty()) {
-                err.println(directory + ": " + refusals.size() + " problem" + (refusals.size() == 1 ? "" : "s"));
-                refusals.forEach(refusal -> err.println("  " + Bundle.MARKET + ": " + refusal));
-                return null;
-            }
+        final List<String> refusals;
+        try {
+            refusals = MarketSettings.refusals(settings == null ? null
+                    : Files.readString(settings, StandardCharsets.UTF_8), bundle.deployment().launch());
+        } catch (final IOException e) {
+            err.println(directory + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
+            return null;
+        }
+        if (!refusals.isEmpty()) {
+            err.println(directory + ": " + refusals.size() + " problem" + (refusals.size() == 1 ? "" : "s"));
+            refusals.forEach(refusal -> err.println("  " + Bundle.MARKET + ": " + refusal));
+            return null;
         }
         return bundle;
     }
@@ -374,14 +374,24 @@ public final class SimulatorCli {
         lines.add("  " + Bundle.DEPLOYMENT + ": fits the scenario (" + describe(bundle.deployment())
                 + "; sessions " + String.join(", ", bundle.sessionNames()) + ")");
         final Deployment.MarketLaunch launch = bundle.deployment().launch();
-        if (launch != null) {
-            lines.add("  the deployment launches the market from " + MarketProcess.jar(launch)
-                    + (Files.isRegularFile(MarketProcess.jar(launch)) ? "" : ", which does not exist yet"));
-        }
-        if (bundle.marketSettings() != null) {
-            lines.add("  " + Bundle.MARKET + ": settings passed through to the market"
-                    + (launch == null ? " when the simulator starts it (this deployment connects to a market "
-                    + "already running)" : ""));
+        final Path marketYaml = bundle.marketSettings();
+        if (launch != null && marketYaml != null) {
+            // loadBundle has checked market.yaml against the release's settings, so both can be read.
+            final MarketSettings settings = MarketSettings.of(MarketProcess.jar(launch));
+            final MarketSettings.Check check;
+            try {
+                check = settings.check(Files.readString(marketYaml, StandardCharsets.UTF_8));
+            } catch (final IOException e) {
+                err.println(arguments.scenario() + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
+                return EXIT_FAILED;
+            }
+            lines.add("  the deployment launches the market from " + MarketProcess.jar(launch));
+            lines.add("  " + Bundle.MARKET + ": every one of " + settings.release() + "'s " + settings.size()
+                    + " settings: " + check.set() + " set, " + check.leftOut() + " left out, " + check.owned()
+                    + " written by the simulator");
+        } else if (marketYaml != null) {
+            lines.add("  " + Bundle.MARKET + ": settings passed through to the market when the simulator starts it "
+                    + "(this deployment connects to a market already running)");
         }
         if (arguments.marketConfig()) {
             if (launch == null) {
