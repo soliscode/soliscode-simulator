@@ -140,6 +140,24 @@ final class UpCommandTest {
     }
 
     @Test
+    void aBundleThatLeavesAMarketSettingUnsetStartsNothing() throws IOException {
+        // T-0079: every setting of the release is set or left out, checked before the market starts.
+        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+        final Path settings = bundle.resolve("market.yaml");
+        Files.writeString(settings, Files.readString(settings).replace("    depth: 10\n", "")
+                .replace("  topology: \"SINGLE_PROCESS\"\n", "  topology: \"SINGLE_PROCESS\"\n  no-such-setting: 1\n"));
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains(bundle + ": 2 problems")
+                .contains("market.yaml: market.no-such-setting: market " + RELEASE + " has no such setting")
+                .contains("market.yaml: market.market-data.depth: not set; set it, or name it under left-out: with "
+                        + "the reason (market " + RELEASE + "'s default: 10)");
+        assertThat(directory.resolve("runs")).doesNotExist();
+    }
+
+    @Test
     void aMarketNotReadyInTimeFailsTheRunAndShowsItsLog() {
         final Path bundle = bundle("duration: 5s", "ready_timeout: 3s");
 
@@ -264,7 +282,7 @@ final class UpCommandTest {
                     %s  market:
                     %s    launch: { release: %s, %s, stop_timeout: %s }
                     """.formatted(deploymentLines, marketLines, RELEASE, readyTimeout, stopTimeout));
-            Files.writeString(bundle.resolve("market.yaml"), "market:\n  market-data:\n    depth: 5\n");
+            LaunchedMarketSettings.writeTo(bundle);
         } catch (final IOException e) {
             throw new IllegalStateException(e);
         }

@@ -24,30 +24,8 @@ Split from T-0078 on 2026-10-23, when the user pointed out that the simulator's 
 
 Acceptance criteria:
 - [ ] What the connector does at a reconnect (continue its numbers or reset them) is established, and decided with the user where it is a choice: resent reports already delivered do not reach the agent twice, and one made while the session was down reaches it, or the choice to start afresh and lose them is stated
-- [ ] A Logon with `ResetSeqNumFlag=Y` from the market during a run, as at an end of day, is answered as FIX requires and the run goes on (tested with the market's administrative cut, 0.1.19's `ADMIN_CUT`)
-- [ ] `market.version` and NASDAQ Mini's `launch.release` move to 0.1.20 or later, with `spring.boot.version` matching; F-003, F-010's market-requests, and the docs that name the release are updated
-- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
-
-### T-0079
-
-id: T-0079
-feature: F-010 Scenario bundles (market settings)
-component: simulator-config + simulator-app + scenarios + docs
-tags: bundles, market, configuration, defaults
-blocked-by: []
-created: 2026-10-23
-updated: 2026-10-23
-
-**Pin every market setting in a bundle's `market.yaml`, rather than relying on the market's defaults**
-
-The user asked on 2026-10-23 that each market's YAML configuration set every property explicitly, rather than rely on the market's defaults, which might change. NASDAQ Mini's `market.yaml` sets 13 keys (queues, the order pool, resting orders, risk limits out of the way); everything else, from matching rules to market-data depth, rate limits and the end of day, is whatever the launched release defaults to. A release that changes a default changes the bundle's market without any file of the bundle changing. The release's own `application.yml` (in its boot jar) holds some defaults; others are in the market's code.
-
-Acceptance criteria:
-- [ ] The set of settings a launched market reads is established for the release the build tests against: from the release's `application.yml`, its docs, and its code where those are silent; anything that cannot be found without reading the market's code is asked of the market in market-requests.md (for example, a published list of keys and defaults)
-- [ ] NASDAQ Mini's `market.yaml` sets every one of them explicitly, each with its value and, where it is not obvious, why; settings that do not apply to a bundle's market (for example another topology's) are named as left out, and why
-- [ ] A check fails when a bundle that launches a market leaves a setting unset: in `validate`, in `up` before the market starts, and in a test over every bundle in `scenarios/`, without naming any bundle in code (F-010's rule); a setting the release does not know is refused as before
-- [ ] Moving to a new market release says which settings are new or gone, so that each bundle is brought up to date on purpose; build-and-test.md's steps for a new release include it
-- [ ] F-010's requirements and design say the rule, the check, and how it was established
+- [ ] A Logon with `ResetSeqNumFlag=Y` from the market during a run, as at an end of day, is answered as FIX requires and the run goes on (tested with the market's administrative cut, 0.1.19's `ADMIN_CUT`; a bundle or test that sets it must name every setting, F-010 R-06a)
+- [ ] `market.version` and NASDAQ Mini's `launch.release` move to 0.1.20 or later, with `spring.boot.version` matching; F-003, F-010's market-requests, and the docs that name the release are updated (T-0079 moved them to 0.1.22 on 2026-10-23, with market-requests' rows for 0.1.20 to 0.1.22 and the docs that name the release; F-003 is left for this task, to say what the connector does)
 - [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
 
 ### T-0077
@@ -94,17 +72,13 @@ Acceptance criteria:
 - [ ] NASDAQ Mini is given values for both, chosen and justified in the bundle's comments, and a run of at least 3 hours is measured with T-0059's analysis: kurtosis and clustering are compared with T-0059's figures and the approximate real ones, and per-symbol volatility still matches the table. The figures go in F-010
 - [ ] The install gate, with no new ErrorProne findings, and `verify` of the integration tests pass
 
-## In Progress
-
-## Blocked
-
 ### T-0080
 
 id: T-0080
 feature: F-010 Scenario bundles (a new market)
 component: scenarios + docs (+ simulator modules where the market needs it)
 tags: bundles, nyse, equities, auctions
-blocked-by: [T-0079]
+blocked-by: []
 created: 2026-10-23
 updated: 2026-10-23
 
@@ -126,7 +100,7 @@ id: T-0081
 feature: F-010 Scenario bundles (a new market)
 component: scenarios + docs (+ simulator modules where the market needs it)
 tags: bundles, treasuries, fixed-income, rates
-blocked-by: [T-0079]
+blocked-by: []
 created: 2026-10-23
 updated: 2026-10-23
 
@@ -142,6 +116,10 @@ Acceptance criteria:
 - [ ] It is run by `up` across at least one end of day, with the load and the timings recorded; its report shows every security traded, with spreads and volatilities against the table's; whatever falls short is explained
 - [ ] F-010's requirements and design describe the bundle
 - [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+## In Progress
+
+## Blocked
 
 ## Done
 

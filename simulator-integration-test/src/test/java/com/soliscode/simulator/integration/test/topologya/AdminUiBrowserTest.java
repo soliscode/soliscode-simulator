@@ -324,6 +324,7 @@ final class AdminUiBrowserTest {
                   market:
                     launch: { release: %s, ready_timeout: 90s }
                 """.formatted(property("market.version")));
+        LaunchedMarketSettings.writeTo(bundle);
     }
 
     /** Whether the shell's built bundle dials the monolith's port. */

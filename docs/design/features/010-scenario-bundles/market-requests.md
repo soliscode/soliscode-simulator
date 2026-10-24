@@ -16,14 +16,15 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question. **Answered** in 1.0.2 and 1.0.10 | Nothing |
 | M-7 Log lines for heartbeats and logouts | Request. **Answered** in 1.0.1 | Nothing |
 | M-8 Temporary directories left behind | Report. **Answered** in 1.0.7 | Nothing |
-| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.19 | Nothing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.22 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
 | M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request. **Answered** in 0.1.18 (the market's [T-0270](https://gitlab.com/soliscode/soliscode-market/-/work_items/270)) | Nothing. Since T-0074 a launched market is given port 0 and the simulator reads the ports it bound |
 | M-13 A market whose parent is killed keeps running | Request | Nothing. A killed simulator leaves its market running |
 | M-14 The session layer keeps every order's context: a continuous market runs out of memory | Report and request. **Answered** in 0.1.17 (the market's [T-0271](https://gitlab.com/soliscode/soliscode-market/-/work_items/271)) | Nothing since T-0072, which moved the simulator to 0.1.19 |
-| M-15 Unknown order (`CxlRejReason=1`) for an order placed seconds earlier | Report (the market's [T-0274](https://gitlab.com/soliscode/soliscode-market/-/work_items/274)) | Nothing. An agent drops the order; fills of it still count in its position |
+| M-15 Unknown order (`CxlRejReason=1`) for an order placed seconds earlier | Report. **Answered** in 0.1.21 (the market's [T-0274](https://gitlab.com/soliscode/soliscode-market/-/work_items/274)) | Nothing. An agent drops an order answered unknown; within the retention windows that no longer arises for an order it holds |
 | M-16 An order sent just after an order-entry logon can be lost without a reject | Request | Nothing. The connector checks order entry after each logon and is `READY` only once the market has answered (T-0076, F-003 R-18) |
+| M-17 Publish every venue setting, with its type, default, and description, in each release | Request. **Answered** in 0.1.22 (the market's [T-0277](https://gitlab.com/soliscode/soliscode-market/-/work_items/277)) | A bundle that launches the market gives every setting its release lists, or says why not, checked by `validate` and `up` (T-0079, F-010 R-06a) |
 
 The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) and [0.1.14 to 0.1.19](#the-markets-releases-0114-to-0119). The first of those are now numbered `0.1.N`: see the note there.
 
@@ -217,9 +218,9 @@ The harness now checks this itself: a run counts as healthy only if market data 
 
 No change in these releases behaved differently from its notes, so no new request is filed.
 
-## The market's releases, 0.1.14 to 0.1.19
+## The market's releases, 0.1.14 to 0.1.22
 
-The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22). Its `spring.boot.version`, 4.1.1, is 0.1.19's. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
+The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22), and to 0.1.22 in T-0079 (2026-10-23). Its `spring.boot.version`, 4.1.1, is 0.1.22's, as it was 0.1.19's. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
 
 | Release | Change for a caller | In the simulator |
 |---------|---------------------|------------------|
@@ -229,6 +230,11 @@ The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22). Its `spring.bo
 | 0.1.17 | Memory bounded for continuous running (ADR 044). A closed order's context is kept 60 s and its ClOrdID 10 minutes (`market.session.closed-orders.*`); after both, a cancel or replace is answered unknown order (`CxlRejReason=1`) and the ClOrdID may be reused. Busts apply to each shard's last `order-state-pool-size` fills. Settlement fields travel with the fill. Answers M-14 | NASDAQ Mini's heap levels off: see [M-14](#m-14--the-session-layer-keeps-every-orders-context-a-continuous-market-runs-out-of-memory) and the [F-010 design](design.md). An agent drops an order answered unknown order: the market has no such working order, and no report is coming. That is right after the windows, where the order closed at least 10 minutes earlier and its final report has long since closed it at the agent, so it does not arise in practice. Outside them it arose 14 times in one run: [M-15](#m-15--unknown-order-for-an-order-placed-seconds-earlier). A "too late" (`CxlRejReason=0`) is unchanged: the agent waits for the report that finished the order. The simulator reuses no ClOrdID and busts nothing. Nothing to change |
 | 0.1.18 | Port 0 for `market.order-entry.port`, `market-data.port`, `drop-copy.port` and `server.port`: the venue binds a free port, and the readiness file and `VENUE_READY` give the ports bound (new lines `drop-copy-port`, `http-port`). An explicit 0 no longer means the default. Answers M-12 | The simulator never set a port to 0, and read only `ready=true` from the readiness file, so nothing had to change. Since T-0074 it gives a launched market port 0 and reads the ports from the file |
 | 0.1.19 | An administrative end of day for a market that never closes (`market.eod.trigger: ADMIN_CUT`, `admin-cut-time`, `admin-cut-check-interval-ms`). An `EOD_CUT` event (type 7) in the event log and event streams. `market.eod.trigger-mode` and `market.eod.reset-time` retired: setting either stops the venue at start-up. Soak tests | No configuration the simulator writes or keeps sets an end-of-day trigger or either retired key; the integration tests' `admin-cut-time` acts only with `ADMIN_CUT`. The simulator reads FIX only, not the event log or streams. A launched NASDAQ Mini has no end of day, as before. Nothing to change |
+| 0.1.20 | Order-entry sequence numbers kept across logons within a trading day (the market's T-0237): a client that logs on continuing its numbers is resent, marked `PossDupFlag=Y`, the reports made while it was logged off; a Logon with `ResetSeqNumFlag=Y` or at `MsgSeqNum=1` starts afresh and receives nothing missed, as before. At each end of day every session starts again at 1, and a logged-on client is sent a Logon with `ResetSeqNumFlag=Y`, which it must answer as FIX requires. New key `market.persistence.session-path` | Taken in T-0079 with 0.1.22. The connector logs on afresh each time, as before (0.1.16's row), so it is resent nothing. NASDAQ Mini has no end of day. Handling a reset Logon from the market, and whether to continue numbers on a reconnect, are T-0082's. `persistence.session-path` is left out of NASDAQ Mini's `market.yaml`: without it, a run starts every session afresh |
+| 0.1.21 | A cancel of a refused request's ClOrdID is answered from the order, not as unknown order; reusing that ClOrdID is refused as a duplicate (the market's T-0274). Answers M-15 | Taken in T-0079 with 0.1.22. The simulator reuses no ClOrdID. See [M-15](#m-15--unknown-order-for-an-order-placed-seconds-earlier) |
+| 0.1.22 | Every venue setting published in `market-settings.json` (the market's T-0277), and a "Settings" section in each release's notes. No setting or behaviour changed. Answers M-17 | Taken in T-0079 (2026-10-23): `market.version` and NASDAQ Mini's `launch.release` are 0.1.22, and a launched bundle gives every setting the list names (F-010 R-06a) |
+
+**Known in the market, not yet fixed** (from the market project, 2026-10-23): a burst of aggressive orders from one session can leave orders unanswered (the market's T-0273). It waits on a redesign of the market's outbound path (its T-0278). Until then the market's advice is to pace bursts, or to await answers in batches. Whether the simulator's agents meet it has not been looked at: a taker sends one order per decision, while a maker requoting many symbols sends a burst of replaces, which rest rather than trade unless the book has moved under them. Nothing is changed for it; an order left unanswered would show as one the agent still holds as pending.
 
 ## M-12 — Port 0: the readiness file says 0, and order entry binds 9876
 
@@ -289,6 +295,8 @@ The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22). Its `spring.bo
 
 **If no.** Fourteen in an hour (and four in 95 minutes of the unchanged bundle) in which the market answered 337,070 cancels and replaces too late. Nothing in the simulator depends on it.
 
+**Answered (release 0.1.21, the market's T-0274).** The cause: a maker replaced an order just as matching filled it, so matching refused the replace, and undoing the refused replace dropped its ClOrdID; the maker's next cancel, sent by that ClOrdID before it saw the fill, was answered unknown order. Since 0.1.21 the ClOrdID of an order's latest refused request still names the order for as long as the order's own is kept: a cancel by it is answered too late (`CxlRejReason=0`) if the order has closed, and accepted if it is working, and a new order or replace that reuses it is refused as a duplicate. Within the windows, unknown order is now answered only for a ClOrdID the order no longer answers to: one it was renamed from by an accepted replace or cancel, an earlier refused one after a later refusal, or, after a restart, any but an open order's current one (the market's `api-contracts.md`). The simulator never reuses a ClOrdID (F-003 R-19), and an agent cancels by the latest ClOrdID it was given, so nothing changes in the simulator. Whether the four or fourteen a run went away has not been measured by a run of hours; T-0079 moved the build to 0.1.22.
+
 ## M-16 — An order sent just after an order-entry logon can be lost without a reject
 
 **Seen** (2026-10-22, T-0071, release 0.1.19, the market embedded in the integration tests). `ReconnectSmokeTest`: the market drops an agent's order-entry session, the connector logs on again, and the agent sends an order the moment its side of the logon completes. The client's logon completed at 22:28:57.448; the market's log has `Session-layer Artio[oe] session exists at engine` at 57.470 and `Session logged on … intSessionId=3` at 57.506. The order was never answered, with nothing in either log, and the test failed after 15 s. It passed 3 times in 3 alone.
@@ -301,3 +309,33 @@ This is the window the market documents in `docs/tech-design/reference/standalon
 
 **Until then.** The simulator's connector checks order entry after each logon (T-0076, [F-003 R-18](../003-market-connector/requirements.md#r-18--order-entry-is-confirmed-after-each-logon)): it sends an order for a symbol no market lists, sends it again every 500 ms until the market rejects it, and is `READY` only then. The market logs one rejected order per agent logon. If the window closes, the check can go: it would then only cost a round trip per logon.
 
+## M-17 — Publish every venue setting, with its type, default, and description, in each release
+
+**Why** (2026-10-23, T-0079). The user asked that each bundle's `market.yaml` set every setting the market reads, explicitly, so that a release that changes a default cannot change a bundle's market unnoticed. That needs the list of settings, and a release gives none.
+
+**Seen in 0.1.19.**
+- There is no `spring-configuration-metadata.json` in any of its jars.
+- `application.yml` and `application-features-full.yml` hold some defaults.
+- The rest are in code: about 35 `@ConfigurationProperties` records, about 56 keys read with `@Value` (for example `market.session.closed-orders.clordid-retention`, `market.market-data.profile.*`), about 27 with `Environment.getProperty`, and about 25 `@ConditionalOnProperty` switches.
+- Launched with the actuator on, `/actuator/configprops` lists about 130 bound settings, each with where its value came from: the settings file, the release's `application.yml`, or nothing, which means a default in code. It leaves out settings whose value is null (`market.eod`, `market.clock`, `market.codec`, `market.session` come back empty) and every key read directly.
+- `ConfigKeyCatalog` lists only the keys that can be changed at runtime.
+
+**Requested.** With each release, a list a program can read, with the same list in the docs. For each setting:
+- its key;
+- its type and allowed values;
+- its default, or that it must be given;
+- a description;
+- which topology, profile, or process reads it;
+- whether it can change at runtime.
+
+Each release's notes should also list the settings added, removed, renamed, or whose default changed. Filed as the market's [T-0277](https://gitlab.com/soliscode/soliscode-market/-/work_items/277).
+
+**Answered (release 0.1.22, the market's T-0277).** Every setting the venue reads is listed in `market-settings.json`, in the venue's jar at `META-INF/market-settings.json` and as the Maven artifact `com.soliscode:market-app:<version>:json:settings`, and as a page in the market's `docs/tech-design/reference/settings.md`. 0.1.22 lists 389. Each entry gives the key, the type (with the allowed values of an enum and the form of a duration), the default (or none), a description, `appliesTo` (the topology, profile, or role that reads it, and the switch it needs), `runtimeChangeable`, and `deprecated` where it is. The list is generated from the code, and the market's build fails if the code reads a key it lacks. Each release's notes have a "Settings" section from 0.1.22 on, listing the settings added, removed, renamed, or whose default changed. No setting or behaviour of the venue changed in 0.1.22.
+
+The market also said what to watch for when every setting is given:
+- Some settings are bound but no component reads them, so setting them changes nothing: for example `market.trading-schedule`'s phase times, most of `market.sessions.*`, and `market.sequencer.*`. Their `appliesTo` says so, and the market's T-0279 is to retire or implement them.
+- A nested block given in part sets its other settings to 0 or null instead of their defaults: for example `market.rate-limit.otr.max-ratio` without `window-seconds`, one `market.rate-limit.weights.*` alone, or part of `market.rfq.anonymization`. Giving every setting of a block avoids this. The market's T-0280 is to fix it, and other wrong defaults it found (RFQ quote type codes, risk limits).
+- `market.risk.*`: 0 means no limit.
+- `market.features.*`: the default is empty, so nothing is enabled and every order is rejected unless the bundle lists the features.
+
+**In the simulator (T-0079).** `MarketSettings` reads the list from the jar a bundle launches, and `validate`, `up`, and the service refuse a bundle that leaves a setting neither set nor named as left out, or sets one the release lacks. NASDAQ Mini's `market.yaml` sets 194 of 0.1.22's 389 and leaves out 186 with the reasons; the simulator writes the other 9. The [F-010 design](design.md), "Every setting given", has how it was done and how the move was checked to change nothing.

@@ -29,7 +29,7 @@ A tool that turns a small source into the files of a bundle would keep to the le
 | `scenario.yaml` | What runs: instruments, populations, parameters ([F-007](../007-scenario-configuration/requirements.md), extended by R-03 and R-04) | Yes |
 | `deployment.yaml` | Where and how: sessions, and how the market is reached or started ([F-009](../009-deployment-configuration/requirements.md), extended by R-05) | Yes |
 | `instruments.csv` | The instrument table: one row per instrument, with the figures the scenario's parameters are derived from | When the scenario refers to it |
-| `market.yaml` | Settings for the market that the simulator does not derive: matching, risk limits, market-data depth, and whatever else the market needs to run this scenario | When the deployment launches the market |
+| `market.yaml` | Settings for the market that the simulator does not derive: every one the launched release reads, or the reason it is left out (R-06a) | When the deployment launches the market |
 
 The names are fixed, so a bundle needs no manifest. A file in the directory that is none of these, and is not named by one of them, is refused: a misspelt file name must not be silently ignored. A name starting with a dot, such as the `.DS_Store` a file manager leaves, is not looked at. A subdirectory is refused like a stray file.
 
@@ -83,7 +83,7 @@ A fourth form, `{ per_instrument: { AAPL: 3, MSFT: 5 } }`, gives each instrument
 ```yaml
 market:
   launch:
-    release: 0.1.19          # or jar: <path to the market's executable jar>
+    release: 0.1.22          # or jar: <path to the market's executable jar>
     settings: market.yaml
     ready_timeout: 60s
 ```
@@ -99,6 +99,19 @@ The market must be told the instruments it lists and the FIX sessions it accepts
 So the two sides cannot disagree about an instrument, a tick size, or a session name. `market.yaml` may not itself list instruments or sessions: a bundle that does is refused, because there would then be two sources for one fact.
 
 What the derived configuration looks like is the market's format, not this project's. It is confined to one class, and a change of the market's format is a change to that class.
+
+### R-06a — Every setting of a launched market is given (Built, T-0079)
+
+A bundle that launches the market sets, in `market.yaml`, every setting the launched release reads, or names it under `left-out:` with the reason, so that the market it describes is what the bundle says and does not change when a release changes a default. The user asked for this on 2026-10-23. The simulator adds no settings of its own choosing: what it writes is what it derives (R-06), and those settings count as given.
+
+Which settings a release reads is what the release publishes: the market project lists every setting, with its key, type, default, and where it applies, in `META-INF/market-settings.json` in its jar, from release 0.1.22 (M-17, the market's T-0277). The check reads the list from the jar the deployment launches, so it holds for a release or a jar given by path alike; a jar with no list is refused, since nothing could be checked.
+
+- A setting the release lists that `market.yaml` neither sets nor names as left out is refused, with the release's default.
+- A setting `market.yaml` sets that the release does not list, and a name under `left-out:` that names nothing the release has, are refused.
+- A name under `left-out:` is a key as the release writes it, or a prefix ending `.*` for every setting under it. A setting given a value is set even when a prefix left out covers it.
+- `left-out:` is not passed to the market.
+
+`validate` and `up` check it before anything starts, and so does the service behind `serve` when it lists and runs bundles; a test checks every bundle in `scenarios/` that launches the market. So moving to a new release lists the settings that are new and those that are gone, and each bundle is brought up to date on purpose (build-and-test.md, "Moving to a new release of the market").
 
 ### R-07 — `up` runs a bundle from nothing to nothing
 
@@ -162,6 +175,7 @@ These are for the tasks that build the feature. AC-01 to AC-04, and the scenario
 | AC-09 | The per-instrument report's figures agree with an independent count of the same run's trades and quotes. | Unit (`MarketTapeTest`: the spread and size against a computation over a recorded sequence of books), Integration (`MarketReportSmokeTest`: the trades and volume against the fill ledger; `ScenarioRunSmokeTest`: against the run's printed fill counts). Met |
 | AC-10 | NASDAQ Mini starts with `up`, lists 100 instruments, and over 30 minutes after 30 s of settling every symbol keeps within these bands, agreed with the user on 2026-10-15 from T-0056's first measurements: its mid within one day's volatility of its table price; its mean spread from 0.5 to 2 times the table's, or at most 5 ticks where the table's spread is under 2 ticks (a maker quotes at least a tick either side, so 2 ticks); its daily volatility, from 30-second returns, from 0.5 to 2.5 times the table's. Across the symbols, the median spread ratio and the median volatility ratio are each from 0.75 to 1.5. | Integration, run on demand. The bands are met through the scale harness (T-0056); through `up` is T-0057's |
 | AC-11 | No production class, test fixture, or schema names NASDAQ Mini or any symbol of it. | Unit (a source scan) |
+| AC-12 | A bundle that launches the market and leaves a setting of the release neither set nor named as left out, or sets one the release does not have, is refused by `validate` and by `up` before the market starts, naming each; every bundle in `scenarios/` that launches the market covers every setting of its release (R-06a). | Unit (`MarketSettingsTest`, `SimulatorCliTest`), integration (`UpCommandTest`, `BundleReleasesTest`). Met (T-0079) |
 
 ## Configuration
 
@@ -197,7 +211,7 @@ Every key in the last three columns' rows takes a number, `per_instrument`, or `
 - **`up` on a bundle whose deployment has `connect_to`**: runs against that market and starts and stops none. `up` is then `run` with a bundle and a report.
 - **The orchestrator is killed outright**: the market it started is left running. A normal stop signal is handled; a kill cannot be. The run directory records the market's process id (`market.pid`) so that it can be found and stopped by hand. A way for the market to stop itself when its parent dies is asked of the market project ([market-requests.md](market-requests.md), M-13).
 - **Two bundles started at once** on one machine: each gets its own ports and its own run directory. Session names are per market, so they do not clash.
-- **A market that takes its day from a schedule** and closes: the market's release 1.0.5 answered M-1 with continuous trading, which a launched market is given by default. A bundle whose `market.yaml` sets `trading-schedule.mode: DAILY` gets a market with a day; checked by T-0057 with one whose day had ended, the run went on to its duration with every order refused and nothing traded, exit 0. The report (T-0058) is to say so.
+- **A market that takes its day from a schedule** and closes: the market's release 1.0.5 answered M-1 with continuous trading, which NASDAQ Mini's `market.yaml` sets (`trading-schedule.mode: CONTINUOUS`; until T-0079 the simulator gave it to every launched market). A bundle whose `market.yaml` sets `trading-schedule.mode: DAILY` gets a market with a day; checked by T-0057 with one whose day had ended, the run went on to its duration with every order refused and nothing traded, exit 0. The report (T-0058) is to say so.
 
 ## Out of Scope (this feature)
 
