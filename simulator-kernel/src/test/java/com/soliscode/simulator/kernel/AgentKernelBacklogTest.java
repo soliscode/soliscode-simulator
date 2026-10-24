@@ -130,11 +130,14 @@ final class AgentKernelBacklogTest {
     void anAgentWhoseBacklogPassesTheCeilingIsFailedAndTakesNoMoreMemory() throws InterruptedException {
         kernel.register(agent);
         agent.hold();
+        // Held in the first handler before the rest arrive: queued all at once, they could pass the
+        // ceiling before a pool thread entered any handler, on a loaded machine (T-0077).
+        kernel.enqueue(ID, signal(0, 0));
+        agent.awaitEntered();
 
-        for (int i = 0; i < CEILING + 500; i++) {
+        for (int i = 1; i < CEILING + 500; i++) {
             kernel.enqueue(ID, signal(0, i));
         }
-        agent.awaitEntered();
 
         assertThat(agent.state()).as("failed from the producer's side, while still held in a handler")
                 .isEqualTo(LifecycleState.FAILED);

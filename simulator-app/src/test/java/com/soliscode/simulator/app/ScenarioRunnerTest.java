@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
 import org.assertj.core.api.InstanceOfAssertFactories;
@@ -45,6 +46,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 final class ScenarioRunnerTest {
 
     private static final long SECOND = 1_000_000_000L;
+    /** How late the fake market's late answers come, of real time. */
+    private static final long LATE_NANOS = 300_000_000L;
     private static final String SCENARIO = """
             schema_version: 1
             scenario: { id: runner%s }
@@ -228,7 +231,8 @@ final class ScenarioRunnerTest {
         assertThat(firstDisconnect).as("sessions are logged out only after the agents' cancels are sent")
                 .isGreaterThan(lastCancel);
         assertThat(log.subList(firstDisconnect, log.size()))
-                .containsExactly("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "close link");
+                .containsExactly("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "await disconnected",
+                        "close link");
         assertThat(firstIndexOfPrefix("order ")).as("nothing is sent before every agent is connected")
                 .isGreaterThan(log.indexOf("open TEST9"));
     }
@@ -263,7 +267,59 @@ final class ScenarioRunnerTest {
                 .as("it was stopped after its second error, not left throwing for the rest of the run")
                 .isEqualTo(2L);
         assertThat(log).as("and still logged out in order")
-                .endsWith("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "close link");
+                .endsWith("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "await disconnected",
+                        "close link");
+    }
+
+    @Test
+    void aFillReportedAsTheSessionsLogOutShouldCountInTheSummary() {
+        // T-0077: a trade's two reports come on two sessions, and the second can arrive after the agents have
+        // stopped. The summary is taken once the sessions are logged out, so it counts both.
+        link.fillOnLogout = 30L;
+
+        final RunSummary summary = runner().run(scenario(", duration: 1s"), link, stop);
+
+        assertThat(log).containsSubsequence("disconnect TEST7", "disconnect TEST8", "disconnect TEST9",
+                "await disconnected", "close link");
+        assertThat(log).filteredOn(entry -> entry.startsWith("disconnect ")).as("each logged out once").hasSize(3);
+        assertThat(summary.agents().get(0).fills()).as("the maker's one fill, reported as it logged out")
+                .isEqualTo(1L);
+        assertThat(summary.agents().get(0).tradedQuantity()).isEqualTo(30L);
+        assertThat(summary.totalFills()).isEqualTo(link.fillsSent.get());
+    }
+
+    @Test
+    void sessionsShouldBeLoggedOutOnlyOnceTheCancelledOrdersHaveTheirFinalReports() {
+        // T-0077: the maker's quotes, cancelled as it stops, had filled, and the market reports the fills a while
+        // later. Logged out sooner, the maker would never hear of them; a market may answer the Logout first.
+        link.cancels = CancelAnswer.FILLED_LATE;
+
+        final RunSummary summary = runner().run(scenario(", duration: 1s"), link, stop);
+
+        final long answered = log.stream().filter(entry -> entry.equals("cancel answered TEST7")).count();
+        assertThat(answered).as("the maker's quotes, filled").isPositive();
+        assertThat(log.indexOf("disconnect TEST7")).as("logged out after the last of them")
+                .isGreaterThan(log.lastIndexOf("cancel answered TEST7"));
+        assertThat(summary.agents().get(0).fills()).isEqualTo(answered);
+        assertThat(summary.totalFills()).isEqualTo(link.fillsSent.get());
+    }
+
+    @Test
+    void aMarketThatNeverAnswersACancelShouldDelayTheLogoutOnlyByTheStopTimeout() {
+        link.cancels = CancelAnswer.UNANSWERED;
+        final ScenarioRunner.Options defaults = ScenarioRunner.Options.defaults().withSessions("TEST", 7);
+        final ScenarioRunner impatient = new ScenarioRunner(new ScenarioRunner.Options(defaults.sessionNames(),
+                defaults.stepNanos(), LATE_NANOS, defaults.kernelThreads(), null, defaults.unreachableLimitNanos()),
+                wall);
+
+        final long started = System.nanoTime();
+        final RunSummary summary = impatient.run(scenario(", duration: 1s"), link, stop);
+
+        assertThat(summary.stoppedOnSignal()).isFalse();
+        assertThat(System.nanoTime() - started).as("of real time: the fake wall clock paces the run itself")
+                .isGreaterThanOrEqualTo(LATE_NANOS).isLessThan(20 * LATE_NANOS);
+        assertThat(log).endsWith("disconnect TEST7", "disconnect TEST8", "disconnect TEST9", "await disconnected",
+                "close link");
     }
 
     @Test
@@ -356,6 +412,16 @@ final class ScenarioRunnerTest {
         }
     }
 
+    /** How the fake market answers a cancel. */
+    private enum CancelAnswer {
+        /** At once, cancelled. */
+        CANCELLED,
+        /** With a fill of the whole order, {@link #LATE_NANOS} later: the order filled before the cancel came. */
+        FILLED_LATE,
+        /** Never. */
+        UNANSWERED
+    }
+
     /** A market that fills every limit order in full the moment it is sent. */
     private final class FakeLink implements MarketLink {
 
@@ -368,6 +434,11 @@ final class ScenarioRunnerTest {
         private volatile boolean allDown;
         /** A fill, on an order the agent never sent, delivered as the connector opens; none if zero. */
         private long fillOnOpen;
+        /** How the market answers a cancel. */
+        private CancelAnswer cancels = CancelAnswer.CANCELLED;
+        /** A fill for the first agent, delivered while the sessions log out; none if zero. */
+        private long fillOnLogout;
+        private final List<MailboxSink> mailboxes = new CopyOnWriteArrayList<>();
 
         @Override
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
@@ -375,6 +446,7 @@ final class ScenarioRunnerTest {
                 throw new ScenarioRunException("could not log on the sessions of " + agent.value());
             }
             log.add("open " + agent.value());
+            mailboxes.add(mailbox);
             if (fillOnOpen > 0L) {
                 mailbox.enqueue(agent, new ExecutionReportEvent(0L, new ClOrdId("BEFORE-START"), null, "AAPL",
                         Side.BUY, ExecType.FILL, 0L, fillOnOpen, fillOnOpen, 100L, null));
@@ -389,6 +461,17 @@ final class ScenarioRunnerTest {
         @Override
         public void onLost(final Consumer<String> listener) {
             lostListeners.add(listener);
+        }
+
+        @Override
+        public boolean awaitDisconnected() {
+            log.add("await disconnected");
+            if (fillOnLogout > 0L && !mailboxes.isEmpty()) {
+                fillsSent.incrementAndGet();
+                mailboxes.get(0).enqueue(new AgentId("TEST7"), new ExecutionReportEvent(0L, new ClOrdId("LATE"), null,
+                        "AAPL", Side.SELL, ExecType.TRADE, 0L, fillOnLogout, fillOnLogout, 100L, null));
+            }
+            return true;
         }
 
         @Override
@@ -447,7 +530,28 @@ final class ScenarioRunnerTest {
         @Override
         public ClOrdId cancel(final CancelRequest request) {
             log.add("cancel " + agent.value());
-            return new ClOrdId(agent.value() + "-" + nextId.incrementAndGet());
+            final ClOrdId id = new ClOrdId(agent.value() + "-" + nextId.incrementAndGet());
+            switch (link.cancels) {
+                case CANCELLED -> mailbox.enqueue(agent, new ExecutionReportEvent(0L, id, request.origClOrdId(),
+                        request.instrument(), request.side(), ExecType.CANCELED, 0L, 0L, 0L, 0L, null));
+                case FILLED_LATE -> {
+                    // Too late to cancel: the order filled, and its report comes a while after.
+                    final Thread late = new Thread(() -> {
+                        LockSupport.parkNanos(LATE_NANOS);
+                        fillsSent.incrementAndGet();
+                        log.add("cancel answered " + agent.value());
+                        mailbox.enqueue(agent, new ExecutionReportEvent(0L, request.origClOrdId(), null,
+                                request.instrument(), request.side(), ExecType.TRADE, 0L, request.quantity(),
+                                request.quantity(), 100L, null));
+                    }, "late-report");
+                    late.setDaemon(true);
+                    late.start();
+                }
+                case UNANSWERED -> {
+                    // A market that never answers.
+                }
+            }
+            return id;
         }
 
         @Override

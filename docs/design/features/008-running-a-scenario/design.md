@@ -29,6 +29,8 @@
 | Why probe the ports first? | A refused TCP connection fails in milliseconds with a clear cause. An Artio logon to a dead port fails after its ten-second timeout with a generic one. | The commonest mistake is a wrong port or a market that is not up. |
 | When may sessions be logged out? | After every agent has reached `STOPPED`. | An agent's stop handler sends the cancels for its working orders. They are on the session before the logout because the stop is processed first. |
 | Where do fill counts come from? | A `FillTally` between the connectors and the kernel's mailboxes. | The same idea as the test fixture's `FillLedger`: totals that do not rest on the agents' arithmetic. |
+| When may sessions be logged out, given a market can answer a `Logout` before sending reports already due? | Once the final report of every order the agents cancelled as they stopped has come, or 2 s have passed (T-0077). | FIX obliges a market to answer a cancel, with the cancel or with the fill that came first. A market may answer the `Logout` before sending such a report: seen 1 run in 40 under load against the sibling market, the maker missing its last fill. The agents have stopped and see no more reports, so the runner waits for them, through `FinalReports`. It waits 2 s at most, because the same market sometimes says an order is finished (a cancel refused as too late) and never sends the report that finished it: its T-0273, which the maker's cancels as it stops met in 27 of 40 of the bounded smoke's runs under load. An order with a replace in flight is not cancelled as its agent stops (F-005), and is not waited for. |
+| When is the summary taken? | Once every session has logged out and closed (T-0077). | A trade's two reports come on two sessions, each at its own moment. Taken sooner, as it was until T-0077, the summary could count one side of the run's last trade and not the other: the maker's traded quantity then differed from the takers' by one fill, either way. After the logout, nothing more arrives. |
 | Argument parsing library? | None; about eighty lines by hand. | Two commands and seven options do not justify a dependency. |
 
 ## Implementation Approach
@@ -51,14 +53,16 @@ simulator-cli      SimulatorCli                  (now depends on simulator-app)
 `ScenarioRunner.run(scenario, link, stop)`:
 
 1. Refuse `ACCELERATED`.
-2. Create a `DefaultScheduler`, a `ForkJoinPool`, an `AgentKernel`, and a `FillTally` wrapping the kernel as the mailbox.
+2. Create a `DefaultScheduler`, a `ForkJoinPool`, an `AgentKernel`, a `FillTally` wrapping the kernel, and a `FinalReports` in front of the tally (and of the market tape, when the run reports) as the mailbox.
 3. `LocalScenario.assemble`, with a connector source that numbers the agents and calls `link.open` for each, keeping every connector opened.
 4. Register each agent with the kernel, in the scenario's order, and start observations.
 5. Pace until the duration or the stop signal.
-6. Stop the fundamental engine, request every agent to stop, and poll until each is `STOPPED` or `FAILED`, or the stop timeout passes.
-7. Build the summary from the tally and the agents' positions.
+6. Stop the fundamental engine, arm `FinalReports`, request every agent to stop, and poll until each is `STOPPED` or `FAILED`, or the stop timeout passes.
+7. Wait until every order of a stopped agent whose final report was due has had it (T-0077): those cancelled as their agents stopped, and those whose cancel the market refused as too late, but not those the agent already counts as stranded. `OpenOrder.isFinalReportDue` says which; `FinalReports`, which notes each report that leaves an order finished and each cancel reject after which no report is due, says when. The wait is at most `TradingAgent.FINAL_REPORT_PATIENCE_NANOS`, 2 s, the patience an agent gives a final report, or the stop timeout if shorter: a market can say an order is finished and never send the report, and the run then logs out regardless, with a warning naming one of the orders.
+8. Log out every agent's sessions, and wait, through `link.awaitDisconnected()`, until each has closed: the market answered its `Logout`, or the logout timeout dropped it (T-0077).
+9. Build the summary from the tally and the agents' positions.
 
-A `finally` block disconnects every connector that was opened, closes the link, and shuts the pool down. It runs on every path, so a refusal at step 1 or a failure at step 3 leaves nothing behind.
+A `finally` block disconnects every connector not yet disconnected, closes the link, and shuts the pool down. It runs on every path, so a refusal at step 1 or a failure at step 3 leaves nothing behind.
 
 `ArtioMarketLink.connect(address)` probes both ports and creates an `ArtioConnectorBootstrap`, which starts its media driver and FIX engine only when the first connector is asked for. `open` calls `createSplitConnector`, turns any failure into a `ScenarioRunException` naming the agent and both of its sessions, and waits for the connector to report `READY`.
 
@@ -102,7 +106,10 @@ sequenceDiagram
     R->>P: run(duration, stop)
     P-->>R: simulated time covered
     R->>K: stop agents, which cancel their orders
-    R->>L: log out sessions, close
+    R->>R: await the cancelled orders' final reports
+    R->>L: log out sessions, await their closing
+    R->>R: summary from the fill tally
+    R->>L: close
     R-->>C: RunSummary
     C-->>U: summary, exit 0
 ```

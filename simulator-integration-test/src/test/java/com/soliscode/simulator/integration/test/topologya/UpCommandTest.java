@@ -52,7 +52,14 @@ final class UpCommandTest {
     private static final Logger LOG = LoggerFactory.getLogger(UpCommandTest.class);
     private static final String RELEASE = Objects.requireNonNull(System.getProperty("market.version"),
             "market.version, which the build passes to the tests");
-    private static final Duration RUN_LIMIT = Duration.ofSeconds(120);
+    /**
+     * How long a launched market may take to be ready. It usually takes about 10 s; on a machine loaded
+     * to an average of 55 (12 cores) one took 87 s, and others more than 60 s (T-0077). Twice the slowest
+     * seen: a test waits only until the market is ready, so the margin costs nothing when it starts.
+     */
+    private static final String READY_TIMEOUT = "ready_timeout: 180s";
+    /** How long a run may take to start the market, log its agents on, and end after being stopped. */
+    private static final Duration RUN_LIMIT = Duration.ofSeconds(300);
     private static final long TRADING_SECONDS = 4L;
     /** The agents in the test's bundle: a market maker and two noise traders. */
     private static final int AGENTS = 3;
@@ -78,7 +85,7 @@ final class UpCommandTest {
 
     @Test
     void runsToTheScenarioDurationAndStopsTheMarket() throws IOException {
-        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT);
 
         final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
 
@@ -104,7 +111,7 @@ final class UpCommandTest {
 
     @Test
     void aStopEndsAnOpenEndedRunInOrder() {
-        final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s");
+        final Path bundle = bundle("duration: ongoing", READY_TIMEOUT);
         final StopSignal stop = new StopSignal();
 
         final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
@@ -119,7 +126,7 @@ final class UpCommandTest {
 
     @Test
     void aFailedLogonStopsTheMarket() {
-        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT);
 
         final int status = up(bundle, new StopSignal(), address -> new RefusingLink());
 
@@ -129,7 +136,7 @@ final class UpCommandTest {
 
     @Test
     void anInvalidBundleStartsNothing() throws IOException {
-        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT);
         Files.writeString(bundle.resolve("market.yaml"), "market:\n  instruments: []\n");
 
         final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
@@ -142,7 +149,7 @@ final class UpCommandTest {
     @Test
     void aBundleThatLeavesAMarketSettingUnsetStartsNothing() throws IOException {
         // T-0079: every setting of the release is set or left out, checked before the market starts.
-        final Path bundle = bundle("duration: 5s", "ready_timeout: 60s");
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT);
         final Path settings = bundle.resolve("market.yaml");
         Files.writeString(settings, Files.readString(settings).replace("    depth: 10\n", "")
                 .replace("  topology: \"SINGLE_PROCESS\"\n", "  topology: \"SINGLE_PROCESS\"\n  no-such-setting: 1\n"));
@@ -172,7 +179,7 @@ final class UpCommandTest {
 
     @Test
     void aMarketThatExitsDuringTheRunFailsTheRunAndShowsItsLog() throws IOException {
-        final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s");
+        final Path bundle = bundle("duration: ongoing", READY_TIMEOUT);
 
         final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
                 () -> up(bundle, new StopSignal(), this::counting));
@@ -191,7 +198,7 @@ final class UpCommandTest {
         // The market's process stays alive but answers nothing, as one out of heap did in T-0059 (T-0071).
         // The agents propose a 2 s heartbeat, so they find the silence within seconds, and the run gives
         // them 5 s to reach the market again.
-        final Path bundle = bundle("duration: ongoing", "ready_timeout: 60s",
+        final Path bundle = bundle("duration: ongoing", READY_TIMEOUT,
                 "  sessions: { heartbeat_interval: 2s }\n", "    unreachable_limit: 5s\n", "5s");
 
         final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(
@@ -340,6 +347,11 @@ final class UpCommandTest {
         @Override
         public void onLost(final Consumer<String> listener) {
             link.onLost(listener);
+        }
+
+        @Override
+        public boolean awaitDisconnected() {
+            return link.awaitDisconnected();
         }
 
         @Override

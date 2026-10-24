@@ -404,7 +404,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         // thread that would read it is stopped. Each is dropped by its own
         // timeout if the market stays silent; the margin lets that land.
         if (isPollThreadAlive()) {
-            final boolean unused = awaitLogouts(config.logoutTimeoutNanos + LOGOUT_WAIT_MARGIN_NANOS);
+            final boolean unused = awaitLogouts();
         }
         // Taken so a close cannot interleave with a start in progress.
         synchronized (lifecycleMonitor) {
@@ -428,6 +428,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             LockSupport.parkNanos(POLL_PARK_NANOS);
         }
         return !isAnyLeavingSessionOpen();
+    }
+
+    /**
+     * {@link #awaitLogouts(long)} for as long as a session asked to log
+     * out can stay open: the logout timeout, after which it is dropped,
+     * and a margin for the drop to land.
+     *
+     * @return {@code true} if none is still open
+     */
+    public boolean awaitLogouts() {
+        return awaitLogouts(config.logoutTimeoutNanos + LOGOUT_WAIT_MARGIN_NANOS);
     }
 
     /** A session is in the route map until it disconnects, so an entry of a stopping connector is one still open. */

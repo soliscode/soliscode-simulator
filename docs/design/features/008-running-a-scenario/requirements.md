@@ -48,10 +48,11 @@ However it ends, a run that started:
 
 1. stops the fundamental engine's observations;
 2. asks every agent to stop, and waits for each to do so — an agent cancels its working orders as it stops;
-3. logs out every session;
-4. releases the FIX runtime.
+3. waits for the market's final report of each order the agents cancelled (T-0077);
+4. logs out every session, and waits until each has closed;
+5. releases the FIX runtime.
 
-It then prints its summary and exits 0. After a signal the exit status is still the run's own, not the signal's. If an agent has not stopped within ten seconds its sessions are logged out anyway.
+It then prints its summary, taken once the sessions have closed (T-0077), and exits 0. After a signal the exit status is still the run's own, not the signal's. If an agent has not stopped within ten seconds, its sessions are logged out anyway; so they are if a cancelled order's final report has not come within 2 s, the patience an agent gives one before it counts the order as stranded.
 
 ### R-08 — A run reports what it did
 
@@ -121,6 +122,7 @@ The limit runs from the last moment any connector was seen `READY`, so the time 
 | AC-16 | `run`, started through `main` in a JVM of its own, prints the summary and nothing else on standard output and its log on standard error, at INFO; with `-Dsimulator.log.level=DEBUG` standard error carries DEBUG lines and standard output is unchanged. | Integration (`CommandLineOutputTest`) |
 | AC-20 | A run whose steps overran by more than a second warns once as it falls behind and logs when it catches up; its summary gives the wall-clock time it took and how far behind it fell at most. A run that keeps pace says nothing of falling behind. | Unit (`WallClockPacerTest`, `ScenarioRunnerTest`) |
 | AC-21 | A run with which no agent has held its sessions for longer than the limit fails, saying so, and logs out in order; a run in which some agents are reconnecting and one holds its sessions goes on. Through `up`, a launched market sent `SIGSTOP` fails the run with the end of its log and is stopped; through `run`, a session the market drops does not fail the run, and the agent reconnects. The limit is read from the deployment, with its default. | Unit (`MarketReachWatchTest`, `ScenarioRunnerTest`, `DeploymentLoaderTest`); integration (`UpCommandTest`, `ScenarioRunSmokeTest`) |
+| AC-22 | The summary is taken once the sessions have closed, so it counts a report that arrives as they log out; the sessions are logged out only once the final reports of the orders cancelled as the agents stopped have come, or 2 s have passed; under load, the maker's traded quantity in the bounded smoke equals the takers' (T-0077). | Unit (`ScenarioRunnerTest`, `TradingAgentTest`); integration (`ScenarioRunSmokeTest`) |
 
 ## Configuration
 
@@ -168,7 +170,7 @@ Without them `up` fails with "Failed to start Artio runtime" after starting the 
 - **The market goes away mid-run** — the connectors reconnect as F-003 specifies. The run continues while any agent holds its sessions, and ends at its duration or on a signal; once none has for longer than the limit, it fails (R-14).
 - **The simulator's own FIX runtime is lost mid-run** (its Aeron media driver given up for dead, as when the machine sleeps; T-0066) — no session can work again, so the run stops in order and fails: `cannot run <scenario>: the FIX runtime lost its Aeron media driver (...)`, exit 1. Closing the runtime then takes at most 15 s a part ([F-003](../003-market-connector/requirements.md) R-17).
 - **An agent that fails** — the kernel takes it out of service after two handler errors within its window (F-002 R-08), having let it cancel its orders, and the run continues with the rest. At the end it counts as stopped, its summary line ends `FAILED`, and its figures are as of when it failed. The exit status is still 0: the run completed.
-- **Working orders at the end** — each agent sends cancels for them as it stops. The run does not wait for the market to confirm the cancels before logging out, and a stopped agent is not told of the confirmations or of a fill that beat its cancel (R-08).
+- **Working orders at the end** — each agent sends cancels for them as it stops. The run waits for the market's answer to each, the cancel or a fill that beat it, before logging out, up to 2 s: a market can answer a `Logout` before sending reports already due, and the report would be lost to the run (T-0077). A stopped agent is not told of the answers: a fill that beat its cancel counts in its fills and traded quantity, not its position (R-08). An order with a replace in flight as its agent stops is not cancelled, and is not waited for.
 
 ## Out of Scope (this slice)
 

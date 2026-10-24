@@ -28,27 +28,6 @@ Acceptance criteria:
 - [ ] `market.version` and NASDAQ Mini's `launch.release` move to 0.1.20 or later, with `spring.boot.version` matching; F-003, F-010's market-requests, and the docs that name the release are updated (T-0079 moved them to 0.1.22 on 2026-10-23, with market-requests' rows for 0.1.20 to 0.1.22 and the docs that name the release; F-003 is left for this task, to say what the connector does)
 - [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
 
-### T-0077
-
-id: T-0077
-feature: F-008 Command line + F-010 Scenario bundles (test stability)
-component: simulator-integration-test
-tags: flake, tests, load
-blocked-by: []
-created: 2026-10-23
-updated: 2026-10-23
-
-**Make `ScenarioRunSmokeTest` and `UpCommandTest` reliable: a traded-count mismatch, and fixed timings under load**
-
-Found in T-0075's 10 consecutive `mvn -pl simulator-integration-test -am verify` runs (2026-10-22 to 23, logs in `runs/t0075/`, git-ignored), three of which failed in tests other than the one T-0075 changed. (1) v02, load average 14 to 9: `ScenarioRunSmokeTest.runsABoundedScenarioToItsDurationAndLeavesCleanly`, line 104, "everything the takers traded, they traded with the maker": the maker's summary said 62 fills and 2,120 shares, the momentum and noise agents' 21 + 43 fills and 580 + 1,610 shares, while the positions (-180, +10, +170) net to zero. Either the two takers traded 35 shares with each other (the momentum agent sends IOC limits and the noise agent market orders, so neither should rest, unless the market rests a market order's remainder), or the maker missed one buy and one sell report. (2) v07, load rising to 55 from other work on the machine: `aSessionDroppedByTheMarketDoesNotFailTheRun`, line 183, "the market had the session to drop": the test drops `SIM_AGENT1.OE` at a fixed 2 s after starting the run, before the agent had logged on. (3) v08, the same load: `UpCommandTest.aStopEndsAnOpenEndedRunInOrder` and `aFailedLogonStopsTheMarket`: the launched market was not ready within 60 s; its web context alone took 25 to 29 s to start.
-
-Acceptance criteria:
-- [ ] The v02 mismatch's cause is found, from a run that reproduces it with each fill's counterparty or ClOrdID logged: a trade between the takers (then the assertion is corrected to what the scenario allows), or a fill report the maker did not count (then that is fixed, in the simulator or filed against the market in market-requests.md)
-- [ ] `aSessionDroppedByTheMarketDoesNotFailTheRun` drops the session once the agent holds it, not at a fixed time
-- [ ] `UpCommandTest`'s launched markets have a ready timeout that a loaded machine meets, or the tests wait on readiness some other way; the reason for the value is stated
-- [ ] 10 consecutive runs of `mvn -pl simulator-integration-test -am verify` pass, with the load recorded
-- [ ] `mvn -Djacoco.check.skip=true -DskipTests install` passes with 0 new Checkstyle / ErrorProne / NullAway findings
-
 ### T-0073
 
 id: T-0073

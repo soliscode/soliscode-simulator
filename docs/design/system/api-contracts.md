@@ -416,7 +416,7 @@ Module `simulator-agents-core`. Every built-in kind extends it, and a new kind t
 | Market view | `bestBid`, `bestAsk`, `bidPrice`/`bidSize`/`askPrice`/`askSize` by level (at most 10 per side), `lastTradePrice`, `markTimesTwo`. `NO_PRICE` (`Long.MIN_VALUE`) means there is no such price. |
 | Diagnostics | `sendFailures()`, `duplicateFillReports()`, `untrackedReports()`, `untrackedFills()`, `ordersGoneAtMarket()` |
 
-`OpenOrder` is a live, read-only view: `clOrdId()`, `instrument()`, `side()`, `priceTicks()`, `quantity()`, `cumQty()`, `leavesQty()`, `hasPendingRequest()`. It must not be kept after `onOrderClosed` has been called for it, because the object behind it is reused.
+`OpenOrder` is a live, read-only view: `clOrdId()`, `instrument()`, `side()`, `priceTicks()`, `quantity()`, `cumQty()`, `leavesQty()`, `hasPendingRequest()`, and `isFinalReportDue()`, which says a cancel is awaiting its answer or the market has said the order is finished and its final report is on its way (T-0077). It must not be kept after `onOrderClosed` has been called for it, because the object behind it is reused.
 
 `onStop` cancels the agent's working orders. A subclass that overrides it should call `super`.
 

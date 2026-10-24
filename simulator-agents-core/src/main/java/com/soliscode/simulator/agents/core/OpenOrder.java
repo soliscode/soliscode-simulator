@@ -42,4 +42,14 @@ public interface OpenOrder {
      * still on its way.
      */
     boolean hasPendingRequest();
+
+    /**
+     * Whether the order's final report is on its way: a cancel has been
+     * sent and not yet answered, or the market has said the order is
+     * finished and the report that finished it has not arrived. Not so
+     * for an order with a replace in flight, which the replace's answer
+     * leaves working. A run waits for these before logging its sessions
+     * out (T-0077).
+     */
+    boolean isFinalReportDue();
 }
