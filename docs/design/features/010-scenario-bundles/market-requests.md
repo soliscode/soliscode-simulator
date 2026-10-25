@@ -16,7 +16,7 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-6 The resting-order limit acts across sessions and is reported as exposure; the inbound queue fills | Report and question. **Answered** in 1.0.2 and 1.0.10 | Nothing |
 | M-7 Log lines for heartbeats and logouts | Request. **Answered** in 1.0.1 | Nothing |
 | M-8 Temporary directories left behind | Report. **Answered** in 1.0.7 | Nothing |
-| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.22 | Nothing |
+| M-9 A stable build to run against | Request. **Answered** by the market's releases; the simulator uses 0.1.23 | Nothing |
 | M-10 A market does not survive the machine sleeping | Information | Nothing |
 | M-11 Market data stops under load while trading carries on | Report. **Answered** in 1.0.6 | Nothing |
 | M-12 Port 0: the readiness file says 0, and order entry binds 9876 | Report and request. **Answered** in 0.1.18 (the market's [T-0270](https://gitlab.com/soliscode/soliscode-market/-/work_items/270)) | Nothing. Since T-0074 a launched market is given port 0 and the simulator reads the ports it bound |
@@ -26,8 +26,9 @@ What was checked is the market's source as it stood on 2026-10-13, the behaviour
 | M-16 An order sent just after an order-entry logon can be lost without a reject | Request | Nothing. The connector checks order entry after each logon and is `READY` only once the market has answered (T-0076, F-003 R-18) |
 | M-17 Publish every venue setting, with its type, default, and description, in each release | Request. **Answered** in 0.1.22 (the market's [T-0277](https://gitlab.com/soliscode/soliscode-market/-/work_items/277)) | A bundle that launches the market gives every setting its release lists, or says why not, checked by `validate` and `up` (T-0079, F-010 R-06a) |
 | M-18 A session whose connection closed before the market registered it stays registered | Report | Nothing in the simulator. Its tests ask whether the market holds a connected session, not only a registered one (T-0077) |
+| M-19 A replaced order's cancel is refused as "Order already terminal" while the order still works, and no final report follows | Report | Nothing. An agent counts the order stranded after 2 s, and a run waits at most 2 s for its final report before logging out (T-0077) |
 
-The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) and [0.1.14 to 0.1.19](#the-markets-releases-0114-to-0119). The first of those are now numbered `0.1.N`: see the note there.
+The market's answers, and what the simulator checked and changed for each release, are in [The market's releases, 1.0.3 to 1.0.13](#the-markets-releases-103-to-1013) and [0.1.14 to 0.1.23](#the-markets-releases-0114-to-0123). The first of those are now numbered `0.1.N`: see the note there.
 
 ## Configuration requested
 
@@ -219,9 +220,9 @@ The harness now checks this itself: a run counts as healthy only if market data 
 
 No change in these releases behaved differently from its notes, so no new request is filed.
 
-## The market's releases, 0.1.14 to 0.1.22
+## The market's releases, 0.1.14 to 0.1.23
 
-The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22), and to 0.1.22 in T-0079 (2026-10-23). Its `spring.boot.version`, 4.1.1, is 0.1.22's, as it was 0.1.19's. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
+The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22), to 0.1.22 in T-0079 (2026-10-23), and to 0.1.23 in T-0083 (2026-10-25). Its `spring.boot.version`, 4.1.1, is 0.1.23's, as it was 0.1.19's and 0.1.22's. What each release changed for a caller, from the market's `RELEASES.md`, and what the simulator found and did:
 
 | Release | Change for a caller | In the simulator |
 |---------|---------------------|------------------|
@@ -234,8 +235,9 @@ The simulator moved from 0.1.13 to 0.1.19 in T-0072 (2026-10-22), and to 0.1.22 
 | 0.1.20 | Order-entry sequence numbers kept across logons within a trading day (the market's T-0237): a client that logs on continuing its numbers is resent, marked `PossDupFlag=Y`, the reports made while it was logged off; a Logon with `ResetSeqNumFlag=Y` or at `MsgSeqNum=1` starts afresh and receives nothing missed, as before. At each end of day every session starts again at 1, and a logged-on client is sent a Logon with `ResetSeqNumFlag=Y`, which it must answer as FIX requires. New key `market.persistence.session-path` | Taken in T-0079 with 0.1.22. The connector logs on afresh each time, as before (0.1.16's row), so it is resent nothing. NASDAQ Mini has no end of day. Handling a reset Logon from the market, and whether to continue numbers on a reconnect, are T-0082's. `persistence.session-path` is left out of NASDAQ Mini's `market.yaml`: without it, a run starts every session afresh |
 | 0.1.21 | A cancel of a refused request's ClOrdID is answered from the order, not as unknown order; reusing that ClOrdID is refused as a duplicate (the market's T-0274). Answers M-15 | Taken in T-0079 with 0.1.22. The simulator reuses no ClOrdID. See [M-15](#m-15--unknown-order-for-an-order-placed-seconds-earlier) |
 | 0.1.22 | Every venue setting published in `market-settings.json` (the market's T-0277), and a "Settings" section in each release's notes. No setting or behaviour changed. Answers M-17 | Taken in T-0079 (2026-10-23): `market.version` and NASDAQ Mini's `launch.release` are 0.1.22, and a launched bundle gives every setting the list names (F-010 R-06a) |
+| 0.1.23 | Matching's events reach the session layer through a journal (the market's T-0278, ADR 045): a burst no longer leaves orders unanswered or answered twice, given as the cause of its T-0273. Sends to clients retried for up to 10 s instead of dropped; a client that leaves 4 MiB unread or stays 30 s behind is disconnected alone and resent everything at its next logon. A restarted venue reports what the previous run did not, and `ExecID`s come from the journal (Topologies B and C). GTC and GTD orders survive the end of day after a restart. New keys `market.transport.event-journal-capacity`, `market.session.journal.lag-alert`, `market.artio.engine.slow-consumer.max-buffer-bytes` and `.timeout`; no default changed | Taken in T-0083 (2026-10-25): `market.version` and NASDAQ Mini's `launch.release` are 0.1.23, and its `market.yaml` sets the four new keys to their defaults. The bounded smoke repeated 40 times under load, as in T-0077: no fill reported twice, no slow client disconnected. But cancels refused as "Order already terminal" with no final report after are seen as often as on 0.1.22: [M-19](#m-19--a-replaced-orders-cancel-is-refused-as-order-already-terminal-while-the-order-still-works). The rest is Topologies B and C, which the simulator does not run |
 
-**Known in the market, not yet fixed** (from the market project, 2026-10-23): a burst of aggressive orders from one session can leave orders unanswered (the market's T-0273). It waits on a redesign of the market's outbound path (its T-0278). Until then the market's advice is to pace bursts, or to await answers in batches. The simulator's agents do meet it (T-0077, release 0.1.22 embedded, the bounded run-command smoke repeated under load): as a maker stops it cancels its quotes in a burst, and the market refuses some cancels as too late ("Order already terminal") and then sends no report that finished the order, in 27 of 40 runs; the orders seen had been replaced and partly filled, and were still working by their last report; once, a noise trader's market order had no report at all, only the refusal of its cancel. The agent counts such an order as stranded after 2 s (F-005). The run waits up to 2 s for the final reports of the orders its agents cancelled as they stopped, then logs out regardless and warns (F-008 R-07). Nothing is asked of the market beyond its T-0273.
+**Known in the market, said fixed in 0.1.23** (from the market project, 2026-10-23 and 24): a burst of aggressive orders from one session could leave orders unanswered (the market's T-0273), which its 0.1.23 fixes by a journal between matching and the session layer (its T-0278). The simulator's agents met what looked like it (T-0077, release 0.1.22 embedded, the bounded run-command smoke repeated under load): as a maker stops it cancels its quotes in a burst, and the market refuses some cancels as too late ("Order already terminal") and then sends no report that finished the order, in 27 of 40 runs. On 0.1.23 (T-0083, the same 40 runs, load 14 to 47) it is seen in 23 of 40, so it is not T-0273's cause: the refusal comes from matching, every such order had been replaced, and some trade after the refusal. It is reported as [M-19](#m-19--a-replaced-orders-cancel-is-refused-as-order-already-terminal-while-the-order-still-works). The agent counts such an order as stranded after 2 s (F-005). The run waits up to 2 s for the final reports of the orders its agents cancelled as they stopped, then logs out regardless and warns (F-008 R-07). Both waits stay, whatever the market: they cost nothing when every answer comes.
 
 ## M-12 — Port 0: the readiness file says 0, and order entry binds 9876
 
@@ -351,3 +353,28 @@ In the market's code (`ArtioMarketAcceptor.onSessionAcquired`), a session handed
 
 **In the simulator.** `TopologyAFixture.marketHasOrderEntrySession` asks for a registered session that is still connected (T-0077).
 
+## M-19 — A replaced order's cancel is refused as "Order already terminal" while the order still works
+
+**Seen** (2026-10-25, T-0083, release 0.1.23 embedded in the integration tests, Topology A). `ScenarioRunSmokeTest.runsABoundedScenarioToItsDurationAndLeavesCleanly` repeated 40 times, load 14 to 47: one market maker quoting 100 shares a side in AAPL, a momentum trader and a noise trader, for 5 s. Each report each agent was given was recorded. In 21 of the 40 runs (22 of T-0077's 40 on 0.1.22) a cancel was refused with `CxlRejReason=0`, "Order already terminal", for an order whose last report had left it working (`LeavesQty` > 0), and no report ending the order followed: in 9 runs the order went on trading after the refusal, and in 12 nothing more was heard of it. The runner's own count, orders whose final report had not come 2 s after the agents stopped, is 23 runs (27 on 0.1.22). Too-late refusals of an order whose report ending it was already on its way, after which that report came, were many more (453) and are as FIX expects.
+
+Every one of those orders had been replaced, and in 44 of 47 refusals the order's cumulative quantity had reached the quantity it was entered with, 100, though a replace had raised the total since. The maker replaces with `OrderQty` = what has filled + 100, the total as FIX says, and the market's `ExecType=Replaced` reports show it so. One order, in full (SIM_AGENT1, AAPL, sell):
+
+```
+NEW        100   cum=0    leaves=100
+TRADE      40    cum=40   leaves=60
+REPLACED         cum=40   leaves=60     (total 100)
+TRADE      40    cum=80   leaves=20
+REPLACED         cum=80   leaves=100    (total 180)
+REPLACED         cum=80   leaves=100    (total 180, new price)
+TRADE      30    cum=110  leaves=70
+CANCEL REJECT  CxlRejReason=0 "Order already terminal"
+TRADE      30    cum=140  leaves=40
+TRADE      30    cum=170  leaves=10
+(nothing more; the run ends with 10 shares working)
+```
+
+The text is the session layer's for matching's `RefusalReason.ORDER_NOT_OPEN`, which `OrderManager.processCancel` sends when it holds no `OrderState` for the order. So matching had let go of the order's state while the order was still in the book and trading. Where, we have not found; that the state is released once the cumulative quantity reaches the order's first quantity, not its restated one, fits what was seen. No fill was reported twice, and the takers' fills and the maker's agree in every run.
+
+**Reported.** That a cancel of a working order is answered by cancelling it, and an order is said to be finished only once it is. Until then a client cannot cancel such an order at all: it stays working after the client has given it up, and a client that waits for its final report waits in vain.
+
+**In the simulator.** Nothing. An agent counts an order stranded 2 s after a too-late refusal with no final report (F-005), and the run waits at most 2 s for the final reports of the orders its agents cancelled as they stopped (F-008 R-07). The record of each run, and the scripts that counted them, are in `runs/t0083/` and T-0083's scratch files, not kept.

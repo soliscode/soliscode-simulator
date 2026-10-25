@@ -4,6 +4,29 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0083
+
+id: T-0083
+feature: F-010 Scenario bundles + F-008 Running a scenario
+component: pom + scenarios + simulator-integration-test + docs
+tags: market, release
+blocked-by: []
+created: 2026-10-25
+updated: 2026-10-25
+
+**Move to the market's release 0.1.23 (outbound event journal), re-check T-0077's waits, and report to the market what behaves differently**
+
+The market released 0.1.23 on 2026-10-24 (tag v0.1.23, commit 67f38bf9, its T-0278 and ADR 045): matching's events reach the session layer through a journal, so a burst no longer leaves orders unanswered or answered twice (the cause of its T-0273, which T-0077 met as cancels refused too late with no final report, in 27 of 40 runs); sends to clients are retried rather than dropped; a client that leaves 4 MiB unread or stays 30 s behind is disconnected alone; four new settings. The market asked that the simulator move to it, run its tests, and report anything that behaves differently from its notes. T-0082 (sequence numbers across logons) is paused meanwhile.
+
+Acceptance criteria:
+- [x] `market.version` and NASDAQ Mini's `launch.release` are 0.1.23, `spring.boot.version` matching, and NASDAQ Mini's `market.yaml` sets or leaves out, with the reason, each of the four new settings (F-010 R-06a); `validate` passes on the bundle
+- [x] The docs that name the release are updated, and market-requests has a 0.1.23 row and its T-0273 paragraph says what was seen with 0.1.23
+- [x] T-0077's waits are re-checked: the bounded run-command smoke repeated 40 times under load, as in T-0077, counting cancels refused too late with no final report, orders left without an answer, and fill reports repeated. Whatever is still seen is recorded; the waits stay as a guard for any FIX market (they cost nothing when every answer comes), and their docs say what 0.1.23 does
+- [x] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+- [x] A report for the market project of what behaved differently from its 0.1.23 notes, or that nothing did, is written in market-requests and given to the user to pass on
+
+Outcome (2026-10-25): `market.version` and NASDAQ Mini's `launch.release` are 0.1.23, `spring.boot.version` (4.1.1) already matching. 0.1.23 adds four settings and changes no default; NASDAQ Mini's `market.yaml` and the integration tests' `market/market.yaml` set them to their defaults, and `validate` passes on the bundle (198 set, 186 left out, 9 written by the simulator, of 393). The first verify failed in `UpCommandTest` and `AdminUiBrowserTest` until the tests' file moved too, as its header says it must. The re-check: the bounded smoke repeated 40 times under load (14 to 47), every report recorded, all 40 passing. No fill was reported twice, no slow client was disconnected. But the symptom T-0077 met, a cancel refused as "Order already terminal" with no final report after, is seen as on 0.1.22: the runner waited out its 2 s in 23 of 40 runs (27 on 0.1.22). So it is not T-0273's cause. Every such order had been replaced, almost always after its cumulative quantity reached the quantity it was entered with, and in 9 runs the order traded after the refusal. The refusal is matching's `ORDER_NOT_OPEN`, sent when it holds no state for the order: matching let go of a working order. Filed as M-19 in market-requests, with a 0.1.23 row and the T-0273 note rewritten. The waits stay (they cost nothing when every answer comes); F-008's decision row and `ScenarioRunner`'s javadoc name M-19. The docs that name the release (CLAUDE.md and AGENTS.md, build-and-test, dependency-management, F-009, F-010 requirements, api-contracts) say 0.1.23. Install gate 0 ErrorProne findings; `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes (54 integration tests, 1 skipped, 9:10, load 13 to 19). The report to the market project was given to the user. Logs in `runs/t0083/` (git-ignored).
+
 ### T-0077
 
 id: T-0077
