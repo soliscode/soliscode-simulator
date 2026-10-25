@@ -145,6 +145,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
     private final LongAdder inboundDecodeFailures = new LongAdder();
+    private final LongAdder inboundDuplicates = new LongAdder();
+    /** What each session name has taken in from the market, kept across its reconnects (T-0082). */
+    private final Map<String, InboundSequence> inboundSequences = new ConcurrentHashMap<>();
     private final LibraryLockTimes lockTimes = new LibraryLockTimes();
     /** Which library the next connector is given. */
     private final AtomicInteger nextLibrary = new AtomicInteger();
@@ -292,7 +295,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     /** Log one session on, and add its sender to those that must be logged out if the connector is not made. */
     private ArtioSessionSender logOn(final Library library, final String compId, final SessionEndpoint endpoint,
                                      final List<ArtioSessionSender> loggedOn) {
-        final ArtioSessionSender sender = new ArtioSessionSender(initiate(library, compId, endpoint), compId,
+        final ArtioSessionSender sender = new ArtioSessionSender(initiate(library, compId, endpoint, null), compId,
                 library.lock, lockTimes);
         loggedOn.add(sender);
         return sender;
@@ -361,6 +364,15 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      */
     public long inboundDecodeFailures() {
         return inboundDecodeFailures.sum();
+    }
+
+    /**
+     * Number of inbound messages, across all sessions, that the market
+     * resent ({@code PossDupFlag=Y}) after a session had already taken
+     * them in, and that were therefore not delivered again (T-0082).
+     */
+    public long inboundDuplicates() {
+        return inboundDuplicates.sum();
     }
 
     /**
@@ -749,7 +761,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                         new ArtioInboundSessionHandler(
                                 connectorBySessionId::get,
                                 id -> connectorBySessionId.remove(id),
-                                inboundDecodeFailures::increment));
+                                inboundDecodeFailures::increment,
+                                inboundSequences.computeIfAbsent(
+                                        session.compositeKey().localCompId(), name -> new InboundSequence()),
+                                inboundDuplicates::increment));
         // Numbered, not left to Artio, which draws an id at random for each library.
         libCfg.libraryId(index + 1);
         libCfg.libraryName("simulator-" + index);
@@ -831,10 +846,43 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 continue;
             }
             LOG.info("Reconnecting session {} for agent {}", link.compId(), connector.agentId());
-            final Session session = initiate(link.library(), link.compId(), link.endpoint());
+            // An order-entry session continues its numbers, so the market resends what it sent
+            // while the session was down; market data is restored by resubscribing.
+            final boolean continuing = link.role() == SessionRole.ORDER_ENTRY;
+            // What the market resends arrives as the logon completes, so it is routed before: Artio
+            // gives a session name the same id each time it logs on to the same engine.
+            connectorBySessionId.put(link.sender().sessionId(), connector);
+            final Session session = initiate(link.library(), link.compId(), link.endpoint(),
+                    continuing ? link.sender() : null);
             link.sender().rebind(session);
             connectorBySessionId.put(session.id(), connector);
+            if (continuing) {
+                awaitResend(link);
+            }
             connector.onSessionStateChange(link.role(), true);
+        }
+    }
+
+    /**
+     * Wait, at most the logon timeout, for the market to finish resending
+     * what the session missed before the connector counts it up and sends
+     * on it. A new message the market sends in answer, if it arrives
+     * before the resend has caught up with it, is one Artio counts as
+     * received but never delivers: it marks it invalid as out of turn,
+     * and the resend, made from what had been sent when it was asked
+     * for, does not include it (T-0082). After the timeout the session is
+     * used anyway: if no answer comes, the connector's order-entry check
+     * finds the session deaf and drops it, and the next reconnect asks
+     * again.
+     */
+    private void awaitResend(final SessionLink link) {
+        final long deadline = System.nanoTime() + config.logonTimeoutNanos;
+        while (link.sender().isAwaitingResend() && System.nanoTime() < deadline && !shutdownRequested.get()) {
+            LockSupport.parkNanos(POLL_PARK_NANOS);
+        }
+        if (link.sender().isAwaitingResend()) {
+            LOG.warn("Session {}: the market had not finished resending what the session missed within {}",
+                    link.compId(), Duration.ofNanos(config.logonTimeoutNanos));
         }
     }
 
@@ -843,12 +891,33 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             SessionRole role, Library library, ArtioSessionSender sender, String compId,
             SessionEndpoint endpoint) { }
 
-    private Session initiate(final Library library, final String senderCompId, final SessionEndpoint endpoint) {
-        final SessionConfiguration cfg = SessionConfiguration.builder()
+    /**
+     * Log one session on. Without a session to continue, its numbers start
+     * again at 1 with {@code ResetSeqNumFlag=Y}, and nothing the market sent
+     * the name before is wanted. Continuing a dropped session, it logs on
+     * with the number after the last it sent, and expects the one after
+     * the last it took in, so the market sends again, in answer to the
+     * {@code ResendRequest} Artio makes for the gap, whatever it sent while
+     * the session was down (T-0082). The market may ask for ours again
+     * too: with no record of messages sent, Artio answers with a
+     * {@code SequenceReset-GapFill}.
+     */
+    private Session initiate(final Library library, final String senderCompId, final SessionEndpoint endpoint,
+                             final @Nullable ArtioSessionSender continuing) {
+        final SessionConfiguration.Builder builder = SessionConfiguration.builder()
                 .address(endpoint.host(), endpoint.port())
                 .senderCompId(senderCompId)
-                .targetCompId(endpoint.targetCompId())
-                .build();
+                .targetCompId(endpoint.targetCompId());
+        if (continuing == null) {
+            inboundSequences.put(senderCompId, new InboundSequence());
+            builder.resetSeqNum(true);
+        } else {
+            final InboundSequence taken =
+                    inboundSequences.computeIfAbsent(senderCompId, name -> new InboundSequence());
+            builder.initialSentSequenceNumber(continuing.lastSentMsgSeqNum() + 1)
+                    .initialReceivedSequenceNumber(taken.lastTaken() + 1);
+        }
+        final SessionConfiguration cfg = builder.build();
         final Reply<Session> reply = library.initiate(cfg);
 
         final long deadlineNs = System.nanoTime() + config.logonTimeoutNanos;

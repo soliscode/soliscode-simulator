@@ -8,26 +8,6 @@ Status is determined solely by which `## Column` heading a task sits under; ther
 
 ## Planned
 
-### T-0082
-
-id: T-0082
-feature: F-003 Market connector + F-010 Scenario bundles
-component: simulator-connector + simulator-app + docs
-tags: market, release, sequence-numbers, resend, end-of-day
-blocked-by: []
-created: 2026-10-23
-updated: 2026-10-23
-
-**Move to the market's release 0.1.20: sequence numbers kept across logons, missed reports resent, and the end-of-day reset**
-
-Split from T-0078 on 2026-10-23, when the user pointed out that the simulator's order identity must not depend on the market project's. Release 0.1.20 (T-0237) keeps an order-entry session's sequence numbers across logons within a trading day; a client that logs on continuing its numbers is resent, marked `PossDupFlag=Y`, the reports made while it was logged off; a Logon with `ResetSeqNumFlag=Y` or at `MsgSeqNum=1` starts afresh and receives nothing missed; and at each end of day (`EOD_CUT`) a logged-on client is sent a Logon with `ResetSeqNumFlag=Y`. These are standard FIX session behaviours that other venues have too, so the connector should handle them as FIX says, not as this market happens to. How the connector numbers a reconnect today, and whether a resent report could reach an agent twice, has not been looked at.
-
-Acceptance criteria:
-- [ ] What the connector does at a reconnect (continue its numbers or reset them) is established, and decided with the user where it is a choice: resent reports already delivered do not reach the agent twice, and one made while the session was down reaches it, or the choice to start afresh and lose them is stated
-- [ ] A Logon with `ResetSeqNumFlag=Y` from the market during a run, as at an end of day, is answered as FIX requires and the run goes on (tested with the market's administrative cut, 0.1.19's `ADMIN_CUT`; a bundle or test that sets it must name every setting, F-010 R-06a)
-- [ ] `market.version` and NASDAQ Mini's `launch.release` move to 0.1.20 or later, with `spring.boot.version` matching; F-003, F-010's market-requests, and the docs that name the release are updated (T-0079 moved them to 0.1.22 on 2026-10-23, with market-requests' rows for 0.1.20 to 0.1.22 and the docs that name the release; F-003 is left for this task, to say what the connector does)
-- [ ] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
-
 ### T-0073
 
 id: T-0073
