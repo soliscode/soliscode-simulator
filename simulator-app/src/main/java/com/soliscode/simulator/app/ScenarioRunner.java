@@ -209,9 +209,9 @@ public final class ScenarioRunner {
      * as long as an agent gives a final report before it counts the order
      * as stranded, or the stop timeout if that is shorter: a market can
      * say an order is finished and never send the report (the sibling
-     * market's T-0273). Orders the agent already counts as stranded are
-     * not waited for. An agent that has not stopped is not read: its state
-     * is its own until it has.
+     * market does, through its release 0.1.23: M-19). Orders the agent
+     * already counts as stranded are not waited for. An agent that has not
+     * stopped is not read: its state is its own until it has.
      */
     private void awaitFinalReports(final FinalReports finals, final Scenario scenario, final List<Member> members) {
         final List<ClOrdId> due = new ArrayList<>();

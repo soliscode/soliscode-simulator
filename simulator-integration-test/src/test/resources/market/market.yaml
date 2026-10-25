@@ -26,6 +26,9 @@ market:
     engine:
       acceptor-bind-host: "0.0.0.0"
       message-store: "in-memory"
+      slow-consumer:
+        max-buffer-bytes: 4194304
+        timeout: "30s"
     external-driver: false
     market-data:
       enabled: true
@@ -220,6 +223,8 @@ market:
       context-retention: "60s"
     exec-inst:
       cancel-replace-policy: "REJECT_ON_CHANGE"
+    journal:
+      lag-alert: "5s"
     mass-cancel:
       confirmation-timeout-seconds: 5
       total-affected-semantics: "DISPATCHED"
@@ -252,6 +257,7 @@ market:
     publish-market-open-on-start: false
     reconcile-on-start: true
   transport:
+    event-journal-capacity: 65536
     inbound-queue-capacity: 4096
     outbound-queue-capacity: 4096
     type: "IN_PROCESS"

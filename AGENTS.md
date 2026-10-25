@@ -217,7 +217,7 @@ mvn -pl <module> checkstyle:check@validate
 
 `simulator-admin-ui` builds against a release of the webui framework, `webui.version` in the root POM (0.1.1), never a checkout (T-0068). Releases come from the framework's local repository, `~/.soliscode/maven-repo`, which a `webui-release` profile in `~/.m2/settings.xml` names. `verify` also runs `AdminUiBrowserTest`, which drives the admin interface in headless Chrome. It runs the release's monolith, which the build copies from that repository, and serves the release's browser shell, built for port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`). It needs ports 8090 and 4174 free. build-and-test.md, "The webui framework", gives the profile, the commands, and how to move to a new release. How to run the admin interface is in the F-010 design, "The admin interface", and what the framework could not do is in `docs/design/features/010-scenario-bundles/webui-requests.md`.
 
-The integration tests boot the sibling market inside the test JVM. They need a release of the market's jars (`com.soliscode:market-app`, at the version the root POM's `market.version` gives, 0.1.22 today) installed in `~/.m2` from `../market`, and the root POM's `spring.boot.version` must match the market's. The market's releases are listed in `../market/RELEASES.md`.
+The integration tests boot the sibling market inside the test JVM. They need a release of the market's jars (`com.soliscode:market-app`, at the version the root POM's `market.version` gives, 0.1.23 today) installed in `~/.m2` from `../market`, and the root POM's `spring.boot.version` must match the market's. The market's releases are listed in `../market/RELEASES.md`.
 
 ### Running the simulator
 
