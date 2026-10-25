@@ -73,6 +73,7 @@ final class TopologyAFixture implements AutoCloseable {
     /// in UTC and hours from every boundary of the market's default trading schedule. The same
     /// moment the market's own `VenueTestClock` uses.
     private static final String MARKET_CLOCK_START = "2026-01-05T12:00:00Z";
+    private static final String CLOCK_START_ARG = "--market.clock.start=";
     private static final String MARKET_COMP_ID = "MARKET";
     private static final long LOGOUT_WAIT_NANOS = 6_000_000_000L;
     private static final String LOOPBACK = "127.0.0.1";
@@ -214,8 +215,11 @@ final class TopologyAFixture implements AutoCloseable {
                 // every instrument and runs the end of day, and every order is refused. So it is
                 // given a clock that reads a fixed moment inside a trading day when it starts and
                 // runs at real speed from there, as the market's own system tests are.
-                "--market.clock.start=" + MARKET_CLOCK_START,
                 "--market.clock.anchor=" + Instant.now()));
+        // A test may start the clock elsewhere: given twice, Spring would join the two values.
+        if (Stream.of(extra).noneMatch(arg -> arg.startsWith(CLOCK_START_ARG))) {
+            args.add(CLOCK_START_ARG + MARKET_CLOCK_START);
+        }
         args.addAll(List.of(extra));
         return args.toArray(String[]::new);
     }
@@ -337,13 +341,6 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
-     * Have the market log out and disconnect one of the simulator's
-     * order-entry sessions, as a venue dropping a client would.
-     *
-     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
-     * @return {@code true} if the market had an active session to drop
-     */
-    /**
      * Wait for every session of a connector that was asked to disconnect to close.
      *
      * @return {@code true} if all closed within the time
@@ -352,6 +349,13 @@ final class TopologyAFixture implements AutoCloseable {
         return bootstrap.awaitLogouts(timeoutNanos);
     }
 
+    /**
+     * Have the market log out and disconnect one of the simulator's
+     * order-entry sessions, as a venue dropping a client would.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
+     * @return {@code true} if the market had an active session to drop
+     */
     boolean dropSessionFromMarket(final String clientCompId) {
         return marketContext.getBean(ArtioMarketAcceptor.class)
                 .disconnectSession(MARKET_COMP_ID, clientCompId, "simulator reconnect smoke");
@@ -384,6 +388,21 @@ final class TopologyAFixture implements AutoCloseable {
         return acceptor.isSessionRegistered(MARKET_COMP_ID, clientCompId)
                 && acceptor.idToSessionMap().values().stream().anyMatch(session ->
                         clientCompId.equals(session.compositeKey().remoteCompId()) && session.isConnected());
+    }
+
+    /**
+     * The {@code MsgSeqNum} of the last message the market sent on the
+     * given client's connected order-entry session, or -1 if it holds
+     * none: how the market numbers the session, without disturbing it.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
+     */
+    int marketLastSentSeqNum(final String clientCompId) {
+        return marketContext.getBean(ArtioMarketAcceptor.class).idToSessionMap().values().stream()
+                .filter(session -> clientCompId.equals(session.compositeKey().remoteCompId())
+                        && session.isConnected())
+                .mapToInt(session -> session.lastSentMsgSeqNum())
+                .findFirst().orElse(-1);
     }
 
     /**
@@ -437,6 +456,11 @@ final class TopologyAFixture implements AutoCloseable {
     /** Which of the Artio runtime's libraries the agent's sessions belong to (T-0062). */
     int libraryOf(final String agentId) {
         return bootstrap.libraryOf(new AgentId(agentId)).orElseThrow();
+    }
+
+    /** Messages the market resent that a session had already taken in, and that no agent was given again. */
+    long inboundDuplicates() {
+        return bootstrap.inboundDuplicates();
     }
 
     long inboundDecodeFailures() {

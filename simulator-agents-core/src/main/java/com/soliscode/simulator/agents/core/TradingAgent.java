@@ -573,9 +573,12 @@ public abstract class TradingAgent extends Agent {
 
     /**
      * The connector is {@code READY} again after having been {@code
-     * DEGRADED}. The default cancels every working order: reports sent
-     * while the session was down may have been lost, so the agent
-     * cannot know which of its orders still exist, and each cancel is
+     * DEGRADED}. The default cancels every working order. The market
+     * resends what it reported while the session was down, if it keeps
+     * the session's numbers (F-003 R-20), but a request sent just before
+     * the drop may never have reached it, and a market that starts the
+     * session afresh resends nothing, so the agent cannot know which of
+     * its orders still exist, and each cancel is
      * answered either way — a confirmation for an order that was still
      * working, a reject for one that was not, on which it is dropped.
      * Outside a reconnect, a "too late" reject does not drop the order:

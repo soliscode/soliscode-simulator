@@ -16,6 +16,7 @@ import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.codec.decoder.HeaderDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
@@ -51,6 +52,16 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * message that fails to decode is logged with its raw FIX text, so the
  * failure can be diagnosed from the log line alone.
  *
+ * <p>An application message is taken in once (T-0082). One Artio has
+ * marked invalid is passed over: it refused it, or found a gap before
+ * it and asked for it again. One resent, marked {@code PossDupFlag=Y},
+ * that the session name's {@link InboundSequence} has already taken in
+ * is dropped and counted. Session messages are left to Artio and not
+ * counted: they are numbered in the same series, but the market's own
+ * {@code ResendRequest} can arrive ahead of the messages it is
+ * resending. Resent market data is dropped too: a book is restored by the
+ * snapshot a resubscription brings, not by replaying old updates.
+ *
  * <p>Threading: callbacks fire on the Artio library poll thread; the
  * decoders, the buffer, the books, and the value-extraction scratch
  * state are all owned exclusively by that single thread.
@@ -70,6 +81,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
     private final LongConsumer evictBySessionId;
     private final Runnable onDecodeFailure;
+    private final InboundSequence sequence;
+    private final Runnable onDuplicate;
+    private final HeaderDecoder headerDecoder = new HeaderDecoder();
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
     private final OrderCancelRejectDecoder cancelRejectDecoder = new OrderCancelRejectDecoder();
     private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
@@ -88,14 +102,22 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      *        reconnects.
      * @param onDecodeFailureArg called once for every inbound message
      *        that is dropped because it could not be decoded
+     * @param sequenceArg what the session's name has taken in, kept
+     *        across its reconnects
+     * @param onDuplicateArg called once for every resent message that is
+     *        dropped because it was taken in before
      */
     ArtioInboundSessionHandler(
             final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
             final LongConsumer evictBySessionIdArg,
-            final Runnable onDecodeFailureArg) {
+            final Runnable onDecodeFailureArg,
+            final InboundSequence sequenceArg,
+            final Runnable onDuplicateArg) {
         this.connectorByLong = connectorByLongArg;
         this.evictBySessionId = evictBySessionIdArg;
         this.onDecodeFailure = onDecodeFailureArg;
+        this.sequence = sequenceArg;
+        this.onDuplicate = onDuplicateArg;
     }
 
     @Override
@@ -109,18 +131,44 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                             final long timestampInNs,
                             final long position,
                             final OnMessageInfo messageInfo) {
+        if (!isApplicationMessage(messageType)) {
+            // Session messages are Artio's, and their numbers interleave with a resend's.
+            return Action.CONTINUE;
+        }
+        if (!messageInfo.isValid()) {
+            // Artio refused it, or asked for it again because of a gap before it.
+            return Action.CONTINUE;
+        }
+        asciiBuffer.wrap(buffer);
+        headerDecoder.reset();
+        headerDecoder.decode(asciiBuffer, offset, length);
+        final boolean possDup = headerDecoder.hasPossDupFlag() && headerDecoder.possDupFlag();
+        if (!sequence.take(headerDecoder.msgSeqNum(), possDup)) {
+            onDuplicate.run();
+            return Action.CONTINUE;
+        }
         if (messageType == EXECUTION_REPORT_MSG_TYPE) {
             onExecutionReport(buffer, offset, length, session);
         } else if (messageType == ORDER_CANCEL_REJECT_MSG_TYPE) {
             onOrderCancelReject(buffer, offset, length, session);
         } else if (messageType == MD_SNAPSHOT_MSG_TYPE) {
-            onMarketData(buffer, offset, length, session, true);
+            if (!possDup) {
+                onMarketData(buffer, offset, length, session, true);
+            }
         } else if (messageType == MD_INCREMENTAL_MSG_TYPE) {
-            onMarketData(buffer, offset, length, session, false);
+            if (!possDup) {
+                onMarketData(buffer, offset, length, session, false);
+            }
         } else if (messageType == MD_REQUEST_REJECT_MSG_TYPE) {
             onMarketDataRequestReject(buffer, offset, length, session);
         }
         return Action.CONTINUE;
+    }
+
+    private static boolean isApplicationMessage(final long messageType) {
+        return messageType == EXECUTION_REPORT_MSG_TYPE || messageType == ORDER_CANCEL_REJECT_MSG_TYPE
+                || messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE
+                || messageType == MD_REQUEST_REJECT_MSG_TYPE;
     }
 
     private void onExecutionReport(final DirectBuffer buffer, final int offset,

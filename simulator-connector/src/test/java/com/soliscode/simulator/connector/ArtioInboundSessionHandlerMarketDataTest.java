@@ -17,6 +17,7 @@ import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDe
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
+import uk.co.real_logic.artio.library.OnMessageInfo;
 import uk.co.real_logic.artio.session.Session;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,7 +52,9 @@ final class ArtioInboundSessionHandlerMarketDataTest {
         handler = new ArtioInboundSessionHandler(
                 id -> id == MD_SESSION_ID ? connector : null,
                 id -> { },
-                decodeFailures::incrementAndGet);
+                decodeFailures::incrementAndGet,
+                new InboundSequence(),
+                () -> { });
         mdSession = sessionWithId(MD_SESSION_ID);
     }
 
@@ -127,7 +130,7 @@ final class ArtioInboundSessionHandlerMarketDataTest {
         final byte[] bytes = (String.format(HEADER, msgType) + body + TRAILER)
                 .replace('|', '\u0001').getBytes(StandardCharsets.US_ASCII);
         return handler.onMessage(new UnsafeBuffer(bytes), 0, bytes.length,
-                1, session, 0, packedMsgType, 0L, 0L, null);
+                1, session, 0, packedMsgType, 0L, 0L, new OnMessageInfo().isValid(true));
     }
 
     private List<MarketDataEvent> marketDataEvents() {

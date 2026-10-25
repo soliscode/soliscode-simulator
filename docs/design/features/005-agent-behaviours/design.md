@@ -149,7 +149,7 @@ sequenceDiagram
 
 ## Open Questions
 
-- **Fills lost during a disconnect.** The agent's position is wrong by whatever filled while it was away and was not replayed. Closing this needs an order-status or position query in the connector, or reliance on FIX resend with persistent sequence numbers.
+- **Fills lost during a disconnect.** Answered by T-0082 for a market that keeps an order-entry session's numbers: a reconnect continues them, and the market resends what it sent while the session was down, so a fill made then reaches the agent (F-003 R-20). The agent still cancels its working orders on `READY` again: a request it sent just before the drop may not have reached the market, which Artio answers for with a gap fill, so nothing tells the agent its fate. Against a market that starts a session afresh at every logon, the fills are still lost; closing that would need an order-status or position query in the connector.
 - **Stranded orders accumulate.** An order the market will neither finish nor let the agent cancel stays in the book at its old price for the rest of the run, and may fill there. Nothing removes it short of the market being fixed.
 - **`workingQuantityAt` scans every working order.** Fine for an agent with a handful of orders; a maker quoting hundreds of instruments will want its orders indexed by instrument.
 - **Reading agent state from other threads.** The query methods read plain fields. A reporter running alongside the agents will need the state published safely; ADR-010 should say how.

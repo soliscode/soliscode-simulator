@@ -149,6 +149,26 @@ public final class ArtioSessionSender implements SessionSender {
         };
     }
 
+    /** The {@code MsgSeqNum} of the last message sent on the session, for a reconnect that continues it (T-0082). */
+    int lastSentMsgSeqNum() {
+        libraryLock.lock();
+        try {
+            return session.lastSentMsgSeqNum();
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
+    /** Whether Artio has asked the market to resend messages and not yet had them all (T-0082). */
+    boolean isAwaitingResend() {
+        libraryLock.lock();
+        try {
+            return session.awaitingResend();
+        } finally {
+            libraryLock.unlock();
+        }
+    }
+
     @Override
     public boolean isLoggedOn() {
         libraryLock.lock();

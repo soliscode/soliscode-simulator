@@ -19,6 +19,7 @@ import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.fields.DecimalFloat;
+import uk.co.real_logic.artio.library.OnMessageInfo;
 import uk.co.real_logic.artio.session.Session;
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
 
@@ -72,7 +73,9 @@ final class ArtioInboundSessionHandlerExecutionReportTest {
         handler = new ArtioInboundSessionHandler(
                 id -> id == OE_SESSION_ID ? connector : null,
                 id -> { },
-                decodeFailures::incrementAndGet);
+                decodeFailures::incrementAndGet,
+                new InboundSequence(),
+                () -> { });
         session = Mockito.mock(Session.class);
         Mockito.when(session.id()).thenReturn(OE_SESSION_ID);
     }
@@ -231,7 +234,7 @@ final class ArtioInboundSessionHandlerExecutionReportTest {
     private Action deliver(final String message) {
         final byte[] bytes = wire(message);
         return handler.onMessage(new UnsafeBuffer(bytes), 0, bytes.length,
-                1, session, 0, ExecutionReportDecoder.MESSAGE_TYPE, 0L, 0L, null);
+                1, session, 0, ExecutionReportDecoder.MESSAGE_TYPE, 0L, 0L, new OnMessageInfo().isValid(true));
     }
 
     private List<ExecutionReportEvent> executionReports() {

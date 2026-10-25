@@ -4,6 +4,28 @@ Archive of completed tasks for the agent-based market simulator. Newest completi
 
 ## Done
 
+### T-0082
+
+id: T-0082
+feature: F-003 Market connector + F-010 Scenario bundles
+component: simulator-connector + simulator-app + docs
+tags: market, release, sequence-numbers, resend, end-of-day
+blocked-by: []
+created: 2026-10-23
+updated: 2026-10-25
+
+**Move to the market's release 0.1.20: sequence numbers kept across logons, missed reports resent, and the end-of-day reset**
+
+Split from T-0078 on 2026-10-23, when the user pointed out that the simulator's order identity must not depend on the market project's. Release 0.1.20 (T-0237) keeps an order-entry session's sequence numbers across logons within a trading day; a client that logs on continuing its numbers is resent, marked `PossDupFlag=Y`, the reports made while it was logged off; a Logon with `ResetSeqNumFlag=Y` or at `MsgSeqNum=1` starts afresh and receives nothing missed; and at each end of day (`EOD_CUT`) a logged-on client is sent a Logon with `ResetSeqNumFlag=Y`. These are standard FIX session behaviours that other venues have too, so the connector should handle them as FIX says, not as this market happens to. How the connector numbers a reconnect today, and whether a resent report could reach an agent twice, has not been looked at.
+
+Acceptance criteria:
+- [x] What the connector does at a reconnect (continue its numbers or reset them) is established, and decided with the user where it is a choice: resent reports already delivered do not reach the agent twice, and one made while the session was down reaches it, or the choice to start afresh and lose them is stated
+- [x] A Logon with `ResetSeqNumFlag=Y` from the market during a run, as at an end of day, is answered as FIX requires and the run goes on (tested with the market's administrative cut, 0.1.19's `ADMIN_CUT`; a bundle or test that sets it must name every setting, F-010 R-06a)
+- [x] `market.version` and NASDAQ Mini's `launch.release` move to 0.1.20 or later, with `spring.boot.version` matching; F-003, F-010's market-requests, and the docs that name the release are updated (T-0079 moved them to 0.1.22 on 2026-10-23, with market-requests' rows for 0.1.20 to 0.1.22 and the docs that name the release; F-003 is left for this task, to say what the connector does)
+- [x] The install gate passes with 0 new Checkstyle / ErrorProne / NullAway findings, and `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes
+
+Outcome (2026-10-25): Paused for T-0083 and resumed. What the connector did: Artio runs without a message archive, so its numbers were transient, and every logon, reconnects included, went in at `MsgSeqNum=1` without `ResetSeqNumFlag`. The market took that as starting afresh, so reports made while a session was down were lost, and an agent's position missed fills made then (F-005's open question). The user chose (2026-10-25) to continue the numbers (F-003 R-20, new). A session's first logon in a run now sends `ResetSeqNumFlag=Y`. A reconnect of the session that carries order entry continues from the last number it sent and the last application message it took in, so the market resends, marked `PossDupFlag=Y`, what it sent meanwhile; Artio answers the market's own `ResendRequest` with a gap fill. A market-data session starts afresh, its books restored by resubscribing. `InboundSequence`, one per session name kept by the bootstrap across reconnects, has `ArtioInboundSessionHandler` take each application message once: it passes over what Artio marks invalid, drops a resent message already taken in (counted, `inboundDuplicates`) and resent market data, and follows a market that starts its numbers again. Found on the way, by `SequenceNumbersSmokeTest` traced with `-Dfix.core.debug=FIX_MESSAGE`: counting session messages let the market's `ResendRequest`, numbered ahead of its resend, hide the resent fill, so only application messages count. Also, the check of order entry sent at once after the logon had its answer overtake the market's replay, which left Artio waiting for a resend that never ended and the session deaf; the reconnect now restores the session's route before the logon and waits for the resend (`Session.awaitingResend`) before reporting the session up. The market's reset Logon at its end of day is Artio's to answer, and is answered. Tests: `ArtioInboundSessionHandlerResendTest` (7, new); `SequenceNumbersSmokeTest` (new, against the market): a fill made while the order-entry session was down reaches the agent once after the reconnect, and with `ADMIN_CUT` set for 12:00 on a clock starting at 11:59:50 (the fixture now lets a test start the clock elsewhere) the market resets the numbers, the connector stays `READY`, and an order after the cut is acknowledged. Docs: F-003 R-20, AC-40 to AC-42, edge cases, the design's "Sequence numbers"; api-contracts on the Logon; F-005's open question and `TradingAgent.onReconnected`; market-requests' 0.1.16 and 0.1.20 rows. The release moves were made by T-0079 (0.1.22) and T-0083 (0.1.23). Install gate 0 ErrorProne findings; `mvn -pl simulator-integration-test,simulator-admin-ui -am verify` passes (56 integration tests, 1 skipped, 15:24, load 40 to 46). Logs in `runs/t0082/` (git-ignored).
+
 ### T-0083
 
 id: T-0083
