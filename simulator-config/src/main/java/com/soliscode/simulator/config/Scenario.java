@@ -112,13 +112,67 @@ public record Scenario(
      * @param volatilityTicks    volatility
      * @param initialValueTicks  value at the start of the run
      * @param floorAtZero        whether the value is reflected at zero
+     * @param jumps              jumps at random times, or {@code null}
+     *                           for none (T-0073)
+     * @param stochasticVolatility how the volatility varies over time,
+     *                           or {@code null} for a constant one (T-0073)
      */
     public record FundamentalSpec(
             double meanTicks,
             double reversionPerSecond,
             double volatilityTicks,
             double initialValueTicks,
-            boolean floorAtZero) { }
+            boolean floorAtZero,
+            @Nullable JumpSpec jumps,
+            @Nullable VolatilitySpec stochasticVolatility) {
+
+        /** A process with neither jumps nor a varying volatility. */
+        public FundamentalSpec(final double meanTicksArg,
+                               final double reversionPerSecondArg,
+                               final double volatilityTicksArg,
+                               final double initialValueTicksArg,
+                               final boolean floorAtZeroArg) {
+            this(meanTicksArg, reversionPerSecondArg, volatilityTicksArg, initialValueTicksArg, floorAtZeroArg,
+                    null, null);
+        }
+    }
+
+    /** The distribution of a jump's size, centred on zero. */
+    public enum JumpDistribution {
+        /** Normal. */
+        NORMAL,
+        /** Laplace (double exponential): fatter tails than normal for the same spread. */
+        LAPLACE
+    }
+
+    /**
+     * Jumps in an instrument's fundamental value, arriving at random
+     * (T-0073). Their variance is part of the process's volatility, not
+     * added to it.
+     *
+     * @param ratePerHour  how many arrive an hour of simulated time, on
+     *                     average
+     * @param sizeTicks    the standard deviation of a jump, in ticks
+     * @param distribution the distribution of the sizes
+     */
+    public record JumpSpec(double ratePerHour, double sizeTicks, JumpDistribution distribution) {
+
+        public JumpSpec {
+            Objects.requireNonNull(distribution, "distribution");
+        }
+    }
+
+    /**
+     * A volatility that varies over time (T-0073): its logarithm reverts
+     * to a level at which the variance averages the process's
+     * volatility squared.
+     *
+     * @param halfLifeNanos          how long a departure from the level
+     *                               takes to halve
+     * @param volatilityOfVolatility the long-run standard deviation of the
+     *                               logarithm of the volatility
+     */
+    public record VolatilitySpec(long halfLifeNanos, double volatilityOfVolatility) { }
 
     /**
      * One population: {@code count} agents of one kind on the same

@@ -54,6 +54,18 @@ A `ValueAgent` knows the kind of process fundamental value follows — its mean,
 
 On each arrival, for each instrument it has observed: if the best ask is below its estimate by more than a configured threshold, it buys; if the best bid is above its estimate by more than the threshold, it sells; otherwise it does nothing. Each trade is one order of a fixed size against the best opposite quote, within a position limit that counts orders still in flight. Threshold, order size, and limit are that instrument's own.
 
+### R-09 — The value can jump at random
+
+An instrument's process can have jumps arriving as a Poisson process at a given rate, each moving the value by a size drawn independently from a distribution centred on zero, normal or Laplace, with a given standard deviation (T-0073). Like a jump applied by R-04, each fades with the reversion. The jumps' variance is part of the process's volatility, not added to it: the continuous part carries `volatility² − rate × size²` a second, so the variance accumulated per second is still `volatility²`. Jumps carrying more than that are refused. They give returns over intervals short against the time between jumps fat tails: an excess kurtosis of `rate × E[size⁴] / (volatility⁴ × interval)`.
+
+### R-10 — The volatility can vary over time
+
+An instrument's process can have a volatility that varies (T-0073): its logarithm is an Ornstein-Uhlenbeck process reverting to a level with a given half life, and straying from it by a given long-run standard deviation, the volatility of volatility. The level is set so that the variance averages `volatility²` (less the jumps'), so an instrument's volatility over a long run is the same as with a constant one. The volatility starts from its long-run distribution, not at its level. It is held constant over steps of a fiftieth of the half life, at most 10 s, on a grid starting when the process does; within a step the value is drawn exactly, as R-02 says, so a value's distribution still does not depend on how often it is asked for. A varying volatility clusters: large moves follow large moves, for about as long as the half life.
+
+### R-11 — Jumps and a varying volatility are off unless asked for
+
+A process without them is the Ornstein-Uhlenbeck process of R-01, drawing exactly the same values from the same seed as before they existed. The scenario keys are in [F-007](../007-scenario-configuration/requirements.md) R-06 and [api-contracts](../../system/api-contracts.md) 4.3; a key the code does not implement is refused.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -72,6 +84,11 @@ On each arrival, for each instrument it has observed: if the best ask is below i
 
 | AC-12 | A `ValueAgent` trading two instruments at very different levels starts each estimate from that instrument's own mean and spread, weighs each instrument's observations by that instrument's noise, reverts each toward its own mean, and trades each against its own estimate, threshold, and size. | Unit (`MultiInstrumentAgentsTest`) |
 | AC-13 | With two instruments whose fundamentals sit at different levels, one market opening below its fundamental and one above, the same value agents and market maker bring each market to its own fundamental and keep it near, and every agent's position in each instrument matches the fill ledger. | Integration (`TwoInstrumentSmokeTest`) |
+| AC-14 | Jumps arrive at their rate, and their sizes have the configured standard deviation, mean zero, and the excess kurtosis of their distribution (0 normal, 3 Laplace). | Unit (`FundamentalProcessTest`) |
+| AC-15 | With jumps carrying a share of the variance, the variance per second is still `volatility²`, and short returns have the excess kurtosis R-09 gives; jumps carrying more than the volatility are refused; a jump fades with the reversion. | Unit (`FundamentalProcessTest`) |
+| AC-16 | With a varying volatility the variance per second averages `volatility²`, returns have the excess kurtosis of a Gaussian at a log-normal volatility, `3 (e^(4 s²) − 1)`, and the autocorrelation of absolute returns follows the closed form for the half life and `s` at a tenth, one, and five half lives, and is gone after twenty. | Unit (`FundamentalProcessTest`) |
+| AC-17 | With jumps and a varying volatility, the distribution of the value after a fixed time is the same whether it is asked for once or every 0.7 s on the way; without either the process draws the same values as the plain Ornstein-Uhlenbeck process from the same seed. | Unit (`FundamentalProcessTest`) |
+| AC-18 | A scenario's `jumps` and `stochastic_volatility` blocks reach the engine in its units, from absolute and table forms; jumps beyond the volatility, a share outside 0 to 1 or with no rate, a half life that is not a duration, and unknown keys are refused; `validate --expand` writes them out and they load back equal. | Unit (`ScenarioFundamentalsTest`, `ScenarioFormsTest`) |
 
 ## Configuration
 
@@ -84,6 +101,8 @@ The Java shapes. [F-007](../007-scenario-configuration/requirements.md) fills th
 | | `volatility` | Standard deviation of the shock accumulated over one second, before reversion. |
 | | `initialValue` | Value when the instrument is added. |
 | | `floorAtZero` | Whether the value is reflected at zero. |
+| | `jumps` | `ratePerSecond`, `sizeStdDev`, and `sizes` (`NORMAL` or `LAPLACE`), or none (R-09). |
+| | `stochasticVolatility` | `halfLifeSeconds` and `volatilityOfVolatility`, or none (R-10). |
 | Subscription | `noiseStdDev` | The agent's observation noise, in ticks. |
 | | `observationsPerSecond` | How often the agent observes, in simulated time. |
 | `ValueAgent.Parameters`, one per instrument | `mean`, `reversionPerSecond`, `volatility` | That instrument's process as the agent understands it. |
@@ -95,6 +114,7 @@ The Java shapes. [F-007](../007-scenario-configuration/requirements.md) fills th
 
 - **A value asked for at a time already passed** — returns the value last computed; the process has one path and does not run backwards.
 - **A jump through the floor** — reflected, like any other move.
+- **Random jumps or a varying volatility with a `ValueAgent`** — the agent's belief (R-07) still assumes a Gaussian process at the instrument's `volatility`, which is right on average. After a jump its estimate catches up at the pace of its observations, so a large jump is a chance for the agents that observe often.
 - **An agent whose beliefs about the process are wrong** — the engine does not check. The agent's estimate is then biased; with a mean it believes in more than it should, it leans toward that mean.
 - **A value far from the process mean** — a correctly informed agent still leans toward the mean, because it believes the value will revert. It never quite credits a level many standard deviations out.
 - **Unknown or duplicate instrument, or invalid parameters** — rejected with `IllegalArgumentException` when the engine is configured.
@@ -103,12 +123,12 @@ The Java shapes. [F-007](../007-scenario-configuration/requirements.md) fills th
 
 ## Out of Scope (this slice)
 
-- **Jumps driven by market events** — the jump operation exists; nothing calls it, because the event timeline of ADR-007 does not exist yet.
+- **Jumps driven by market events** — the jump operation exists, and jumps can arrive at random (R-09), but nothing ties a jump to an event, because the event timeline of ADR-007 does not exist yet. Jumps arrive independently of one another: there is no self-exciting (Hawkes) clustering of them.
 - **`InformedAgent`** — an agent with no observation noise already works; the informed agent's edge is advance delivery of events, which needs that timeline.
 - **Delivery to agents in another process** — the engine delivers through a `MailboxSink` in its own process. Carrying observations over the control plane is part of ADR-002 / ADR-008.
 - **Scenario configuration** — delivered in [F-007](../007-scenario-configuration/requirements.md).
 - **Metrics of the process** (the value over time, price against fundamental) — ADR-010. `FundamentalEngine.value` is the hook they will read.
-- **Regime switching and cross-instrument structure** — deferred by ADR-006 itself.
+- **Regime switching and cross-instrument structure** — deferred by ADR-006 itself. Jumps and the volatility are each instrument's own, so instruments still do not move together (constitution row 108).
 
 ## Dependencies
 

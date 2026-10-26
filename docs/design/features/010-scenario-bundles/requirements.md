@@ -156,7 +156,7 @@ The first bundle, kept in this repository as an example and a test of the featur
 | Must be right | Each symbol's price level and typical spread, and each symbol's volatility |
 | Need only be plausible | Relative activity between symbols, co-movement between symbols, and the finer statistics of returns (fat tails, volatility clustering) |
 
-The last row is a deliberate limit of the first version. The fundamental value of each instrument is independent of the others and has Gaussian increments, so symbols do not move together and returns are tamer than real ones. Whether to enrich the model is decided once the report can measure the difference (T-0059).
+The last row was a deliberate limit of the first version. The fundamental value of each instrument was independent of the others with Gaussian increments, so symbols did not move together and returns were tamer than real ones. T-0059 measured the difference with the report, and the user chose on 2026-10-22 to give the fundamental jumps and a volatility that varies over time (T-0073, [F-006](../006-fundamental-value/requirements.md) R-09 to R-11). NASDAQ Mini has both since; what they changed is in [design.md](design.md), "Fat tails and clustering". Symbols still do not move together.
 
 ## Acceptance Criteria
 
@@ -187,6 +187,8 @@ Built by T-0055, and specified in full in [api-contracts.md](../../system/api-co
 | instrument | | `lot_size` (default 1) | |
 | `fundamental` | `sigma_s` (price) | `sigma_s_bps`, or `daily_volatility_pct` with `session_length` (default `6h30m`) | not rounded |
 | `fundamental` | `kappa`, `r_bar`, `initial_value` | the `column` form | not rounded |
+| `fundamental.jumps` | `rate_per_hour`; `size` (price) | the `column` form; `size_bps`, or `variance_share` of the volatility's variance | not rounded |
+| `fundamental.stochastic_volatility` | `volatility_of_volatility` | the `column` form | not rounded |
 | population | `instruments` | `instruments_per_agent` | |
 | `MarketMakerAgent` | `half_spread_ticks` | `half_spread_bps` | a tick, one |
 | | `quote_size` | `quote_notional` | a lot, one |
@@ -219,7 +221,7 @@ Every key in the last three columns' rows takes a number, `per_instrument`, or `
 - **Accelerated time.** A run takes as long as the period it simulates.
 - **More than one simulator process**, and the control plane between them (ADR-003 topologies B and C).
 - **Starting the market in containers**, or on another machine.
-- **Correlated fundamentals and realistic return distributions.** Deferred to T-0059.
+- **Correlated fundamentals.** Each symbol's fundamental is its own (constitution row 108). Fat tails and volatility clustering are built (T-0073).
 - **Relative activity between symbols** as a target. Per-instrument arrival rates can be expressed with R-04 if wanted, and nothing here requires them.
 - **Fetching market data** to build a table.
 - **New agent kinds.** The four that exist are used.

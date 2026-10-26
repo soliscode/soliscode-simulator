@@ -17,8 +17,11 @@ import com.networknt.schema.JsonSchema;
 import com.networknt.schema.ValidationMessage;
 import com.soliscode.simulator.config.Scenario.FundamentalSpec;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
+import com.soliscode.simulator.config.Scenario.JumpDistribution;
+import com.soliscode.simulator.config.Scenario.JumpSpec;
 import com.soliscode.simulator.config.Scenario.PopulationSpec;
 import com.soliscode.simulator.config.Scenario.TimeMode;
+import com.soliscode.simulator.config.Scenario.VolatilitySpec;
 import com.soliscode.simulator.config.ScenarioException.Problem;
 
 /**
@@ -50,6 +53,7 @@ public final class ScenarioLoader {
     private static final int DEFAULT_MARKET_DATA_DEPTH = 5;
     private static final String DEFAULT_REQUOTE_INTERVAL = "100ms";
     private static final double NANOS_PER_SECOND = 1e9;
+    private static final double SECONDS_PER_HOUR = 3_600.0;
     private static final double PERCENT = 100.0;
     private static final Pattern EXPLICIT_SELECTOR = Pattern.compile("EXPLICIT\\(\\[(.*)]\\)");
     private static final Pattern FUNCTION_SELECTOR = Pattern.compile("([A-Z_]+)\\(.*\\)");
@@ -345,6 +349,12 @@ public final class ScenarioLoader {
                     s -> (double) start.get(s), true);
             final Map<String, Double> kappa = forms.number(process, at, "kappa", of);
             final Map<String, Double> sigma = volatility(process, at, of);
+            final Map<String, JumpSpec> jumps = process.path("jumps").isObject()
+                    ? jumps(process.path("jumps"), at + ".jumps", of, sigma)
+                    : Map.of();
+            final Map<String, VolatilitySpec> varying = process.path("stochastic_volatility").isObject()
+                    ? stochasticVolatility(process.path("stochastic_volatility"), at + ".stochastic_volatility", of)
+                    : Map.of();
             final boolean floor = !"NONE".equals(process.path("reflection").asText());
             final Map<String, FundamentalSpec> result = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : of) {
@@ -361,7 +371,7 @@ public final class ScenarioLoader {
                 }
                 result.put(id, new FundamentalSpec(meanTicks,
                         reversion == null ? 0.0 : Math.max(0.0, reversion),
-                        sigma.get(id), initialTicks, floor));
+                        sigma.get(id), initialTicks, floor, jumps.get(id), varying.get(id)));
             }
             return result;
         }
@@ -408,6 +418,110 @@ public final class ScenarioLoader {
                 result.put(instrument.id(), daily == null || daily < 0.0
                         ? 0.0
                         : instrument.startingPriceTicks() * (daily / PERCENT) / rootT);
+            }
+            return result;
+        }
+
+        /**
+         * The jumps of each instrument (T-0073): {@code rate_per_hour},
+         * and a size as a price ({@code size}), in basis points of the
+         * price ({@code size_bps}), or as the share of the volatility's
+         * variance the jumps carry ({@code variance_share}). The jumps'
+         * variance comes out of the volatility, so it may not exceed it.
+         */
+        private Map<String, JumpSpec> jumps(final JsonNode node, final String at, final List<InstrumentSpec> of,
+                                            final Map<String, Double> sigma) {
+            final Map<String, Double> rate = forms.number(node, at, "rate_per_hour", of);
+            final JumpDistribution distribution = "LAPLACE".equals(node.path("distribution").asText())
+                    ? JumpDistribution.LAPLACE : JumpDistribution.NORMAL;
+            final boolean share = Forms.given(node, "variance_share");
+            final Map<String, Double> size;
+            if (share) {
+                forms.chosen(node, at, "size", "size_bps", "variance_share");
+                size = sizeFromShare(node, at, of, sigma, rate);
+            } else if (Forms.given(node, "size") || Forms.given(node, "size_bps")) {
+                size = forms.priceTicks(node, at, "size", "size_bps", of, s -> 0.0, false);
+            } else {
+                problem(at, "needs size, size_bps, or variance_share");
+                return Map.of();
+            }
+            final Map<String, JumpSpec> result = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                final String id = instrument.id();
+                final Double perHour = rate == null ? null : rate.get(id);
+                if (perHour == null) {
+                    continue;
+                }
+                if (perHour < 0.0) {
+                    problem(at + ".rate_per_hour", "the value " + perHour + " for " + id + " is negative");
+                    continue;
+                }
+                final double jumpVariance = perHour / SECONDS_PER_HOUR * size.get(id) * size.get(id);
+                final double variance = sigma.get(id) * sigma.get(id);
+                if (jumpVariance > variance * (1.0 + 1e-9)) {
+                    problem(at, "the jumps of " + id + " carry more variance than its volatility ("
+                            + jumpVariance + " against " + variance + " a second, in ticks squared); their "
+                            + "variance is part of the volatility, so lower the rate or the size, or give "
+                            + "variance_share");
+                    continue;
+                }
+                result.put(id, new JumpSpec(perHour, size.get(id), distribution));
+            }
+            return result;
+        }
+
+        private Map<String, Double> sizeFromShare(final JsonNode node, final String at,
+                                                  final List<InstrumentSpec> of, final Map<String, Double> sigma,
+                                                  final @Nullable Map<String, Double> rate) {
+            final Map<String, Double> share = forms.number(node, at, "variance_share", of);
+            final Map<String, Double> size = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                final String id = instrument.id();
+                final Double fraction = share == null ? null : share.get(id);
+                final Double perHour = rate == null ? null : rate.get(id);
+                size.put(id, 0.0);
+                if (fraction == null || perHour == null) {
+                    continue;
+                }
+                if (fraction < 0.0 || fraction > 1.0) {
+                    problem(at + ".variance_share", "the value " + fraction + " for " + id
+                            + " is not a fraction from 0 to 1");
+                } else if (perHour <= 0.0 && fraction > 0.0) {
+                    problem(at + ".variance_share", "jumps that never arrive carry no variance; give "
+                            + id + " a rate_per_hour above zero");
+                } else if (perHour > 0.0) {
+                    size.put(id, Math.sqrt(fraction * sigma.get(id) * sigma.get(id) * SECONDS_PER_HOUR / perHour));
+                }
+            }
+            return size;
+        }
+
+        /**
+         * How each instrument's volatility varies (T-0073): its {@code
+         * half_life}, a duration, and its {@code
+         * volatility_of_volatility}, the long-run spread of its logarithm.
+         */
+        private Map<String, VolatilitySpec> stochasticVolatility(final JsonNode node, final String at,
+                                                                 final List<InstrumentSpec> of) {
+            final JsonNode halfLife = node.path("half_life");
+            final long halfLifeNanos = halfLife.isTextual() ? Durations.parseNanos(halfLife.asText()) : 0L;
+            if (halfLifeNanos <= 0L) {
+                problem(at + ".half_life", "'" + halfLife.asText() + "' is not a duration; write e.g. 2h");
+                return Map.of();
+            }
+            final Map<String, Double> spread = forms.number(node, at, "volatility_of_volatility", of);
+            final Map<String, VolatilitySpec> result = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                final Double s = spread == null ? null : spread.get(instrument.id());
+                if (s == null) {
+                    continue;
+                }
+                if (s < 0.0) {
+                    problem(at + ".volatility_of_volatility", "the value " + s + " for " + instrument.id()
+                            + " is negative");
+                    continue;
+                }
+                result.put(instrument.id(), new VolatilitySpec(halfLifeNanos, s));
             }
             return result;
         }

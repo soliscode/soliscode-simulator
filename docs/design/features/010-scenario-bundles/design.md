@@ -29,7 +29,7 @@ Decisions made with the user on 2026-10-13, in the order they were taken.
 | How is the market started? | As a child process from its jar | Keeps the market reached only over FIX, with none of its classes in the simulator |
 | What is a bundle? | Self-describing files, expanded when loaded | No generated copy to go stale; the bundle stays small enough to read |
 | Where does the orchestrator live? | In the simulator's command line | It reuses the loaders and the runner; this is where ADR-003's market launcher was meant to go. As built (T-0057), the orchestrator is `BundleRun` in `simulator-app` and the command line drives it, so that an admin interface can drive it too |
-| Fat tails and volatility clustering? | Deferred. Matching each symbol's volatility is enough at first | They cannot be judged until the report exists |
+| Fat tails and volatility clustering? | Deferred at first, then (T-0073) jumps and a varying volatility in the fundamental, keeping each symbol's volatility | They could not be judged until the report existed. T-0059 measured nearly Gaussian returns and clustering gone within 30 minutes, and showed the agents add no movement of their own, so the user chose on 2026-10-22 to put both into the fundamental; a common factor and more agents were declined. See "Fat tails and clustering" |
 | How is a population divided between overlapping subsets of the table? (2026-10-14) | `instruments_per_agent: k`: even, consecutive windows that wrap round | Deterministic, readable in the expansion, and every symbol gets the same number of traders. A seeded sample is uneven and can leave a symbol untraded; groups by column give no overlap within a population |
 | How does a scenario written out in full give per-instrument values? (2026-10-14) | `{ per_instrument: { SYMBOL: value } }` on any key that takes the forms | Unambiguous beside `{ column: ... }`, and what `validate --expand` prints, so that its output loads back as the same scenario |
 
@@ -240,6 +240,41 @@ NASDAQ Mini is continuous and has no end of day, so a run lasts as long as it is
 
 **Measured** (2026-10-22, T-0072, release 0.1.19): `up` on `scenarios/nasdaq-mini` itself, 5,702 s, stopped by `SIGTERM`, exit 0, at a load average of 9 rising to 84 from other work. 3,545,297 trades, about 620 a second; the report's 30 s volatility a median 1.24 of the table's. The launched market's old generation (`jstat -gc` every 2.5 minutes) rose to about 380 MB in the first 13 minutes, as the retention windows and the bust window filled, then stayed between 370 and 405 MB for the next 80 minutes, with no trend. T-0059's two 3-hour runs on 0.1.17 (from a copy of the bundle naming that release) levelled off at about 400 MB the same way. The market's notes say a venue that never runs end of day without persistence keeps 64 bytes of settlement record a fill, which over this run's fills would be some hundreds of megabytes; no such growth shows in the old generation, and why was not looked into. A run of days, not hours, has not been tried. The market's log held no warning but the bust window filling once, the usual "too late" cancel refusals, and four unknown-order answers ([M-15](market-requests.md#m-15--unknown-order-for-an-order-placed-seconds-earlier)). Run directory, heap samples, and scripts are in `runs/t0072/` (git-ignored).
 
+### Fat tails and clustering (T-0073)
+
+T-0059 found NASDAQ Mini's returns nearly Gaussian and their clustering short, and found that the agents add no movement of their own. So T-0073 put both into the fundamental (F-006 R-09 to R-11): about two Laplace-sized jumps an hour, carrying a quarter of each symbol's variance, and a log-normal volatility with a half life of two hours and a volatility of volatility of 0.45. The bundle's comments give the reasons. The table's volatility is still each symbol's average.
+
+What the fundamental alone gives, from a simulation of 300,000 minutes with these values:
+- **Long run:** the excess kurtosis of 1-minute returns is 12.8. The autocorrelation of absolute 1-minute returns is 0.16 at 1 minute, 0.15 at 10, 0.14 at 30, 0.11 at 60, 0.08 at 120 and 0.04 at 240.
+- **In a 3-hour window,** the way T-0059's analysis measures each symbol:
+  - the median kurtosis is 3.7 (p10 0.3, p90 25.7);
+  - the autocorrelation is only 0.04 at 1 minute, 0.03 at 10, and 0 at 30. A window that short holds little more than one level of volatility, and measuring around each window's own mean removes that level.
+
+**Measured** on 2026-10-26, release 0.1.23. The run was `up` on `scenarios/nasdaq-mini`, 11,392 s, reported every minute, stopped by `SIGTERM` with exit 0, at a load average of 9 to 18. It was analysed with T-0059's script: 183 one-minute returns a symbol after 5 minutes of warm-up. T-0059's runs s1 and s2 used release 0.1.17 and a constant volatility.
+
+| Measure (1-minute returns; last trade / VWAP) | T-0059 s1 | T-0059 s2 | T-0073 | Fundamental alone, 3 h | Real large U.S. stocks |
+|---|---|---|---|---|---|
+| Excess kurtosis, median over symbols | 1.43 / 1.83 | 0.52 / 0.87 | 1.25 / **3.54** | 3.7 | about 5 to 20 |
+| Excess kurtosis, p90 | 10.5 / 12.3 | 4.3 / 4.2 | 9.4 / 25.0 | 25.7 | |
+| Excess kurtosis, pooled | 4.06 / 4.32 | 3.75 / 3.02 | 3.35 / **8.85** | | |
+| ACF of \|r\|, lag 1 min | 0.32 / 0.28 | 0.16 / 0.11 | 0.08 / 0.09 | 0.04 | 0.1 to 0.3 |
+| ACF of \|r\|, lag 10 min | 0.13 / 0.14 | 0.07 / 0.06 | 0.02 / 0.03 | 0.03 | |
+| ACF of \|r\|, lag 30 min | 0.01 / 0.02 | 0.02 / 0.02 | 0.01 / 0.02 | 0.01 | decays over hours |
+| Volatility / table, 30 s returns (report), median | 1.34 | 1.30 | 1.48 | 1 | |
+| Volatility / table, 1-min VWAP returns, median | 0.77 | 0.95 | 0.91 | 1 | |
+
+**Tails reached the market's prices.** On VWAP returns the median kurtosis went from 0.87 and 1.83 in T-0059's runs to 3.54, which is what the fundamental gives in a window this long, and the pooled figure doubled. Last-trade returns show less, as the bounce between bid and offer adds Gaussian noise to each minute.
+
+**Clustering cannot be judged from a 3-hour run.** The autocorrelation at 1 to 10 minutes fell from T-0059's levels to about what the fundamental alone gives in such a window. T-0059's short clustering came from the market itself, from bursts on thinly traded symbols, and is weaker in this run. Neither a 3-hour run nor this measure can show a volatility that changes over hours:
+- Measured on 5-minute returns, no run, T-0059's or this one, shows autocorrelation beyond 10 minutes.
+- Each symbol's volatility in the first half of a run, against the table, correlates with the second half by 0.47 in this run. The fundamental alone gives 0.51, but T-0059's constant-volatility runs give 0.35 and 0.49 as well, because some symbols are persistently busier than the table says.
+
+The clustering is checked where it can be seen: `FundamentalProcessTest` checks the fundamental's autocorrelation of absolute increments against its closed form at lags of 0.1 to 20 half lives. Measuring it in the market's prices needs runs of a day or more.
+
+**Volatility still matches the table.** The medians, 1.48 from the report's 30 s returns and 0.91 from 1-minute VWAP returns, are within T-0059's range (1.30 to 1.34, and 0.77 to 0.95).
+
+Correlation between symbols is still zero, as T-0073 does not address it. Run directory and scripts are in `runs/t0073/`, which is git-ignored.
+
 ### NASDAQ Mini, as first sketched
 
 To be settled by measurement (T-0054) and by the first reports. As a starting point:
@@ -371,4 +406,4 @@ sequenceDiagram
 | How many agents and instruments do one simulator process and one market sustain? | Measured by T-0054: about 150 agents on 100 instruments, set by the market's market-data delivery (see Scale) | Answered |
 | How is a population assigned to overlapping subsets of the table? | Answered by T-0055: `instruments_per_agent` (see Derivation Notes) | Answered |
 | Tape by tapping the agents' market data, or by an observer session? | T-0058, starting with the tap | The report |
-| Is Gaussian, independent volatility close enough? | The user, with the first reports (T-0059) | Nothing at first |
+| Is Gaussian, independent volatility close enough? | The user, with the first reports (T-0059) | Answered on 2026-10-22: no; jumps and a varying volatility (T-0073) |

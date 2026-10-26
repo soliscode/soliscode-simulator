@@ -473,8 +473,33 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | `r_bar` | number | the starting price | Long-term mean, in price units. |
 | `initial_value` | number | the starting price | Value at the start, in price units. |
 | `reflection` | `NON_NEGATIVE` or `NONE` | `NON_NEGATIVE` | Whether the value is reflected at zero. With `NON_NEGATIVE`, a negative `r_bar` or `initial_value` is refused. |
+| `jumps` | mapping | none | Jumps at random times, below (T-0073). |
+| `stochastic_volatility` | mapping | a constant volatility | A volatility that varies over time, below (T-0073). |
 
 Exactly one of `sigma_s`, `sigma_s_bps`, and `daily_volatility_pct` is required. Every key but `reflection` and `session_length` also takes the `per_instrument` and `column` forms of [4.8](#48-parameter-forms).
+
+The volatility is always the whole of it: jumps take part of its variance, and a varying volatility averages to it, so an instrument's volatility over a long run is the same with either block or without ([F-006](../features/006-fundamental-value/requirements.md) R-09 to R-11).
+
+`fundamental.jumps`, a Poisson process of jumps whose sizes are independent and centred on zero:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `rate_per_hour` * | number >= 0 | | How many arrive an hour of simulated time, on average. |
+| `size` | number >= 0 | | The standard deviation of a jump, in price units. |
+| `size_bps` | number >= 0 | | The same, in basis points of the starting price. |
+| `variance_share` | number from 0 to 1 | | The share of the volatility's variance the jumps carry; a jump's standard deviation is then `sqrt(share × sigma_s² × 3600 / rate_per_hour)`. |
+| `distribution` | `NORMAL` or `LAPLACE` | `NORMAL` | The distribution of the sizes. Laplace (double exponential) has an excess kurtosis of 3, so large jumps are commoner. |
+
+Exactly one of `size`, `size_bps`, and `variance_share` is required. Jumps that would carry more variance than the volatility are refused, and so is a `variance_share` above zero with a rate of zero.
+
+`fundamental.stochastic_volatility`, a volatility whose logarithm reverts to a level, as an Ornstein-Uhlenbeck process does:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `half_life` * | duration | | How long a departure of the volatility from its level takes to halve: its speed. |
+| `volatility_of_volatility` * | number >= 0 | | The long-run standard deviation of the logarithm of the volatility around its level: 0.4 keeps it typically within a factor of 1.5 either way. |
+
+The level is set so that the variance averages the volatility's square. The volatility is held for a fiftieth of `half_life`, at most 10 s, at a time. `rate_per_hour`, the sizes, and `volatility_of_volatility` take the `per_instrument` and `column` forms; `half_life` and `distribution` are one for every instrument. `validate --expand` writes jumps with `size` in price units.
 
 ### 4.4 `populations`
 

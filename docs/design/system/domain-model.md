@@ -341,7 +341,16 @@ Agents that trade only on the market's own prices have nothing to anchor the pri
 
 Left alone, the value settles into a spread around the mean with standard deviation `volatility / sqrt(2 × reversion)`.
 
-The engine does not tick. A process is brought up to date only when its value is needed, and is drawn from its exact distribution over the simulated time that has passed, so the value at a given time does not depend on how often it was asked for.
+Two additions, each off unless the scenario asks for it (T-0073, [F-006](../features/006-fundamental-value/requirements.md) R-09 to R-11), give returns the fat tails and the volatility clustering of real ones:
+
+| Addition | Parameters | What it does |
+|----------|------------|--------------|
+| Jumps | A rate, and a size distribution (normal or Laplace, centred on zero) with a standard deviation | Moves the value by a random amount at random times, as news would. Fades with the reversion. |
+| A varying volatility | A half life and a volatility of volatility | Calm and busy spells: the volatility's logarithm reverts to a level, and strays from it. |
+
+`volatility` stays the whole: the jumps' variance is taken out of the continuous part, and the varying volatility averages to it, so an instrument's volatility over a long run is the same either way.
+
+The engine does not tick. A process is brought up to date only when its value is needed, and is drawn from its exact distribution over the simulated time that has passed, so the value at a given time does not depend on how often it was asked for. A varying volatility is held constant over steps of a fixed grid, so the draw is exact within each step and the same holds.
 
 **Private signals.** An agent subscribed to an instrument receives, at a configured rate in simulated time, a `PrivateSignal` of category `FUNDAMENTAL_OBSERVATION` carrying the value plus Gaussian noise. The noise is the agent's own: two agents observing at the same instant see different numbers. An agent with zero noise is told the value itself, but still only on the engine's schedule. The first observation arrives one interval after the subscription starts.
 

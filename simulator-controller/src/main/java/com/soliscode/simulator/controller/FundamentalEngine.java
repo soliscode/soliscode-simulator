@@ -41,7 +41,7 @@ public final class FundamentalEngine {
     private final SimulationClock clock;
     private final MailboxSink mailbox;
     private final Random seeds;
-    private final Map<String, OrnsteinUhlenbeckProcess> processes = new HashMap<>();
+    private final Map<String, FundamentalProcess> processes = new HashMap<>();
     private final List<Subscription> subscriptions = new ArrayList<>();
     private boolean stopped;
     private long observationsDelivered;
@@ -65,7 +65,7 @@ public final class FundamentalEngine {
         if (processes.containsKey(instrument)) {
             throw new IllegalArgumentException("instrument already has a fundamental process: " + instrument);
         }
-        processes.put(instrument, new OrnsteinUhlenbeckProcess(
+        processes.put(instrument, new FundamentalProcess(
                 parameters, new Random(seeds.nextLong()), clock.currentTime()));
     }
 
@@ -151,8 +151,8 @@ public final class FundamentalEngine {
         scheduleNext(subscription, dueNanos);
     }
 
-    private OrnsteinUhlenbeckProcess process(final String instrument) {
-        final OrnsteinUhlenbeckProcess process = processes.get(Objects.requireNonNull(instrument, "instrument"));
+    private FundamentalProcess process(final String instrument) {
+        final FundamentalProcess process = processes.get(Objects.requireNonNull(instrument, "instrument"));
         if (process == null) {
             throw new IllegalArgumentException("no fundamental process for instrument: " + instrument);
         }

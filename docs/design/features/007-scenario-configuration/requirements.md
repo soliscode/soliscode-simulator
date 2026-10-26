@@ -51,7 +51,7 @@ An instrument with no `starting_price` takes it from its fundamental `r_bar`. An
 
 ### R-06 — An instrument may have a fundamental value process
 
-An instrument's `fundamental` block gives its process (F-006): `kappa`, the reversion rate per second of simulated time, is required, and so is the volatility, given as one of `sigma_s` (in price units), `sigma_s_bps`, or `daily_volatility_pct` (R-11). `r_bar` and `initial_value` are optional as R-05 says. `reflection` is `NON_NEGATIVE` (the default), for a price that cannot go below zero, or `NONE`. An instrument without the block has no process and cannot be traded by a `ValueAgent`.
+An instrument's `fundamental` block gives its process (F-006): `kappa`, the reversion rate per second of simulated time, is required, and so is the volatility, given as one of `sigma_s` (in price units), `sigma_s_bps`, or `daily_volatility_pct` (R-11). `r_bar` and `initial_value` are optional as R-05 says. `reflection` is `NON_NEGATIVE` (the default), for a price that cannot go below zero, or `NONE`. Two optional blocks add to the process (T-0073, F-006 R-09 and R-10): `jumps`, with `rate_per_hour` and a size as `size`, `size_bps`, or `variance_share`, and a `distribution` of `NORMAL` or `LAPLACE`; and `stochastic_volatility`, with `half_life` and `volatility_of_volatility`. An instrument without the block has no process and cannot be traded by a `ValueAgent`.
 
 ### R-07 — A population is a number of agents of one kind
 
@@ -150,6 +150,8 @@ The scenario file. Keys marked * are required.
 | | `r_bar` | Long-term mean; default the starting price. |
 | | `initial_value` | Value at the start; default the starting price. |
 | | `reflection` | `NON_NEGATIVE` (default) or `NONE`. |
+| | `jumps` | `rate_per_hour` *; one of `size`, `size_bps`, `variance_share` *; `distribution` (`NORMAL`, default, or `LAPLACE`). T-0073. |
+| | `stochastic_volatility` | `half_life` * and `volatility_of_volatility` *. T-0073. |
 | any population | `instruments_per_agent` | R-07. |
 | `MarketMakerAgent` parameters | `half_spread_ticks` or `_bps` *, `quote_size` or `quote_notional` *, `inventory_limit` or `_notional` * | Distance from fair value to each quote, size shown, and the position beyond which a side is withdrawn. |
 | | `skew_lot_size` or `skew_lot_notional`, `skew_ticks_per_lot` or `skew_bps_per_lot`, `max_skew_ticks` or `max_skew_bps` | Inventory skew; defaults are the quote size, 1, and the half spread. |

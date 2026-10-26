@@ -338,6 +338,58 @@
             "NON_NEGATIVE",
             "NONE"
           ]
+        },
+        "jumps": {
+          "$ref": "#/$defs/jumps"
+        },
+        "stochastic_volatility": {
+          "$ref": "#/$defs/stochasticVolatility"
+        }
+      }
+    },
+    "jumps": {
+      "description": "Jumps in the fundamental value, arriving at random (T-0073). Their variance is part of the volatility: size or size_bps gives a jump's standard deviation, variance_share the fraction of the variance the jumps carry.",
+      "type": "object",
+      "required": [
+        "rate_per_hour"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rate_per_hour": {
+          "$ref": "agents/forms.schema.json#/$defs/nonNegative"
+        },
+        "size": {
+          "$ref": "agents/forms.schema.json#/$defs/nonNegative"
+        },
+        "size_bps": {
+          "$ref": "agents/forms.schema.json#/$defs/nonNegative"
+        },
+        "variance_share": {
+          "$ref": "agents/forms.schema.json#/$defs/nonNegative"
+        },
+        "distribution": {
+          "enum": [
+            "NORMAL",
+            "LAPLACE"
+          ]
+        }
+      }
+    },
+    "stochasticVolatility": {
+      "description": "A volatility that varies over time (T-0073): its logarithm reverts to a level, with this half life, and strays from it by volatility_of_volatility (a long-run standard deviation of the logarithm). The variance averages the volatility's square.",
+      "type": "object",
+      "required": [
+        "half_life",
+        "volatility_of_volatility"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "half_life": {
+          "type": "string",
+          "minLength": 1
+        },
+        "volatility_of_volatility": {
+          "$ref": "agents/forms.schema.json#/$defs/nonNegative"
         }
       }
     }

@@ -17,7 +17,9 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import com.soliscode.simulator.config.KindParameters.MarketMaker.Quoting;
 import com.soliscode.simulator.config.Scenario.FundamentalSpec;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
+import com.soliscode.simulator.config.Scenario.JumpSpec;
 import com.soliscode.simulator.config.Scenario.PopulationSpec;
+import com.soliscode.simulator.config.Scenario.VolatilitySpec;
 
 /**
  * Writes a loaded scenario out in full (F-010 R-04): every instrument
@@ -87,6 +89,19 @@ public final class ScenarioWriter {
             fundamental.put("sigma_s", Forms.toPrice(process.volatilityTicks(), tick));
             fundamental.put("initial_value", Forms.toPrice(process.initialValueTicks(), tick));
             fundamental.put("reflection", process.floorAtZero() ? "NON_NEGATIVE" : "NONE");
+            final JumpSpec jumps = process.jumps();
+            if (jumps != null) {
+                final ObjectNode j = fundamental.putObject("jumps");
+                j.put("rate_per_hour", jumps.ratePerHour());
+                j.put("size", Forms.toPrice(jumps.sizeTicks(), tick));
+                j.put("distribution", jumps.distribution().name());
+            }
+            final VolatilitySpec varying = process.stochasticVolatility();
+            if (varying != null) {
+                final ObjectNode v = fundamental.putObject("stochastic_volatility");
+                v.put("half_life", Durations.format(varying.halfLifeNanos()));
+                v.put("volatility_of_volatility", varying.volatilityOfVolatility());
+            }
         }
         return node;
     }

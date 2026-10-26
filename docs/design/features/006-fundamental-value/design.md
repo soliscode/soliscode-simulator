@@ -2,12 +2,13 @@
 
 ## Summary
 
-`FundamentalEngine`, in `simulator-controller`, keeps an Ornstein-Uhlenbeck process per instrument and delivers private noisy observations of it to subscribed agents as `PrivateSignal`s. `ValueAgent`, in `simulator-agents-core`, turns those observations into an estimate with a Kalman filter and trades the market toward it. A smoke shows the result end to end: a market that opens far from the fundamental value is traded to it and held there.
+`FundamentalEngine`, in `simulator-controller`, keeps an Ornstein-Uhlenbeck process per instrument, with jumps at random and a varying volatility where the scenario asks for them (T-0073), and delivers private noisy observations of it to subscribed agents as `PrivateSignal`s. `ValueAgent`, in `simulator-agents-core`, turns those observations into an estimate with a Kalman filter and trades the market toward it. A smoke shows the result end to end: a market that opens far from the fundamental value is traded to it and held there.
 
 ## Scope
 
 **In scope (this slice):**
-- `FundamentalEngine`, `FundamentalParameters`, `OrnsteinUhlenbeckProcess`, and the `SimulationClock` the engine runs on
+- `FundamentalEngine`, `FundamentalParameters`, `FundamentalProcess` (until T-0073 `OrnsteinUhlenbeckProcess`), and the `SimulationClock` the engine runs on
+- Jumps at random and a varying volatility (T-0073, R-09 to R-11)
 - The `FUNDAMENTAL_OBSERVATION` category of `PrivateSignal`
 - `ValueAgent`
 - Unit tests for both; a Topology A smoke
@@ -25,13 +26,17 @@
 | How is the process kept from agents? | By the module graph. | Agents live in `simulator-agents-core`, which does not depend on `simulator-controller`, so no agent can be handed an engine. A test checks the dependency stays absent. |
 | How does `ValueAgent` estimate? | A Kalman filter with the process's own dynamics. | The process is linear and Gaussian and so is the noise, so the Kalman filter is the best possible estimate and is two lines of arithmetic. ABIDES's value agent does the equivalent Bayesian update. |
 | What does `ValueAgent` trade against? | The best quote on the other side, when it is beyond a threshold from the estimate. | The agent takes liquidity; it trades only when the market is wrong by more than its own uncertainty and costs make worthwhile, and the threshold is that margin. |
+| How are fat tails and clustering made? (T-0073) | Jumps at random (compound Poisson) and a log-normal volatility whose logarithm is an Ornstein-Uhlenbeck process. | T-0059 measured NASDAQ Mini's returns as nearly Gaussian, with clustering gone within 30 minutes, and found the agents add no movement of their own, so the user chose on 2026-10-22 to put both into the fundamental. Jumps give the tails at short horizons and a varying volatility the clustering over hours; each alone does only one. Both are standard (Merton's and Kou's jump diffusions, log-normal stochastic volatility), and Hawkes jumps (ADR-006) were not needed for either. |
+| Why log-normal and not Heston's square-root variance? | The logarithm of the volatility is an Ornstein-Uhlenbeck process. | It can be sampled exactly at any step, as a Gaussian; the square-root process needs a non-central chi-squared draw. It cannot reach zero, and its spread is one number with a plain meaning. |
+| How is the volatility kept at the table's figure? | Jumps take part of the variance, and the varying volatility is scaled to average it. | The table's volatility is what the bundle must get right (F-010). With `volatility` the whole, a scenario can add either without re-tuning, and `ValueAgent`'s belief, which knows only `volatility`, stays right on average. |
+| How does a varying volatility stay exact and lazy? | It is held on a grid of fixed steps, a fiftieth of its half life and at most 10 s, starting when the process does. | The value over a gap at a varying volatility has no closed form. With the volatility constant within a step the draw is exact there, and a fixed grid makes the model the same however often the value is asked for. Walking a gap step by step makes the cost follow simulated time again, but at 10 s steps a 3-hour run takes about a thousand steps an instrument. |
 | Where does randomness come from? | One seed source given to the engine; each instrument and each subscription gets its own generator from it. | Instruments and subscribers stay independent, and a seeded run is repeatable, which the statistical tests rely on. ADR-006 does not require reproducibility, but nothing is lost by having it. |
 
 ## Implementation Approach
 
 ### The process
 
-`OrnsteinUhlenbeckProcess` holds a value and the simulated time it is valid at. `advanceTo(now)` with `d` seconds since then draws the new value from a normal distribution with
+`FundamentalProcess` (named `OrnsteinUhlenbeckProcess` until T-0073) holds a value and the simulated time it is valid at. `advanceTo(now)` with `d` seconds since then draws the new value from a normal distribution with
 
 - mean `mean + (value − mean) · e^(−k·d)`
 - variance `volatility² · (1 − e^(−2·k·d)) / (2·k)`
@@ -39,6 +44,12 @@
 where `k` is the reversion rate. With `k = 0` the mean is the current value and the variance is `volatility² · d`: a random walk. If the instrument is floored, a negative result is reflected. A time at or before the one already computed returns the value unchanged.
 
 `jump(now, amount)` advances to `now`, adds the amount, reflects if floored, and leaves the process to continue from there.
+
+**Jumps at random** (T-0073). Within a gap of `d` seconds the arrivals are drawn one after another, by exponential gaps at the rate, until they pass `d`, so the cost follows the number of jumps. A jump arriving `u` seconds into the gap adds its size times `e^(−k·(d − u))`, the reversion it has had since; the process is linear, so the result is exact. A Laplace size of standard deviation `s` is an exponential of mean `s / √2` with a random sign. The continuous part's volatility is `sqrt(volatility² − rate × size²)` (`FundamentalParameters.diffusionVolatility`); a remainder within rounding of zero is taken as zero, so a process can be all jumps.
+
+**A varying volatility** (T-0073). The process keeps `x`, the logarithm of the volatility's departure from its level, and the index of the step of the grid it is in. The volatility in a step is `diffusion × e^(x − s²)`, with `s` the volatility of volatility: `x` is normal with spread `s` over a long run, so `e^(2x − 2s²)` averages 1 and the variance averages `diffusion²`. `x` starts as a draw from that long-run distribution, and at each step's end becomes `x·a + s·sqrt(1 − a²)·z` with `a = 2^(−step / half_life)`, the exact transition. `advanceTo` walks a gap step by step: to the end of the current step, or to `now` if sooner, drawing the value exactly at that step's volatility, with any jumps, and moving `x` on at each step's end.
+
+**Without either**, `advanceTo` takes one segment over the whole gap and makes exactly the draws it made before T-0073, so a seeded run without them follows the same paths (AC-17). The random-walk branch keeps its old arithmetic, `sqrt(volatility² × d)`, for that reason.
 
 ### The engine
 
@@ -110,6 +121,7 @@ sequenceDiagram
 | Unknown instrument on `value`, `applyJump`, or `subscribe` | `IllegalArgumentException` | A configuration error; better found at once than as a silent absence of observations. |
 | Instrument added twice | `IllegalArgumentException` | Replacing a running process would discard its path. |
 | Negative reversion, volatility, noise, or a non-positive rate; non-finite mean, start, or jump | `IllegalArgumentException` | None has a meaning in the model. |
+| Jumps carrying more variance than the volatility; a negative jump rate or size; a non-positive half life or a negative volatility of volatility | `IllegalArgumentException` (the loader refuses the scenario first, naming the instrument) | The jumps' variance is part of the volatility (R-09). |
 | Signal of another category, or for an instrument the agent does not trade | Ignored by `ValueAgent` | `PrivateSignal` is a general channel. |
 | No observation yet | `ValueAgent` does not trade the instrument | Its estimate would be the bare process mean, which every such agent shares. |
 | Connector not ready | `ValueAgent` does not attempt to trade | As the other kinds. |

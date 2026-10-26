@@ -354,6 +354,131 @@ final class ScenarioFormsTest {
                 "instruments.fundamental.session_length: session_length is used only with daily_volatility_pct");
     }
 
+    // ---- jumps and a varying volatility (T-0073) ----------------------------
+
+    @Test
+    void jumpsAndAVaryingVolatilityShouldTakeTheTablesFiguresAndStayInsideTheVolatility() throws IOException {
+        final Scenario scenario = load(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental:
+                    kappa: 0
+                    daily_volatility_pct: { column: vol_pct }
+                    jumps: { rate_per_hour: { column: vol_pct, times: 2 }, variance_share: 0.3, distribution: LAPLACE }
+                    stochastic_volatility: { half_life: 2h, volatility_of_volatility: { column: vol_pct, times: 0.2 } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+        final FundamentalSpec bbb = scenario.instrument("BBB").fundamental();
+
+        assertThat(bbb.jumps()).isNotNull();
+        assertThat(bbb.jumps().ratePerHour()).isCloseTo(6.0, within(1e-12));
+        assertThat(bbb.jumps().distribution()).isEqualTo(Scenario.JumpDistribution.LAPLACE);
+        assertThat(bbb.jumps().ratePerHour() / 3_600.0 * Math.pow(bbb.jumps().sizeTicks(), 2))
+                .as("the jumps carry 30%% of the variance a second")
+                .isCloseTo(0.3 * bbb.volatilityTicks() * bbb.volatilityTicks(), within(1e-9));
+        assertThat(bbb.stochasticVolatility()).isNotNull();
+        assertThat(bbb.stochasticVolatility().halfLifeNanos()).isEqualTo(7_200_000_000_000L);
+        assertThat(bbb.stochasticVolatility().volatilityOfVolatility()).isCloseTo(0.6, within(1e-12));
+        assertThat(bbb.volatilityTicks()).as("the volatility is the table's, as without them")
+                .isCloseTo(2_005 * 0.03 / Math.sqrt(23_400), within(1e-12));
+    }
+
+    @Test
+    void aJumpSizeShouldTakeThePriceAndBasisPointForms() {
+        final Scenario scenario = ScenarioLoader.parse("t", HEADER + """
+                instruments:
+                  - id: AAA
+                    tick_size: 0.01
+                    starting_price: 230
+                    fundamental: { kappa: 0, sigma_s: 0.1, jumps: { rate_per_hour: 3, size: 0.5 } }
+                  - id: BBB
+                    tick_size: 0.01
+                    starting_price: 200
+                    fundamental: { kappa: 0, sigma_s: 0.1, jumps: { rate_per_hour: 3, size_bps: 25 } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        assertThat(scenario.instrument("AAA").fundamental().jumps())
+                .isEqualTo(new Scenario.JumpSpec(3.0, 50.0, Scenario.JumpDistribution.NORMAL));
+        assertThat(scenario.instrument("BBB").fundamental().jumps().sizeTicks()).isEqualTo(50.0);
+        assertThat(scenario.instrument("AAA").fundamental().stochasticVolatility()).isNull();
+    }
+
+    @Test
+    void jumpsThatDoNotFitTheVolatilityAndAVaryingVolatilityWithoutAHalfLifeShouldBeRefused() throws IOException {
+        final List<Problem> problems = problems(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental:
+                    kappa: 0
+                    sigma_s: 0.1
+                    jumps:
+                      rate_per_hour: { per_instrument: { AAA: 3600, BBB: 0, CCC: 1 } }
+                      variance_share: { per_instrument: { AAA: 1.5, BBB: 0.5, CCC: 1.5 } }
+                    stochastic_volatility: { half_life: soon, volatility_of_volatility: 0.5 }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        assertThat(problems).extracting(Problem::toString).containsExactlyInAnyOrder(
+                "instruments.fundamental.jumps.variance_share: the value 1.5 for AAA is not a fraction from 0 to 1",
+                "instruments.fundamental.jumps.variance_share: jumps that never arrive carry no variance; give BBB "
+                        + "a rate_per_hour above zero",
+                "instruments.fundamental.jumps.variance_share: the value 1.5 for CCC is not a fraction from 0 to 1",
+                "instruments.fundamental.stochastic_volatility.half_life: 'soon' is not a duration; write e.g. 2h");
+
+        final List<Problem> tooBig = problems(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental: { kappa: 0, sigma_s: 0.1, jumps: { rate_per_hour: 3600, size: 1 } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+        assertThat(tooBig).hasSize(3).allSatisfy(p -> assertThat(p.toString())
+                .contains("carry more variance than its volatility (10000.0 against 100.0"));
+    }
+
+    @Test
+    void aKeyOfTheNewBlocksThatTheCodeDoesNotKnowShouldBeRefused() throws IOException {
+        final List<Problem> problems = problems(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental:
+                    kappa: 0
+                    sigma_s: 0.1
+                    jumps: { rate_per_hour: 1, size: 0.01, skew: 0.5 }
+                    stochastic_volatility: { half_life: 1h, volatility_of_volatility: 0.5, leverage: -0.7 }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        assertThat(problems).extracting(Problem::toString)
+                .anySatisfy(p -> assertThat(p).contains("jumps").contains("skew"))
+                .anySatisfy(p -> assertThat(p).contains("stochastic_volatility").contains("leverage"));
+    }
+
+    @Test
+    void jumpsAndAVaryingVolatilityShouldBeWrittenOutInFullAndLoadBackEqual() throws IOException {
+        final Scenario loaded = load(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental:
+                    kappa: 0.0001
+                    daily_volatility_pct: { column: vol_pct }
+                    jumps: { rate_per_hour: 0.5, variance_share: 0.25 }
+                    stochastic_volatility: { half_life: 90m, volatility_of_volatility: 0.4 }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        final String written = ScenarioWriter.write(loaded);
+
+        assertThat(written).contains("rate_per_hour: 0.5").contains("distribution: NORMAL")
+                .contains("half_life: 90m").doesNotContain("variance_share");
+        assertThat(ScenarioLoader.parse("written", written)).as("written out:%n%s", written).isEqualTo(loaded);
+    }
+
     // ---- instruments per agent ---------------------------------------------
 
     @Test

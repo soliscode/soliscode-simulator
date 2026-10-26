@@ -54,6 +54,42 @@ final class ScenarioFundamentalsTest {
     private final List<Event> delivered = new ArrayList<>();
 
     @Test
+    void jumpsAndAVaryingVolatilityShouldReachTheEngineInItsUnits() {
+        final Scenario scenario = ScenarioLoader.parse("t", """
+                schema_version: 1
+                scenario: { id: varying }
+                instruments:
+                  - id: AAPL
+                    starting_price: 100
+                    fundamental:
+                      kappa: 0
+                      sigma_s: 2.0
+                      jumps: { rate_per_hour: 7.2, size: 3, distribution: LAPLACE }
+                      stochastic_volatility: { half_life: 30m, volatility_of_volatility: 0.4 }
+                  - id: MSFT
+                    starting_price: 20
+                    fundamental: { kappa: 0, sigma_s: 0.1 }
+                populations:
+                  makers:
+                    kind: MarketMakerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, quote_size: 100, inventory_limit: 1000 }
+                """);
+
+        final FundamentalParameters aapl = ScenarioFundamentals.parameters(scenario.instrument("AAPL").fundamental());
+        assertThat(aapl.jumps()).isEqualTo(new FundamentalParameters.Jumps(0.002, 3.0,
+                FundamentalParameters.JumpSizes.LAPLACE));
+        assertThat(aapl.stochasticVolatility()).isEqualTo(new FundamentalParameters.StochasticVolatility(1_800.0, 0.4));
+        assertThat(aapl.volatility()).as("the whole volatility").isEqualTo(2.0);
+        assertThat(aapl.diffusionVolatility()).as("less the jumps' 0.002 x 9 a second")
+                .isCloseTo(Math.sqrt(4.0 - 0.018), within(1e-12));
+        final FundamentalParameters msft = ScenarioFundamentals.parameters(scenario.instrument("MSFT").fundamental());
+        assertThat(msft.jumps()).isNull();
+        assertThat(msft.stochasticVolatility()).isNull();
+    }
+
+    @Test
     void eachInstrumentsValueShouldStartAtItsStartingPriceUnlessToldOtherwise() {
         final FundamentalEngine engine = engine(scenario(""));
 
