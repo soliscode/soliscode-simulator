@@ -584,4 +584,4 @@ The ADRs are proposals and were written before the code. This table lists each p
 | Domain concepts and state machines | [domain-model.md](domain-model.md) |
 | FIX messages field by field, the agent API, file formats, command line | [api-contracts.md](api-contracts.md) |
 | Code conventions, build, dependencies, library usage | [../reference/](../reference/) |
-| Delivery history | `BOARD-DONE.md` at the repository root |
+| Delivery history | The GitLab issues of [soliscode/soliscode-simulator](https://gitlab.com/soliscode/soliscode-simulator/-/issues), issue #N being task T-N; the board they were migrated from is in [docs/archive/](../../archive/) |

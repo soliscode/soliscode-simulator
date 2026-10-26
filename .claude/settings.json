@@ -1,14 +1,35 @@
 {
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
-    "allow": [
-      "WebFetch(*)",
-      "MCP(jdtls__*)",
-      "Edit(*)",
-      "Bash(*)",
-      "Write(*)",
-      "mcp__idea__get_file_text_by_path",
-      "mcp__idea__search_in_files_by_text",
-      "mcp__idea__find_files_by_name_keyword"
+    "deny": [
+      "Read(~/.m2/settings.xml)",
+      "Edit(~/.m2/settings.xml)",
+      "Bash(cat ~/.m2/settings.xml:*)",
+      "Bash(mvn help:effective-settings:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-generated.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-maven-settings.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

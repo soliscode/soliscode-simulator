@@ -158,7 +158,7 @@ What that means in practice:
 
 When the market project changes its Spring Boot version, the fix here has three parts, as
 happened in the move from Boot 3.5 to 4.1 recorded in
-[`BOARD-DONE.md`](../../../BOARD-DONE.md): set `spring.boot.version` to match, keep
+T-0020 ([issue #20](https://gitlab.com/soliscode/soliscode-simulator/-/issues/20)): set `spring.boot.version` to match, keep
 Micrometer and Jackson unpinned so the BOM manages them, and update the
 `spring.autoconfigure.exclude` class names in `application-topology-a.yml`.
 

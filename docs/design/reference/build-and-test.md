@@ -233,10 +233,10 @@ checks.
 ### When a gate fires on code you did not touch
 
 1. Stop and tell the user which gate, which file, and how many violations.
-2. Offer three options: (a) fix in line, (b) open a focused clean-up task in `BOARD.md`,
+2. Offer three options: (a) fix in line, (b) file a focused clean-up task (a GitLab issue),
    (c) accept a narrow, time-boxed suppression.
 3. The default recommendation is (b). If (c) is chosen, the suppression must be paired
-   with a `BOARD.md` task whose acceptance criteria include removing it.
+   with a filed task whose acceptance criteria include removing it.
 
 ### Extending the gates to another module
 

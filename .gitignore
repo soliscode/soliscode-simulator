@@ -32,7 +32,11 @@ tmp/
 
 # OS
 Thumbs.db
-target/
 
 # Run directories made by the up command (F-010)
 runs/
+
+# Claude Code: personal settings and session state; the GitLab MCP server is not used (glab is)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.mcp.json

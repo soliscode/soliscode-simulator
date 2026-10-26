@@ -1,301 +1,108 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+An agent-based electronic market simulator in Java 25 with Maven. It runs a population of trading agents against a real market, the sibling `market` project at `../market`; the simulator has no matching engine, and every agent connects to the market as its own FIX 4.4 client. It must work with any FIX market, so don't shape its behaviour on the sibling market's quirks.
 
-[`AGENTS.md`](AGENTS.md) carries the same directives for Codex, which reviews the code written here. **The two files must be kept in step: whenever a rule in this file is added, changed, or removed, make the same change in `AGENTS.md` in the same commit.** They differ only in this introduction, in `AGENTS.md`'s "Your Role" section, and in the "Java Tooling" section, which describe each tool's own situation. Every other section is word for word the same, and `diff CLAUDE.md AGENTS.md` should show nothing outside those three places.
+The ten ADRs describe a much larger system than has been built. What exists is one process that loads a scenario, connects agents to a market (running already, or started by `up`), runs for the scenario's duration, and reports. **Don't describe something from an ADR as existing without checking the feature docs and the code.** [`AGENTS.md`](AGENTS.md) points Codex, which reviews the code written here, at this file.
 
-## Project Overview
+## Where things are
 
-An agent-based electronic market simulator, built in Java 25 with Maven. It runs a population of trading agents against a real market implementation, the sibling `market` project checked out beside this repository at `../market`. The simulator contains no matching engine: every agent connects to the market as its own FIX 4.4 client.
+| Path | What |
+|------|------|
+| [`docs/design/system/constitution.md`](docs/design/system/constitution.md) | Goals, scope, quality requirements, isolation rules (section 7), anti-patterns. **Read before writing code**, with `architecture.md`. |
+| [`docs/design/system/architecture.md`](docs/design/system/architecture.md) | Tiers, modules and their dependency graph (section 3), topologies, threading, and where the ADRs and the code differ (section 9) |
+| `docs/design/system/domain-model.md`, `api-contracts.md` | State machines, orders, P&L; FIX messages field by field, the agent API, file formats, the command line |
+| `docs/design/system/decisions/` | ADRs 001–010: proposals, describing more than is built |
+| `docs/design/features/NNN-*/` | Features 001–010, `requirements.md` and `design.md` each. **Read the feature's folder before designing or implementing it.** 010 says at its head which parts are built. |
+| `docs/design/reference/` | `java-conventions.md`, `build-and-test.md` (commands, the gates, the embedded market, the webui framework, pitfalls), `dependency-management.md`, `framework-patterns.md` |
+| `scenarios/<name>/` | Scenario bundles (F-010): `scenario.yaml`, `deployment.yaml`, `instruments.csv`, `market.yaml` |
+| `docs/archive/` | The retired `BOARD.md` and `BOARD-DONE.md`. Nothing there is current. |
 
-The design is recorded in ten ADRs that describe a much larger system than has been built. What exists today is one process that loads a scenario, connects agents to a market that is already running, runs for the scenario's duration, and prints a summary. **Do not describe something from an ADR as existing without checking the feature docs and the code.**
+When the docs and the code disagree, the code and the feature docs say what exists; the ADRs say what was intended. The system documents mark each part "Built", "Partly built" or "Designed"; keep to that.
 
-## Repository Layout
+## Claude Code setup
 
-```
-.                       — Maven multi-module root (this directory)
-├── .ai/                — AI tooling assets
-│   ├── references/     — reference material: order and RFQ state machines, high availability,
-│   │                     compliance, latency measurement (written for the market project)
-│   ├── skills/         — java-coding, fix-protocol, static-analysis guidance
-│   └── templates/      — document templates (system/ and plan/, tech/ is empty)
-├── .claude/            — Claude Code settings (no slash commands are defined)
-├── config/checkstyle/  — checkstyle.xml
-├── docs/design/        — system design, reference docs, feature docs
-├── scenarios/          — scenario bundles (F-010), one directory each: nasdaq-mini/
-├── simulator-*/        — the fifteen Maven modules
-├── BOARD.md            — outstanding tasks
-├── BOARD-DONE.md       — completed tasks
-└── pom.xml             — multi-module parent POM
-```
+- **Skills** (`.claude/skills/`): `proceed` (a task from start to ready-to-merge), `commit-and-merge`, `gitlab-task` (the task workflow in full), `gates`, `codex-review`, and `fix-protocol` (the FIX specification reference, the same as the market's).
+- **Agent** (`.claude/agents/`): `code-reviewer`, read-only, to [`.claude/review-standard.md`](.claude/review-standard.md), the standard Codex reviews to as well.
+- **Hooks** (`.claude/hooks/`, set in `.claude/settings.json`): edits under `target/`, `generated-sources/` and `runs/` are refused, and so are shell commands that would print or change `~/.m2/settings.xml`.
+- **Settings:** `.claude/settings.json` holds only the schema, the hooks and `deny` rules. Personal allows go in `.claude/settings.local.json`, which is git-ignored with `.claude/scheduled_tasks.lock` and `.mcp.json`.
+- **Never** print `~/.m2/settings.xml` (it holds credentials) or touch its `soliscode` profile; Maven reads it without being told to. Never commit `.claude/settings.local.json` or `.mcp.json`.
 
-## AI Tooling
+## Tasks (GitLab issues)
 
-- **References**: [`.ai/references/_index.md`](.ai/references/_index.md).
-- **Skills**: [`.ai/skills/_index.md`](.ai/skills/_index.md) — Java coding, FIX protocol, static analysis.
-- **Templates**: [`.ai/templates/_index.md`](.ai/templates/_index.md) — the index describes `system/`, `tech/`, and `plan/` sections. `tech/` is empty.
+Decided with the user on 2026-10-26 (T-0084): tasks are issues in [`soliscode/soliscode-simulator`](https://gitlab.com/soliscode/soliscode-simulator/-/issues); GitLab is reached with `glab` only, not the MCP server; and a task lands on `main` as one squash commit. Issue #N is task `T-N`, padded to four digits (#73 is T-0073). Status is a `workflow::planned`, `workflow::in-progress` or `workflow::blocked` label on an open issue; done is closed. The `gitlab-task` skill has the procedure.
 
-There are no agent definitions and no slash commands in this repository.
+- **Commit only when the user asks.** "Proceed with T-####" means the `proceed` skill: do the task and stop before committing. "Commit and merge" means the `commit-and-merge` skill.
+- **One branch per task**, `T-####-<kebab-slug>` off `main`, made before the first edit, design-only tasks included, never reused. Sub-tasks tracked in the session stay on it. Only `main` is pushed (`git push origin main`).
+- **Ship the whole acceptance list.** Don't split a filed task, defer listed work to a follow-up, call it out of scope, or close with a box unticked. If it looks too large for one session, say so before starting and ask. A regression the work exposes is fixed in the task.
+- Decisions that are the user's go to the user, with a recommended option.
 
-## Documentation Structure
+## Build and test
 
-```
-docs/design/
-  system/
-    constitution.md, architecture.md, domain-model.md, api-contracts.md
-    decisions/       — ADRs 001–010
-  reference/         — Java conventions, build and test, dependencies, library usage
-  features/          — features 001–010, each with requirements.md and design.md
-```
-
-Key files:
-
-| File | Purpose |
-|------|---------|
-| [`docs/design/system/constitution.md`](docs/design/system/constitution.md) | Goals, scope and non-goals, quality requirements, isolation rules, anti-patterns, success criteria — read this first |
-| [`docs/design/system/architecture.md`](docs/design/system/architecture.md) | Tiers, modules and their dependency graph, topologies, data flows, threading model, configuration, and where the ADRs and the code differ |
-| [`docs/design/system/domain-model.md`](docs/design/system/domain-model.md) | Domain concepts, events, the agent, connector, and order state machines, order types, positions and P&L |
-| [`docs/design/system/api-contracts.md`](docs/design/system/api-contracts.md) | FIX messages field by field, the agent-facing Java API, the scenario and deployment file formats, the command line |
-| [`docs/design/system/decisions/`](docs/design/system/decisions/) | ADRs 001–010 — one file per architectural decision. All are proposals, and describe more than is built |
-| [`docs/design/reference/java-conventions.md`](docs/design/reference/java-conventions.md) | Naming, nullness, value types, data-structure choices, test conventions |
-| [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md) | Maven commands, module graph, FIX codec generation, the gates, the embedded market, known pitfalls |
-| [`docs/design/reference/dependency-management.md`](docs/design/reference/dependency-management.md) | Dependency tables, how versions are managed, the sibling market dependency |
-| [`docs/design/reference/framework-patterns.md`](docs/design/reference/framework-patterns.md) | How Artio/Aeron, Agrona, JCTools, Jackson and JSON Schema, SLF4J, and the test libraries are used here |
-| [`docs/design/features/`](docs/design/features/) | Features 001–010: `requirements.md` and `design.md` each. 001–009 describe what is built. 010 (scenario bundles and an orchestrator that starts the market) is built but for the checks of its acceptance bands through `up`: bundles, instrument tables, relative parameters, the NASDAQ Mini bundle, `up`, which starts the market, the per-instrument report, and an admin interface on the webui framework. It says which at its head |
-
-### Navigation Rules
-
-- **Before writing any code**, read `docs/design/system/constitution.md` and `docs/design/system/architecture.md`
-- **Before designing or implementing a feature**, read `docs/design/system/constitution.md` and the relevant `docs/design/features/NNN-name/` folder
-- **When the docs and the code disagree**, the code and the feature docs say what exists; the ADRs say what was intended. `architecture.md` section 9 lists the known differences
-- **After completing any task**, update `BOARD.md` (move the task to `## Done` in `BOARD-DONE.md` and tick its acceptance criteria checkboxes)
-
-## Task Tracking
-
-All outstanding work lives in [`BOARD.md`](BOARD.md) at the repo root. It is the single source of truth for what needs to be done, what is in flight, and what is blocked. Completed tasks are archived in [`BOARD-DONE.md`](BOARD-DONE.md) (see below).
-
-### Structure
-
-Tasks are `### T-####` heading blocks. A task's status is determined solely by which `## Column` heading it sits under — there is no separate status field.
-
-| Column | File | Meaning |
-|--------|------|---------|
-| `## Planned` | BOARD.md | Ready to start; no unresolved blockers |
-| `## In Progress` | BOARD.md | Actively being worked on |
-| `## Blocked` | BOARD.md | Has a `blocked-by:` entry pointing to a non-Done task |
-| `## Done` | BOARD-DONE.md | Complete; acceptance criteria ticked |
-
-`BOARD.md`'s own `## Done` heading is just a pointer to `BOARD-DONE.md` — the archive split keeps the active board at a manageable length while preserving the historical record.
-
-Each task has a small front-matter block (plain key-value, no fenced code):
-
-```
-id: T-####
-feature: F-###
-component: C-XXX
-tags: tag1, tag2
-blocked-by: [T-####, ...]   ← empty [] when not blocked
-created: YYYY-MM-DD
-updated: YYYY-MM-DD
-```
-
-### How to work a task
-
-1. **Starting work** — create a git branch for the task (see "Git branching per task" below); move the task block from `## Planned` to `## In Progress` in `BOARD.md`; update the `updated:` date.
-2. **Finishing work** — **append** the block at the top of `BOARD-DONE.md`'s `## Done` section (newest completion first); tick every acceptance-criteria checkbox (`- [x]`); update `updated:`; remove the block from `BOARD.md`.
-3. **Dependency reconciliation** — after appending a task to `BOARD-DONE.md`, scan `BOARD.md`'s `## Blocked` for tasks whose entire `blocked-by:` list is now in `BOARD-DONE.md` and promote them to `## Planned` in `BOARD.md`.
-
-### Git branching per task
-
-**Every top-level task gets its own git branch.** The branch name MUST start with the task tag (e.g. `T-0120`); a short kebab-case slug describing the task follows. Examples:
-
-- `T-0120-artio-aeron-infrastructure`
-- `T-0121-marketdata-artio-migration`
-- `T-0035-security-status-broadcast`
-
-**When to branch.** At task-start time (step 1 of "How to work a task" above), before any code, design, or ledger edits. The very first action when picking up a task is `git checkout -b T-####-<slug>` off the current main branch tip. The task's `## Planned → ## In Progress` ledger move belongs on this branch, not on main.
-
-**Scope of the branch.** All work for the task — code changes, design docs, BOARD-edits moving the task from Planned → In Progress, BOARD-DONE updates moving it to Done, reconciliation note, sibling-link annotations on related tasks — lives on the task branch. Any out-of-band fix discovered during execution that the task body covers stays on the task branch too (per the no-decomposition rule).
-
-**Merging.** Land the branch back to main only after every acceptance checkbox is ticked and BOARD-DONE.md has the closing entry. Use a regular merge or squash per the user's preference; either way the branch name preserves the T-#### tag in `git log --first-parent`. After the merge, push main to the repository's GitLab project, [`soliscode/soliscode-simulator`](https://gitlab.com/soliscode/soliscode-simulator) (`git push origin main`, `origin` tracking `main`). Only main is pushed: task branches stay local, their names kept in main's merge commits.
-
-**Sub-tasks / handoff branches.** Sub-tasks created mid-execution to track session-level progress (the harness `TaskCreate` items) live entirely on the parent task's branch; they don't get their own branches. The "one branch per top-level task" rule applies only to tasks filed in BOARD.md.
-
-**Design-only tasks.** Tasks that only edit docs (e.g. T-0119) still get their own branch — same rule. Branch name still starts with the task tag.
-
-**Don't reuse a branch across tasks.** Once a task closes and its branch is merged, that branch is done. The next task starts a fresh branch off the new main tip.
-
-### How to create a task
-
-1. Read the `Next task ID: T-####` line at the top of `BOARD.md`.
-2. Use that ID, then increment the line — **both in the same edit** to prevent collisions.
-3. Place the new block under the appropriate column heading.
-4. If the task has a blocker, set `blocked-by: [T-####]` **and** place the block under `## Blocked` — never one without the other.
-
-### Locating and editing tasks
-
-Always anchor `str_replace` on `### T-####` — it is globally unique. A "move within BOARD.md" is two steps: cut the block (from its `### T-####` heading through the line before the next `###` or `##`), then paste under the target column heading. A "move to BOARD-DONE.md" cuts from BOARD.md and prepends to BOARD-DONE.md's `## Done` section. Update `updated:` in the same edit.
-
-### No unilateral decomposition — ship the full acceptance list
-
-When the user instructs you to execute a filed task ("proceed with T-####", "do T-####", "finish T-####"), you ship **every** acceptance-criterion checkbox in that task's body. The pass/fail bar for the work is the task body the user already approved — not a subset you renarrow on the fly.
-
-**Forbidden mid-execution moves**:
-- Splitting a filed task into "sub-scope A / B / C" and shipping only A.
-- Filing a "follow-up" task for work the original task already enumerated.
-- Filing a "carryover" task that defers any acceptance criterion the original task listed.
-- Labeling deferred work as "out of scope" when the original task body listed it as in scope.
-- Declaring closure (moving to BOARD-DONE) while any acceptance checkbox is unticked.
-
-**Required posture**:
-- If the filed acceptance list is too large for one session, **say so before starting**. State which criteria will not fit, ask the user whether to (a) split into separate filed tasks before execution, (b) descope acceptance criteria from the original task, or (c) attempt the full scope anyway. Do not start until the user picks.
-- If a regression surfaces during execution (T-0110 → T-0112 pattern: the work exposes a pre-existing bug), the original task does not close until the regression is fixed. The fix is not a new task; it's part of the in-flight one.
-
-This rule overrides the natural impulse to ship a coherent slice and label the remainder. The user has consistently and explicitly stated: "don't stop before you are finished" and "no leaving work behind." Mechanically: a task in `## In Progress` with mixed-state acceptance (some `[x]`, some `[ ]`) is the failure footprint to avoid — either every box is ticked and the task moves to BOARD-DONE, or every box is empty and the task is unstarted.
-
-## Build & Run Commands
-
-All commands run from the repository root. Full detail, and the pitfalls, are in [`docs/design/reference/build-and-test.md`](docs/design/reference/build-and-test.md).
+All commands run from the repository root. Detail and pitfalls are in [`build-and-test.md`](docs/design/reference/build-and-test.md); the `gates` skill says which to run. **Never run two Maven builds at once**: they share `target/` and `~/.m2`.
 
 ```bash
-# Compile everything and run the gates, without running tests (tests are still compiled)
-mvn -Djacoco.check.skip=true -DskipTests install
-
-# Build and test everything, integration tests included (six to eight minutes)
-mvn -pl simulator-integration-test -am verify
-
-# One module and what it depends on, with tests
-mvn -pl <module> -am -Djacoco.check.skip=true install
-
-# One module alone, against upstream jars already installed
-mvn -pl <module> -Djacoco.check.skip=true install
-
-# One test class or method in a module
-mvn -pl <module> -Djacoco.check.skip=true -Dtest=ClassName test
-mvn -pl <module> -Djacoco.check.skip=true -Dtest='ClassName#methodName' test
-
-# One integration test class
-mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=ClassName -Dsurefire.failIfNoSpecifiedTests=false test
-
-# Checkstyle errors for one module
+mvn -Djacoco.check.skip=true -DskipTests install                  # the install gate: compile, Checkstyle, ErrorProne/NullAway
+mvn -pl simulator-integration-test,simulator-admin-ui -am verify  # everything, integration and browser tests (10-16 min)
+mvn -pl <module> -am -Djacoco.check.skip=true install             # one module and its upstream, with tests
+mvn -pl <module> -Djacoco.check.skip=true -Dtest='Class#method' test
+mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=Class -Dsurefire.failIfNoSpecifiedTests=false test
 mvn -pl <module> checkstyle:check@validate
 ```
 
-`simulator-admin-ui` builds against a release of the webui framework, `webui.version` in the root POM (0.1.1), never a checkout (T-0068). Releases come from the framework's local repository, `~/.soliscode/maven-repo`, which a `webui-release` profile in `~/.m2/settings.xml` names. `verify` also runs `AdminUiBrowserTest`, which drives the admin interface in headless Chrome. It runs the release's monolith, which the build copies from that repository, and serves the release's browser shell, built for port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`). It needs ports 8090 and 4174 free. build-and-test.md, "The webui framework", gives the profile, the commands, and how to move to a new release. How to run the admin interface is in the F-010 design, "The admin interface", and what the framework could not do is in `docs/design/features/010-scenario-bundles/webui-requests.md`.
-
-The integration tests boot the sibling market inside the test JVM. They need a release of the market's jars (`com.soliscode:market-app`, at the version the root POM's `market.version` gives, 0.1.23 today) installed in `~/.m2` from `../market`, and the root POM's `spring.boot.version` must match the market's. The market's releases are listed in `../market/RELEASES.md`.
+- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.23 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
+- `simulator-admin-ui` builds against a release of the webui framework (`webui.version`, 0.1.1), never a checkout, from `~/.soliscode/maven-repo` through a `webui-release` profile in `~/.m2/settings.xml`. `AdminUiBrowserTest` drives it in headless Chrome and needs ports 8090 and 4174 free. build-and-test.md, "The webui framework", says how to move to a new release.
+- Measure performance with `-Djacoco.skip=true`: the coverage agent makes the simulator and the embedded market about three times slower.
 
 ### Running the simulator
 
-There is no executable jar or launcher script. The entry point is `com.soliscode.simulator.cli.SimulatorCli`, run through Maven after an install:
+No launcher: run `com.soliscode.simulator.cli.SimulatorCli` through Maven after an install, with the Artio JVM flags in `MAVEN_OPTS` for `run` and `up` (F-008, Configuration):
 
 ```bash
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
-    -Dexec.args="validate path/to/scenario.yaml [path/to/deployment.yaml]"
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli -Dexec.args="<command> ..."
 ```
 
-| Command | Does |
-|---------|------|
-| `validate <scenario> [<deployment>] [--expand]` | Checks the files, and that they fit each other. Connects to nothing. `--expand` also prints the scenario written out in full, every parameter in ticks and shares. |
-| `validate <bundle directory> [--expand] [--market-config]` | The same for a scenario bundle (F-010): `scenario.yaml`, `deployment.yaml`, and the instrument table and `market.yaml` when used. `--market-config` also prints the configuration a market the bundle launches would be started with. |
-| `up <bundle directory> [--step-ms <n>] [--runs <dir>]` | Runs a bundle from nothing to nothing: starts the market as a separate process if the deployment says `market.launch`, runs the scenario, and stops everything it started. The run's files go in `runs/<scenario>-<time>/`. |
-| `serve [--port <n>] [--bundles <dir>] [--runs <dir>]` | Runs the orchestrator service the admin interface talks to (HTTP on 127.0.0.1:8095), running bundles from `scenarios/` by name, one at a time, until interrupted. |
-| `run <scenario> <deployment> [--step-ms <n>]` | Runs the scenario against the market the deployment names. |
-| `run <scenario> --host <h> --oe-port <p> --md-port <p> [...]` | The same, with the market given by options instead of a file. |
+Commands: `validate <scenario> [<deployment>] [--expand]` and `validate <bundle> [--expand] [--market-config]` check files and connect to nothing; `up <bundle> [--step-ms n] [--runs dir]` starts the market if the deployment says `market.launch` (from its release jar in `~/.m2`, `launch.release`, or a path, `launch.jar`), runs, and stops everything, writing to `runs/<scenario>-<time>/`; `serve [--port n] [--bundles dir] [--runs dir]` is the orchestrator the admin interface talks to (127.0.0.1:8095; how to run the interface is in the F-010 design, "The admin interface", and what the framework could not do is in `docs/design/features/010-scenario-bundles/webui-requests.md`); `run <scenario> <deployment>` or `run <scenario> --host h --oe-port p --md-port p` needs a market already up. Standard output holds only the summary; the log goes to standard error (`-Dsimulator.log.level=DEBUG`, `-Dsimulator.log.libraries=INFO` raise it). Example files are under `simulator-integration-test/src/test/resources/`. See F-008, F-009, F-010.
 
-`run` needs a market that is already up; `up` starts one when the bundle's deployment launches it, from the market's release jar in `~/.m2` (`launch.release`) or a path (`launch.jar`). `run` and `up` start the simulator's Artio runtime, which needs JVM flags: under `exec:java` they go in `MAVEN_OPTS`, as F-008's Configuration shows. `run` has been run this way against a market started by hand (T-0060): standard output holds only the summary, and the tool's log goes to standard error, the simulator's packages at INFO and libraries at WARN; `-Dsimulator.log.level=DEBUG` and `-Dsimulator.log.libraries=INFO` on the `mvn` line raise them, as F-008 R-13 says. The integration tests call `SimulatorCli.execute` directly, with their own logging; `CommandLineOutputTest` runs `main` in a JVM of its own. Example files are under `simulator-integration-test/src/test/resources/scenarios/` and `deployments/`. See F-008 and F-009.
+**Scenario bundles are data.** No class, schema, or production resource may name a bundle or a symbol in its table, and no test may name a bundle (`BundlesNotNamedInCodeTest`). A bundle that launches a market must name the release the build tests against (`BundleReleasesTest`), and its `market.yaml` must set every setting that release lists in `META-INF/market-settings.json`, or name it under `left-out:` with the reason (F-010 R-06a); the simulator adds no settings of its own beyond what it derives. Per-instrument figures come from the report or `ScaleMeasurementTest` (`-Dscale.run=true -Dscale.bundle=$PWD/scenarios/<name>`).
 
-**Scenario bundles** (F-010) live in `scenarios/<name>/` at the repository root: `scenario.yaml`, `deployment.yaml`, the instrument table (`instruments.csv`), and `market.yaml`. A bundle is data. No class, schema, or production resource may name a bundle or any symbol in its table, and no test may name a bundle; `BundlesNotNamedInCodeTest` in `simulator-config` scans for both. A bundle is run by `up`. Until the report exists (T-0058) its per-instrument figures come from the scale harness: `ScaleMeasurementTest` with `-Dscale.run=true -Dscale.bundle=$PWD/scenarios/<name>`, which writes them to `simulator-integration-test/target/scale/instruments-*.csv`. Measure with `-Djacoco.skip=true`: JaCoCo's coverage agent, attached to every test JVM otherwise, makes the simulator and the embedded market about three times slower (T-0062). A bundle that launches a release of the market must name the release the build tests against (`market.version`); `BundleReleasesTest` checks it. Its `market.yaml` must set every setting that release lists in `META-INF/market-settings.json` in its jar, or name it under `left-out:` with the reason (F-010 R-06a); the simulator adds no settings of its own beyond what it derives. `validate` and `up` refuse a bundle that falls short, naming each setting, so moving to a new release lists what is new and gone (build-and-test.md, "The embedded market").
+## Static-analysis gates
 
-## Static-Analysis Gates — Definition of Done
+Checkstyle, ErrorProne and NullAway are **gates, not advisories**: a finding fails the task like a compile error, and "the tests pass" is no substitute. Before calling Java work done, run the install gate (or `mvn -pl <modules> -am validate compile`) and confirm zero new violations and warnings. ErrorProne findings print with an `errorprone.info` link and no `[WARNING]` prefix: count them with `grep -c 'errorprone.info' <log>`.
 
-Checkstyle, NullAway, and ErrorProne are **gates, not advisories**. Treat their failures the same as compile errors.
+Never use, without the user's approval in the current session (approval on another task doesn't carry over): `-Dcheckstyle.skip=true`, `-Derrorprone.severity=WARN`, `-Dmaven.test.skip=true` (`-DskipTests` is fine), a `<SuppressionSingleFilter>` for one file, or `@SuppressWarnings("NullAway"|"checkstyle:...")` on production code (on tests only where the rule truly doesn't apply). The root POM has no property to demote the checks; don't add one.
 
-**Before marking any Java task complete:**
+If a gate fires on code you didn't touch, pre-existing or not: stop and tell the user the gate, file and count, and offer (a) fix in line, (b) a filed clean-up task (the default recommendation), or (c) a narrow time-boxed suppression, which must come with a filed task to remove it.
 
-1. Run `mvn -pl <touched-modules> -am validate compile` (use `-am` so upstream modules also validate). For changes that span enough modules that listing them is awkward, run from the root: `mvn -Djacoco.check.skip=true -DskipTests install`.
-2. Confirm **zero** new violations and **zero** new warnings. "The unit tests pass" is not a substitute — most violations are caught before tests even run.
-3. Pre-existing violations in code you did not touch are **never** an excuse to skip a gate. See the handling rules below.
+ErrorProne and NullAway apply module by module: a module opts in with an empty `.errorprone` file in its root (`ls -a simulator-*/.errorprone`; today `simulator-agent-api`, `simulator-kernel`, `simulator-connector`, `simulator-report`). Write code in the other modules as if they applied.
 
-**Flags that are never acceptable** without explicit user approval *in the current session*:
+## Java tooling
 
-| Flag | Why it's prohibited |
-|------|---------------------|
-| `-Dcheckstyle.skip=true` | Silently locks in style debt; subsequent tasks inherit the same shortcut. |
-| `-Derrorprone.severity=WARN` | Demotes NullAway findings from gating errors to silent warnings. |
-| `-Dmaven.test.skip=true` | Skips test **compilation**, masking real type errors. (`-DskipTests` only skips execution and is fine.) |
-| `<SuppressionSingleFilter>` for a specific source file | Per-file checkstyle exemptions accrete forever; reach for them last. |
-| `@SuppressWarnings("NullAway"|"checkstyle:...")` on production code | Same; OK on tests only when the rule genuinely doesn't apply (e.g. `@TempDir` initialization). |
+The `LSP` tool (jdtls-lsp plugin) is reliable for one file: use `documentSymbol` to skim a file's structure, and `hover` and `goToDefinition`. Its cross-file answers (`findReferences`, `workspaceSymbol`, `incomingCalls`) are a lower bound: the language server does not import the Maven build, reports the sources as non-project files, and finds only what it has happened to open. **Before renaming or removing a non-private symbol, find its uses with a text search across every module's `src`, main and test**, and use `findReferences` only to add to them. There are no diagnostics or rename operations: compile with Maven (`mvn -pl <module> -am -Djacoco.check.skip=true -DskipTests install`) and edit each use.
 
-Prior approval on a different task **does not transfer**. If a gate fires on code you did not touch:
+Checked here on 2026-10-26: `findReferences` on `WallClockPacer` found 4 references in 2 files, where a text search finds 42 in 9 (it missed `ScenarioRunner` and every test). Check again the same way before trusting it more, and update this section.
 
-1. Stop and tell the user. State which gate, which file, how many violations.
-2. Offer three options: (a) fix in-line, (b) open a focused cleanup task in `BOARD.md`, (c) accept a narrow time-boxed suppression.
-3. Default recommendation is (b). If (c) is chosen, the suppression **must** be paired with a `BOARD.md` task whose acceptance criteria include removing it — no bare suppressions.
+## Modules
 
-ErrorProne and NullAway are tightened *module by module*: a module opts in with an empty `.errorprone` file in its root directory (today `simulator-agent-api`, `simulator-kernel`, `simulator-connector`, `simulator-report`; check with `ls -a simulator-*/.errorprone`). The root POM has no `errorprone.severity` or `errorprone.warnings.only` property, so the second flag in the table has nothing to act on here; the prohibition stands, and no way to demote the checks may be added. A module that has not opted in is still held to Checkstyle, and code written there should be written as if the other two applied.
+Fifteen modules; the dependency graph and their contents are in `architecture.md` section 3. `simulator-agent-api` (the agent API: `Agent`, events, `MarketConnector`, `KernelHandle`, `MailboxSink`); `simulator-kernel` (`DefaultScheduler`, `AgentKernel`, `WallClockPacer`); `simulator-connector` (the FIX 4.4 connector over Artio; generates the FIX codecs at build time); `simulator-agents-core` (`TradingAgent` and the market maker, momentum, noise and value agents; `ScenarioAgents`); `simulator-config` (scenarios, deployments, bundles, instrument tables, the JSON Schemas); `simulator-controller` (`FundamentalEngine`; the rest is not built); `simulator-app` (`ScenarioRunner`, `BundleRun` behind `up`, `MarketProcess`, and `RunService`/`OrchestratorController` behind `serve`, the one Spring Boot application); `simulator-admin-ui` (the admin interface's webui plugins; talks to `serve` over HTTP only); `simulator-cli`; `simulator-report` (`MarketTape`, `ReportWriter`); `simulator-integration-test` (end to end against the embedded market). `simulator-api`, `-control`, `-metrics` and `-dashboards` are empty, reserved.
 
-ErrorProne findings print with an `errorprone.info` link and no `[WARNING]` prefix. Count them with `grep -c 'errorprone.info' <build log>`; searching for `WARNING` misses them.
+## Critical design constraints
 
-## Java Tooling
+The isolation rules in full, and what enforces each, are in `constitution.md` section 7. The ones a change is most likely to break:
 
-The `LSP` tool (from the `jdtls-lsp` plugin, with the `jdtls` binary on `$PATH`) offers `workspaceSymbol`, `goToDefinition`, `findReferences`, `hover`, `documentSymbol`, `goToImplementation`, and call-hierarchy operations. Calls are position-based (`filePath` + 1-based `line` + 1-based `character`), except `workspaceSymbol`, which takes a query string.
-
-**In this repository its cross-file results cannot be relied on.** When last checked (2026-10-11) the language server reported source files as "non-project" files: `workspaceSymbol` found nothing and `findReferences` returned only the references inside the file asked about. The Maven project is not imported into it; `.project`, `.classpath`, and `.settings/` are git-ignored.
-
-So:
-
-- Use `documentSymbol` freely to skim one file's structure; it works on a single file.
-- **Before renaming or removing any public or package-private symbol, find every use with a text search across `simulator-*/src`**, main and test. Treat an `LSP` `findReferences` result as a lower bound, not the full list.
-- For compile-error feedback after an edit, run `mvn -pl <module> -am -Djacoco.check.skip=true -DskipTests install`. There is no diagnostics operation.
-- There is no rename operation. Edit each use.
-
-If the language server is later set up to import the Maven build, check that `findReferences` on a widely used class (for example `WallClockPacer`) returns its uses in other modules before trusting it again, and update this section.
-
-## Module Structure
-
-Fifteen Maven modules. The dependency graph, and what each module holds in detail, is in [`architecture.md` section 3](docs/design/system/architecture.md).
-
-| Module | Holds today |
-|--------|-------------|
-| `simulator-agent-api` | The agent programming interface: `Agent`, the events, `MarketConnector`, `KernelHandle`, `MailboxSink`, lifecycle states |
-| `simulator-kernel` | `DefaultScheduler`, `AgentKernel` (mailboxes, lifecycle, the failure rule), `WallClockPacer` |
-| `simulator-connector` | The FIX 4.4 connector over Artio: bootstrap, per-agent connector, encoding and decoding, reconnect, subscriptions. Generates the FIX codecs at build time |
-| `simulator-agents-core` | `TradingAgent` and its bases, and the four agent kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents` builds them from a scenario |
-| `simulator-config` | `Scenario` and `Deployment`, their loaders, scenario bundles and instrument tables, `ScenarioWriter`, and the JSON Schemas |
-| `simulator-controller` | `FundamentalEngine` and `ScenarioFundamentals`. The rest of the controller is not built |
-| `simulator-app` | `LocalScenario`, `ScenarioRunner`, `ArtioMarketLink`, `RunSummary`; `MarketConfiguration` and `MarketProcess` (a market started as a child process); `BundleRun` (the orchestrator behind `up`); `RunService` and `OrchestratorController`, the orchestrator service behind `serve`, the one Spring application (Spring Boot web) |
-| `simulator-admin-ui` | The admin interface's webui plugins, a shaded `-plugin` jar, and its application definition in `webui/`. Talks to `serve` over HTTP only and depends on no simulator module |
-| `simulator-cli` | `SimulatorCli`: the `validate` and `run` commands |
-| `simulator-integration-test` | End-to-end tests against the market embedded in the test JVM |
-| `simulator-report` | The per-instrument report of a run (F-010 R-08): `MarketTape`, which records each instrument's book and trades from the events the agents receive, and `ReportWriter`, which writes `report.csv`, `report-intervals.csv`, and `report.txt` to the run directory |
-| `simulator-api`, `simulator-control`, `simulator-metrics`, `simulator-dashboards` | Empty: a `package-info.java` each, reserved for parts of the design that are not built |
-
-## Critical Design Constraints
-
-The isolation rules in full, with what enforces each, are in [`constitution.md` section 7](docs/design/system/constitution.md). The ones a change is most likely to break:
-
-- **The simulator reaches the market only over FIX, through `MarketConnector`.** No module but `simulator-integration-test` depends on a market artifact, and that one only at test scope.
-- **The agent modules never depend on `simulator-controller`.** `simulator-agent-api` and `simulator-agents-core` must have no route to the fundamental value engine; a test fails if the dependency appears. `simulator-app` is the only production module that depends on both sides.
+- **The simulator reaches the market only over FIX, through `MarketConnector`.** Only `simulator-integration-test` depends on a market artifact, at test scope.
+- **The agent modules never depend on `simulator-controller`**: `simulator-agent-api` and `simulator-agents-core` have no route to the fundamental value engine (a test checks). `simulator-app` is the only production module that depends on both.
 - **Nothing calls an agent's handlers except the kernel.** Producers deliver through `MailboxSink.enqueue`. Agent state has no locks because one event is handled at a time.
-- **An agent reaches the kernel only through its own `KernelHandle`, and can wake only itself.** `KernelHandle.scheduleWakeup` takes no agent, and agent code is never given the `AgentKernel`. Do not add a method to `KernelHandle` that takes an agent id; a test fails if one appears.
-- **Every use of Artio holds its library's lock.** The runtime runs several Artio libraries, four by default, each with its own lock and poll thread, and a connector's sessions all belong to one of them. Only `ArtioConnectorBootstrap` and `ArtioSessionSender` may call `trySend` or `FixLibrary.poll`; a test fails otherwise.
-- **Agent code sees no Artio or Aeron types.** Those belong to `simulator-connector`.
-- **A scenario file says what runs, a deployment file says where.** Hosts, ports, session names, and topology never go in a scenario.
-- **A configuration key the code does not implement is refused, never ignored.**
+- **An agent reaches the kernel only through its own `KernelHandle`, and can wake only itself.** Don't add a `KernelHandle` method that takes an agent id (a test checks); agent code is never given the `AgentKernel`.
+- **Every use of Artio holds its library's lock.** Several Artio libraries run, four by default, each with its own lock and poll thread. Only `ArtioConnectorBootstrap` and `ArtioSessionSender` may call `trySend` or `FixLibrary.poll` (a test checks).
+- **Agent code sees no Artio or Aeron types.** They belong to `simulator-connector`.
+- **A scenario says what runs, a deployment says where.** Hosts, ports, session names and topology never go in a scenario.
+- **A configuration key the code doesn't implement is refused, never ignored.**
 - **Agent logic uses simulated time** (`KernelHandle.currentTime()`), not the wall clock.
-- **An agent that drives itself by wakeups schedules the next one in a `finally`.** Otherwise one error silences it for the rest of the run.
+- **An agent that drives itself by wakeups schedules the next one in a `finally`**, or one error silences it for the rest of the run.
 
-## Documentation Conventions
+## Conventions
 
-- **No semicolons in Mermaid diagrams**: Mermaid interprets `;` as a statement terminator, which breaks diagram rendering. Use commas or rephrase instead. This applies to node text (`["..."]`), edge labels, and `Note over` text in `sequenceDiagram` blocks.
-- **Say what is built and what is only designed.** The system documents mark each with "Built", "Partly built", or "Designed". Keep to that when adding to them.
-
-## Java Coding Standards
-
-Detail is in [`docs/design/reference/java-conventions.md`](docs/design/reference/java-conventions.md).
-
-- **Checkstyle**: enforced through `config/checkstyle/checkstyle.xml` on main and test sources of every module. Rules met first: `final` parameters, lines of at most 120 characters, no star imports, import order (`java`, `javax`, `jakarta`, `net`, `org`, `com`, then static), declaration order, no hidden fields (constructor parameters end in `Arg`), no `Thread.sleep` in tests, no `System.out` or `System.err` outside `simulator-cli` and `simulator-integration-test`.
-- **Nullness**: JSpecify `@Nullable`, in `@NullMarked` packages. NullAway enforces it in the modules that have opted in to ErrorProne.
-- **Formatting**: there is no formatter configuration in the repository. Match the surrounding code.
-- **Integration tests**: the end-to-end tests in `simulator-integration-test` run agents against the embedded market over real FIX sessions.
+- **Checkstyle** (`config/checkstyle/checkstyle.xml`, main and test sources): `final` parameters, lines of at most 120 characters, no star imports, import order (`java`, `javax`, `jakarta`, `net`, `org`, `com`, then static), declaration order, no hidden fields (constructor parameters end in `Arg`), no `Thread.sleep` in tests, no `System.out`/`System.err` outside `simulator-cli` and `simulator-integration-test`. No formatter config: match the surrounding code. More in `java-conventions.md`.
+- **Nullness:** JSpecify `@Nullable` in `@NullMarked` packages.
+- **Mermaid:** no semicolons in diagrams (node text, edge labels, `Note over`); Mermaid reads `;` as a statement end.
+- **Commits:** stage explicitly (no `git add -A`, `git commit -a` or bare `git stash`); end the message with the `Co-Authored-By:` trailer.

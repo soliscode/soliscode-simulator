@@ -167,8 +167,8 @@ read through `ArtioConnectorBootstrap.libraryLockTimes()`), which the scale harn
 
 The lock exists because without it a send from an agent's thread interleaved with the
 poll thread or another agent's send and corrupted the shared publication, which showed up
-as an `IndexOutOfBoundsException` inside `Session.trySend`. That is task T-0025 in
-[`BOARD-DONE.md`](../../../BOARD-DONE.md). Two tests keep it in place:
+as an `IndexOutOfBoundsException` inside `Session.trySend`. That is task T-0025
+([issue #25](https://gitlab.com/soliscode/soliscode-simulator/-/issues/25)). Two tests keep it in place:
 `ArtioSessionSenderLockingTest` checks the lock is held inside each session call and that
 no other class in the connector calls `trySend` or `poll`, and the integration test
 `ConcurrentSendStressTest` sends from two threads against the live poll thread.
@@ -293,7 +293,7 @@ thread has ended is its library closed, so no poll can run on a closed library. 
 are never interrupted, because an interrupt landing inside `poll` would look like a poll
 failure. If a poll thread does not stop in time, the engine and driver are closed anyway
 and that poll thread closes its library itself when it exits. The engine and the media
-driver are closed last. This ordering is task T-0024 in `BOARD-DONE.md`, tested by
+driver are closed last. This ordering is task T-0024 ([issue #24](https://gitlab.com/soliscode/soliscode-simulator/-/issues/24)), tested by
 `ArtioConnectorBootstrapLifecycleTest` against a real driver, engine, and library.
 
 ### Where Aeron shows
