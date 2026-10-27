@@ -1,6 +1,8 @@
 package com.soliscode.simulator.app.market;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 final class MarketConfigurationTest {
 
     private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final Instant ANCHOR = Instant.parse("2026-10-26T18:00:00Z");
     private static final MarketConfiguration.Ports PORTS = new MarketConfiguration.Ports(9880, 9881, 9882, 9883);
     private static final Scenario SCENARIO = ScenarioLoader.parse("two.yaml", """
             schema_version: 1
@@ -78,7 +81,7 @@ final class MarketConfigurationTest {
     @Test
     void shouldQuoteEveryString() {
         final String text = MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), "VENUE", null, PORTS,
-                Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"));
+                Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR);
 
         assertThat(text).contains("symbol: \"NO\"").contains("target-comp-id: \"AGENT_A.MD\"")
                 .doesNotContain("symbol: NO");
@@ -159,8 +162,80 @@ final class MarketConfigurationTest {
                 .containsExactly("left-out: market.clock.start: must be the reason, as text");
     }
 
+    @Test
+    void shouldAnchorAMovedClockAndKnowHowFarItIsAhead() throws Exception {
+        final String settings = """
+                market:
+                  clock: { start: "2026-10-27T13:25:00Z", rate: 1.0 }
+                """;
+
+        final JsonNode clock = write(settings).path("market").path("clock");
+
+        assertThat(clock.path("anchor").asText()).isEqualTo("2026-10-26T18:00:00Z");
+        assertThat(clock.path("start").asText()).isEqualTo("2026-10-27T13:25:00Z");
+        assertThat(MarketConfiguration.venueClockOffset(settings, ANCHOR))
+                .isEqualTo(Duration.ofHours(19).plusMinutes(25));
+        assertThat(MarketConfiguration.venueClockOffset("market:\n  clock: { offset: -6h }\n", ANCHOR))
+                .isEqualTo(Duration.ofHours(-6));
+        assertThat(MarketConfiguration.venueClockOffset("market:\n  clock: { offset: PT30M }\n", ANCHOR))
+                .isEqualTo(Duration.ofMinutes(30));
+    }
+
+    @Test
+    void shouldLeaveAClockOnTheMachinesTimeUnanchored() throws Exception {
+        assertThat(write("market:\n  clock: { rate: 1.0 }\n").path("market").path("clock").has("anchor")).isFalse();
+        assertThat(MarketConfiguration.venueClockOffset("market:\n  clock: { rate: 1.0 }\n", ANCHOR))
+                .isEqualTo(Duration.ZERO);
+        assertThat(MarketConfiguration.venueClockOffset(null, ANCHOR)).isEqualTo(Duration.ZERO);
+    }
+
+    @Test
+    void shouldRefuseAClockTheSimulatorCannotKeepInStepWith() {
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { rate: 2.0 }\n"))
+                .singleElement().asString().startsWith("market.clock.rate: the simulator's time runs");
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { rate: fast }\n")).hasSize(1);
+        assertThat(MarketConfiguration.refusals("""
+                market:
+                  clock: { start: "2026-10-27T13:25:00Z", anchor: "2026-10-26T18:00:00Z" }
+                """)).singleElement().asString().startsWith("market.clock.anchor: the simulator writes it");
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { start: tomorrow }\n"))
+                .singleElement().asString().startsWith("market.clock.start: not an instant");
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { offset: soon }\n"))
+                .singleElement().asString().startsWith("market.clock.offset: not a duration");
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { anchor: \"2026-10-26T18:00:00Z\" }\n"))
+                .as("an anchor alone does not move the clock, and is the bundle's to give").isEmpty();
+    }
+
+    @Test
+    void shouldGiveEveryInstrumentTheSettingsForEachInstrument() throws Exception {
+        final JsonNode instruments = write("""
+                each-instrument:
+                  schedule: { open-time: "09:30:01", closing-uncross-time: "16:00" }
+                  price-band: { enabled: true, reference: LAST_TRADE, width-bps: 500 }
+                """).path("market").path("instruments");
+
+        assertThat(instruments).hasSize(2);
+        for (final JsonNode instrument : instruments) {
+            assertThat(instrument.path("schedule").path("open-time").asText()).isEqualTo("09:30:01");
+            assertThat(instrument.path("price-band").path("width-bps").asInt()).isEqualTo(500);
+            assertThat(instrument.path("tick-size").asLong()).isEqualTo(10_000L);
+        }
+        assertThat(instruments.get(0).path("symbol").asText()).isEqualTo("AAA");
+    }
+
+    @Test
+    void shouldRefuseSettingsForEachInstrumentThatTheSimulatorDerives() {
+        assertThat(MarketConfiguration.refusals("each-instrument: { lot-size: 100, symbol: X, eod: {} }\n"))
+                .containsExactly(
+                        "each-instrument.lot-size: the simulator writes it, from the scenario's lot_size; remove it",
+                        "each-instrument.symbol: the simulator writes it, from the scenario's instrument id; "
+                                + "remove it");
+        assertThat(MarketConfiguration.refusals("each-instrument: [ schedule ]\n"))
+                .containsExactly("each-instrument: must be a mapping of the market's settings for an instrument");
+    }
+
     private static JsonNode write(final String settings) throws Exception {
         return YAML.readTree(MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), "VENUE", settings,
-                PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work")));
+                PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR));
     }
 }

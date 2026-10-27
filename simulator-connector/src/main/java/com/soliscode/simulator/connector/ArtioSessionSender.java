@@ -1,6 +1,7 @@
 package com.soliscode.simulator.connector;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -40,9 +41,10 @@ import uk.co.real_logic.artio.session.Session;
  * encoder (T-0025). The lock also covers this sender's own encoders.
  *
  * <p>Note on {@code transactTime}: FIX 4.4 expects the UTC timestamp
- * formatted as {@code YYYYMMDD-HH:MM:SS.sss}. v1 takes the value from
- * the JVM's wall clock at encode time; a future refinement could plug
- * in a simulated-time source from the kernel for accelerated-mode runs.
+ * formatted as {@code YYYYMMDD-HH:MM:SS.sss}. It is the JVM's wall clock
+ * at encode time plus the market's clock offset, so that a market whose
+ * clock is set to another time of day (T-0080) sees orders stamped in
+ * its own time; the offset is zero for a market on the machine's time.
  */
 public final class ArtioSessionSender implements SessionSender {
 
@@ -57,6 +59,7 @@ public final class ArtioSessionSender implements SessionSender {
     private final String compId;
     private final Lock libraryLock;
     private final LibraryLockTimes lockTimes;
+    private final Duration venueClockOffset;
 
     // Pre-allocated encoders. Reused across calls; reset before each populate.
     private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
@@ -73,19 +76,22 @@ public final class ArtioSessionSender implements SessionSender {
      *                       invokes handlers that may send
      */
     public ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg) {
-        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes());
+        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes(), Duration.ZERO);
     }
 
     /**
      * As the three-argument constructor, counting each send's wait for
-     * the lock and its time holding it in {@code lockTimesArg} (T-0062).
+     * the lock and its time holding it in {@code lockTimesArg} (T-0062),
+     * and stamping orders {@code venueClockOffsetArg} ahead of this
+     * machine's clock (T-0080).
      */
     ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg,
-                       final LibraryLockTimes lockTimesArg) {
+                       final LibraryLockTimes lockTimesArg, final Duration venueClockOffsetArg) {
         this.session = Objects.requireNonNull(sessionArg, "session");
         this.compId = Objects.requireNonNull(compIdArg, "compId");
         this.libraryLock = Objects.requireNonNull(libraryLockArg, "libraryLock");
         this.lockTimes = Objects.requireNonNull(lockTimesArg, "lockTimes");
+        this.venueClockOffset = Objects.requireNonNull(venueClockOffsetArg, "venueClockOffset");
     }
 
     @Override
@@ -131,15 +137,15 @@ public final class ArtioSessionSender implements SessionSender {
     private Encoder encode(final FixOutboundMessage message) {
         return switch (message) {
             case FixOutboundMessage.NewOrder n -> {
-                populateNewOrder(newOrderEncoder, n);
+                populateNewOrder(newOrderEncoder, n, nowFixTimestamp());
                 yield newOrderEncoder;
             }
             case FixOutboundMessage.OrderCancel c -> {
-                populateCancel(cancelEncoder, c);
+                populateCancel(cancelEncoder, c, nowFixTimestamp());
                 yield cancelEncoder;
             }
             case FixOutboundMessage.OrderCancelReplaceRequest r -> {
-                populateCancelReplace(replaceEncoder, r);
+                populateCancelReplace(replaceEncoder, r, nowFixTimestamp());
                 yield replaceEncoder;
             }
             case FixOutboundMessage.MarketDataRequest m -> {
@@ -231,13 +237,14 @@ public final class ArtioSessionSender implements SessionSender {
     // ---- Encoders (package-private static for unit-testability) -----------
 
     static void populateNewOrder(final NewOrderSingleEncoder encoder,
-                                 final FixOutboundMessage.NewOrder n) {
+                                 final FixOutboundMessage.NewOrder n,
+                                 final byte[] transactTime) {
         encoder.reset();
         encoder.clOrdID(n.clOrdId().value())
                 .side(n.side().wireValue())
                 .ordType(n.type().wireValue())
                 .timeInForce(n.tif().wireValue())
-                .transactTime(nowFixTimestamp());
+                .transactTime(transactTime);
 
         encoder.instrument().symbol(n.instrument());
         // OrderQty is integer; scale 0 (no fractional shares in v1).
@@ -259,25 +266,27 @@ public final class ArtioSessionSender implements SessionSender {
     }
 
     static void populateCancel(final OrderCancelRequestEncoder encoder,
-                               final FixOutboundMessage.OrderCancel c) {
+                               final FixOutboundMessage.OrderCancel c,
+                               final byte[] transactTime) {
         encoder.reset();
         encoder.clOrdID(c.clOrdId().value())
                 .origClOrdID(c.origClOrdId().value())
                 .side(c.side().wireValue())
-                .transactTime(nowFixTimestamp());
+                .transactTime(transactTime);
 
         encoder.instrument().symbol(c.instrument());
         encoder.orderQtyData().orderQty(c.quantity(), 0);
     }
 
     static void populateCancelReplace(final OrderCancelReplaceRequestEncoder encoder,
-                                      final FixOutboundMessage.OrderCancelReplaceRequest r) {
+                                      final FixOutboundMessage.OrderCancelReplaceRequest r,
+                                      final byte[] transactTime) {
         encoder.reset();
         encoder.clOrdID(r.clOrdId().value())
                 .origClOrdID(r.origClOrdId().value())
                 .side(r.side().wireValue())
                 .ordType(r.type().wireValue())
-                .transactTime(nowFixTimestamp());
+                .transactTime(transactTime);
 
         encoder.instrument().symbol(r.instrument());
         // OrderQty restates the total order quantity, not the remainder.
@@ -331,7 +340,12 @@ public final class ArtioSessionSender implements SessionSender {
         };
     }
 
-    private static byte[] nowFixTimestamp() {
-        return FIX_UTC.format(Instant.now()).getBytes(StandardCharsets.US_ASCII);
+    private byte[] nowFixTimestamp() {
+        return fixTimestamp(Instant.now().plus(venueClockOffset));
+    }
+
+    /** A FIX {@code UTCTimestamp} to the millisecond. */
+    static byte[] fixTimestamp(final Instant instant) {
+        return FIX_UTC.format(instant).getBytes(StandardCharsets.US_ASCII);
     }
 }

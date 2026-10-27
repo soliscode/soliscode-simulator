@@ -3,6 +3,7 @@ package com.soliscode.simulator.app;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
@@ -39,7 +40,8 @@ public final class ArtioMarketLink implements MarketLink {
         this.address = addressArg;
         this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
                 .withSubscriptionRequestMode(addressArg.subscriptionRequests())
-                .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds()));
+                .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds())
+                .withVenueClockOffset(addressArg.venueClockOffset()));
     }
 
     /**
@@ -126,16 +128,29 @@ public final class ArtioMarketLink implements MarketLink {
      * @param sessionMode    whether each agent has two sessions or one
      * @param heartbeatIntervalSeconds the FIX heartbeat interval each
      *                       session proposes at logon
+     * @param venueClockOffset how far the market's clock is ahead of this
+     *                       machine's: zero, unless the simulator set it
+     *                       to another time when it started the market
+     *                       (T-0080). Orders are stamped in its time.
      */
     public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
                           SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode,
-                          int heartbeatIntervalSeconds) {
+                          int heartbeatIntervalSeconds, Duration venueClockOffset) {
 
         public Address {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(marketCompId, "marketCompId");
             Objects.requireNonNull(subscriptionRequests, "subscriptionRequests");
             Objects.requireNonNull(sessionMode, "sessionMode");
+            Objects.requireNonNull(venueClockOffset, "venueClockOffset");
+        }
+
+        /** An address of a market on this machine's time. */
+        public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
+                       final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
+                       final SessionMode sessionModeArg, final int heartbeatIntervalSecondsArg) {
+            this(hostArg, orderEntryPortArg, marketDataPortArg, marketCompIdArg, subscriptionRequestsArg,
+                    sessionModeArg, heartbeatIntervalSecondsArg, Duration.ZERO);
         }
 
         /** An address with the default heartbeat interval. */
@@ -153,6 +168,12 @@ public final class ArtioMarketLink implements MarketLink {
                     deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
                             ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
                     deployment.sessionMode(), deployment.heartbeatIntervalSeconds());
+        }
+
+        /** This address, for a market whose clock is {@code offset} ahead of this machine's. */
+        public Address withVenueClockOffset(final Duration offset) {
+            return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests, sessionMode,
+                    heartbeatIntervalSeconds, offset);
         }
     }
 }

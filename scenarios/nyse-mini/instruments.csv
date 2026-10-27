@@ -1,0 +1,119 @@
+# NYSE Mini: 100 large stocks whose primary listing is the New York Stock Exchange, with figures
+# typical of each.
+#
+# APPROXIMATE. Assembled by hand on 2026-10-26 from general knowledge of these stocks as they
+# traded around mid-2025. Not from a data feed, not fetched, not checked against one. Prices,
+# volatilities, spreads, and volumes move; treat every figure as plausible, not as fact.
+# Chosen from the largest NYSE-listed companies. A few, such as Visa, Boeing, and Lowe's, are
+# left out because their tickers are words the simulator's own code uses (BundlesNotNamedInCodeTest),
+# and replaced with the next largest. Berkshire Hathaway's class B share is left out for its
+# dotted ticker. Every price is above a dollar, so one tick of a cent suits every symbol.
+#
+# Columns:
+#   symbol                the ticker
+#   price                 a typical price, in dollars, to the cent (a tick is one cent)
+#   daily_volatility_pct  a typical standard deviation of one day's return, in percent
+#   spread_bps            a typical quoted bid-ask spread, in basis points of the price; never
+#                         less than one cent
+#   adv_shares            a typical number of shares traded a day, all venues
+symbol,price,daily_volatility_pct,spread_bps,adv_shares
+JPM,265.00,1.5,0.4,9000000
+SPG,165.00,1.4,0.7,1600000
+MA,560.00,1.3,0.3,3000000
+LLY,780.00,2.2,0.4,3500000
+WMT,97.00,1.2,1.1,17000000
+XOM,110.00,1.5,1.0,15000000
+JNJ,155.00,1.0,0.7,8000000
+PG,160.00,1.0,0.7,7000000
+HD,370.00,1.4,0.4,3500000
+UNH,310.00,2.8,0.5,10000000
+ORCL,210.00,2.5,0.6,10000000
+BAC,46.00,1.6,2.2,38000000
+ABBV,185.00,1.5,0.6,6000000
+KO,70.00,0.9,1.5,14000000
+CVX,150.00,1.5,0.7,8000000
+CRM,270.00,2.2,0.5,7000000
+MRK,80.00,1.5,1.3,12000000
+WFC,78.00,1.7,1.3,16000000
+IBM,280.00,1.6,0.4,4500000
+ACN,310.00,1.7,0.5,3000000
+MCD,300.00,1.1,0.4,3500000
+ABT,130.00,1.2,0.8,6000000
+GE,240.00,2.0,0.5,5500000
+TMO,420.00,1.6,0.4,2000000
+DIS,120.00,1.6,0.9,9000000
+PM,175.00,1.4,0.6,6000000
+NOW,1000.00,2.4,0.4,1300000
+CAT,370.00,1.8,0.4,2800000
+GS,650.00,1.8,0.3,2200000
+AXP,300.00,1.7,0.4,3000000
+MS,135.00,1.8,0.8,6500000
+VZ,43.00,1.1,2.4,18000000
+RTX,145.00,1.3,0.7,5000000
+UBER,90.00,2.6,1.2,20000000
+BX,150.00,2.2,0.7,4000000
+NEE,72.00,1.6,1.4,10000000
+SPGI,520.00,1.3,0.4,1300000
+PFE,24.00,1.4,4.2,40000000
+DHR,200.00,1.6,0.6,3500000
+UNP,230.00,1.3,0.5,3000000
+BK,90.00,1.4,1.2,4000000
+BLK,1000.00,1.5,0.3,700000
+SCHW,90.00,1.8,1.2,9000000
+TJX,125.00,1.2,0.8,5500000
+BSX,105.00,1.5,1.0,6000000
+SYK,390.00,1.3,0.4,1300000
+ETN,340.00,2.2,0.4,2800000
+COP,90.00,1.9,1.2,7500000
+DE,510.00,1.6,0.3,1500000
+PGR,260.00,1.5,0.5,2800000
+LMT,470.00,1.3,0.4,1300000
+MCK,700.00,1.4,0.3,900000
+MMC,220.00,1.1,0.5,2000000
+HSY,170.00,1.3,0.6,1700000
+ELV,380.00,2.2,0.5,1700000
+MDT,87.00,1.2,1.2,6000000
+PLD,110.00,1.6,1.0,3500000
+NKE,70.00,2.4,1.5,13000000
+SO,90.00,1.1,1.2,4500000
+ANET,95.00,3.2,1.1,9000000
+DUK,117.00,1.0,0.9,3200000
+KKR,130.00,2.8,0.8,4500000
+ICE,180.00,1.2,0.6,3000000
+MO,58.00,1.1,1.8,8000000
+SHW,350.00,1.5,0.4,1700000
+UPS,100.00,1.7,1.0,5500000
+WM,230.00,1.0,0.5,1800000
+CI,320.00,1.7,0.4,1600000
+TT,420.00,1.8,0.4,1100000
+CVS,65.00,2.0,1.6,8500000
+APH,95.00,2.2,1.1,7000000
+MCO,500.00,1.4,0.4,700000
+ZTS,155.00,1.5,0.7,2800000
+PH,680.00,1.8,0.3,700000
+ECL,260.00,1.1,0.4,1100000
+NUE,130.00,2.2,0.8,2000000
+NOC,500.00,1.2,0.4,900000
+EMR,130.00,1.8,0.8,3000000
+MMM,150.00,1.6,0.7,3500000
+HCA,370.00,1.7,0.4,1300000
+BMY,47.00,1.4,2.2,13000000
+AON,360.00,1.2,0.4,1200000
+USB,45.00,1.6,2.3,9000000
+PNC,185.00,1.6,0.6,2000000
+ITW,250.00,1.2,0.4,1000000
+DAL,50.00,2.6,2.0,9000000
+FDX,230.00,2.0,0.5,2000000
+TGT,100.00,2.0,1.0,6000000
+APD,285.00,1.5,0.4,1300000
+COF,210.00,2.0,0.5,3500000
+EOG,120.00,1.8,0.9,3200000
+GM,50.00,2.0,2.0,9000000
+SLB,35.00,2.0,2.9,14000000
+PSX,125.00,1.9,0.8,3000000
+OXY,43.00,2.0,2.4,10000000
+KMI,28.00,1.3,3.6,14000000
+MET,80.00,1.6,1.3,3500000
+CMG,50.00,2.0,2.0,20000000
+TRV,260.00,1.2,0.4,1300000
+AFL,105.00,1.2,1.0,2500000

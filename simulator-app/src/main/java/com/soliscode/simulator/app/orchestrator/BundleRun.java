@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -79,6 +81,8 @@ public final class BundleRun {
     private final List<Consumer<RunStatus>> listeners = new CopyOnWriteArrayList<>();
     private final AtomicReference<@Nullable MarketProcessException> marketExit = new AtomicReference<>();
     private final AtomicReference<Supplier<List<AgentStatus>>> agentStatuses = new AtomicReference<>(List::of);
+    /** How far the launched market's clock is ahead of this machine's; set as it is started (T-0080). */
+    private Duration venueClockOffset = Duration.ZERO;
 
     /**
      * A run, not yet started. Its directory is created now.
@@ -180,7 +184,8 @@ public final class BundleRun {
             }
             move(RunState.CONNECTING);
             summary = new ScenarioRunner(options).run(bundle.scenario(),
-                    markets.apply(ArtioMarketLink.Address.of(deployment)), stop, new ScenarioRunner.Observer() {
+                    markets.apply(ArtioMarketLink.Address.of(deployment).withVenueClockOffset(venueClockOffset)), stop,
+                    new ScenarioRunner.Observer() {
                         @Override
                         public void running(final int agents) {
                             update(s -> s.withAgents(agents));
@@ -226,10 +231,13 @@ public final class BundleRun {
         final MarketConfiguration.Ports ports = new MarketConfiguration.Ports(deployment.market().orderEntryPort(),
                 deployment.market().marketDataPort(), 0, 0);
         final String configuration;
+        // The moment the market's time counts from, if the bundle moves its clock: orders are stamped in its time.
+        final Instant anchor = clock.instant();
         try {
             configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
                     deployment.market().compId(), marketYaml, ports, MarketProcess.readinessFile(runDirectory),
-                    MarketProcess.workDirectory(runDirectory));
+                    MarketProcess.workDirectory(runDirectory), anchor);
+            venueClockOffset = MarketConfiguration.venueClockOffset(marketYaml, anchor);
         } catch (final IllegalArgumentException e) {
             throw new MarketProcessException(e.getMessage(), List.of());
         }

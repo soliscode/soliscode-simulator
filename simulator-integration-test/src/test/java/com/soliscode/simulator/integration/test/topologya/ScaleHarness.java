@@ -7,6 +7,8 @@ import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -108,6 +110,9 @@ final class ScaleHarness {
         final Scenario scenario;
         final ScaleRun measured;
         final List<String> names = new ArrayList<>();
+        // The moment the market's time counts from, if the bundle moves its clock (T-0080).
+        final Instant anchor = Instant.now();
+        Duration venueClockOffset = Duration.ZERO;
         if (bundle == null) {
             scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
             measured = run;
@@ -115,14 +120,16 @@ final class ScaleHarness {
                 names.add(ScaleRun.agentName(a));
             }
             Files.writeString(profile, marketProfile(scenario, names, ScaleConfigFiles.marketSettings(run),
-                    workDirectory));
+                    workDirectory, anchor));
         } else {
             scenario = bundle.scenario();
             measured = run.describing(scenario);
             names.addAll(bundle.sessionNames());
             final Path settings = Objects.requireNonNull(bundle.marketSettings(),
                     "a bundle run needs the bundle's market.yaml");
-            Files.writeString(profile, marketProfile(scenario, names, Files.readString(settings), workDirectory));
+            final String settingsText = Files.readString(settings);
+            Files.writeString(profile, marketProfile(scenario, names, settingsText, workDirectory, anchor));
+            venueClockOffset = MarketConfiguration.venueClockOffset(settingsText, anchor);
             LOG.info("Scale run of bundle {}: {} instruments, {} agents, for {} s", bundle.directory(),
                     measured.instruments(), measured.agents(), run.seconds());
         }
@@ -146,7 +153,7 @@ final class ScaleHarness {
                 defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
                 defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
                 defaults.subscriptionRequestMode(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
-                Integer.getInteger("scale.libraries", defaults.libraries())));
+                Integer.getInteger("scale.libraries", defaults.libraries()), venueClockOffset));
         final List<CountingConnector> connectors = new ArrayList<>();
         try {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
@@ -229,10 +236,10 @@ final class ScaleHarness {
      * command line, which outranks the file.
      */
     private static String marketProfile(final Scenario scenario, final List<String> names, final String settings,
-                                        final Path workDirectory) {
+                                        final Path workDirectory, final Instant anchor) {
         return MarketConfiguration.write(scenario, names, MARKET_COMP_ID, settings,
                 new MarketConfiguration.Ports(0, 0, 0, 0), workDirectory.resolve("unused.ready"),
-                workDirectory.resolve("unused-work"));
+                workDirectory.resolve("unused-work"), anchor);
     }
 
     private void collect(final ScaleResult result, final AgentKernel kernel, final ArtioConnectorBootstrap bootstrap,

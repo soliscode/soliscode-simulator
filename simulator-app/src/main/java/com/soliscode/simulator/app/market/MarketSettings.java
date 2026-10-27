@@ -184,7 +184,7 @@ public final class MarketSettings {
             }
         }
         final Set<String> owned = new LinkedHashSet<>();
-        for (final String key : MarketConfiguration.ownedKeys()) {
+        for (final String key : MarketConfiguration.ownedKeys(market)) {
             final Setting setting = setting(key);
             if (setting != null && !set.contains(setting.key())) {
                 owned.add(setting.key());

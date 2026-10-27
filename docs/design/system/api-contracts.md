@@ -63,7 +63,7 @@ Sent on the order-entry session by `MarketConnector.submit`.
 | 59 | `TimeInForce` | Always | `0` day, `3` immediate or cancel | `1`, `2`, `4`, `5`, `6`, `7` are written unchanged if used. No expiry date is sent. |
 | 38 | `OrderQty` | Always | Whole number, greater than 0 | |
 | 44 | `Price` | Unless `OrdType=1` | Whole number of ticks | Omitted for a market order. |
-| 60 | `TransactTime` | Always | UTC, `yyyyMMdd-HH:mm:ss.SSS` | The JVM's wall clock at encode time, not simulated time. |
+| 60 | `TransactTime` | Always | UTC, `yyyyMMdd-HH:mm:ss.SSS` | The JVM's wall clock at encode time, not simulated time, plus the market's clock offset: zero, unless the simulator started the market with its clock moved (5.4, T-0080). |
 | 1 | `Account` | Only if the order has one | Text | Built-in agents send none. |
 
 No other body field is sent.
@@ -79,7 +79,7 @@ Sent on the order-entry session by `MarketConnector.cancel`.
 | 55 | `Symbol` | Always | Instrument id | |
 | 54 | `Side` | Always | As on the order | |
 | 38 | `OrderQty` | Always | Whole number, greater than 0 | `TradingAgent` sends the order's total quantity. |
-| 60 | `TransactTime` | Always | UTC wall clock | |
+| 60 | `TransactTime` | Always | UTC wall clock, plus the market's clock offset | As in NewOrderSingle |
 
 ### 2.4 OrderCancelReplaceRequest (35=G), Out
 
@@ -94,7 +94,7 @@ Sent on the order-entry session by `MarketConnector.replace`. The request restat
 | 40 | `OrdType` | Always | `1` or `2` | `TradingAgent` always sends `2`. |
 | 38 | `OrderQty` | Always | The new **total** order quantity | Not the remaining quantity. |
 | 44 | `Price` | Unless `OrdType=1` | The new limit price in ticks | |
-| 60 | `TransactTime` | Always | UTC wall clock | |
+| 60 | `TransactTime` | Always | UTC wall clock, plus the market's clock offset | As in NewOrderSingle |
 
 `TimeInForce` (59) and `Account` (1) are not sent on a replace.
 
@@ -743,7 +743,11 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 ### 5.3 In a bundle
 
-A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping and a `left-out:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, the order-entry, market-data, and drop-copy ports, `readiness-file`, and `work-dir`.
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, and an `each-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, the order-entry, market-data, and drop-copy ports, `readiness-file`, and `work-dir`.
+
+`each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick-size`, `min-price`, `max-price`, `min-qty`, `max-qty`, `lot-size`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
+
+**The market's clock** (T-0080). A `market.yaml` that moves the market's clock, with `market.clock.start` (an ISO-8601 instant) or `market.clock.offset` (a duration, ISO-8601 or the short form `-6h`), may not set `market.clock.anchor`: the simulator writes it, as the moment it writes the market's configuration, and from it knows how far the market's clock is from the machine's. It stamps every order's `TransactTime` (60) in the market's time, for a market that checks it against its own clock, as FIX allows. Release 0.1.23 does not: it replaces an order's `TransactTime` with its own time, so its check of it never refuses one (M-20). `market.clock.rate`, if set, must be 1: the simulator's time runs at the machine's speed. Refused: a `start` that is not an instant, an `offset` that is not a duration, an `anchor` beside either, and another rate. A clock not moved leaves the anchor to `market.yaml` like any other setting.
 
 ### 5.4 A launched market's settings
 
@@ -772,7 +776,7 @@ The value is the reason, as text, and may not be empty. Refused: a listed settin
 What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
 1. The bundle's `market.yaml`'s `market:` mapping (5.4).
-2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0; one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0, and whatever `market.yaml`'s `each-instrument:` gives (5.4); `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 

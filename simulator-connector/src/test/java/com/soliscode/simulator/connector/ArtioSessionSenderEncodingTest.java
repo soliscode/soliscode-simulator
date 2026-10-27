@@ -1,5 +1,6 @@
 package com.soliscode.simulator.connector;
 
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -48,7 +49,7 @@ final class ArtioSessionSenderEncodingTest {
                 19000,
                 "ACC1");
 
-        ArtioSessionSender.populateNewOrder(encoder, n);
+        ArtioSessionSender.populateNewOrder(encoder, n, ArtioSessionSender.fixTimestamp(Instant.now()));
         final NewOrderSingleDecoder decoded = roundTrip(encoder, new NewOrderSingleDecoder());
 
         assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-42");
@@ -76,7 +77,7 @@ final class ArtioSessionSenderEncodingTest {
                 0,
                 null);
 
-        ArtioSessionSender.populateNewOrder(encoder, n);
+        ArtioSessionSender.populateNewOrder(encoder, n, ArtioSessionSender.fixTimestamp(Instant.now()));
         final NewOrderSingleDecoder decoded = roundTrip(encoder, new NewOrderSingleDecoder());
 
         assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-1");
@@ -98,7 +99,7 @@ final class ArtioSessionSenderEncodingTest {
                 Side.BUY,
                 100);
 
-        ArtioSessionSender.populateCancel(encoder, c);
+        ArtioSessionSender.populateCancel(encoder, c, ArtioSessionSender.fixTimestamp(Instant.now()));
         final OrderCancelRequestDecoder decoded =
                 roundTrip(encoder, new OrderCancelRequestDecoder());
 
@@ -122,7 +123,7 @@ final class ArtioSessionSenderEncodingTest {
                         250,
                         19050);
 
-        ArtioSessionSender.populateCancelReplace(encoder, r);
+        ArtioSessionSender.populateCancelReplace(encoder, r, ArtioSessionSender.fixTimestamp(Instant.now()));
         final OrderCancelReplaceRequestDecoder decoded =
                 roundTrip(encoder, new OrderCancelReplaceRequestDecoder());
 
@@ -151,7 +152,7 @@ final class ArtioSessionSenderEncodingTest {
                         75,
                         0);
 
-        ArtioSessionSender.populateCancelReplace(encoder, r);
+        ArtioSessionSender.populateCancelReplace(encoder, r, ArtioSessionSender.fixTimestamp(Instant.now()));
         final OrderCancelReplaceRequestDecoder decoded =
                 roundTrip(encoder, new OrderCancelReplaceRequestDecoder());
 

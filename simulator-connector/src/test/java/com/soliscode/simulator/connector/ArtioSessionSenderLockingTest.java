@@ -3,8 +3,15 @@ package com.soliscode.simulator.connector;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -57,6 +64,28 @@ final class ArtioSessionSenderLockingTest {
 
         assertThat(heldDuringSend[0]).as("lock held inside trySend").isTrue();
         assertThat(lock.isLocked()).as("lock released after send").isFalse();
+    }
+
+    @Test
+    void shouldStampOrdersInTheMarketsTimeWhenItsClockIsOffset() {
+        final Duration offset = Duration.ofHours(-8).plusMinutes(-44);
+        final ArtioSessionSender offsetSender =
+                new ArtioSessionSender(session, "AGENT01.OE", lock, new LibraryLockTimes(), offset);
+        final String[] sent = new String[1];
+        Mockito.when(session.trySend(ArgumentMatchers.any(Encoder.class))).thenAnswer(invocation -> {
+            sent[0] = invocation.getArgument(0).toString();
+            return 1L;
+        });
+
+        final Instant before = Instant.now();
+        assertThat(offsetSender.send(ORDER)).isTrue();
+        final Instant after = Instant.now();
+
+        final Matcher stamp = Pattern.compile("\\d{8}-\\d{2}:\\d{2}:\\d{2}\\.\\d{3}").matcher(sent[0]);
+        assertThat(stamp.find()).as("a TransactTime in %s", sent[0]).isTrue();
+        final Instant stamped = LocalDateTime.parse(stamp.group(), DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss.SSS"))
+                .toInstant(ZoneOffset.UTC);
+        assertThat(stamped).isBetween(before.plus(offset).minusMillis(1), after.plus(offset));
     }
 
     @Test

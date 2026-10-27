@@ -1,0 +1,96 @@
+# NYSE Mini (T-0080): 100 NYSE-listed stocks at their typical prices, spreads, and volatilities, through
+# one NYSE trading day: orders gather from 09:25 New York time, an opening auction at 09:30, continuous
+# trading, a closing auction at 16:00. Every figure that belongs to one symbol comes from
+# instruments.csv; nothing below names a symbol.
+#
+# The day itself is the market's (market.yaml): its clock is set to 09:25 New York time when the run
+# starts, and its schedule moves each symbol through the phases. The agents are those of NASDAQ Mini and
+# know nothing of the phases (decided with the user on 2026-10-26): they keep sending their usual orders,
+# and the market refuses those a phase does not take. The F-010 design, "NYSE Mini", says what that
+# models and what it leaves out.
+schema_version: 1
+scenario:
+  id: nyse-mini
+  description: 100 NYSE-listed stocks at typical prices, spreads, and volatilities, through one NYSE trading day
+  # From about 09:25:30 New York time (09:25 when the market starts, plus its start-up) to just past the
+  # closing auction at 16:00, and before the market's end of day at 16:30.
+  duration: 6h40m
+  seed: 20261026
+
+instruments:
+  table: instruments.csv
+  tick_size: 0.01
+  # One share: NYSE's round lot is 100 shares, but it takes odd lots too, and the market has no odd-lot
+  # handling (a lot size of 100 would refuse smaller orders). Agents size their orders in dollars.
+  lot_size: 1
+  asset_class: EQUITY
+  fundamental:
+    # As NASDAQ Mini's: each symbol's typical daily volatility over a regular 6h30m session, slow
+    # reversion (a time constant of about 2.8 hours), and fat tails and clustering from jumps and a
+    # varying volatility that keep the volatility at the table's on average (T-0073, where the values are
+    # justified).
+    daily_volatility_pct: { column: daily_volatility_pct }
+    kappa: 0.0001
+    jumps: { rate_per_hour: 2, variance_share: 0.25, distribution: LAPLACE }
+    stochastic_volatility: { half_life: 2h, volatility_of_volatility: 0.45 }
+
+populations:
+  # NYSE gives each stock one designated market maker, with a duty to quote and to keep the market fair
+  # and orderly. The market has no such role, so it is a maker like the others, given ten symbols each:
+  # the windows do not overlap, so each symbol has exactly one. It quotes the table's spread, at twice
+  # the size of the other makers' quotes and with twice their inventory limit, standing for its duty
+  # to provide depth.
+  designated_makers:
+    kind: MarketMakerAgent
+    count: 10
+    instruments: ALL
+    instruments_per_agent: 10
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 100000
+      inventory_limit_notional: 4000000
+      skew_lot_notional: 2000000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 250ms
+
+  # Three other liquidity providers on every symbol, as NASDAQ Mini's four makers are (T-0056 has why
+  # these settings).
+  makers:
+    kind: MarketMakerAgent
+    count: 3
+    instruments: ALL
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 50000
+      inventory_limit_notional: 2000000
+      skew_lot_notional: 2000000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 250ms
+
+  # Fifty value traders on ten symbols each, five on every symbol, as in NASDAQ Mini.
+  value_traders:
+    kind: ValueAgent
+    count: 50
+    instruments: ALL
+    instruments_per_agent: 10
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 20000
+      max_position_notional: 1000000
+      wakeup_rate_hz: 2
+    private_signal: { sigma_n_bps: 5, observation_rate_hz: 1 }
+
+  # Thirty momentum traders on ten symbols each, three on every symbol, as in NASDAQ Mini.
+  momentum_traders:
+    kind: MomentumAgent
+    count: 30
+    instruments: ALL
+    instruments_per_agent: 10
+    parameters:
+      short_window: 5
+      long_window: 20
+      order_notional: 20000
+      max_position_notional: 200000
+      wakeup_rate_hz: 2

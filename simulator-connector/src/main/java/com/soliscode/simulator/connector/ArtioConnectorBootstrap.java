@@ -296,7 +296,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private ArtioSessionSender logOn(final Library library, final String compId, final SessionEndpoint endpoint,
                                      final List<ArtioSessionSender> loggedOn) {
         final ArtioSessionSender sender = new ArtioSessionSender(initiate(library, compId, endpoint, null), compId,
-                library.lock, lockTimes);
+                library.lock, lockTimes, config.venueClockOffset());
         loggedOn.add(sender);
         return sender;
     }
@@ -1131,6 +1131,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param libraries       how many FixLibraries to run, each with its
      *                        own lock and poll thread; connectors are
      *                        spread over them in turn (T-0062)
+     * @param venueClockOffset how far the market's clock is ahead of this
+     *                        machine's, zero for a market on the machine's
+     *                        time; orders are stamped in the market's
+     *                        time (T-0080)
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
@@ -1143,7 +1147,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             SubscriptionRequestMode subscriptionRequestMode,
             int heartbeatIntervalSeconds,
             long logoutTimeoutNanos,
-            int libraries) {
+            int libraries,
+            Duration venueClockOffset) {
 
         public BootstrapConfig {
             if (engineLogDir != null) {
@@ -1180,6 +1185,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 throw new IllegalArgumentException(
                         "libraries must be between 1 and " + MAX_LIBRARIES + ", was: " + libraries);
             }
+            Objects.requireNonNull(venueClockOffset, "venueClockOffset");
         }
 
         /**
@@ -1194,70 +1200,81 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
                     ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults(),
                     OrderEntryConfirmPolicy.defaults(), SubscriptionRequestMode.PER_INSTRUMENT,
-                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS, DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES);
+                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS, DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES, Duration.ZERO);
         }
 
         /** This configuration with a different heartbeat interval, proposed as {@code HeartBtInt} at logon. */
         public BootstrapConfig withHeartbeatIntervalSeconds(final int seconds) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    seconds, logoutTimeoutNanos, libraries);
+                    seconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different wait for the market's answer to a {@code Logout}. */
         public BootstrapConfig withLogoutTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, nanos, libraries);
+                    heartbeatIntervalSeconds, nanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different wait for a logon to complete. */
         public BootstrapConfig withLogonTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, nanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with the engine's log files in a directory of the caller's. */
         public BootstrapConfig withEngineLogDir(final Path directory) {
             return new BootstrapConfig(directory, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     policy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different subscription-confirmation policy. */
         public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, policy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different check of order entry after each logon. */
         public BootstrapConfig withOrderEntryConfirmPolicy(final OrderEntryConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, policy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different subscription request mode. */
         public BootstrapConfig withSubscriptionRequestMode(final SubscriptionRequestMode mode) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, mode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
         }
 
         /** This configuration with a different number of FixLibraries, each with its own lock and poll thread. */
         public BootstrapConfig withLibraries(final int count) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, count);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, count, venueClockOffset);
+        }
+
+        /**
+         * This configuration for a market whose clock is {@code offset}
+         * ahead of this machine's (behind, if negative): each order's
+         * {@code TransactTime} (60) is stamped in the market's time.
+         */
+        public BootstrapConfig withVenueClockOffset(final Duration offset) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, offset);
         }
     }
 }

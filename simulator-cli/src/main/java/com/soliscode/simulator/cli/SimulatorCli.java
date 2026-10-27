@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -408,7 +409,7 @@ public final class SimulatorCli {
                         new MarketConfiguration.Ports(bundle.deployment().market().orderEntryPort(),
                                 bundle.deployment().market().marketDataPort(), 0, 0),
                         Path.of("<run directory>", MarketProcess.VENUE, "market.ready"),
-                        Path.of("<run directory>", MarketProcess.VENUE, "work"));
+                        Path.of("<run directory>", MarketProcess.VENUE, "work"), Instant.now());
             } catch (final IOException e) {
                 err.println(arguments.scenario() + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
                 return EXIT_FAILED;

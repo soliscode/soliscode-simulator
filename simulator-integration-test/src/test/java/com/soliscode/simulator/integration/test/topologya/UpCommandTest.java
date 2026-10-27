@@ -7,6 +7,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -107,6 +109,35 @@ final class UpCommandTest {
         assertThat(report.get(2)).startsWith("0.000,5.000,ON,true,");
         assertThat(Long.parseLong(report.get(1).split(",")[4])).as("AAA trades").isPositive();
         assertThat(run.resolve("report.txt")).content().contains("Unobserved (nobody subscribed): none");
+    }
+
+    /**
+     * A market whose clock the bundle sets nine hours behind this
+     * machine's runs and trades: the simulator writes the anchor its
+     * time counts from, and the market's time is the bundle's (T-0080).
+     * The orders are stamped in the market's time
+     * ({@code ArtioSessionSenderLockingTest}); release 0.1.23 does not
+     * read an order's {@code TransactTime}, so this run cannot show it
+     * (market request M-20).
+     */
+    @Test
+    void aMarketWhoseClockIsMovedRunsOnTheBundlesTime() throws IOException {
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT);
+        final Path settings = bundle.resolve("market.yaml");
+        final String start = Instant.now().minus(Duration.ofHours(9)).truncatedTo(ChronoUnit.SECONDS).toString();
+        Files.writeString(settings, Files.readString(settings)
+                .replace("  clock:\n    rate: 1.0\n", "  clock:\n    rate: 1.0\n    start: \"" + start + "\"\n")
+                .replaceAll("(?m)^  market\\.clock\\.(anchor|start): .*\n", ""));
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).as(text(err)).isEqualTo(SimulatorCli.EXIT_OK);
+        final Path run = runDirectory();
+        assertThat(run.resolve(MarketProcess.CONFIGURATION)).content().contains("start: \"" + start + "\"")
+                .contains("anchor: ");
+        assertThat(run.resolve(MarketProcess.LOG)).content().contains("CUSTOM CLOCK");
+        final List<String> report = Files.readAllLines(run.resolve("report.csv"));
+        assertThat(Long.parseLong(report.get(1).split(",")[4])).as("AAA trades").isPositive();
     }
 
     @Test

@@ -1,11 +1,16 @@
 package com.soliscode.simulator.app.market;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.jspecify.annotations.Nullable;
 
@@ -40,6 +45,23 @@ import com.soliscode.simulator.config.Scenario;
  *       fact.</li>
  * </ol>
  *
+ * <p>Two parts of the file are the simulator's to complete (T-0080):
+ *
+ * <ul>
+ *   <li><b>{@value #EACH_INSTRUMENT}:</b> settings, in the market's own
+ *       keys, that go into every instrument the simulator writes: a
+ *       trading schedule or a price band, say. It may not set what the
+ *       simulator derives from the scenario ({@link #INSTRUMENT_OWNED});</li>
+ *   <li><b>the clock:</b> a {@code market.yaml} that moves the market's
+ *       clock, with {@code market.clock.start} or {@code offset}, has the
+ *       simulator write {@code market.clock.anchor}, the moment the
+ *       market's time counts from, as it writes the file. It knows from
+ *       that how far the market's clock is from this machine's ({@link
+ *       #venueClockOffset}), and stamps its orders in the market's time.
+ *       The simulator's time runs at this machine's speed, so the
+ *       market's {@code clock.rate} must be 1.</li>
+ * </ul>
+ *
  * <p>{@code market.yaml}'s {@value MarketSettings#LEFT_OUT} part, which
  * names the settings it leaves out, is not passed on.
  *
@@ -53,12 +75,29 @@ import com.soliscode.simulator.config.Scenario;
  */
 public final class MarketConfiguration {
 
+    /** The part of {@code market.yaml} holding settings for every instrument. Not passed on as it stands. */
+    public static final String EACH_INSTRUMENT = "each-instrument";
     /** The market's internal price units in one unit of wire price. */
     static final long PRICE_SCALE = 10_000L;
     /** The highest price an instrument may trade at, in the simulator's ticks: $1,000,000 at a cent. */
     static final long MAX_PRICE_TICKS = 100_000_000L;
     static final long MAX_ORDER_QUANTITY = 100_000_000L;
+    /** The clock setting the simulator writes when {@code market.yaml} moves the market's clock. */
+    static final String CLOCK_ANCHOR = "market.clock.anchor";
+    /** The fields of an instrument the simulator writes, which {@value #EACH_INSTRUMENT} may not set. */
+    static final Map<String, String> INSTRUMENT_OWNED = Map.of(
+            "id", "its place in the scenario",
+            "symbol", "the scenario's instrument id",
+            "tick-size", "one tick of the scenario's prices",
+            "min-price", "one tick",
+            "max-price", "the simulator's highest price",
+            "min-qty", "the scenario's lot_size",
+            "max-qty", "the simulator's largest order",
+            "lot-size", "the scenario's lot_size",
+            "shard", "0: the market matches on one thread");
     private static final int HEARTBEAT_SECONDS = 30;
+    /** Spring's short form of a duration, which the market also reads: {@code -6h}, {@code 500ms}. */
+    private static final Pattern SHORT_DURATION = Pattern.compile("([-+]?\\d+)(ns|us|ms|s|m|h|d)");
 
     /**
      * Keys under {@code market:} that the simulator writes and {@code
@@ -115,7 +154,7 @@ public final class MarketConfiguration {
         }
         for (final Iterator<String> keys = root.fieldNames(); keys.hasNext(); ) {
             final String key = keys.next();
-            if (!"market".equals(key) && !MarketSettings.LEFT_OUT.equals(key)) {
+            if (!"market".equals(key) && !MarketSettings.LEFT_OUT.equals(key) && !EACH_INSTRUMENT.equals(key)) {
                 refusals.add(key + ": only market: settings are passed to the market");
             }
         }
@@ -132,11 +171,25 @@ public final class MarketConfiguration {
                 }
             }
         }
+        final JsonNode each = root.path(EACH_INSTRUMENT);
+        if (!each.isMissingNode()) {
+            if (!each.isObject()) {
+                refusals.add(EACH_INSTRUMENT + ": must be a mapping of the market's settings for an instrument");
+            } else {
+                for (final String field : INSTRUMENT_OWNED.keySet().stream().sorted().toList()) {
+                    if (each.has(field)) {
+                        refusals.add(EACH_INSTRUMENT + "." + field + ": the simulator writes it, from "
+                                + INSTRUMENT_OWNED.get(field) + "; remove it");
+                    }
+                }
+            }
+        }
         final JsonNode market = root.path("market");
         if (!market.isMissingNode() && !market.isObject()) {
             refusals.add("market: must be a mapping of the market's settings");
             return refusals;
         }
+        refusals.addAll(clockRefusals(market.path("clock")));
         for (final Map.Entry<String, String> owned : OWNED.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey()).toList()) {
             final String[] path = owned.getKey().split("\\.");
@@ -164,26 +217,34 @@ public final class MarketConfiguration {
      * @param ports         the market's ports, 0 for each it chooses
      * @param readinessFile where the market writes that it is ready
      * @param workDirectory where the market puts its working files
+     * @param anchor        now: the moment the market's time counts from,
+     *                      written if {@code marketYaml} moves its clock
      * @throws IllegalArgumentException if {@code marketYaml} has {@link
      *                                  #refusals}
      */
     public static String write(final Scenario scenario, final List<String> sessionNames, final String marketCompId,
                                final @Nullable String marketYaml, final Ports ports, final Path readinessFile,
-                               final Path workDirectory) {
+                               final Path workDirectory, final Instant anchor) {
         Objects.requireNonNull(scenario, "scenario");
         Objects.requireNonNull(sessionNames, "sessionNames");
         Objects.requireNonNull(marketCompId, "marketCompId");
         Objects.requireNonNull(ports, "ports");
         Objects.requireNonNull(readinessFile, "readinessFile");
         Objects.requireNonNull(workDirectory, "workDirectory");
+        Objects.requireNonNull(anchor, "anchor");
         final ObjectNode root = NODES.objectNode();
         final ObjectNode market = root.putObject("market");
+        ObjectNode each = NODES.objectNode();
         if (marketYaml != null) {
             final List<String> refusals = refusals(marketYaml);
             if (!refusals.isEmpty()) {
                 throw new IllegalArgumentException("market.yaml cannot be passed to the market: " + refusals);
             }
             merge(market, settings(marketYaml));
+            each = part(marketYaml, EACH_INSTRUMENT);
+            if (clockMoved(market.path("clock"))) {
+                market.withObjectProperty("clock").put("anchor", anchor.toString());
+            }
         }
 
         market.withObjectProperty("order-entry").put("port", ports.orderEntry());
@@ -191,7 +252,7 @@ public final class MarketConfiguration {
         market.withObjectProperty("drop-copy").put("port", ports.dropCopy());
         market.put("readiness-file", readinessFile.toString());
         market.put("work-dir", workDirectory.toString());
-        market.set("instruments", instruments(scenario));
+        market.set("instruments", instruments(scenario, each));
         final ArrayNode firms = market.putArray("firms");
         final ArrayNode marketData = NODES.arrayNode();
         for (int i = 0; i < sessionNames.size(); i++) {
@@ -213,7 +274,7 @@ public final class MarketConfiguration {
         }
     }
 
-    private static ArrayNode instruments(final Scenario scenario) {
+    private static ArrayNode instruments(final Scenario scenario, final ObjectNode each) {
         final ArrayNode instruments = NODES.arrayNode();
         int id = 1;
         for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
@@ -229,6 +290,7 @@ public final class MarketConfiguration {
             entry.put("lot-size", instrument.lotSize());
             // The market matches on one thread; every instrument is on its shard 0.
             entry.put("shard", 0);
+            merge(entry, each);
         }
         return instruments;
     }
@@ -241,11 +303,126 @@ public final class MarketConfiguration {
     }
 
     private static ObjectNode settings(final String marketYaml) {
+        return part(marketYaml, "market");
+    }
+
+    private static ObjectNode part(final String marketYaml, final String name) {
         try {
-            final JsonNode market = YAML.readTree(marketYaml).path("market");
-            return market.isObject() ? (ObjectNode) market : NODES.objectNode();
+            final JsonNode root = YAML.readTree(marketYaml);
+            final JsonNode part = root == null ? null : root.path(name);
+            return part instanceof ObjectNode mapping ? mapping : NODES.objectNode();
         } catch (final JsonProcessingException e) {
             throw new IllegalArgumentException("market.yaml is not YAML", e);
+        }
+    }
+
+    /**
+     * How far the clock of the market a {@code market.yaml} describes is
+     * ahead of this machine's, when the simulator writes {@code anchor}
+     * as the moment it counts from: zero unless it sets {@code
+     * market.clock.start} or {@code offset}.
+     *
+     * @param marketYaml the file's text, without {@link #refusals}; or
+     *                   {@code null} if the bundle has none
+     * @param anchor     the anchor {@link #write} was given
+     */
+    public static Duration venueClockOffset(final @Nullable String marketYaml, final Instant anchor) {
+        Objects.requireNonNull(anchor, "anchor");
+        if (marketYaml == null) {
+            return Duration.ZERO;
+        }
+        final JsonNode clock = settings(marketYaml).path("clock");
+        final JsonNode start = clock.path("start");
+        if (start.isTextual()) {
+            return Duration.between(anchor, Instant.parse(start.asText()));
+        }
+        final JsonNode offset = clock.path("offset");
+        if (!offset.isMissingNode() && !offset.isNull()) {
+            final Duration duration = duration(offset.asText());
+            if (duration == null) {
+                throw new IllegalArgumentException("market.clock.offset is not a duration: " + offset.asText());
+            }
+            return duration;
+        }
+        return Duration.ZERO;
+    }
+
+    /** The settings the simulator writes for a {@code market.yaml} whose {@code market:} part is {@code market}. */
+    static List<String> ownedKeys(final @Nullable JsonNode market) {
+        final List<String> keys = new ArrayList<>(ownedKeys());
+        if (market != null && clockMoved(market.path("clock"))) {
+            keys.add(CLOCK_ANCHOR);
+        }
+        return keys;
+    }
+
+    private static boolean clockMoved(final JsonNode clock) {
+        return present(clock.path("start")) || present(clock.path("offset"));
+    }
+
+    private static boolean present(final JsonNode node) {
+        return !node.isMissingNode() && !node.isNull();
+    }
+
+    /** What is wrong with {@code market.clock}: a clock the simulator cannot keep in step with. */
+    private static List<String> clockRefusals(final JsonNode clock) {
+        final List<String> refusals = new ArrayList<>();
+        if (!clock.isObject()) {
+            return refusals;
+        }
+        final JsonNode rate = clock.path("rate");
+        if (present(rate) && (!isNumber(rate.asText()) || Double.parseDouble(rate.asText()) != 1.0)) {
+            refusals.add("market.clock.rate: the simulator's time runs at this machine's speed, so the market's "
+                    + "must too; set it to 1.0");
+        }
+        final JsonNode start = clock.path("start");
+        if (present(start)) {
+            try {
+                Instant.parse(start.asText());
+            } catch (final DateTimeParseException e) {
+                refusals.add("market.clock.start: not an instant (e.g. 2026-10-27T13:25:00Z): " + start.asText());
+            }
+        }
+        final JsonNode offset = clock.path("offset");
+        if (present(offset) && duration(offset.asText()) == null) {
+            refusals.add("market.clock.offset: not a duration (e.g. -6h or PT-6H): " + offset.asText());
+        }
+        if (clockMoved(clock) && present(clock.path("anchor"))) {
+            refusals.add(CLOCK_ANCHOR + ": the simulator writes it when market.clock.start or offset moves the "
+                    + "market's clock, from the moment it starts the market, to keep its orders in the market's "
+                    + "time; remove it");
+        }
+        return refusals;
+    }
+
+    private static boolean isNumber(final String text) {
+        try {
+            Double.parseDouble(text);
+            return true;
+        } catch (final NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /** A duration in ISO-8601 or Spring's short form, as the market reads one; {@code null} if it is neither. */
+    private static @Nullable Duration duration(final String text) {
+        final Matcher shortForm = SHORT_DURATION.matcher(text.trim());
+        if (shortForm.matches()) {
+            final long amount = Long.parseLong(shortForm.group(1));
+            return switch (shortForm.group(2)) {
+                case "ns" -> Duration.ofNanos(amount);
+                case "us" -> Duration.ofNanos(amount * 1_000L);
+                case "ms" -> Duration.ofMillis(amount);
+                case "s" -> Duration.ofSeconds(amount);
+                case "m" -> Duration.ofMinutes(amount);
+                case "h" -> Duration.ofHours(amount);
+                default -> Duration.ofDays(amount);
+            };
+        }
+        try {
+            return Duration.parse(text.trim());
+        } catch (final DateTimeParseException e) {
+            return null;
         }
     }
 

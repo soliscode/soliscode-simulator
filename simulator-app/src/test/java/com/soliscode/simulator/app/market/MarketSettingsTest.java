@@ -68,6 +68,24 @@ final class MarketSettingsTest {
     }
 
     @Test
+    void shouldCountTheClocksAnchorAsTheSimulatorsWhenTheBundleMovesTheClock() {
+        final MarketSettings clock = MarketSettings.parse("test", """
+                { "venue": "market", "version": "9.9.9", "format": 1, "settings": [
+                  { "key": "market.clock.start", "type": "java.time.Instant", "default": null },
+                  { "key": "market.clock.anchor", "type": "java.time.Instant", "default": null }
+                ] }
+                """.getBytes(StandardCharsets.UTF_8));
+
+        final MarketSettings.Check moved = clock.check("market:\n  clock: { start: \"2026-10-27T13:25:00Z\" }\n");
+        assertThat(moved.refusals()).isEmpty();
+        assertThat(moved.owned()).isEqualTo(1);
+        assertThat(clock.check("left-out:\n  market.clock.start: the machine's time\n").refusals())
+                .as("a clock on the machine's time leaves the anchor to the bundle")
+                .containsExactly("market.clock.anchor: not set; set it, or name it under left-out: with the reason "
+                        + "(market 9.9.9 gives it no default)");
+    }
+
+    @Test
     void shouldNameEverySettingNeitherSetNorLeftOut() {
         final MarketSettings.Check check = SETTINGS.check("""
                 market:

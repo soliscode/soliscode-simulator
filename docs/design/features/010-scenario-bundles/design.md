@@ -4,11 +4,11 @@
 
 ## Summary
 
-A scenario becomes a directory of data, a **bundle**, that one command can start: `up <bundle>` validates it, expands it, starts the market it describes as a separate process, runs the agents, reports on each instrument, and stops everything it started. The first bundle is NASDAQ Mini, 100 symbols at realistic price levels, spreads, and volatilities on fewer than 100 agents.
+A scenario becomes a directory of data, a **bundle**, that one command can start: `up <bundle>` validates it, expands it, starts the market it describes as a separate process, runs the agents, reports on each instrument, and stops everything it started. The first bundle is NASDAQ Mini, 100 symbols at realistic price levels, spreads, and volatilities on fewer than 100 agents. The second, NYSE Mini (T-0080), runs 100 NYSE-listed stocks through one NYSE trading day on the market's schedule.
 
 ## Scope
 
-In: the bundle's files and their validation; an instrument table; parameters relative to price and taken from the table; a deployment that launches the market; deriving the market's instrument and session lists; the `up` command; a per-instrument report; the NASDAQ Mini bundle.
+In: the bundle's files and their validation; an instrument table; parameters relative to price and taken from the table; a deployment that launches the market; deriving the market's instrument and session lists; the `up` command; a per-instrument report; the NASDAQ Mini and NYSE Mini bundles.
 
 Out: see [requirements.md, Out of Scope](requirements.md#out-of-scope-this-feature).
 
@@ -31,6 +31,9 @@ Decisions made with the user on 2026-10-13, in the order they were taken.
 | Where does the orchestrator live? | In the simulator's command line | It reuses the loaders and the runner; this is where ADR-003's market launcher was meant to go. As built (T-0057), the orchestrator is `BundleRun` in `simulator-app` and the command line drives it, so that an admin interface can drive it too |
 | Fat tails and volatility clustering? | Deferred at first, then (T-0073) jumps and a varying volatility in the fundamental, keeping each symbol's volatility | They could not be judged until the report existed. T-0059 measured nearly Gaussian returns and clustering gone within 30 minutes, and showed the agents add no movement of their own, so the user chose on 2026-10-22 to put both into the fundamental; a common factor and more agents were declined. See "Fat tails and clustering" |
 | How is a population divided between overlapping subsets of the table? (2026-10-14) | `instruments_per_agent: k`: even, consecutive windows that wrap round | Deterministic, readable in the expansion, and every symbol gets the same number of traders. A seeded sample is uneven and can leave a symbol untraded; groups by column give no overlap within a population |
+| A second market: NYSE, how much of its day? (2026-10-26, T-0080) | The market's schedule only: it runs the day, and the agents, unaware of phases, keep sending their usual orders | The user's choice over teaching the agents the phases and the auction orders, or splitting that into a task of its own. The auctions cross only what rests at each uncross, which is little (see "NYSE Mini") |
+| NYSE Mini's day: real or shortened, and how lined up with real time? (2026-10-26) | A real day at normal speed, about 7 hours, the market's clock set to 09:25 New York time when it starts; the simulator stamps its orders in the market's time | The user's choice over a shortened day, or a run started at 09:25 on a real morning. It was taken on the understanding that the market would refuse orders stamped in the machine's time; release 0.1.23 turned out not to read an order's `TransactTime` (M-20), so the stamping matters only to a market that does |
+| How many NYSE symbols? (2026-10-26) | 100, like NASDAQ Mini | The two bundles comparable, the load known |
 | How does a scenario written out in full give per-instrument values? (2026-10-14) | `{ per_instrument: { SYMBOL: value } }` on any key that takes the forms | Unambiguous beside `{ column: ... }`, and what `validate --expand` prints, so that its output loads back as the same scenario |
 
 Two earlier answers were superseded by the "no code per scenario" requirement: a generator writing both sides' files ahead of time became expansion at load, and the market's configuration became derived at start.
@@ -86,6 +89,12 @@ with `T` the 23,400 seconds of a regular NASDAQ session unless the scenario says
 The scale harness derives its market configuration through the same class, for a bundle and for a generated run alike, so the market's format is written in one place in production and the harness; the integration tests' `application-topology-a.yml` remains as a hand-written fixture.
 
 How a standalone market is started and configured, and which settings it needs, the market answered in its release 1.0.4 with a HOWTO, `docs/tech-design/reference/standalone-venue.md` in the market project (M-2, M-3). What T-0057 found by running the 1.0.10 jar is in [market-requests.md](market-requests.md).
+
+### Settings for each instrument, and the clock (built, T-0080)
+
+`market.yaml` may hold a third part, `each-instrument:`, in the market's keys for an instrument; `MarketConfiguration` merges it into every instrument it writes, after its own fields, and refuses it if it sets one of them (`id`, `symbol`, `tick-size`, `min-price`, `max-price`, `min-qty`, `max-qty`, `lot-size`, `shard`). The release's list of settings has `market.instruments` as one setting, which the simulator owns, so `each-instrument:` is not checked against the list; the market checks its instruments as it starts. NYSE Mini puts each instrument's daily schedule and price band there.
+
+A `market.yaml` that moves the market's clock (`market.clock.start` or `offset`) gets `market.clock.anchor` from the simulator: the instant it writes the configuration, which is just before it starts the market. `MarketConfiguration.venueClockOffset` gives the market's time less the machine's from the same anchor (`start - anchor`, or the offset), `BundleRun` hands it to the link (`ArtioMarketLink.Address`), and the connector's sender stamps each order's `TransactTime` with the machine's time plus the offset (`BootstrapConfig.venueClockOffset`). The anchor counts as a setting the simulator writes in `MarketSettings.check`, and a `market.yaml` that sets it beside `start` or `offset` is refused; one that leaves the clock alone may set or leave out the anchor as before. `clock.rate` must be 1: the simulator's own time is the machine's, paced by `WallClockPacer`, and a market whose time ran faster would drift away from it. The scale harness does the same for a bundle that moves the clock. `UpCommandTest` runs a bundle with the market's clock nine hours behind; release 0.1.23 does not read an order's `TransactTime` (M-20, item 8), so that run trades with or without the offset, and the stamping is checked by `ArtioSessionSenderLockingTest`.
 
 ### Every setting given (built, T-0079)
 
@@ -274,6 +283,31 @@ The clustering is checked where it can be seen: `FundamentalProcessTest` checks 
 **Volatility still matches the table.** The medians, 1.48 from the report's 30 s returns and 0.91 from 1-minute VWAP returns, are within T-0059's range (1.30 to 1.34, and 0.77 to 0.95).
 
 Correlation between symbols is still zero, as T-0073 does not address it. Run directory and scripts are in `runs/t0073/`, which is git-ignored.
+
+### NYSE Mini (T-0080)
+
+The second bundle, `scenarios/nyse-mini/`, asked for by the user on 2026-10-23: 100 NYSE-listed stocks through one NYSE trading day. NASDAQ Mini is the pattern, and the agents are its agents; what differs is the day, which the market runs from its schedule, and one designated maker per symbol.
+
+**What NYSE needs, against what the market and the agents can do** (release 0.1.23, read from its source and settings list and checked by running the bundle):
+
+| NYSE | The market | In NYSE Mini |
+|------|------------|--------------|
+| Orders gather before the open, from 09:25 or earlier | A daily schedule in a time zone (`trading-schedule.mode: DAILY`, `timezone: America/New_York`); an instrument is in `PRE_OPEN`, taking limit orders without matching, from the end of the previous day. But the market-wide state that refuses every order as "Market not open for trading" opens only at start-up, if told to (M-20, item 6) | **Modelled.** The market's clock starts at 09:25 New York time; on starting, it runs the previous day's end of day, which puts every instrument in `PRE_OPEN`, and `publish-market-open-on-start` opens it to orders |
+| Opening auction at 09:30 | An uncross at `opening-uncross-time`, at the price that crosses the most volume (its feature 016); only when the uncross comes at or before `open-time` | **Modelled.** Uncross at 09:30:00, continuous trading from 09:30:01 |
+| Continuous trading to 16:00, closing orders gathering meanwhile | Continuous matching ends at `pre-close-time`, when the closing call starts | **Approximated.** The closing call starts at 15:59: continuous trading ends a minute early (M-20, item 1) |
+| Closing auction at 16:00 | An uncross at `closing-uncross-time`; the instrument is then `CLOSED` | **Modelled.** At 16:00:00 |
+| Market-, limit-on-open and -on-close orders, imbalance and indicative-price messages | The orders, yes (its feature 035); the messages, no (M-20, item 5) | **Left out.** No agent sends auction orders, by the user's decision; the auctions cross only the limit orders resting in the book |
+| One designated market maker per stock, with obligations and parity | No roles (M-20, item 4) | **Approximated.** Ten makers on ten symbols each, the windows not overlapping, quoting the table's spread at twice the other makers' size and inventory limit; three more makers on every symbol |
+| Round lots of 100, odd lots accepted | A lot size that refuses other quantities (M-20, item 3) | **Approximated.** A lot of one share; agents size orders in dollars |
+| Tick of $0.01, $0.0001 under $1 | One tick per instrument (M-20, item 7) | **Modelled** for these stocks: all are above $1 |
+| Limit-up/limit-down: 5% bands around a five-minute average for large stocks, a limit state, a five-minute pause | A fixed band around the last trade that refuses orders outside it; no pause (M-20, item 2) | **Approximated.** A 5% band around the last trade |
+| A trading day on a real date | A venue clock that can start at any instant (`market.clock.start`) | **Modelled.** 2026-10-27, a Tuesday, from 09:25 New York time, whatever the machine's time; the scenario lasts 6h40m, to about 16:05:30, before the end of day at 16:30 |
+
+**The agents through the day.** They know nothing of the phases. In the pre-open and the closing call the market takes limit orders and refuses the takers' immediate-or-cancel orders, so the makers' quotes gather and nothing else does; at each uncross only where the makers' quotes cross each other trades. After the close the market refuses every new order and every cancel ("Instrument not available for trading: CLOSED"); the makers keep requoting, so its log gains about 770 such lines a second until the scenario ends. In a trial of the opening (2026-10-26, reported every second), nothing traded before 09:30:00, and the second holding the uncross had 36 trades over 100 symbols, against about 700 a second once continuous trading began. In a trial of the close, the closing auction crossed 2 trades over 100 symbols.
+
+**Measured, the morning** (2026-10-26, release 0.1.23). `up` on `scenarios/nyse-mini` itself, reported every minute, stopped by `SIGTERM` with exit 0 after 6,064 s, to about 11:07 New York time, at a load average of 2 rising to 28 from other work. The laptop had to be powered down, so the user chose on 2026-10-27 to stop it there and run the full day later as its own task (T-0085). Nothing traded in the first four minutes, the pre-open; from the uncross on, about 930 trades a second, 5,984,263 in all, every symbol trading. Against the table: last price a median 0.32% from the table's price (at most 2.09%), spread a median 1.50 times the table's (0.75 to 1.68), volatility over 30 s returns a median 1.03 times (0.43 to 2.85). The market refused 231,191 orders as not taken in `PRE_OPEN` and 226 in the opening auction, all takers' immediate-or-cancel orders, and none for the price band; it refused about 160 cancels a second of orders already finished, as in NASDAQ Mini (M-19). The run directory and scripts are in `runs/t0080/` (git-ignored). The full day, through the closing auction, is T-0085's.
+
+**The symbols.** The largest NYSE-listed companies, with figures from memory as of about mid-2025, marked approximate in the file. Seven of the largest are left out because their tickers are words in the simulator's code (V, BA, LOW, CB, CL, GD, AMT), which `BundlesNotNamedInCodeTest` would refuse, and Berkshire Hathaway for its dotted ticker; the next largest take their places.
 
 ### NASDAQ Mini, as first sketched
 

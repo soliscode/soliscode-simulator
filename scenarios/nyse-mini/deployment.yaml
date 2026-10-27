@@ -1,0 +1,13 @@
+# Where NYSE Mini runs: a market the simulator starts on this machine (F-010 R-05), from the
+# market's release jar in the local Maven repository, with its ports chosen by the market as it starts and its
+# configuration derived from the scenario and market.yaml. The release is the one the simulator's
+# build tests against (market.version in the root pom.xml); a test checks that they agree.
+# Sessions are named SIM_AGENT1 to SIM_AGENT93, in the scenario's order: designated makers first.
+schema_version: 1
+deployment:
+  topology: A
+  market:
+    launch:
+      release: 0.1.23
+      ready_timeout: 120s
+      heap: 2g
