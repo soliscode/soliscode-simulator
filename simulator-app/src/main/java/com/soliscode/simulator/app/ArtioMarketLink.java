@@ -1,9 +1,12 @@
 package com.soliscode.simulator.app;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
@@ -15,9 +18,11 @@ import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.config.Deployment;
+import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
+import com.soliscode.simulator.connector.PriceGrid;
 import com.soliscode.simulator.connector.SubscriptionRequestMode;
 
 /**
@@ -41,7 +46,8 @@ public final class ArtioMarketLink implements MarketLink {
         this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
                 .withSubscriptionRequestMode(addressArg.subscriptionRequests())
                 .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds())
-                .withVenueClockOffset(addressArg.venueClockOffset()));
+                .withVenueClockOffset(addressArg.venueClockOffset())
+                .withPrices(addressArg.prices()));
     }
 
     /**
@@ -132,10 +138,13 @@ public final class ArtioMarketLink implements MarketLink {
      *                       machine's: zero, unless the simulator set it
      *                       to another time when it started the market
      *                       (T-0080). Orders are stamped in its time.
+     * @param prices         each instrument's tick, by which prices go to
+     *                       the market as decimals and are read back
+     *                       (T-0086): the scenario's
      */
     public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
                           SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode,
-                          int heartbeatIntervalSeconds, Duration venueClockOffset) {
+                          int heartbeatIntervalSeconds, Duration venueClockOffset, PriceGrid prices) {
 
         public Address {
             Objects.requireNonNull(host, "host");
@@ -143,14 +152,15 @@ public final class ArtioMarketLink implements MarketLink {
             Objects.requireNonNull(subscriptionRequests, "subscriptionRequests");
             Objects.requireNonNull(sessionMode, "sessionMode");
             Objects.requireNonNull(venueClockOffset, "venueClockOffset");
+            Objects.requireNonNull(prices, "prices");
         }
 
-        /** An address of a market on this machine's time. */
+        /** An address of a market on this machine's time, with no instruments priced. */
         public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
                        final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
                        final SessionMode sessionModeArg, final int heartbeatIntervalSecondsArg) {
             this(hostArg, orderEntryPortArg, marketDataPortArg, marketCompIdArg, subscriptionRequestsArg,
-                    sessionModeArg, heartbeatIntervalSecondsArg, Duration.ZERO);
+                    sessionModeArg, heartbeatIntervalSecondsArg, Duration.ZERO, PriceGrid.NONE);
         }
 
         /** An address with the default heartbeat interval. */
@@ -161,19 +171,32 @@ public final class ArtioMarketLink implements MarketLink {
                     sessionModeArg, Deployment.DEFAULT_HEARTBEAT_INTERVAL_SECONDS);
         }
 
-        /** The address a deployment gives. */
-        public static Address of(final Deployment deployment) {
+        /** The address a deployment gives, for the scenario's instruments. */
+        public static Address of(final Deployment deployment, final Scenario scenario) {
             final Deployment.MarketAddress market = deployment.market();
             return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
                     deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
                             ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
-                    deployment.sessionMode(), deployment.heartbeatIntervalSeconds());
+                    deployment.sessionMode(), deployment.heartbeatIntervalSeconds(), Duration.ZERO,
+                    prices(scenario));
+        }
+
+        /**
+         * Each of the scenario's instruments at its tick, as written: the
+         * tick is read as a number, and its shortest decimal is taken.
+         */
+        public static PriceGrid prices(final Scenario scenario) {
+            final Map<String, BigDecimal> ticks = new LinkedHashMap<>();
+            for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
+                ticks.put(instrument.id(), BigDecimal.valueOf(instrument.tickSize()));
+            }
+            return PriceGrid.of(ticks);
         }
 
         /** This address, for a market whose clock is {@code offset} ahead of this machine's. */
         public Address withVenueClockOffset(final Duration offset) {
             return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests, sessionMode,
-                    heartbeatIntervalSeconds, offset);
+                    heartbeatIntervalSeconds, offset, prices);
         }
     }
 }

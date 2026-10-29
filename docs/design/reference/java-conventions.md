@@ -142,7 +142,8 @@ a compact constructor.
   rather than a record. `ClOrdId` is a record.
 
 Prices and quantities are `long` throughout: prices in integer ticks (`priceTicks`,
-`limitPriceTicks`), quantities in shares, times in nanoseconds of simulated time.
+`limitPriceTicks`), quantities in shares, times in nanoseconds of simulated time. Only the
+connector turns ticks into the decimal prices of the wire (`PriceGrid`, T-0086).
 
 ## Nullness
 

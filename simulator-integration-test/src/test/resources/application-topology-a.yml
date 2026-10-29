@@ -13,13 +13,14 @@
 # and the same pair for SIM_AGENT2 (firm 11) and SIM_AGENT3 (firm 12).
 # Each agent is in its own firm.
 # The market's PasswordAuthenticator accepts logons without a registered
-# bcrypt hash, so no password is configured. Two instruments, AAPL and
-# MSFT, with the same trading rules, most smokes trade only AAPL.
+# bcrypt hash, so no password is configured. Four instruments: AAPL and
+# MSFT with the same trading rules, which most smokes trade (most only
+# AAPL), and NICKEL and BOND, on ticks of 0.05 and 1/256, priced no
+# higher than 100 and 1,000, so that a tick count sent as a price, such
+# as 401 nickels as 401, is refused.
 #
-# Prices are in the market's internal unit, the wire price x 10,000
-# (market release 1.0.3). The simulator sends whole numbers of its ticks
-# as wire prices, so a tick-size of 10000 is one simulator tick, and
-# AAPL and MSFT trade from 1 to 1,000 ticks.
+# Prices are decimals, as on the wire (release 0.1.24): the simulator
+# sends each price as its ticks times the instrument's tick (T-0086).
 #
 # Ports are 0: the market binds free ports, and the fixture reads them
 # from the market's readiness file (T-0077).
@@ -74,15 +75,22 @@ market:
     command-rate-limit: 100
   rate-limit:
     enabled: false
+  # The fixture's clock starts at 12:00 UTC on a Monday, inside the default day (09:30 to 16:30) only
+  # in UTC; release 0.1.24 made the default time zone America/New_York, where it would be 07:00.
+  trading-schedule:
+    timezone: UTC
+  # The notional limits are off (0). Release 0.1.24 refuses a market order before the first trade
+  # while any notional limit is set, though the book has an opposite side (the market's T-0323), and
+  # the smokes' noise agents send market orders.
   risk:
     max-net-long-position: 1000000
     max-net-short-position: 1000000
     max-gross-position: 2000000
     max-daily-qty: 1000000
-    max-daily-notional: 10000000000000
-    max-open-exposure: 10000000000000
-    max-firm-open-exposure: 10000000000000
-    max-order-notional: 10000000000000
+    max-daily-notional: 0
+    max-open-exposure: 0
+    max-firm-open-exposure: 0
+    max-order-notional: 0
   drop-copy:
     enabled: true
     port: 0
@@ -111,21 +119,42 @@ market:
   md-fix:
     enabled: true
     default-dialect: fix.4.4.standard
+  # Prices as decimal strings (release 0.1.24). The fixture's connectors price on the same ticks
+  # (TopologyAFixture.PRICES): a cent for the two stocks, and a nickel and 1/256 of a point for the
+  # two that check ticks other than a power of ten (DecimalPricesSmokeTest).
   instruments:
     - id: 1
       symbol: AAPL
-      tick-size: 10000
-      min-price: 10000
-      max-price: 10000000
+      tick: "0.01"
+      lowest-price: "0.01"
+      highest-price: "100000"
       min-qty: 1
       max-qty: 10000000
       lot-size: 1
       shard: 0
     - id: 2
       symbol: MSFT
-      tick-size: 10000
-      min-price: 10000
-      max-price: 10000000
+      tick: "0.01"
+      lowest-price: "0.01"
+      highest-price: "100000"
+      min-qty: 1
+      max-qty: 10000000
+      lot-size: 1
+      shard: 0
+    - id: 3
+      symbol: NICKEL
+      tick: "0.05"
+      lowest-price: "0.05"
+      highest-price: "100"
+      min-qty: 1
+      max-qty: 10000000
+      lot-size: 1
+      shard: 0
+    - id: 4
+      symbol: BOND
+      tick: "0.00390625"
+      lowest-price: "0.00390625"
+      highest-price: "1000"
       min-qty: 1
       max-qty: 10000000
       lot-size: 1

@@ -113,7 +113,6 @@ market:
     max-price-levels-per-instrument: 500
     order-state-pool-size: 10000
     peg:
-      default-tick-size: 1
       enabled: false
       non-continuous-phase-action: "HOLD_DORMANT"
       offset-mode: "NO_OFFSET"
@@ -154,6 +153,10 @@ market:
   persistence:
     enabled: false
   pre-trade:
+    # A market order with no price to count it at against the notional limits is refused (release 0.1.24,
+    # its default). The agents send none, and the limits are off.
+    market-order-notional:
+      no-reference: "REJECT"
     max-firm-resting-orders: 0
     max-gtd-days: 0
     max-resting-orders: 1000
@@ -200,15 +203,18 @@ market:
       min-dealers: 1
       timer-seconds: 15
     selection-timeout-seconds: 10
+  # Off (0, release 0.1.24's default): the limits are not part of the scenario. Set high instead, a
+  # limit still applies, and the market then refuses a market order before the first trade, with no
+  # price to count it at (the market's T-0323).
   risk:
-    max-daily-notional: 4000000000000000000
-    max-daily-qty: 4000000000000000000
-    max-firm-open-exposure: 4000000000000000000
-    max-gross-position: 4000000000000000000
-    max-net-long-position: 4000000000000000000
-    max-net-short-position: 4000000000000000000
-    max-open-exposure: 4000000000000000000
-    max-order-notional: 4000000000000000000
+    max-daily-notional: 0
+    max-daily-qty: 0
+    max-firm-open-exposure: 0
+    max-gross-position: 0
+    max-net-long-position: 0
+    max-net-short-position: 0
+    max-open-exposure: 0
+    max-order-notional: 0
   sequencer:
     backoff-initial-ms: 0
     backoff-max-ms: 0
@@ -251,7 +257,12 @@ market:
   trading-calendar:
     trading-days: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
   trading-schedule:
+    # A session's auctions, its state in the break between sessions, and whether it opens the evening
+    # before its trading date (release 0.1.24), at their defaults: a continuous market has no sessions.
+    auctions: "ALL"
+    break-state: "PRE_OPEN"
     mode: "CONTINUOUS"
+    opens-previous-day: false
     timezone: "UTC"
   trading-scheduler:
     publish-market-open-on-start: false
@@ -314,6 +325,7 @@ left-out:
   market.market-data.sink.type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.market-data.slots.*: "Read only when market.market-data.slots.etcd-endpoints is set: a market-data layer scaled out across processes, which this market does not have."
   market.matching.market-order-collar.width-bps: "Read only when market-order price protection is COLLAR; it is NONE."
+  market.matching.peg.default-tick-size: "Retired in release 0.1.24, which refuses it: a peg order uses its instrument's tick."
   market.matching.peg.enabled-types: "Read only when market.matching.peg.enabled is true; it is false."
   market.matching.peg.reprice-cascade-depth-limit: "Read only when market.matching.peg.enabled is true."
   market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."

@@ -1,5 +1,6 @@
 package com.soliscode.simulator.app.market;
 
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -69,16 +70,21 @@ import com.soliscode.simulator.config.Scenario;
  * a bare {@code YES}, {@code NO}, and a few other words are booleans,
  * and some ticker symbols are such words.
  *
- * <p>Prices: the simulator sends whole numbers of its ticks as wire
- * prices, and the market's price settings are the wire price × 10,000
- * (market release 1.0.3), so a {@code tick-size} of 10,000 is one tick.
+ * <p>Prices: the simulator sends prices as decimals in the
+ * instrument's price unit, as venues take them (T-0086), and the
+ * market's instrument prices are decimal strings (release 0.1.24): each
+ * instrument's {@code tick} and {@code lowest-price} are the scenario's
+ * tick, as written, and its {@code highest-price} {@value
+ * #MAX_PRICE_TICKS} ticks. The market holds prices to {@value
+ * #PRICE_DECIMALS} decimals, so a tick with more is refused ({@link
+ * #tickRefusals}).
  */
 public final class MarketConfiguration {
 
     /** The part of {@code market.yaml} holding settings for every instrument. Not passed on as it stands. */
     public static final String EACH_INSTRUMENT = "each-instrument";
-    /** The market's internal price units in one unit of wire price. */
-    static final long PRICE_SCALE = 10_000L;
+    /** The most decimals the launched market holds a price to (release 0.1.24, the market's ADR 046). */
+    static final int PRICE_DECIMALS = 9;
     /** The highest price an instrument may trade at, in the simulator's ticks: $1,000,000 at a cent. */
     static final long MAX_PRICE_TICKS = 100_000_000L;
     static final long MAX_ORDER_QUANTITY = 100_000_000L;
@@ -88,9 +94,9 @@ public final class MarketConfiguration {
     static final Map<String, String> INSTRUMENT_OWNED = Map.of(
             "id", "its place in the scenario",
             "symbol", "the scenario's instrument id",
-            "tick-size", "one tick of the scenario's prices",
-            "min-price", "one tick",
-            "max-price", "the simulator's highest price",
+            "tick", "the scenario's tick_size",
+            "lowest-price", "one tick",
+            "highest-price", "the simulator's highest price",
             "min-qty", "the scenario's lot_size",
             "max-qty", "the simulator's largest order",
             "lot-size", "the scenario's lot_size",
@@ -220,7 +226,8 @@ public final class MarketConfiguration {
      * @param anchor        now: the moment the market's time counts from,
      *                      written if {@code marketYaml} moves its clock
      * @throws IllegalArgumentException if {@code marketYaml} has {@link
-     *                                  #refusals}
+     *                                  #refusals}, or the scenario {@link
+     *                                  #tickRefusals}
      */
     public static String write(final Scenario scenario, final List<String> sessionNames, final String marketCompId,
                                final @Nullable String marketYaml, final Ports ports, final Path readinessFile,
@@ -232,6 +239,10 @@ public final class MarketConfiguration {
         Objects.requireNonNull(readinessFile, "readinessFile");
         Objects.requireNonNull(workDirectory, "workDirectory");
         Objects.requireNonNull(anchor, "anchor");
+        final List<String> ticks = tickRefusals(scenario);
+        if (!ticks.isEmpty()) {
+            throw new IllegalArgumentException("the market cannot hold the scenario's prices: " + ticks);
+        }
         final ObjectNode root = NODES.objectNode();
         final ObjectNode market = root.putObject("market");
         ObjectNode each = NODES.objectNode();
@@ -282,9 +293,11 @@ public final class MarketConfiguration {
             // Small, dense ids: the market sizes some of its tables by the highest id.
             entry.put("id", id++);
             entry.put("symbol", instrument.id());
-            entry.put("tick-size", PRICE_SCALE);
-            entry.put("min-price", PRICE_SCALE);
-            entry.put("max-price", MAX_PRICE_TICKS * PRICE_SCALE);
+            final BigDecimal tick = tick(instrument);
+            entry.put("tick", tick.toPlainString());
+            entry.put("lowest-price", tick.toPlainString());
+            entry.put("highest-price",
+                    tick.multiply(BigDecimal.valueOf(MAX_PRICE_TICKS)).stripTrailingZeros().toPlainString());
             entry.put("min-qty", instrument.lotSize());
             entry.put("max-qty", MAX_ORDER_QUANTITY);
             entry.put("lot-size", instrument.lotSize());
@@ -293,6 +306,29 @@ public final class MarketConfiguration {
             merge(entry, each);
         }
         return instruments;
+    }
+
+    /**
+     * The scenario's instruments whose tick the launched market cannot
+     * hold, each named with its tick: one with more than {@value
+     * #PRICE_DECIMALS} decimals. Empty if every tick can be held.
+     */
+    public static List<String> tickRefusals(final Scenario scenario) {
+        final List<String> refusals = new ArrayList<>();
+        for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
+            final BigDecimal tick = tick(instrument);
+            if (tick.scale() > PRICE_DECIMALS) {
+                refusals.add(instrument.id() + ": its tick_size, " + tick.toPlainString() + ", has more than the "
+                        + PRICE_DECIMALS + " decimals the market holds prices to");
+            }
+        }
+        return refusals;
+    }
+
+    /** The instrument's tick as written: the shortest decimal of the number read, without trailing zeros. */
+    private static BigDecimal tick(final Scenario.InstrumentSpec instrument) {
+        final BigDecimal tick = BigDecimal.valueOf(instrument.tickSize()).stripTrailingZeros();
+        return tick.scale() < 0 ? tick.setScale(0) : tick;
     }
 
     private static ObjectNode session(final ObjectNode session, final String targetCompId) {

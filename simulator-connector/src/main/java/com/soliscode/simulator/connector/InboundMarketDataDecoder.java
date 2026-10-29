@@ -5,12 +5,14 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.agrona.DirectBuffer;
+import org.jspecify.annotations.Nullable;
 
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataEvent.DepthLevel;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 
+import uk.co.real_logic.artio.fields.DecimalFloat;
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
 
 /**
@@ -30,10 +32,11 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * before the book is touched, so a malformed message is rejected with
  * a {@link RuntimeException} and leaves the book unchanged.
  *
- * <p>Prices follow the connector's v1 convention (see {@link
- * ArtioSessionSender}): {@code priceTicks} is the wire-level integer
- * price. A wire price with a non-zero fractional part cannot be
- * represented and is rejected as malformed.
+ * <p>Prices arrive as venues send them, decimals in the instrument's
+ * price unit, and are turned into whole ticks on the instrument's tick
+ * from the {@link PriceGrid} (T-0086). A price off the tick is taken at
+ * the nearest and reported to the {@link PriceGrid.OffTickListener}. A
+ * priced message for an instrument the grid does not list is malformed.
  *
  * <p>Not thread-safe. One instance per Artio session, owned by the
  * library poll thread. Steady-state decoding allocates only the
@@ -61,18 +64,32 @@ final class InboundMarketDataDecoder {
     private final MarketDataIncrementalRefreshDecoder incrementalDecoder =
             new MarketDataIncrementalRefreshDecoder();
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
+    private final DecimalFloat priceScratch = new DecimalFloat();
     private final List<InstrumentBook> books = new ArrayList<>();
+    private final PriceGrid prices;
+    private final PriceGrid.OffTickListener offTick;
 
     // Scratch state for the message being decoded.
     private byte[] entryAction = new byte[INITIAL_ENTRIES];
     private byte[] entryType = new byte[INITIAL_ENTRIES];
     private long[] entryPrice = new long[INITIAL_ENTRIES];
+    private long[] entryPriceDigits = new long[INITIAL_ENTRIES];
+    private int[] entryPriceScale = new int[INITIAL_ENTRIES];
     private long[] entrySize = new long[INITIAL_ENTRIES];
     private boolean[] entryHasPrice = new boolean[INITIAL_ENTRIES];
     private boolean[] entryHasSize = new boolean[INITIAL_ENTRIES];
     private int entryCount;
     private char[] symbol = new char[INITIAL_SYMBOL_CHARS];
     private int symbolLength;
+
+    /**
+     * @param pricesArg  each instrument's tick
+     * @param offTickArg told of a price that is not a whole number of ticks
+     */
+    InboundMarketDataDecoder(final PriceGrid pricesArg, final PriceGrid.OffTickListener offTickArg) {
+        this.prices = pricesArg;
+        this.offTick = offTickArg;
+    }
 
     /**
      * Decode one inbound market-data message and apply it to the book
@@ -103,7 +120,10 @@ final class InboundMarketDataDecoder {
         }
         validate(snapshot);
 
-        final InstrumentBook book = bookFor();
+        final InstrumentBook found = findBook();
+        final PriceGrid.@Nullable Tick tick = found != null ? found.tick : prices.tick(symbolString());
+        toTicks(tick);
+        final InstrumentBook book = found != null ? found : createBook(tick);
         if (snapshot) {
             book.bids.clear();
             book.asks.clear();
@@ -139,8 +159,7 @@ final class InboundMarketDataDecoder {
             final int slot = startEntry();
             entryType[slot] = charField(entry.mDEntryType());
             if (entry.hasMDEntryPx()) {
-                entryPrice[slot] = FixDecimals.wholeNumber(entry.mDEntryPx(), "MDEntryPx (270)");
-                entryHasPrice[slot] = true;
+                readPrice(slot, entry.mDEntryPx());
             }
             if (entry.hasMDEntrySize()) {
                 entrySize[slot] = FixDecimals.wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
@@ -170,8 +189,7 @@ final class InboundMarketDataDecoder {
             // FIX 4.4 names the instrument inside each 35=X entry.
             onSymbol(entry.symbol(), entry.symbolLength());
             if (entry.hasMDEntryPx()) {
-                entryPrice[slot] = FixDecimals.wholeNumber(entry.mDEntryPx(), "MDEntryPx (270)");
-                entryHasPrice[slot] = true;
+                readPrice(slot, entry.mDEntryPx());
             }
             if (entry.hasMDEntrySize()) {
                 entrySize[slot] = FixDecimals.wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
@@ -179,6 +197,35 @@ final class InboundMarketDataDecoder {
             }
             entry = entry.next();
         }
+    }
+
+    /** Keep a price's digits and scale; it is turned into ticks once the message's instrument is known. */
+    private void readPrice(final int slot, final DecimalFloat price) {
+        if (price.isNaNValue()) {
+            throw new IllegalArgumentException("MDEntryPx (270) is not numeric");
+        }
+        entryPriceDigits[slot] = price.value();
+        entryPriceScale[slot] = price.scale();
+        entryHasPrice[slot] = true;
+    }
+
+    /** Turn each price read into whole ticks of the instrument's tick. */
+    private void toTicks(final PriceGrid.@Nullable Tick tick) {
+        for (int i = 0; i < entryCount; i++) {
+            if (!entryHasPrice[i]) {
+                continue;
+            }
+            if (tick == null) {
+                throw new IllegalArgumentException("no tick is known for " + symbolString()
+                        + ", so its prices cannot be read");
+            }
+            priceScratch.set(entryPriceDigits[i], entryPriceScale[i]);
+            entryPrice[i] = tick.ticks(priceScratch, "MDEntryPx (270)", offTick);
+        }
+    }
+
+    private String symbolString() {
+        return new String(symbol, 0, symbolLength);
     }
 
     private static int declaredEntries(final int counter) {
@@ -212,6 +259,8 @@ final class InboundMarketDataDecoder {
             entryAction = Arrays.copyOf(entryAction, grown);
             entryType = Arrays.copyOf(entryType, grown);
             entryPrice = Arrays.copyOf(entryPrice, grown);
+            entryPriceDigits = Arrays.copyOf(entryPriceDigits, grown);
+            entryPriceScale = Arrays.copyOf(entryPriceScale, grown);
             entrySize = Arrays.copyOf(entrySize, grown);
             entryHasPrice = Arrays.copyOf(entryHasPrice, grown);
             entryHasSize = Arrays.copyOf(entryHasSize, grown);
@@ -302,14 +351,18 @@ final class InboundMarketDataDecoder {
         }
     }
 
-    private InstrumentBook bookFor() {
+    private @Nullable InstrumentBook findBook() {
         for (int i = 0; i < books.size(); i++) {
             final InstrumentBook candidate = books.get(i);
             if (candidate.matches(symbol, symbolLength)) {
                 return candidate;
             }
         }
-        final InstrumentBook created = new InstrumentBook(new String(symbol, 0, symbolLength));
+        return null;
+    }
+
+    private InstrumentBook createBook(final PriceGrid.@Nullable Tick tick) {
+        final InstrumentBook created = new InstrumentBook(symbolString(), tick);
         books.add(created);
         return created;
     }
@@ -320,13 +373,15 @@ final class InboundMarketDataDecoder {
     private static final class InstrumentBook {
 
         private final String symbol;
+        private final PriceGrid.@Nullable Tick tick;
         private final BookSide bids = new BookSide(true);
         private final BookSide asks = new BookSide(false);
         private long lastTradePriceTicks;
         private long lastTradeQty;
 
-        InstrumentBook(final String symbolArg) {
+        InstrumentBook(final String symbolArg, final PriceGrid.@Nullable Tick tickArg) {
             this.symbol = symbolArg;
+            this.tick = tickArg;
         }
 
         boolean matches(final char[] chars, final int length) {

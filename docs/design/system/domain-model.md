@@ -47,7 +47,7 @@ These conventions hold everywhere an agent can see.
 
 | Name | Representation | Meaning and constraints |
 |------|----------------|-------------------------|
-| Price | Whole number of ticks | A tick is the instrument's smallest price step. Prices in the agent API and on the FIX wire are integer ticks. The connector does not scale them: the integer an agent passes is the number written to the wire. Scenario files give prices in price units, and the loader divides by the instrument's `tick_size` (default 1). |
+| Price | Whole number of ticks | A tick is the instrument's smallest price step. Prices in the agent API are integer ticks. On the FIX wire they are decimals in the instrument's price unit, as venues take them: the connector writes the ticks times the tick, exactly, and divides what it reads by the tick (T-0086, F-003 R-21). Scenario files give prices in price units, and the loader divides by the instrument's `tick_size` (default 1). |
 | Quantity | Whole number of shares | Always positive on an order. No fractional quantities. |
 | Simulated time | Nanoseconds, whole number | The kernel's clock. Every event carries the simulated time it was produced (`deliveredAt`). |
 | Duration | Nanoseconds | Delays and intervals in the Java API. Scenario files write them as text such as `100ms` or `6h30m`. |
@@ -293,7 +293,7 @@ The agent API's enumerations carry the FIX 4.4 values. The connector writes what
 | Order type | Encoded | Used by built-in agents | Notes |
 |------------|---------|-------------------------|-------|
 | `MARKET` | Yes | `NoiseAgent` (market-order form) | No price is sent. |
-| `LIMIT` | Yes | All kinds | Price sent as integer ticks. |
+| `LIMIT` | Yes | All kinds | Price sent as the decimal its ticks make. |
 | `STOP`, `STOP_LIMIT` | Value only | No | The connector writes the order type and the limit price but has no stop-price field, so a stop order cannot be expressed in full. See [section 11](#11-designed-not-built). |
 
 | Time in force | Encoded | Used by built-in agents |

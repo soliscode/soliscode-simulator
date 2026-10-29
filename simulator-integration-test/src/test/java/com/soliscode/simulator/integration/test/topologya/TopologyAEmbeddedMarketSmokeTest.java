@@ -71,8 +71,8 @@ final class TopologyAEmbeddedMarketSmokeTest {
 
     private static final String INSTRUMENT = TopologyAFixture.INSTRUMENT;
     private static final long ORDER_QTY = 100L;
-    /// AAPL `tick-size` is 1 in the fixture YAML, so `limitPriceTicks`
-    /// is a raw integer price. Both agents use the same price so their
+    /// AAPL's tick is 0.01 in the fixture YAML, so 100 ticks go to the
+    /// market as 1.00. Both agents use the same price so their
     /// random-side orders cross.
     private static final long ORDER_PRICE_TICKS = 100L;
     private static final int MD_DEPTH = 5;

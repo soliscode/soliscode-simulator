@@ -54,7 +54,9 @@ final class ArtioInboundSessionHandlerMarketDataTest {
                 id -> { },
                 decodeFailures::incrementAndGet,
                 new InboundSequence(),
-                () -> { });
+                () -> { },
+                TestPrices.UNIT,
+                PriceGrid.OffTickListener.IGNORE);
         mdSession = sessionWithId(MD_SESSION_ID);
     }
 

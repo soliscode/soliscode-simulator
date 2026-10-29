@@ -46,6 +46,7 @@ import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
+import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.LocalScenario;
 import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.config.AgentKind;
@@ -153,7 +154,8 @@ final class ScaleHarness {
                 defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
                 defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
                 defaults.subscriptionRequestMode(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
-                Integer.getInteger("scale.libraries", defaults.libraries()), venueClockOffset));
+                Integer.getInteger("scale.libraries", defaults.libraries()), venueClockOffset,
+                ArtioMarketLink.Address.prices(scenario)));
         final List<CountingConnector> connectors = new ArrayList<>();
         try {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);

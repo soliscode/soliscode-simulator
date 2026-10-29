@@ -17,7 +17,7 @@ This document states what the code does today. Things an ADR designs that are no
 
 | Convention | Rule |
 |------------|------|
-| Prices | Whole numbers of ticks, in the Java API and on the wire. The connector applies no scaling: an order with `limitPriceTicks = 10050` is sent with `Price=10050`. Only the configuration files use price units, converted on loading by each instrument's `tick_size`. |
+| Prices | Whole numbers of ticks in the Java API; decimals in the instrument's price unit on the wire, as venues take them (T-0086, F-003 R-21). The connector converts at its edge from each instrument's `tick_size`: an order with `limitPriceTicks = 10050` at a tick of 0.01 is sent with `Price=100.50`, and 25476 ticks at 0.00390625 with `Price=99.515625`, exactly. A price read back is divided by the tick; one off it is taken at the nearest tick, counted, and logged. The configuration files use price units, converted on loading by each instrument's `tick_size`. |
 | Quantities | Whole numbers of shares. |
 | Time | Simulated time in nanoseconds in the Java API. Durations in files are text (see [4.5](#45-durations)). |
 | Identifiers | The connector generates every `ClOrdID` and `MDReqID`. Agents never supply them. |
@@ -62,7 +62,7 @@ Sent on the order-entry session by `MarketConnector.submit`.
 | 40 | `OrdType` | Always | `1` market, `2` limit | `3` stop and `4` stop limit are written unchanged if used, but no stop price is sent. |
 | 59 | `TimeInForce` | Always | `0` day, `3` immediate or cancel | `1`, `2`, `4`, `5`, `6`, `7` are written unchanged if used. No expiry date is sent. |
 | 38 | `OrderQty` | Always | Whole number, greater than 0 | |
-| 44 | `Price` | Unless `OrdType=1` | Whole number of ticks | Omitted for a market order. |
+| 44 | `Price` | Unless `OrdType=1` | The limit price: its ticks times the instrument's tick, as an exact decimal | Omitted for a market order. |
 | 60 | `TransactTime` | Always | UTC, `yyyyMMdd-HH:mm:ss.SSS` | The JVM's wall clock at encode time, not simulated time, plus the market's clock offset: zero, unless the simulator started the market with its clock moved (5.4, T-0080). |
 | 1 | `Account` | Only if the order has one | Text | Built-in agents send none. |
 
@@ -93,7 +93,7 @@ Sent on the order-entry session by `MarketConnector.replace`. The request restat
 | 54 | `Side` | Always | As on the order | Must match the original order. |
 | 40 | `OrdType` | Always | `1` or `2` | `TradingAgent` always sends `2`. |
 | 38 | `OrderQty` | Always | The new **total** order quantity | Not the remaining quantity. |
-| 44 | `Price` | Unless `OrdType=1` | The new limit price in ticks | |
+| 44 | `Price` | Unless `OrdType=1` | The new limit price, as for a new order | |
 | 60 | `TransactTime` | Always | UTC wall clock, plus the market's clock offset | As in NewOrderSingle |
 
 `TimeInForce` (59) and `Account` (1) are not sent on a replace.
@@ -138,7 +138,7 @@ Read on the order-entry session and delivered as an `ExecutionReportEvent`.
 | 151 | `LeavesQty` | Always | `leavesQty` | |
 | 14 | `CumQty` | Always | `cumQty` | |
 | 32 | `LastQty` | If present | `lastQty` | Absent maps to 0. |
-| 31 | `LastPx` | If present | `lastPriceTicks` | Absent maps to 0. Integer ticks. |
+| 31 | `LastPx` | If present | `lastPriceTicks` | Absent maps to 0. A decimal price, divided by the instrument's tick. |
 | 58 | `Text` | If present | `text` | Absent maps to null. |
 
 Fields the dictionary marks as required that the simulator does not read: `OrderID` (37), `ExecID` (17), `OrdStatus` (39), `AvgPx` (6). Every other field is ignored.
@@ -160,7 +160,7 @@ Fields the dictionary marks as required that the simulator does not read: `Order
 
 A fill's size is taken from the increase in `CumQty`, not from `LastQty`, so `CumQty` and `LeavesQty` must be correct on every fill report. `LastPx` is the price the fill is booked at.
 
-The quantities and `LastPx` must be whole numbers, and may be written with a fractional part of zeros: `100`, `100.0`, and `100.00` are all read as 100. A report in which `LeavesQty`, `CumQty`, `LastQty`, or `LastPx` has a non-zero fractional part, is not a number, or (for the two required ones, `LeavesQty` and `CumQty`) is missing is not delivered: it is counted as an inbound decode failure and logged at ERROR with the raw message, as the market-data path does with a fractional price or size (F-003 R-16). The agent then never hears of that report, so its view of the order may be wrong until a later report corrects it.
+The quantities must be whole numbers, and may be written with a fractional part of zeros: `100`, `100.0`, and `100.00` are all read as 100. `LastPx` is a decimal price, divided by the instrument's tick: one off the tick is taken at the nearest tick, counted, and logged (F-003 R-21). A report in which `LeavesQty`, `CumQty`, or `LastQty` has a non-zero fractional part, in which one of them or `LastPx` is not a number, in which `LastPx` is not zero for an instrument the connector has no tick for, or (for the two required ones, `LeavesQty` and `CumQty`) is missing is not delivered: it is counted as an inbound decode failure and logged at ERROR with the raw message, as the market-data path does with a fractional size (F-003 R-16). The agent then never hears of that report, so its view of the order may be wrong until a later report corrects it.
 
 ### 2.7 OrderCancelReject (35=9), In
 
@@ -193,7 +193,7 @@ Read on the market-data session. **Replaces** the connector's book for the instr
 | 55 | `Symbol` | Required | One instrument per message, named at message level. |
 | 268 | `NoMDEntries` | Required | The connector reads exactly this many entries. `0` gives an empty book. |
 | 269 | `MDEntryType` | Required per entry | `0` bid, `1` offer, `2` trade. Other types are skipped. |
-| 270 | `MDEntryPx` | Required for bid, offer, trade | Whole number of ticks. |
+| 270 | `MDEntryPx` | Required for bid, offer, trade | A decimal price, divided by the instrument's tick. |
 | 271 | `MDEntrySize` | Required for bid, offer, trade | Whole number, not negative. A bid or offer of size 0 is not kept as a level. |
 
 A trade entry sets the instrument's last trade price and quantity. Every other field is ignored.
@@ -208,7 +208,7 @@ Read on the market-data session. **Applied as a delta** to the connector's book 
 | 279 | `MDUpdateAction` | Required per bid or offer entry | `0` new, `1` change, `2` delete. Not checked on a trade entry. |
 | 269 | `MDEntryType` | Required per entry | `0` bid, `1` offer, `2` trade. Other types are skipped. |
 | 55 | `Symbol` | Required in at least one entry | Read inside each entry. Every entry that names a symbol must name the same one: one instrument per message. |
-| 270 | `MDEntryPx` | Required | Whole number of ticks. The key of the level. |
+| 270 | `MDEntryPx` | Required | A decimal price, divided by the instrument's tick. The key of the level. |
 | 271 | `MDEntrySize` | Required except on a delete | Whole number, not negative. |
 
 | Action | Effect on the level at `MDEntryPx` |
@@ -713,7 +713,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
 | `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
-| | `release` | three numbers, `0.1.23` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
+| | `release` | three numbers, `0.1.24` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
 | | `settings` | path | `market.yaml` | The market's own settings, passed through ([F-010](../features/010-scenario-bundles/requirements.md) R-06). In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | duration | `60s` | How long the market has to write its readiness file. |
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
@@ -747,7 +747,7 @@ A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requ
 
 `each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick-size`, `min-price`, `max-price`, `min-qty`, `max-qty`, `lot-size`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
 
-**The market's clock** (T-0080). A `market.yaml` that moves the market's clock, with `market.clock.start` (an ISO-8601 instant) or `market.clock.offset` (a duration, ISO-8601 or the short form `-6h`), may not set `market.clock.anchor`: the simulator writes it, as the moment it writes the market's configuration, and from it knows how far the market's clock is from the machine's. It stamps every order's `TransactTime` (60) in the market's time, for a market that checks it against its own clock, as FIX allows. Release 0.1.23 does not: it replaces an order's `TransactTime` with its own time, so its check of it never refuses one (M-20). `market.clock.rate`, if set, must be 1: the simulator's time runs at the machine's speed. Refused: a `start` that is not an instant, an `offset` that is not a duration, an `anchor` beside either, and another rate. A clock not moved leaves the anchor to `market.yaml` like any other setting.
+**The market's clock** (T-0080). A `market.yaml` that moves the market's clock, with `market.clock.start` (an ISO-8601 instant) or `market.clock.offset` (a duration, ISO-8601 or the short form `-6h`), may not set `market.clock.anchor`: the simulator writes it, as the moment it writes the market's configuration, and from it knows how far the market's clock is from the machine's. It stamps every order's `TransactTime` (60) in the market's time, for a market that checks it against its own clock, as FIX allows. Releases 0.1.23 and 0.1.24 do not: they replace an order's `TransactTime` with their own time, so their check of it never refuses one (M-20). `market.clock.rate`, if set, must be 1: the simulator's time runs at the machine's speed. Refused: a `start` that is not an instant, an `offset` that is not a duration, an `anchor` beside either, and another rate. A clock not moved leaves the anchor to `market.yaml` like any other setting.
 
 ### 5.4 A launched market's settings
 
@@ -776,7 +776,7 @@ The value is the reason, as text, and may not be empty. Refused: a listed settin
 What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
 1. The bundle's `market.yaml`'s `market:` mapping (5.4).
-2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick-size` and `min-price` 10,000 (one tick: the market's prices are the wire price × 10,000, and the simulator sends whole ticks as wire prices), `max-price` 10^12, `min-qty` and `lot-size` the instrument's lot, `shard` 0, and whatever `market.yaml`'s `each-instrument:` gives (5.4); `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `shard` 0, and whatever `market.yaml`'s `each-instrument:` gives (5.4); `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 

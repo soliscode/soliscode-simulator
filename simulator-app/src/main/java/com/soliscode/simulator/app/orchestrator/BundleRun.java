@@ -184,7 +184,8 @@ public final class BundleRun {
             }
             move(RunState.CONNECTING);
             summary = new ScenarioRunner(options).run(bundle.scenario(),
-                    markets.apply(ArtioMarketLink.Address.of(deployment).withVenueClockOffset(venueClockOffset)), stop,
+                    markets.apply(ArtioMarketLink.Address.of(deployment, bundle.scenario())
+                            .withVenueClockOffset(venueClockOffset)), stop,
                     new ScenarioRunner.Observer() {
                         @Override
                         public void running(final int agents) {

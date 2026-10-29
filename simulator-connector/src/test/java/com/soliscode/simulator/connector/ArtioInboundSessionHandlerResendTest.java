@@ -154,7 +154,9 @@ final class ArtioInboundSessionHandlerResendTest {
                 id -> { },
                 () -> { },
                 sequence,
-                duplicates::incrementAndGet);
+                duplicates::incrementAndGet,
+                TestPrices.UNIT,
+                PriceGrid.OffTickListener.IGNORE);
     }
 
     private void report(final int msgSeqNum, final boolean possDup, final long cumQty) {

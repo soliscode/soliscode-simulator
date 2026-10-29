@@ -229,8 +229,9 @@ Points to know:
 
 - **Components are nested encoders.** `Symbol` is set through `encoder.instrument()`,
   `OrderQty` through `encoder.orderQtyData()`.
-- **Decimals take a value and a scale.** `orderQty(n, 0)` and `price(ticks, 0)` put the
-  integer on the wire as it is. Prices are wire-level integer ticks in this version.
+- **Decimals take a value and a scale.** `orderQty(n, 0)` puts the integer on the wire as
+  it is; `price(digits, scale)` writes `digits / 10^scale`, so a price is sent as the
+  ticks times the tick's digits at the tick's scale (`PriceGrid.Tick.priceDigits`, T-0086).
 - **Repeating groups.** `mDEntryTypesGroup(n)` returns the first entry, and `next()`
   advances to the following one:
 

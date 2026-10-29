@@ -3,8 +3,9 @@ package com.soliscode.simulator.connector;
 import uk.co.real_logic.artio.fields.DecimalFloat;
 
 /**
- * Reads inbound FIX decimal fields as the whole numbers the simulator
- * works in: quantities in units and prices in ticks.
+ * Reads inbound FIX decimal quantities as the whole units the simulator
+ * works in. Prices are read on their instrument's tick by {@link
+ * PriceGrid}.
  *
  * <p>A FIX decimal arrives as digits and a scale, so {@code 100},
  * {@code 100.0}, and {@code 100.00} are one number written three ways.
@@ -36,7 +37,7 @@ final class FixDecimals {
         for (int i = value.scale(); i > 0; i--) {
             if (unscaled % TEN != 0L) {
                 throw new IllegalArgumentException(
-                        field + " has a fractional value, which whole units and integer ticks cannot represent");
+                        field + " has a fractional value, which whole units cannot represent");
             }
             unscaled /= TEN;
         }

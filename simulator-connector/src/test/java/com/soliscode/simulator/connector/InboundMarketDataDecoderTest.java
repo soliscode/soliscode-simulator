@@ -1,6 +1,10 @@
 package com.soliscode.simulator.connector;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -25,7 +29,8 @@ final class InboundMarketDataDecoderTest {
     private static final String HEADER = "8=FIX.4.4|9=000|35=%s|49=MARKET|56=AGENT01.MD|34=7|52=20261007-12:00:00.000|";
     private static final String TRAILER = "10=000|";
 
-    private final InboundMarketDataDecoder decoder = new InboundMarketDataDecoder();
+    private final InboundMarketDataDecoder decoder =
+            new InboundMarketDataDecoder(TestPrices.UNIT, PriceGrid.OffTickListener.IGNORE);
 
     // ---- 35=W --------------------------------------------------------------
 
@@ -239,10 +244,40 @@ final class InboundMarketDataDecoderTest {
     }
 
     @Test
-    void shouldRejectFractionalPrice() {
-        assertThatThrownBy(() -> snapshot("55=AAPL|268=1|269=0|270=100.25|271=300|", 1L))
+    void shouldReadDecimalPricesInTicksOfTheInstrumentsTick() {
+        final InboundMarketDataDecoder bonds = new InboundMarketDataDecoder(
+                PriceGrid.of(Map.of("UST10Y", new BigDecimal("0.00390625"))), PriceGrid.OffTickListener.IGNORE);
+
+        final MarketDataEvent event = decodeWith(bonds,
+                "55=UST10Y|268=3|269=0|270=99.515625|271=1000000|269=1|270=99.51953125|271=2000000|"
+                        + "269=2|270=99.5|271=1000000|", true);
+
+        assertThat(event.bids()).containsExactly(new DepthLevel(25476, 1_000_000));
+        assertThat(event.asks()).containsExactly(new DepthLevel(25477, 2_000_000));
+        assertThat(event.lastTradePriceTicks()).isEqualTo(25472);
+    }
+
+    @Test
+    void shouldTakeAPriceOffTheTickAtTheNearestTickAndReportIt() {
+        final List<String> offTicks = new ArrayList<>();
+        final InboundMarketDataDecoder nickels = new InboundMarketDataDecoder(
+                PriceGrid.of(Map.of("AAPL", new BigDecimal("0.05"))),
+                (symbol, field, price, ticks) -> offTicks.add(symbol + " " + field + " " + price + " " + ticks));
+
+        final MarketDataEvent event = decodeWith(nickels, "55=AAPL|268=1|269=0|270=100.26|271=300|", true);
+
+        assertThat(event.bids()).containsExactly(new DepthLevel(2005, 300));
+        assertThat(offTicks).containsExactly("AAPL MDEntryPx (270) 100.26 2005");
+    }
+
+    @Test
+    void shouldRejectPricesForAnInstrumentWithoutATick() {
+        final InboundMarketDataDecoder none =
+                new InboundMarketDataDecoder(PriceGrid.NONE, PriceGrid.OffTickListener.IGNORE);
+
+        assertThatThrownBy(() -> decodeWith(none, "55=AAPL|268=1|269=0|270=100|271=300|", true))
                 .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("fractional");
+                .hasMessageContaining("no tick is known for AAPL");
     }
 
     @Test
@@ -322,6 +357,12 @@ final class InboundMarketDataDecoderTest {
     private MarketDataEvent incremental(final String body, final long deliveredAt) {
         final DirectBuffer buffer = buffer(String.format(HEADER, "X") + body + TRAILER);
         return decoder.decode(buffer, 0, buffer.capacity(), false, deliveredAt);
+    }
+
+    private static MarketDataEvent decodeWith(final InboundMarketDataDecoder with, final String body,
+                                              final boolean snapshot) {
+        final DirectBuffer buffer = buffer(String.format(HEADER, snapshot ? "W" : "X") + body + TRAILER);
+        return with.decode(buffer, 0, buffer.capacity(), snapshot, 1L);
     }
 
     private static DirectBuffer buffer(final String pipeDelimited) {

@@ -31,6 +31,7 @@ The `MarketConnector` is a per-agent facade over an Artio `Session` (or pair of 
 | How are sessions registered with the single per-JVM FixLibrary? | The kernel-managed `MarketConnectorRegistry` creates each session as the agent registers; the `FixLibrary` is lazily started on first registration | Single-flight `FixLibrary` boot. `FixLibrary` accepts new sessions at any time after start, so we don't need to know agent count up front. |
 | What is the `MarketConnectorState` aggregate function? | All sessions `LOGGED_ON` → `READY`; any session not `LOGGED_ON` → `DEGRADED`; explicit `disconnect()` → `STOPPING` → `STOPPED`; reconnect attempts exhausted → `FAILED` | Mirrors the agent's lifecycle state observation pattern from ADR-004. |
 | Are inbound events delivered with simulated-time arrival or wall-clock arrival? | Simulated time at the moment the connector enqueues into the mailbox | The kernel's `Scheduler.currentTime()` is the canonical time source; the connector reads it at enqueue time so the event's `deliveredAt` matches the simulator's notion of "when did this arrive at the process". |
+| Prices on the wire: tick counts or decimals? | Decimals in the instrument's price unit, as venues take them; whole ticks inside the simulator (R-21, T-0086) | Decided with the user on 2026-10-27: the simulator follows existing venues' conventions. Until T-0086 the wire carried tick counts, which only a market configured by the simulator would take. The agents keep whole ticks, so no agent, report, or parameter changed; the connector converts at its edge from each instrument's tick (`PriceGrid`), exactly, as `ticks × tick` digits at the tick's scale. A price read back off the tick is taken at the nearest tick, counted and logged, rather than dropping the report: a dropped fill would leave the agent's position wrong. |
 
 ## Implementation Approach
 
@@ -92,6 +93,8 @@ The connector implements Artio's `SessionHandler` interface. On each callback:
 `OrderCancelReject` is decoded with the generated `OrderCancelRejectDecoder`. The handler resets `ExecutionReportDecoder` and `OrderCancelRejectDecoder` before every decode: Artio decoders keep optional-field flags across calls, so without the reset an `OrigClOrdID`, `LastQty`, or `Text` from one report would appear on the next report that omits it.
 
 #### Execution-report numbers
+
+Since T-0086 `LastPx` is a price and is read on the instrument's tick by `PriceGrid.Tick.ticks` (R-21); what follows holds for the three quantities, and held for `LastPx` until then.
 
 `LeavesQty`, `CumQty`, `LastQty`, and `LastPx` come out of the generated decoder as Artio `DecimalFloat`s: digits (`value()`) and a scale. `FixDecimals.wholeNumber` turns one into a `long`, dividing the digits by ten for each place of scale and throwing if a digit it would discard is not zero, or if the field is absent or not a number (R-16). The throw lands in the handler's existing `catch`, which counts the decode failure and logs the raw message at ERROR. `InboundMarketDataDecoder` uses the same method for `MDEntryPx` and `MDEntrySize`, where the check was first written.
 

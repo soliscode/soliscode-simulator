@@ -26,6 +26,7 @@ import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunner;
 import com.soliscode.simulator.app.StopSignal;
+import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.app.market.MarketProcess;
 import com.soliscode.simulator.app.market.MarketSettings;
 import com.soliscode.simulator.app.orchestrator.BundleRun;
@@ -279,6 +280,9 @@ public final class RunService implements AutoCloseable {
             }
         } catch (final IOException e) {
             problems.add(Bundle.MARKET + ": cannot be read: " + e.getMessage());
+        }
+        if (bundle.deployment().launch() != null) {
+            MarketConfiguration.tickRefusals(bundle.scenario()).forEach(r -> problems.add(Bundle.SCENARIO + ": " + r));
         }
         return problems.isEmpty() ? bundle : null;
     }

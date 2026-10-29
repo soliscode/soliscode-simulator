@@ -1,7 +1,10 @@
 package com.soliscode.simulator.connector;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -61,23 +64,31 @@ final class ArtioInboundSessionHandlerExecutionReportTest {
 
     private CapturingMailboxSink mailbox;
     private final AtomicInteger decodeFailures = new AtomicInteger();
+    private final List<String> offTicks = new ArrayList<>();
+    private ArtioMarketConnector connector;
     private ArtioInboundSessionHandler handler;
     private Session session;
 
     @BeforeEach
     void setUp() {
         mailbox = new CapturingMailboxSink();
-        final ArtioMarketConnector connector = new ArtioMarketConnector(
+        connector = new ArtioMarketConnector(
                 AGENT, new FakeKernelHandle(1_000L), mailbox,
                 new StubSessionSender("AGENT01.OE"), new StubSessionSender("AGENT01.MD"));
-        handler = new ArtioInboundSessionHandler(
+        handler = handlerOn(TestPrices.UNIT);
+        session = Mockito.mock(Session.class);
+        Mockito.when(session.id()).thenReturn(OE_SESSION_ID);
+    }
+
+    private ArtioInboundSessionHandler handlerOn(final PriceGrid prices) {
+        return new ArtioInboundSessionHandler(
                 id -> id == OE_SESSION_ID ? connector : null,
                 id -> { },
                 decodeFailures::incrementAndGet,
                 new InboundSequence(),
-                () -> { });
-        session = Mockito.mock(Session.class);
-        Mockito.when(session.id()).thenReturn(OE_SESSION_ID);
+                () -> { },
+                prices,
+                (symbol, field, price, ticks) -> offTicks.add(symbol + " " + field + " " + price + " " + ticks));
     }
 
     // ---- what Artio's decoder yields --------------------------------------
@@ -132,8 +143,8 @@ final class ArtioInboundSessionHandlerExecutionReportTest {
     }
 
     @ParameterizedTest
-    @EnumSource(Field.class)
-    void aFractionalValueFailsTheReportAndIsNotDelivered(final Field field) {
+    @EnumSource(value = Field.class, names = "LAST_PX", mode = EnumSource.Mode.EXCLUDE)
+    void aFractionalQuantityFailsTheReportAndIsNotDelivered(final Field field) {
         final Action action = deliver(report(field, "100.5"));
 
         assertThat(action).as("the poll thread carries on").isEqualTo(Action.CONTINUE);
@@ -159,10 +170,54 @@ final class ArtioInboundSessionHandlerExecutionReportTest {
     }
 
     @Test
-    void oneFractionalFieldAmongWholeOnesFailsTheWholeReport() {
-        deliver(body("151=60.0|14=40|32=40.00|31=101.50|"));
+    void oneFractionalQuantityAmongWholeOnesFailsTheWholeReport() {
+        deliver(body("151=60.0|14=40|32=40.50|31=101.000|"));
 
         assertThat(executionReports()).isEmpty();
+        assertThat(decodeFailures.get()).isEqualTo(1);
+    }
+
+    /** The decimal price, as venues send it, read back into ticks of the instrument's tick (T-0086). */
+    @ParameterizedTest
+    @CsvSource({
+        "0.01,       265.01,    26501",
+        "0.01,       265.010,   26501",
+        "0.05,       20.05,     401",
+        "0.00390625, 99.515625, 25476",
+        "0.00390625, 99.5,      25472",
+        "5,          125,       25"
+    })
+    void aDecimalLastPriceIsReadInTicksOfTheInstrumentsTick(final String tick, final String lastPx, final long ticks) {
+        handler = handlerOn(PriceGrid.of(Map.of("AAPL", new BigDecimal(tick))));
+
+        deliver(body("151=60|14=40|32=40|31=" + lastPx + "|"));
+
+        assertThat(onlyReport().lastPriceTicks()).isEqualTo(ticks);
+        assertThat(offTicks).isEmpty();
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void aLastPriceOffTheTickIsTakenAtTheNearestTickAndReported() {
+        handler = handlerOn(PriceGrid.of(Map.of("AAPL", new BigDecimal("0.05"))));
+
+        deliver(body("151=60|14=40|32=40|31=20.07|"));
+        deliver(body("151=60|14=40|32=40|31=20.075|"));
+
+        assertThat(executionReports()).extracting(ExecutionReportEvent::lastPriceTicks).containsExactly(401L, 402L);
+        assertThat(offTicks).containsExactly("AAPL LastPx (31) 20.07 401", "AAPL LastPx (31) 20.075 402");
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void aReportForAnInstrumentWithoutATickReadsOnlyAZeroPrice() {
+        handler = handlerOn(PriceGrid.NONE);
+
+        deliver(body("151=0|14=0|32=0|31=0|"));
+        assertThat(onlyReport().lastPriceTicks()).isZero();
+
+        deliver(body("151=0|14=1|32=1|31=101|"));
+        assertThat(executionReports()).as("a price it cannot read is not delivered").hasSize(1);
         assertThat(decodeFailures.get()).isEqualTo(1);
     }
 

@@ -7,10 +7,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * Outbound order request. Submitted via {@link MarketConnector#submit}.
  *
- * <p>Prices are expressed as long-valued ticks (multiplied by the
- * instrument's tick size) to avoid floating-point arithmetic on the
- * trading path. The connector translates ticks to FIX tag-44 (Price)
- * by multiplying with the instrument's tick-size factor at encode time.
+ * <p>Prices are whole numbers of the instrument's ticks, to avoid
+ * floating-point arithmetic on the trading path. The connector sends
+ * FIX tag 44 (Price) as a market takes it, the decimal the ticks times
+ * the instrument's tick make, exactly (T-0086).
  *
  * <p>{@code limitPriceTicks} is ignored for {@link OrderType#MARKET}.
  *

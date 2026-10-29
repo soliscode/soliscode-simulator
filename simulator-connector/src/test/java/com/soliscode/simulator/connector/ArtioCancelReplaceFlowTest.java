@@ -74,7 +74,9 @@ final class ArtioCancelReplaceFlowTest {
                 id -> { },
                 decodeFailures::incrementAndGet,
                 new InboundSequence(),
-                () -> { });
+                () -> { },
+                TestPrices.UNIT,
+                PriceGrid.OffTickListener.IGNORE);
         oeSession = Mockito.mock(Session.class);
         Mockito.when(oeSession.id()).thenReturn(OE_SESSION_ID);
     }

@@ -1,5 +1,6 @@
 package com.soliscode.simulator.connector;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -40,6 +41,12 @@ import uk.co.real_logic.artio.session.Session;
  * with another agent's send, and corrupts the publication's shared
  * encoder (T-0025). The lock also covers this sender's own encoders.
  *
+ * <p>Prices: an order's limit price, a whole number of ticks, is sent
+ * as venues take it, a decimal in the instrument's price unit, from the
+ * {@link PriceGrid} supplied at construction (T-0086). An order for an
+ * instrument the grid does not list is refused with a {@link
+ * PriceGrid.UnpricedException}, and nothing is sent.
+ *
  * <p>Note on {@code transactTime}: FIX 4.4 expects the UTC timestamp
  * formatted as {@code YYYYMMDD-HH:MM:SS.sss}. It is the JVM's wall clock
  * at encode time plus the market's clock offset, so that a market whose
@@ -53,6 +60,8 @@ public final class ArtioSessionSender implements SessionSender {
             DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioSessionSender.class);
+    private static final PriceGrid.Tick CHECK_TICK =
+            PriceGrid.Tick.of(ArtioMarketConnector.CHECK_SYMBOL, BigDecimal.ONE);
 
     /** Replaced by {@link #rebind} when the session is re-established after a drop. */
     private volatile Session session;
@@ -60,6 +69,7 @@ public final class ArtioSessionSender implements SessionSender {
     private final Lock libraryLock;
     private final LibraryLockTimes lockTimes;
     private final Duration venueClockOffset;
+    private final PriceGrid prices;
 
     // Pre-allocated encoders. Reused across calls; reset before each populate.
     private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
@@ -76,22 +86,25 @@ public final class ArtioSessionSender implements SessionSender {
      *                       invokes handlers that may send
      */
     public ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg) {
-        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes(), Duration.ZERO);
+        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes(), Duration.ZERO, PriceGrid.NONE);
     }
 
     /**
      * As the three-argument constructor, counting each send's wait for
      * the lock and its time holding it in {@code lockTimesArg} (T-0062),
-     * and stamping orders {@code venueClockOffsetArg} ahead of this
-     * machine's clock (T-0080).
+     * stamping orders {@code venueClockOffsetArg} ahead of this
+     * machine's clock (T-0080), and pricing them on {@code pricesArg}'s
+     * ticks (T-0086).
      */
     ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg,
-                       final LibraryLockTimes lockTimesArg, final Duration venueClockOffsetArg) {
+                       final LibraryLockTimes lockTimesArg, final Duration venueClockOffsetArg,
+                       final PriceGrid pricesArg) {
         this.session = Objects.requireNonNull(sessionArg, "session");
         this.compId = Objects.requireNonNull(compIdArg, "compId");
         this.libraryLock = Objects.requireNonNull(libraryLockArg, "libraryLock");
         this.lockTimes = Objects.requireNonNull(lockTimesArg, "lockTimes");
         this.venueClockOffset = Objects.requireNonNull(venueClockOffsetArg, "venueClockOffset");
+        this.prices = Objects.requireNonNull(pricesArg, "prices");
     }
 
     @Override
@@ -137,7 +150,7 @@ public final class ArtioSessionSender implements SessionSender {
     private Encoder encode(final FixOutboundMessage message) {
         return switch (message) {
             case FixOutboundMessage.NewOrder n -> {
-                populateNewOrder(newOrderEncoder, n, nowFixTimestamp());
+                populateNewOrder(newOrderEncoder, n, nowFixTimestamp(), prices);
                 yield newOrderEncoder;
             }
             case FixOutboundMessage.OrderCancel c -> {
@@ -145,7 +158,7 @@ public final class ArtioSessionSender implements SessionSender {
                 yield cancelEncoder;
             }
             case FixOutboundMessage.OrderCancelReplaceRequest r -> {
-                populateCancelReplace(replaceEncoder, r, nowFixTimestamp());
+                populateCancelReplace(replaceEncoder, r, nowFixTimestamp(), prices);
                 yield replaceEncoder;
             }
             case FixOutboundMessage.MarketDataRequest m -> {
@@ -238,7 +251,8 @@ public final class ArtioSessionSender implements SessionSender {
 
     static void populateNewOrder(final NewOrderSingleEncoder encoder,
                                  final FixOutboundMessage.NewOrder n,
-                                 final byte[] transactTime) {
+                                 final byte[] transactTime,
+                                 final PriceGrid prices) {
         encoder.reset();
         encoder.clOrdID(n.clOrdId().value())
                 .side(n.side().wireValue())
@@ -251,12 +265,9 @@ public final class ArtioSessionSender implements SessionSender {
         encoder.orderQtyData().orderQty(n.quantity(), 0);
 
         if (n.type() != OrderType.MARKET) {
-            // limitPriceTicks is the wire-level integer price; the
-            // instrument's tick-size factor lives outside the connector
-            // and is the agent's responsibility to apply. Scale 0 here
-            // means "use the value as-is on the wire" — for a real-money
-            // FIX run we'd negotiate the scale per instrument.
-            encoder.price(n.limitPriceTicks(), 0);
+            // The decimal price, as venues take it: the ticks times the instrument's tick, exactly.
+            final PriceGrid.Tick tick = tickOf(prices, n.instrument());
+            encoder.price(tick.priceDigits(n.limitPriceTicks()), tick.scale());
         }
 
         final String account = n.account();
@@ -280,7 +291,8 @@ public final class ArtioSessionSender implements SessionSender {
 
     static void populateCancelReplace(final OrderCancelReplaceRequestEncoder encoder,
                                       final FixOutboundMessage.OrderCancelReplaceRequest r,
-                                      final byte[] transactTime) {
+                                      final byte[] transactTime,
+                                      final PriceGrid prices) {
         encoder.reset();
         encoder.clOrdID(r.clOrdId().value())
                 .origClOrdID(r.origClOrdId().value())
@@ -293,9 +305,17 @@ public final class ArtioSessionSender implements SessionSender {
         encoder.orderQtyData().orderQty(r.quantity(), 0);
 
         if (r.type() != OrderType.MARKET) {
-            // Same wire-level integer price convention as populateNewOrder.
-            encoder.price(r.limitPriceTicks(), 0);
+            final PriceGrid.Tick tick = tickOf(prices, r.instrument());
+            encoder.price(tick.priceDigits(r.limitPriceTicks()), tick.scale());
         }
+    }
+
+    /**
+     * The instrument's tick. The order-entry check's symbol, which no
+     * market lists, is priced at a tick of one.
+     */
+    private static PriceGrid.Tick tickOf(final PriceGrid prices, final String symbol) {
+        return ArtioMarketConnector.CHECK_SYMBOL.equals(symbol) ? CHECK_TICK : prices.require(symbol);
     }
 
     static void populateMarketDataRequest(final MarketDataRequestEncoder encoder,

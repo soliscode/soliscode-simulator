@@ -217,6 +217,18 @@ final class ArtioMarketConnectorTest {
     }
 
     @Test
+    void shouldRefuseAnOrderItCannotPriceAsTheCallersErrorNotTheTransports() {
+        bringConnectorToReady();
+        oe.setSendFailure(new PriceGrid.UnpricedException("IBM"));
+        final Order order = new Order("IBM", Side.BUY, OrderType.LIMIT, TimeInForce.DAY, 100, 19000, null);
+
+        assertThatThrownBy(() -> connector.submit(order))
+                .isInstanceOf(PriceGrid.UnpricedException.class)
+                .hasMessageContaining("IBM");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
     void shouldSurfaceTransportFailureOnCancelAndSubscribe() {
         bringConnectorToReady();
         oe.setSendFailure(new IllegalStateException("oe down"));

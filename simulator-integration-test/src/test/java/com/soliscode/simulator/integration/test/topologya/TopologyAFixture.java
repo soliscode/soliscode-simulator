@@ -3,6 +3,7 @@ package com.soliscode.simulator.integration.test.topologya;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,6 +42,7 @@ import com.soliscode.simulator.app.LocalScenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
+import com.soliscode.simulator.connector.PriceGrid;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
@@ -67,6 +69,19 @@ final class TopologyAFixture implements AutoCloseable {
     static final String SECOND_INSTRUMENT = "MSFT";
     /** Id of the firm that owns {@code SIM_AGENT1}'s order-entry session in the fixture YAML. */
     static final int AGENT1_FIRM_ID = 10;
+    /** The fixture YAML's instrument on a tick of 0.05. */
+    static final String NICKEL_INSTRUMENT = "NICKEL";
+    /** The fixture YAML's instrument on a tick of 1/256. */
+    static final String BOND_INSTRUMENT = "BOND";
+    /**
+     * Each instrument's tick, as the fixture YAML gives the market, by which the fixture's connectors
+     * send and read prices as decimals (T-0086), unless a test's bootstrap configuration gives its own.
+     */
+    static final PriceGrid PRICES = PriceGrid.of(Map.of(
+            INSTRUMENT, new BigDecimal("0.01"),
+            SECOND_INSTRUMENT, new BigDecimal("0.01"),
+            NICKEL_INSTRUMENT, new BigDecimal("0.05"),
+            BOND_INSTRUMENT, new BigDecimal("0.00390625")));
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
     /// What the embedded market's clock reads when the market starts: a Monday, mid-session
@@ -182,7 +197,8 @@ final class TopologyAFixture implements AutoCloseable {
         final int oePort = Integer.parseInt(ready.get("order-entry-port"));
         final int mdPort = Integer.parseInt(ready.get("market-data-port"));
         LOG.info("Topology A fixture: OE port={} MD port={} DC port={}", oePort, mdPort, ready.get("drop-copy-port"));
-        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(bootstrapConfig);
+        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
+                bootstrapConfig.prices().size() == 0 ? bootstrapConfig.withPrices(PRICES) : bootstrapConfig);
         try {
             return new TopologyAFixture(market, bootstrap, oePort, mdPort, venue);
         } catch (final RuntimeException e) {
@@ -465,6 +481,11 @@ final class TopologyAFixture implements AutoCloseable {
 
     long inboundDecodeFailures() {
         return bootstrap.inboundDecodeFailures();
+    }
+
+    /** Prices read back that were not on their instrument's tick (T-0086). */
+    long inboundOffTickPrices() {
+        return bootstrap.inboundOffTickPrices();
     }
 
     /** Register an agent with the kernel; it is stopped again by {@link #close}. */

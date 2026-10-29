@@ -862,6 +862,9 @@ public final class ArtioMarketConnector implements MarketConnector {
         final boolean accepted;
         try {
             accepted = session.send(msg);
+        } catch (final PriceGrid.UnpricedException e) {
+            // An order for an instrument the connector has no tick for: the caller's error, not the transport's.
+            throw e;
         } catch (final RuntimeException e) {
             LOG.error("Connector for agent {}: {} not sent, transport failure on {} session",
                     agentId, msg.getClass().getSimpleName(), sessionName, e);

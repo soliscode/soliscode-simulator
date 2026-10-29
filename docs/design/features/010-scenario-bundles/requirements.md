@@ -83,7 +83,7 @@ A fourth form, `{ per_instrument: { AAPL: 3, MSFT: 5 } }`, gives each instrument
 ```yaml
 market:
   launch:
-    release: 0.1.23          # or jar: <path to the market's executable jar>
+    release: 0.1.24          # or jar: <path to the market's executable jar>
     settings: market.yaml
     ready_timeout: 60s
 ```
@@ -98,7 +98,7 @@ The market must be told the instruments it lists and the FIX sessions it accepts
 
 So the two sides cannot disagree about an instrument, a tick size, or a session name. `market.yaml` may not itself list instruments or sessions: a bundle that does is refused, because there would then be two sources for one fact.
 
-What the derived configuration looks like is the market's format, not this project's. It is confined to one class, and a change of the market's format is a change to that class.
+What the derived configuration looks like is the market's format, not this project's. It is confined to one class, and a change of the market's format is a change to that class. Each instrument's tick is given to the market as the scenario writes it, a decimal, and the same tick is the one the connector prices orders on (T-0086, F-003 R-21); a tick the launched release cannot hold, one with more than the 9 decimals 0.1.24 holds prices to, is refused by `validate` and `up`, naming the instrument.
 
 Two more things are derived (T-0080). Settings a bundle wants on every instrument, such as a trading schedule or a price band, go in `market.yaml`'s `each-instrument:` part, in the market's own keys, and the simulator writes them into each instrument it lists; they may not set what the simulator derives from the scenario. A bundle that moves the market's clock, with `market.clock.start` or `offset`, gets the clock's anchor from the simulator, the moment it starts the market, so that the simulator knows how far the market's time is from the machine's and stamps its orders in the market's time; its rate must be 1, as the simulator's time runs at the machine's speed. [api-contracts.md](../../system/api-contracts.md) 5.4 and 5.5 have the rules.
 

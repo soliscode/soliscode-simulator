@@ -1,5 +1,5 @@
 # Settings for the market NYSE Mini runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.23),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.24),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the
@@ -131,7 +131,6 @@ market:
     # Also the venue's limit on resting orders (pre-trade.max-venue-resting-orders).
     order-state-pool-size: 100000
     peg:
-      default-tick-size: 1
       enabled: false
       non-continuous-phase-action: "HOLD_DORMANT"
       offset-mode: "NO_OFFSET"
@@ -174,6 +173,10 @@ market:
   # A maker rests two orders on each of 100 symbols: 2000 per session. 0 is no limit, here per firm and
   # on how far ahead a good-till-date order may expire.
   pre-trade:
+    # A market order with no price to count it at against the notional limits is refused (release 0.1.24,
+    # its default). The agents send none, and the limits are off.
+    market-order-notional:
+      no-reference: "REJECT"
     max-firm-resting-orders: 0
     max-gtd-days: 0
     max-resting-orders: 2000
@@ -221,17 +224,18 @@ market:
       min-dealers: 1
       timer-seconds: 15
     selection-timeout-seconds: 10
-  # Out of the way: they are not part of this scenario. (0 also means no limit; a figure no run reaches
-  # says the same without depending on that.)
+  # Off (0, release 0.1.24's default): the limits are not part of the scenario. Set high instead, a
+  # limit still applies, and the market then refuses a market order before the first trade, with no
+  # price to count it at (the market's T-0323).
   risk:
-    max-daily-notional: 4000000000000000000
-    max-daily-qty: 4000000000000000000
-    max-firm-open-exposure: 4000000000000000000
-    max-gross-position: 4000000000000000000
-    max-net-long-position: 4000000000000000000
-    max-net-short-position: 4000000000000000000
-    max-open-exposure: 4000000000000000000
-    max-order-notional: 4000000000000000000
+    max-daily-notional: 0
+    max-daily-qty: 0
+    max-firm-open-exposure: 0
+    max-gross-position: 0
+    max-net-long-position: 0
+    max-net-short-position: 0
+    max-open-exposure: 0
+    max-order-notional: 0
   # Bound, but read by nothing in this release (the market's T-0279).
   sequencer:
     backoff-initial-ms: 0
@@ -276,7 +280,13 @@ market:
     trading-days: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
   # A trading day, in New York time: each instrument's times are under each-instrument: below.
   trading-schedule:
+    # NYSE's day (release 0.1.24's keys, at their defaults): an opening and a closing auction, and a session
+    # within one calendar day. In the break after the close the market takes orders to rest until the open,
+    # as it did before the release.
+    auctions: "ALL"
+    break-state: "PRE_OPEN"
     mode: "DAILY"
+    opens-previous-day: false
     timezone: "America/New_York"
   # The market stays shut to every order until it is told it is open, which a daily schedule does only at
   # the first instrument's open (09:30); opened as it starts, it takes orders for the pre-open from 09:25.
@@ -342,6 +352,7 @@ left-out:
   market.market-data.sink.type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.market-data.slots.*: "Read only when market.market-data.slots.etcd-endpoints is set: a market-data layer scaled out across processes, which this market does not have."
   market.matching.market-order-collar.width-bps: "Read only when market-order price protection is COLLAR; it is NONE."
+  market.matching.peg.default-tick-size: "Retired in release 0.1.24, which refuses it: a peg order uses its instrument's tick."
   market.matching.peg.enabled-types: "Read only when market.matching.peg.enabled is true; it is false."
   market.matching.peg.reprice-cascade-depth-limit: "Read only when market.matching.peg.enabled is true."
   market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."

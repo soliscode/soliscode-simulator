@@ -1,6 +1,7 @@
 package com.soliscode.simulator.connector;
 
 import java.io.File;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -146,6 +148,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
     private final LongAdder inboundDecodeFailures = new LongAdder();
     private final LongAdder inboundDuplicates = new LongAdder();
+    private final LongAdder inboundOffTickPrices = new LongAdder();
+    /** The instruments and fields a price off the tick has been logged for, each once. */
+    private final Set<String> offTickLogged = ConcurrentHashMap.newKeySet();
     /** What each session name has taken in from the market, kept across its reconnects (T-0082). */
     private final Map<String, InboundSequence> inboundSequences = new ConcurrentHashMap<>();
     private final LibraryLockTimes lockTimes = new LibraryLockTimes();
@@ -296,7 +301,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private ArtioSessionSender logOn(final Library library, final String compId, final SessionEndpoint endpoint,
                                      final List<ArtioSessionSender> loggedOn) {
         final ArtioSessionSender sender = new ArtioSessionSender(initiate(library, compId, endpoint, null), compId,
-                library.lock, lockTimes, config.venueClockOffset());
+                library.lock, lockTimes, config.venueClockOffset(), config.prices());
         loggedOn.add(sender);
         return sender;
     }
@@ -373,6 +378,25 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      */
     public long inboundDuplicates() {
         return inboundDuplicates.sum();
+    }
+
+    /**
+     * Number of prices read, across all sessions, that were not a whole
+     * number of their instrument's ticks and were taken at the nearest
+     * tick (T-0086). A market on the scenario's ticks sends none; the
+     * first for each instrument and field is logged.
+     */
+    public long inboundOffTickPrices() {
+        return inboundOffTickPrices.sum();
+    }
+
+    private void onOffTick(final String symbol, final String field, final BigDecimal price, final long ticks) {
+        inboundOffTickPrices.increment();
+        if (offTickLogged.add(symbol + ' ' + field)) {
+            LOG.warn("{} {} of {} is not a whole number of the instrument's ticks; taken as {} ticks. "
+                    + "Later ones for this instrument and field are counted, not logged", symbol, field,
+                    price.toPlainString(), ticks);
+        }
     }
 
     /**
@@ -764,7 +788,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                 inboundDecodeFailures::increment,
                                 inboundSequences.computeIfAbsent(
                                         session.compositeKey().localCompId(), name -> new InboundSequence()),
-                                inboundDuplicates::increment));
+                                inboundDuplicates::increment,
+                                config.prices(),
+                                this::onOffTick));
         // Numbered, not left to Artio, which draws an id at random for each library.
         libCfg.libraryId(index + 1);
         libCfg.libraryName("simulator-" + index);
@@ -1135,6 +1161,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      *                        machine's, zero for a market on the machine's
      *                        time; orders are stamped in the market's
      *                        time (T-0080)
+     * @param prices          each instrument's tick, by which prices are
+     *                        sent and read as decimals (T-0086); an
+     *                        instrument it does not list cannot be priced
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
@@ -1148,7 +1177,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             int heartbeatIntervalSeconds,
             long logoutTimeoutNanos,
             int libraries,
-            Duration venueClockOffset) {
+            Duration venueClockOffset,
+            PriceGrid prices) {
 
         public BootstrapConfig {
             if (engineLogDir != null) {
@@ -1186,6 +1216,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                         "libraries must be between 1 and " + MAX_LIBRARIES + ", was: " + libraries);
             }
             Objects.requireNonNull(venueClockOffset, "venueClockOffset");
+            Objects.requireNonNull(prices, "prices");
         }
 
         /**
@@ -1200,70 +1231,71 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
                     ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults(),
                     OrderEntryConfirmPolicy.defaults(), SubscriptionRequestMode.PER_INSTRUMENT,
-                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS, DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES, Duration.ZERO);
+                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS, DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES, Duration.ZERO,
+                    PriceGrid.NONE);
         }
 
         /** This configuration with a different heartbeat interval, proposed as {@code HeartBtInt} at logon. */
         public BootstrapConfig withHeartbeatIntervalSeconds(final int seconds) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    seconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    seconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different wait for the market's answer to a {@code Logout}. */
         public BootstrapConfig withLogoutTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, nanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, nanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different wait for a logon to complete. */
         public BootstrapConfig withLogonTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, nanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with the engine's log files in a directory of the caller's. */
         public BootstrapConfig withEngineLogDir(final Path directory) {
             return new BootstrapConfig(directory, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different reconnect policy; {@code null} disables reconnect. */
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     policy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different subscription-confirmation policy. */
         public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, policy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different check of order entry after each logon. */
         public BootstrapConfig withOrderEntryConfirmPolicy(final OrderEntryConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, policy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different subscription request mode. */
         public BootstrapConfig withSubscriptionRequestMode(final SubscriptionRequestMode mode) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, mode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, prices);
         }
 
         /** This configuration with a different number of FixLibraries, each with its own lock and poll thread. */
         public BootstrapConfig withLibraries(final int count) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, count, venueClockOffset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, count, venueClockOffset, prices);
         }
 
         /**
@@ -1274,7 +1306,14 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withVenueClockOffset(final Duration offset) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, offset);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, offset, prices);
+        }
+
+        /** This configuration pricing orders and reading prices on {@code grid}'s ticks. */
+        public BootstrapConfig withPrices(final PriceGrid grid) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClockOffset, grid);
         }
     }
 }

@@ -237,7 +237,7 @@ public final class SimulatorCli {
                     .withReport(runReport(arguments, scenario))
                     .withUnreachableLimitNanos(deployment.unreachableLimitNanos());
             final RunSummary summary = new ScenarioRunner(options)
-                    .run(scenario, markets.apply(ArtioMarketLink.Address.of(deployment)), stop);
+                    .run(scenario, markets.apply(ArtioMarketLink.Address.of(deployment, scenario)), stop);
             out.print(summary.describe());
             return EXIT_OK;
         } catch (final ScenarioRunException e) {
@@ -288,9 +288,14 @@ public final class SimulatorCli {
             err.println(directory + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
             return null;
         }
-        if (!refusals.isEmpty()) {
-            err.println(directory + ": " + refusals.size() + " problem" + (refusals.size() == 1 ? "" : "s"));
-            refusals.forEach(refusal -> err.println("  " + Bundle.MARKET + ": " + refusal));
+        final List<String> problems = new ArrayList<>();
+        refusals.forEach(refusal -> problems.add(Bundle.MARKET + ": " + refusal));
+        if (bundle.deployment().launch() != null) {
+            MarketConfiguration.tickRefusals(bundle.scenario()).forEach(r -> problems.add(Bundle.SCENARIO + ": " + r));
+        }
+        if (!problems.isEmpty()) {
+            err.println(directory + ": " + problems.size() + " problem" + (problems.size() == 1 ? "" : "s"));
+            problems.forEach(problem -> err.println("  " + problem));
             return null;
         }
         return bundle;

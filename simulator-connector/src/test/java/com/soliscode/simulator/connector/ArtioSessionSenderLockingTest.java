@@ -49,7 +49,8 @@ final class ArtioSessionSenderLockingTest {
     void setUp() {
         lock = new ReentrantLock(true);
         session = Mockito.mock(Session.class);
-        sender = new ArtioSessionSender(session, "AGENT01.OE", lock);
+        sender = new ArtioSessionSender(session, "AGENT01.OE", lock, new LibraryLockTimes(), Duration.ZERO,
+                TestPrices.UNIT);
     }
 
     @Test
@@ -70,7 +71,8 @@ final class ArtioSessionSenderLockingTest {
     void shouldStampOrdersInTheMarketsTimeWhenItsClockIsOffset() {
         final Duration offset = Duration.ofHours(-8).plusMinutes(-44);
         final ArtioSessionSender offsetSender =
-                new ArtioSessionSender(session, "AGENT01.OE", lock, new LibraryLockTimes(), offset);
+                new ArtioSessionSender(session, "AGENT01.OE", lock, new LibraryLockTimes(), offset,
+                        TestPrices.UNIT);
         final String[] sent = new String[1];
         Mockito.when(session.trySend(ArgumentMatchers.any(Encoder.class))).thenAnswer(invocation -> {
             sent[0] = invocation.getArgument(0).toString();

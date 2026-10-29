@@ -35,6 +35,7 @@ Decided with the user on 2026-10-26 (T-0084): tasks are issues in [`soliscode/so
 - **One branch per task**, `T-####-<kebab-slug>` off `main`, made before the first edit, design-only tasks included, never reused. Sub-tasks tracked in the session stay on it. Only `main` is pushed (`git push origin main`).
 - **Ship the whole acceptance list.** Don't split a filed task, defer listed work to a follow-up, call it out of scope, or close with a box unticked. If it looks too large for one session, say so before starting and ask. A regression the work exposes is fixed in the task.
 - Decisions that are the user's go to the user, with a recommended option.
+- **What the simulator finds in the market** (bugs, and what it needs the market to add) is filed as an issue in the market's project, [`soliscode/soliscode-market`](https://gitlab.com/soliscode/soliscode-market/-/issues), in its form: labels `workflow::planned`, `fix` for a bug, and the `component:C-*` it touches; a "Found in:" line naming the simulator's task; evidence and an acceptance list; then the title prefixed `T-<IID padded to 4>:`. Decided with the user on 2026-10-29. `docs/design/features/010-scenario-bundles/market-requests.md` keeps M-1 to M-20 as the record and takes no new items; a doc that needs to cite one links the market's issue.
 
 ## Build and test
 
@@ -49,7 +50,7 @@ mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=Class -Dsuref
 mvn -pl <module> checkstyle:check@validate
 ```
 
-- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.23 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
+- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.24 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
 - `simulator-admin-ui` builds against a release of the webui framework (`webui.version`, 0.1.1), never a checkout, from `~/.soliscode/maven-repo` through a `webui-release` profile in `~/.m2/settings.xml`. `AdminUiBrowserTest` drives it in headless Chrome and needs ports 8090 and 4174 free. build-and-test.md, "The webui framework", says how to move to a new release.
 - Measure performance with `-Djacoco.skip=true`: the coverage agent makes the simulator and the embedded market about three times slower.
 

@@ -49,7 +49,9 @@ final class MarketConfigurationTest {
         assertThat(market.path("instruments")).hasSize(2);
         assertThat(market.path("instruments").get(0).path("symbol").asText()).isEqualTo("AAA");
         assertThat(market.path("instruments").get(1).path("symbol").asText()).isEqualTo("NO");
-        assertThat(market.path("instruments").get(1).path("tick-size").asLong()).isEqualTo(10_000L);
+        assertThat(market.path("instruments").get(1).path("tick").asText()).isEqualTo("0.01");
+        assertThat(market.path("instruments").get(1).path("lowest-price").asText()).isEqualTo("0.01");
+        assertThat(market.path("instruments").get(1).path("highest-price").asText()).isEqualTo("1000000");
         assertThat(market.path("instruments").get(1).path("lot-size").asLong()).isEqualTo(100L);
         assertThat(market.path("instruments").get(1).path("min-qty").asLong()).isEqualTo(100L);
         assertThat(market.path("firms")).hasSize(2);
@@ -218,7 +220,7 @@ final class MarketConfigurationTest {
         for (final JsonNode instrument : instruments) {
             assertThat(instrument.path("schedule").path("open-time").asText()).isEqualTo("09:30:01");
             assertThat(instrument.path("price-band").path("width-bps").asInt()).isEqualTo(500);
-            assertThat(instrument.path("tick-size").asLong()).isEqualTo(10_000L);
+            assertThat(instrument.path("tick").asText()).isEqualTo("0.01");
         }
         assertThat(instruments.get(0).path("symbol").asText()).isEqualTo("AAA");
     }
@@ -232,6 +234,58 @@ final class MarketConfigurationTest {
                                 + "remove it");
         assertThat(MarketConfiguration.refusals("each-instrument: [ schedule ]\n"))
                 .containsExactly("each-instrument: must be a mapping of the market's settings for an instrument");
+    }
+
+    /** Each instrument's prices as the market takes them (release 0.1.24): decimal strings of its tick, as written. */
+    @Test
+    void shouldGiveTheMarketEachInstrumentsTickAsWritten() throws Exception {
+        final Scenario ticks = ScenarioLoader.parse("ticks.yaml", """
+                schema_version: 1
+                scenario: { id: ticks }
+                instruments:
+                  - { id: NICKEL, starting_price: 20.05, tick_size: 0.05 }
+                  - { id: BOND, starting_price: 99.515625, tick_size: 0.00390625 }
+                  - { id: WHOLE, starting_price: 125, tick_size: 5 }
+                populations:
+                  noise:
+                    kind: NoiseAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { wakeup_rate_hz: 1, order_size: 1 }
+                """);
+
+        final JsonNode instruments = YAML.readTree(MarketConfiguration.write(ticks, List.of("AGENT_A"), "VENUE", null,
+                PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
+                .path("market").path("instruments");
+
+        assertThat(instruments.findValuesAsText("tick")).containsExactly("0.05", "0.00390625", "5");
+        assertThat(instruments.findValuesAsText("lowest-price")).containsExactly("0.05", "0.00390625", "5");
+        assertThat(instruments.findValuesAsText("highest-price")).containsExactly("5000000", "390625", "500000000");
+        assertThat(MarketConfiguration.tickRefusals(ticks)).isEmpty();
+    }
+
+    @Test
+    void shouldRefuseATickWithMoreDecimalsThanTheMarketHoldsPricesTo() {
+        final Scenario fine = ScenarioLoader.parse("fine.yaml", """
+                schema_version: 1
+                scenario: { id: fine }
+                instruments:
+                  - { id: OK, starting_price: 1, tick_size: 0.000000001 }
+                  - { id: TOOFINE, starting_price: 1, tick_size: 0.0000000001 }
+                populations:
+                  noise:
+                    kind: NoiseAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { wakeup_rate_hz: 1, order_size: 1 }
+                """);
+
+        assertThat(MarketConfiguration.tickRefusals(fine)).containsExactly(
+                "TOOFINE: its tick_size, 0.0000000001, has more than the 9 decimals the market holds prices to");
+        assertThatThrownBy(() -> MarketConfiguration.write(fine, List.of("AGENT_A"), "VENUE", null, PORTS,
+                Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("TOOFINE");
     }
 
     private static JsonNode write(final String settings) throws Exception {

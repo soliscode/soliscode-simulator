@@ -1,9 +1,13 @@
 package com.soliscode.simulator.connector;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.OrderType;
@@ -21,6 +25,7 @@ import com.soliscode.simulator.connector.codec.decoder.OrderCancelRequestDecoder
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Encode → decode round-trip tests for the static {@code populate*}
@@ -49,7 +54,8 @@ final class ArtioSessionSenderEncodingTest {
                 19000,
                 "ACC1");
 
-        ArtioSessionSender.populateNewOrder(encoder, n, ArtioSessionSender.fixTimestamp(Instant.now()));
+        ArtioSessionSender.populateNewOrder(encoder, n, ArtioSessionSender.fixTimestamp(Instant.now()),
+                TestPrices.UNIT);
         final NewOrderSingleDecoder decoded = roundTrip(encoder, new NewOrderSingleDecoder());
 
         assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-42");
@@ -62,6 +68,53 @@ final class ArtioSessionSenderEncodingTest {
         assertThat(decoded.orderQty().value()).isEqualTo(100L);
         assertThat(decoded.price().value()).isEqualTo(19000L);
         assertThat(decoded.accountAsString()).isEqualTo("ACC1");
+    }
+
+    /** The price goes on the wire as a venue takes it: the ticks times the instrument's tick, exactly (T-0086). */
+    @ParameterizedTest
+    @CsvSource({
+        "0.01,       26501, 265.01",
+        "0.05,       401,   20.05",
+        "0.00390625, 25476, 99.515625",
+        "0.0001,     12345, 1.2345",
+        "5,          25,    125"
+    })
+    void shouldSendTheDecimalPriceOfTheTicks(final String tick, final long ticks, final String price) {
+        final PriceGrid grid = PriceGrid.of(Map.of("UST10Y", new BigDecimal(tick)));
+        final NewOrderSingleEncoder order = new NewOrderSingleEncoder();
+        ArtioSessionSender.populateNewOrder(order, new FixOutboundMessage.NewOrder(new ClOrdId("A-1"), "UST10Y",
+                Side.BUY, OrderType.LIMIT, TimeInForce.DAY, 1_000_000, ticks, null),
+                ArtioSessionSender.fixTimestamp(Instant.now()), grid);
+        final OrderCancelReplaceRequestEncoder replace = new OrderCancelReplaceRequestEncoder();
+        ArtioSessionSender.populateCancelReplace(replace, new FixOutboundMessage.OrderCancelReplaceRequest(
+                new ClOrdId("A-2"), new ClOrdId("A-1"), "UST10Y", Side.BUY, OrderType.LIMIT, 1_000_000, ticks),
+                ArtioSessionSender.fixTimestamp(Instant.now()), grid);
+
+        assertThat(wire(order)).contains("|44=" + price + "|");
+        assertThat(wire(replace)).contains("|44=" + price + "|");
+        final NewOrderSingleDecoder decoded = roundTrip(order, new NewOrderSingleDecoder());
+        assertThat(BigDecimal.valueOf(decoded.price().value(), decoded.price().scale())).isEqualByComparingTo(price);
+    }
+
+    @Test
+    void shouldRefuseToPriceAnInstrumentTheGridDoesNotList() {
+        final FixOutboundMessage.NewOrder n = new FixOutboundMessage.NewOrder(new ClOrdId("A-1"), "IBM",
+                Side.BUY, OrderType.LIMIT, TimeInForce.DAY, 100, 19000, null);
+
+        assertThatThrownBy(() -> ArtioSessionSender.populateNewOrder(new NewOrderSingleEncoder(), n,
+                ArtioSessionSender.fixTimestamp(Instant.now()), TestPrices.UNIT))
+                .isInstanceOf(PriceGrid.UnpricedException.class)
+                .hasMessageContaining("IBM");
+    }
+
+    @Test
+    void shouldPriceTheCheckOfOrderEntryAtATickOfOneWhateverTheGrid() {
+        final NewOrderSingleEncoder encoder = new NewOrderSingleEncoder();
+        ArtioSessionSender.populateNewOrder(encoder, new FixOutboundMessage.NewOrder(new ClOrdId("A-1"),
+                ArtioMarketConnector.CHECK_SYMBOL, Side.BUY, OrderType.LIMIT, TimeInForce.IMMEDIATE_OR_CANCEL, 1, 1,
+                null), ArtioSessionSender.fixTimestamp(Instant.now()), PriceGrid.NONE);
+
+        assertThat(wire(encoder)).contains("|44=1|");
     }
 
     @Test
@@ -77,7 +130,8 @@ final class ArtioSessionSenderEncodingTest {
                 0,
                 null);
 
-        ArtioSessionSender.populateNewOrder(encoder, n, ArtioSessionSender.fixTimestamp(Instant.now()));
+        ArtioSessionSender.populateNewOrder(encoder, n, ArtioSessionSender.fixTimestamp(Instant.now()),
+                TestPrices.UNIT);
         final NewOrderSingleDecoder decoded = roundTrip(encoder, new NewOrderSingleDecoder());
 
         assertThat(decoded.clOrdIDAsString()).isEqualTo("AGENT01-1");
@@ -123,7 +177,8 @@ final class ArtioSessionSenderEncodingTest {
                         250,
                         19050);
 
-        ArtioSessionSender.populateCancelReplace(encoder, r, ArtioSessionSender.fixTimestamp(Instant.now()));
+        ArtioSessionSender.populateCancelReplace(encoder, r, ArtioSessionSender.fixTimestamp(Instant.now()),
+                TestPrices.UNIT);
         final OrderCancelReplaceRequestDecoder decoded =
                 roundTrip(encoder, new OrderCancelReplaceRequestDecoder());
 
@@ -152,7 +207,8 @@ final class ArtioSessionSenderEncodingTest {
                         75,
                         0);
 
-        ArtioSessionSender.populateCancelReplace(encoder, r, ArtioSessionSender.fixTimestamp(Instant.now()));
+        ArtioSessionSender.populateCancelReplace(encoder, r, ArtioSessionSender.fixTimestamp(Instant.now()),
+                TestPrices.UNIT);
         final OrderCancelReplaceRequestDecoder decoded =
                 roundTrip(encoder, new OrderCancelReplaceRequestDecoder());
 
@@ -248,6 +304,15 @@ final class ArtioSessionSenderEncodingTest {
             throw new IllegalStateException("decode reflection failed", e);
         }
         return decoder;
+    }
+
+    /** The message as encoded, with SOH shown as {@code |}. */
+    private static String wire(final uk.co.real_logic.artio.builder.Encoder encoder) {
+        populateTestHeader(encoder);
+        final MutableAsciiBuffer buffer = new MutableAsciiBuffer(new byte[BUFFER_BYTES]);
+        final long result = encoder.encode(buffer, 0);
+        return buffer.getAscii(uk.co.real_logic.artio.builder.Encoder.offset(result),
+                uk.co.real_logic.artio.builder.Encoder.length(result)).replace('\u0001', '|');
     }
 
     private static void populateTestHeader(final uk.co.real_logic.artio.builder.Encoder encoder) {

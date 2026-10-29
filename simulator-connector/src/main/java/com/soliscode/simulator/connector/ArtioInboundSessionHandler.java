@@ -23,6 +23,7 @@ import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRef
 import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
+import uk.co.real_logic.artio.fields.DecimalFloat;
 import uk.co.real_logic.artio.library.OnMessageInfo;
 import uk.co.real_logic.artio.library.SessionHandler;
 import uk.co.real_logic.artio.messages.DisconnectReason;
@@ -87,7 +88,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
     private final OrderCancelRejectDecoder cancelRejectDecoder = new OrderCancelRejectDecoder();
     private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
-    private final InboundMarketDataDecoder mdDecoder = new InboundMarketDataDecoder();
+    private final InboundMarketDataDecoder mdDecoder;
+    private final PriceGrid prices;
+    private final PriceGrid.OffTickListener offTick;
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
 
     /**
@@ -106,18 +109,27 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      *        across its reconnects
      * @param onDuplicateArg called once for every resent message that is
      *        dropped because it was taken in before
+     * @param pricesArg each instrument's tick, by which the decimal
+     *        prices that arrive are turned into ticks (T-0086)
+     * @param offTickArg told of a price that is not a whole number of
+     *        its instrument's ticks
      */
     ArtioInboundSessionHandler(
             final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
             final LongConsumer evictBySessionIdArg,
             final Runnable onDecodeFailureArg,
             final InboundSequence sequenceArg,
-            final Runnable onDuplicateArg) {
+            final Runnable onDuplicateArg,
+            final PriceGrid pricesArg,
+            final PriceGrid.OffTickListener offTickArg) {
         this.connectorByLong = connectorByLongArg;
         this.evictBySessionId = evictBySessionIdArg;
         this.onDecodeFailure = onDecodeFailureArg;
         this.sequence = sequenceArg;
         this.onDuplicate = onDuplicateArg;
+        this.prices = pricesArg;
+        this.offTick = offTickArg;
+        this.mdDecoder = new InboundMarketDataDecoder(pricesArg, offTickArg);
     }
 
     @Override
@@ -185,7 +197,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             // from the previous report.
             erDecoder.reset();
             erDecoder.decode(asciiBuffer, offset, length);
-            final ExecutionReportEvent event = toEvent(erDecoder, connector);
+            final ExecutionReportEvent event = toEvent(erDecoder, connector, prices, offTick);
             connector.onExecutionReport(event);
         } catch (final RuntimeException e) {
             onDecodeFailure.run();
@@ -307,7 +319,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     // ---- decoder → event mapping -----------------------------------------
 
     private static ExecutionReportEvent toEvent(final ExecutionReportDecoder d,
-                                                final ArtioMarketConnector connector) {
+                                                final ArtioMarketConnector connector,
+                                                final PriceGrid prices,
+                                                final PriceGrid.OffTickListener offTick) {
         final KernelHandle kernel = connector.kernelHandle();
 
         final String clOrdIdStr = extractString(d.clOrdID(), d.clOrdIDLength());
@@ -323,7 +337,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final long leavesQty = FixDecimals.wholeNumber(d.leavesQty(), "LeavesQty (151)");
         final long cumQty = FixDecimals.wholeNumber(d.cumQty(), "CumQty (14)");
         final long lastQty = d.hasLastQty() ? FixDecimals.wholeNumber(d.lastQty(), "LastQty (32)") : 0L;
-        final long lastPriceTicks = d.hasLastPx() ? FixDecimals.wholeNumber(d.lastPx(), "LastPx (31)") : 0L;
+        final long lastPriceTicks = d.hasLastPx() ? lastPriceTicks(d.lastPx(), instrument, prices, offTick) : 0L;
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
 
         return new ExecutionReportEvent(
@@ -338,6 +352,23 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 lastQty,
                 lastPriceTicks,
                 text);
+    }
+
+    /**
+     * {@code LastPx} in ticks of the instrument's tick. A report for an
+     * instrument the grid does not list, such as the answer to the check
+     * of order entry, may carry a price of zero, and nothing else.
+     */
+    private static long lastPriceTicks(final DecimalFloat lastPx, final String instrument, final PriceGrid prices,
+                                       final PriceGrid.OffTickListener offTick) {
+        final PriceGrid.@Nullable Tick tick = prices.tick(instrument);
+        if (tick != null) {
+            return tick.ticks(lastPx, "LastPx (31)", offTick);
+        }
+        if (!lastPx.isNaNValue() && lastPx.value() == 0L) {
+            return 0L;
+        }
+        throw new IllegalArgumentException("no tick is known for " + instrument + ", so LastPx (31) cannot be read");
     }
 
     /**

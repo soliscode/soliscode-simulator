@@ -138,8 +138,10 @@ final class SimulatorCliTest {
         final int status = execute("run", valid.toString(), "--host", "market.local",
                 "--oe-port", "9876", "--md-port", "9877", "--market-comp-id", "VENUE");
 
-        assertThat(dialled).containsExactly(new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE",
-                SubscriptionRequestMode.PER_INSTRUMENT, SessionMode.SPLIT));
+        assertThat(dialled).usingRecursiveFieldByFieldElementComparatorIgnoringFields("prices")
+                .containsExactly(new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE",
+                        SubscriptionRequestMode.PER_INSTRUMENT, SessionMode.SPLIT));
+        assertThat(dialled.get(0).prices().size()).as("the scenario's one instrument, priced on its tick").isOne();
         assertThat(status).as("the stub market refuses").isEqualTo(SimulatorCli.EXIT_FAILED);
         assertThat(text(err)).contains("cannot run").contains("valid.yaml").contains("stub market is not there");
         assertThat(text(out)).isEmpty();
@@ -149,7 +151,7 @@ final class SimulatorCliTest {
     void runShouldDefaultTheMarketCompId() {
         execute("run", valid.toString(), "--host", "127.0.0.1", "--oe-port", "1", "--md-port", "2");
 
-        assertThat(dialled).containsExactly(
+        assertThat(dialled).usingRecursiveFieldByFieldElementComparatorIgnoringFields("prices").containsExactly(
                 new ArtioMarketLink.Address("127.0.0.1", 1, 2, "MARKET", SubscriptionRequestMode.PER_INSTRUMENT,
                         SessionMode.SPLIT));
     }
@@ -247,7 +249,7 @@ final class SimulatorCliTest {
                     connect_to: { host: one-port.local, port_a: 7000 }
                 """).toString());
 
-        assertThat(dialled).containsExactly(
+        assertThat(dialled).usingRecursiveFieldByFieldElementComparatorIgnoringFields("prices").containsExactly(
                 new ArtioMarketLink.Address("market.local", 9876, 9877, "VENUE", SubscriptionRequestMode.COMBINED,
                         SessionMode.SPLIT),
                 new ArtioMarketLink.Address("one-port.local", 7000, 0, "MARKET",
@@ -391,6 +393,27 @@ final class SimulatorCliTest {
 
         final String refusal = bundle + ": 1 problem\n  market.yaml: market.market-data.depth: not set; set it, or "
                 + "name it under left-out: with the reason (market 9.9.9's default: 10)\n";
+        assertThat(text(err)).isEqualTo(refusal + refusal);
+        assertThat(dialled).isEmpty();
+        assertThat(directory.resolve("runs")).doesNotExist();
+    }
+
+    @Test
+    void validateAndUpShouldRefuseATickTheLaunchedMarketCannotHold() throws IOException {
+        final Path bundle = bundle();
+        launching(bundle);
+        final Path scenario = bundle.resolve("scenario.yaml");
+        Files.writeString(scenario, Files.readString(scenario).replace("tick_size: 0.01", "tick_size: 0.0000000001"));
+
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(execute("up", bundle.toString(), "--runs", directory.resolve("runs").toString()))
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+
+        final String refusal = bundle + ": 2 problems\n"
+                + "  scenario.yaml: AAA: its tick_size, 0.0000000001, has more than the 9 decimals the market holds "
+                + "prices to\n"
+                + "  scenario.yaml: BBB: its tick_size, 0.0000000001, has more than the 9 decimals the market holds "
+                + "prices to\n";
         assertThat(text(err)).isEqualTo(refusal + refusal);
         assertThat(dialled).isEmpty();
         assertThat(directory.resolve("runs")).doesNotExist();
