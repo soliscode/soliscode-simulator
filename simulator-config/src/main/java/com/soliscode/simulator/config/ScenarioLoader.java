@@ -20,6 +20,7 @@ import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.Scenario.JumpDistribution;
 import com.soliscode.simulator.config.Scenario.JumpSpec;
 import com.soliscode.simulator.config.Scenario.PopulationSpec;
+import com.soliscode.simulator.config.Scenario.PriceBasis;
 import com.soliscode.simulator.config.Scenario.TimeMode;
 import com.soliscode.simulator.config.Scenario.VolatilitySpec;
 import com.soliscode.simulator.config.ScenarioException.Problem;
@@ -202,6 +203,7 @@ public final class ScenarioLoader {
             if (timeMode == TimeMode.ACCELERATED && duration == null) {
                 problem("scenario.duration", "an ACCELERATED scenario needs a bounded duration, not ongoing");
             }
+            final double timeRate = timeRate(header, timeMode);
             final JsonNode list = root.path("instruments");
             if (list.isObject()) {
                 resolveTable(list);
@@ -216,8 +218,31 @@ public final class ScenarioLoader {
                     seed.isIntegralNumber() ? seed.asLong() : null,
                     duration,
                     timeMode,
+                    timeRate,
                     List.copyOf(instruments.values()),
                     populations);
+        }
+
+        /**
+         * Simulated seconds a wall-clock second: {@code time_rate}, which an
+         * {@code ACCELERATED} scenario needs and a {@code WALL_CLOCK} one
+         * may not have; 1 for the latter.
+         */
+        private double timeRate(final JsonNode header, final TimeMode timeMode) {
+            final JsonNode rate = header.path("time_rate");
+            if (timeMode == TimeMode.WALL_CLOCK) {
+                if (!rate.isMissingNode()) {
+                    problem("scenario.time_rate", "only an ACCELERATED scenario runs at a rate; set time_mode: "
+                            + "ACCELERATED, or remove it");
+                }
+                return 1.0;
+            }
+            if (!rate.isNumber() || !(rate.asDouble() > 0.0)) {
+                problem("scenario.time_rate", "an ACCELERATED scenario needs time_rate: simulated seconds a "
+                        + "wall-clock second, above 0");
+                return 1.0;
+            }
+            return rate.asDouble();
         }
 
         private @Nullable Long duration(final JsonNode header) {
@@ -270,13 +295,21 @@ public final class ScenarioLoader {
                 problem(at, "instrument " + id + " needs a starting_price, or a fundamental.r_bar to take it from");
             }
             final String assetClass = node.path("asset_class").isTextual() ? node.path("asset_class").asText() : null;
-            final InstrumentSpec bare = new InstrumentSpec(id, assetClass, tick, lot, startTicks, null);
+            final PriceBasis basis = priceBasis(node);
+            final InstrumentSpec bare = new InstrumentSpec(id, assetClass, tick, lot, startTicks, null, basis);
             if (!process.isObject()) {
                 return bare;
             }
             final FundamentalSpec fundamental = fundamentals(process, at + ".fundamental", List.of(bare))
                     .get(id);
-            return new InstrumentSpec(id, assetClass, tick, lot, startTicks, fundamental);
+            return new InstrumentSpec(id, assetClass, tick, lot, startTicks, fundamental, basis);
+        }
+
+        /** What the instrument's prices are of; the schema allows only the two names. */
+        private static PriceBasis priceBasis(final JsonNode node) {
+            final JsonNode basis = node.path("price_basis");
+            return basis.isTextual() && PriceBasis.PERCENT_OF_PAR.name().equals(basis.asText())
+                    ? PriceBasis.PERCENT_OF_PAR : PriceBasis.PER_UNIT;
         }
 
         // ---- instruments, from a table -------------------------------------
@@ -305,6 +338,7 @@ public final class ScenarioLoader {
             final double tick = positive(spec.path("tick_size"), 1.0);
             final long lot = Math.max(1L, spec.path("lot_size").asLong(1L));
             final String assetClass = spec.path("asset_class").isTextual() ? spec.path("asset_class").asText() : null;
+            final PriceBasis basis = priceBasis(spec);
             final List<InstrumentSpec> bare = new ArrayList<>();
             for (final InstrumentTable.Row row : read.rows()) {
                 final Double price = row.number(InstrumentTable.PRICE);
@@ -319,7 +353,7 @@ public final class ScenarioLoader {
                     problem(at, where + "the price " + price + " is not a positive whole number of ticks of " + tick);
                     continue;
                 }
-                bare.add(new InstrumentSpec(row.symbol(), assetClass, tick, lot, Math.round(ticks), null));
+                bare.add(new InstrumentSpec(row.symbol(), assetClass, tick, lot, Math.round(ticks), null, basis));
             }
             final JsonNode process = spec.path("fundamental");
             final Map<String, FundamentalSpec> fundamentals = process.isObject()
@@ -327,7 +361,7 @@ public final class ScenarioLoader {
                     : Map.of();
             for (final InstrumentSpec instrument : bare) {
                 instruments.put(instrument.id(), new InstrumentSpec(instrument.id(), assetClass, tick, lot,
-                        instrument.startingPriceTicks(), fundamentals.get(instrument.id())));
+                        instrument.startingPriceTicks(), fundamentals.get(instrument.id()), basis));
             }
         }
 
@@ -355,6 +389,9 @@ public final class ScenarioLoader {
             final Map<String, VolatilitySpec> varying = process.path("stochastic_volatility").isObject()
                     ? stochasticVolatility(process.path("stochastic_volatility"), at + ".stochastic_volatility", of)
                     : Map.of();
+            final Map<String, Map<String, Double>> loadings = process.path("factors").isObject()
+                    ? factors(process.path("factors"), at + ".factors", of, sessionSeconds(process))
+                    : Map.of();
             final boolean floor = !"NONE".equals(process.path("reflection").asText());
             final Map<String, FundamentalSpec> result = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : of) {
@@ -369,9 +406,88 @@ public final class ScenarioLoader {
                 if (reversion != null && reversion < 0.0) {
                     problem(at + ".kappa", "the value " + reversion + " for " + id + " is negative");
                 }
+                final Map<String, Double> factors = loadings.getOrDefault(id, Map.of());
+                final JumpSpec jump = jumps.get(id);
+                double shared = 0.0;
+                for (final double loading : factors.values()) {
+                    shared += loading * loading;
+                }
+                final double jumpVariance = jump == null ? 0.0
+                        : jump.ratePerHour() / SECONDS_PER_HOUR * jump.sizeTicks() * jump.sizeTicks();
+                final double variance = sigma.get(id) * sigma.get(id);
+                if (shared + jumpVariance > variance * (1.0 + 1e-9)) {
+                    problem(at + ".factors", "the factors" + (jump == null ? "" : " and jumps") + " of " + id
+                            + " carry more variance than its volatility (" + (shared + jumpVariance) + " against "
+                            + variance + " a second, in ticks squared); they are part of the volatility, so lower "
+                            + "their loadings or raise the volatility");
+                }
                 result.put(id, new FundamentalSpec(meanTicks,
                         reversion == null ? 0.0 : Math.max(0.0, reversion),
-                        sigma.get(id), initialTicks, floor, jumps.get(id), varying.get(id)));
+                        sigma.get(id), initialTicks, floor, jump, varying.get(id), factors));
+            }
+            return result;
+        }
+
+        /** The session a daily volatility is spread over, in seconds: {@code session_length}, or 6h30m. */
+        private static double sessionSeconds(final JsonNode process) {
+            final JsonNode length = process.path("session_length");
+            final long nanos = length.isTextual() ? Durations.parseNanos(length.asText()) : 0L;
+            return (nanos > 0L ? nanos : Durations.parseNanos(DEFAULT_SESSION_LENGTH)) / NANOS_PER_SECOND;
+        }
+
+        private static boolean factorsUseDaily(final JsonNode process) {
+            final Iterator<JsonNode> factors = process.path("factors").elements();
+            while (factors.hasNext()) {
+                if (Forms.given(factors.next(), "daily_volatility_pct")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Each instrument's loading on each common factor (T-0081), by the
+         * factor's name, in ticks per square root of a second and signed:
+         * {@code sigma_s} as a price, or {@code daily_volatility_pct} of the
+         * price over the session, as the volatility is given. A factor is
+         * one random walk shared by every instrument that loads on it, so
+         * two instruments loading on it with the same sign move together.
+         */
+        private Map<String, Map<String, Double>> factors(final JsonNode node, final String at,
+                                                         final List<InstrumentSpec> of, final double sessionSeconds) {
+            final Map<String, Map<String, Double>> result = new LinkedHashMap<>();
+            of.forEach(instrument -> result.put(instrument.id(), new LinkedHashMap<>()));
+            final Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                final Map.Entry<String, JsonNode> factor = fields.next();
+                final String name = factor.getKey();
+                final String where = at + "." + name;
+                final String key = forms.chosen(factor.getValue(), where, "sigma_s", "daily_volatility_pct");
+                if (key == null) {
+                    problem(where, "needs sigma_s or daily_volatility_pct: the loading of each instrument on it");
+                    continue;
+                }
+                final Map<String, Double> loading = "sigma_s".equals(key)
+                        ? forms.priceTicks(factor.getValue(), where, "sigma_s", null, of, s -> 0.0, true)
+                        : dailyLoadings(factor.getValue(), where, of, sessionSeconds);
+                loading.forEach((id, value) -> {
+                    if (value != 0.0) {
+                        result.get(id).put(name, value);
+                    }
+                });
+            }
+            return result;
+        }
+
+        private Map<String, Double> dailyLoadings(final JsonNode factor, final String at,
+                                                  final List<InstrumentSpec> of, final double sessionSeconds) {
+            final Map<String, Double> percent = forms.number(factor, at, "daily_volatility_pct", of);
+            final double rootT = Math.sqrt(sessionSeconds);
+            final Map<String, Double> result = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : of) {
+                final Double daily = percent == null ? null : percent.get(instrument.id());
+                result.put(instrument.id(), daily == null ? 0.0
+                        : instrument.startingPriceTicks() * (daily / PERCENT) / rootT);
             }
             return result;
         }
@@ -387,16 +503,11 @@ public final class ScenarioLoader {
             final String key = forms.chosen(process, at, "sigma_s", "sigma_s_bps", "daily_volatility_pct");
             final boolean isDaily = "daily_volatility_pct".equals(key);
             final JsonNode length = process.path("session_length");
-            double sessionSeconds = Durations.parseNanos(DEFAULT_SESSION_LENGTH) / NANOS_PER_SECOND;
-            if (!length.isMissingNode() && !isDaily) {
+            final double sessionSeconds = sessionSeconds(process);
+            if (!length.isMissingNode() && !isDaily && !factorsUseDaily(process)) {
                 problem(at + ".session_length", "session_length is used only with daily_volatility_pct");
-            } else if (length.isTextual()) {
-                final long nanos = Durations.parseNanos(length.asText());
-                if (nanos <= 0L) {
-                    problem(at + ".session_length", "'" + length.asText() + "' is not a duration; write e.g. 6h30m");
-                } else {
-                    sessionSeconds = nanos / NANOS_PER_SECOND;
-                }
+            } else if (length.isTextual() && Durations.parseNanos(length.asText()) <= 0L) {
+                problem(at + ".session_length", "'" + length.asText() + "' is not a duration; write e.g. 6h30m");
             }
             if (key == null) {
                 problem(at, "needs sigma_s, sigma_s_bps, or daily_volatility_pct");

@@ -1,7 +1,10 @@
 package com.soliscode.simulator.config;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
@@ -20,6 +23,9 @@ import org.jspecify.annotations.Nullable;
  * @param durationNanos simulated duration, or {@code null} for a run
  *                      that goes on until stopped
  * @param timeMode      how simulated time advances
+ * @param timeRate      simulated seconds a wall-clock second: 1 for
+ *                      {@code WALL_CLOCK}, the scenario's {@code
+ *                      time_rate} for {@code ACCELERATED} (T-0081)
  * @param instruments   the instrument catalogue, in file order
  * @param populations   the agent populations, in file order
  */
@@ -29,12 +35,16 @@ public record Scenario(
         @Nullable Long seed,
         @Nullable Long durationNanos,
         TimeMode timeMode,
+        double timeRate,
         List<InstrumentSpec> instruments,
         List<PopulationSpec> populations) {
 
     public Scenario {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(timeMode, "timeMode");
+        if (!(timeRate > 0.0) || Double.isInfinite(timeRate)) {
+            throw new IllegalArgumentException("timeRate must be positive, was: " + timeRate);
+        }
         instruments = List.copyOf(instruments);
         populations = List.copyOf(populations);
     }
@@ -64,7 +74,10 @@ public record Scenario(
         return SeedSource.of(seed);
     }
 
-    /** How simulated time advances (ADR-001). Recorded by this slice; nothing acts on it yet. */
+    /**
+     * How simulated time advances (ADR-001): in step with the wall clock,
+     * or at a fixed multiple of it, the scenario's {@code timeRate} (T-0081).
+     */
     public enum TimeMode {
         WALL_CLOCK,
         ACCELERATED
@@ -86,6 +99,8 @@ public record Scenario(
      *                           otherwise
      * @param fundamental        the instrument's fundamental value
      *                           process, or {@code null} if it has none
+     * @param priceBasis         what a price is of: one unit, or a
+     *                           hundred of face value (T-0081)
      */
     public record InstrumentSpec(
             String id,
@@ -93,13 +108,52 @@ public record Scenario(
             double tickSize,
             long lotSize,
             long startingPriceTicks,
-            @Nullable FundamentalSpec fundamental) {
+            @Nullable FundamentalSpec fundamental,
+            PriceBasis priceBasis) {
 
         public InstrumentSpec {
             Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(priceBasis, "priceBasis");
             if (lotSize < 1L) {
                 throw new IllegalArgumentException("lotSize must be at least 1, was: " + lotSize);
             }
+        }
+
+        /** An instrument whose price is of one unit, as a share's is. */
+        public InstrumentSpec(final String idArg, final @Nullable String assetClassArg, final double tickSizeArg,
+                              final long lotSizeArg, final long startingPriceTicksArg,
+                              final @Nullable FundamentalSpec fundamentalArg) {
+            this(idArg, assetClassArg, tickSizeArg, lotSizeArg, startingPriceTicksArg, fundamentalArg,
+                    PriceBasis.PER_UNIT);
+        }
+
+        /** What a quantity of one is worth at a price, in money: the price, or a hundredth of it. */
+        public double notional(final double price) {
+            return price * priceBasis.perUnit();
+        }
+    }
+
+    /**
+     * What an instrument's price is of (T-0081), as FIX's {@code
+     * PriceType} (423) says: a unit, as for a share, or a percentage of
+     * face value, as for a bond, whose quantity is then face value. It
+     * sets what a notional amount in a scenario comes to in quantity.
+     */
+    public enum PriceBasis {
+        /** The price of one unit: notional is quantity × price. */
+        PER_UNIT(1.0),
+        /** A percentage of face value: notional is quantity × price / 100. */
+        PERCENT_OF_PAR(0.01);
+
+        private final double perUnit;
+
+        PriceBasis(final double perUnitArg) {
+            this.perUnit = perUnitArg;
+        }
+
+        /** The money a quantity of one is worth at a price of one. */
+        public double perUnit() {
+            return perUnit;
         }
     }
 
@@ -116,6 +170,12 @@ public record Scenario(
      *                           for none (T-0073)
      * @param stochasticVolatility how the volatility varies over time,
      *                           or {@code null} for a constant one (T-0073)
+     * @param factors            the instrument's loading on each common
+     *                           factor, by the factor's name: the
+     *                           volatility, in ticks per square root of a
+     *                           second, signed, that the factor gives it
+     *                           (T-0081). Part of {@code volatilityTicks},
+     *                           which stays the whole
      */
     public record FundamentalSpec(
             double meanTicks,
@@ -124,7 +184,12 @@ public record Scenario(
             double initialValueTicks,
             boolean floorAtZero,
             @Nullable JumpSpec jumps,
-            @Nullable VolatilitySpec stochasticVolatility) {
+            @Nullable VolatilitySpec stochasticVolatility,
+            Map<String, Double> factors) {
+
+        public FundamentalSpec {
+            factors = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(factors, "factors")));
+        }
 
         /** A process with neither jumps nor a varying volatility. */
         public FundamentalSpec(final double meanTicksArg,
@@ -133,7 +198,28 @@ public record Scenario(
                                final double initialValueTicksArg,
                                final boolean floorAtZeroArg) {
             this(meanTicksArg, reversionPerSecondArg, volatilityTicksArg, initialValueTicksArg, floorAtZeroArg,
-                    null, null);
+                    null, null, Map.of());
+        }
+
+        /** A process loading on no common factor. */
+        public FundamentalSpec(final double meanTicksArg,
+                               final double reversionPerSecondArg,
+                               final double volatilityTicksArg,
+                               final double initialValueTicksArg,
+                               final boolean floorAtZeroArg,
+                               final @Nullable JumpSpec jumpsArg,
+                               final @Nullable VolatilitySpec stochasticVolatilityArg) {
+            this(meanTicksArg, reversionPerSecondArg, volatilityTicksArg, initialValueTicksArg, floorAtZeroArg,
+                    jumpsArg, stochasticVolatilityArg, Map.of());
+        }
+
+        /** The variance a second the common factors carry: the sum of their loadings squared. */
+        public double factorVariance() {
+            double total = 0.0;
+            for (final double loading : factors.values()) {
+                total += loading * loading;
+            }
+            return total;
         }
     }
 

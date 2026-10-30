@@ -447,7 +447,8 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | `id` * | text | | Identifies the scenario in messages and the run summary. |
 | `description` | text | none | |
 | `duration` | duration, `ongoing`, or null | until stopped | Simulated time the run lasts. |
-| `time_mode` | `WALL_CLOCK` or `ACCELERATED` | `WALL_CLOCK` | `ACCELERATED` needs a bounded duration, validates, and is refused by `run`. |
+| `time_mode` | `WALL_CLOCK` or `ACCELERATED` | `WALL_CLOCK` | `ACCELERATED` (T-0081) runs simulated time at `time_rate` times the wall clock. It needs a bounded duration and a market whose clock runs as fast: one that `up` launches, whose `market.yaml` says where its clock starts (5.4). `run`, and `up` against a market already running, refuse it. |
+| `time_rate` | number > 0 | 1 | Simulated seconds a wall-clock second. Required with `ACCELERATED`, refused without it. |
 | `seed` | integer or null | null | With a seed the run's random numbers repeat. |
 
 ### 4.3 `instruments[]`
@@ -458,6 +459,7 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | `asset_class` | text | none | Recorded only. |
 | `tick_size` | number > 0 | 1 | Price of one tick. Every price for this instrument is divided by it. |
 | `lot_size` | integer >= 1 | 1 | The step a size given as a notional amount is rounded to ([4.8](#48-parameter-forms)). |
+| `price_basis` | `PER_UNIT` or `PERCENT_OF_PAR` | `PER_UNIT` | What a price is of (T-0081), as FIX's `PriceType` (423) says: a unit, as for a share, or a percentage of face value, as for a bond, whose quantity is then face value. A notional amount comes to `notional / (P × tick_size)` units with `PER_UNIT`, and `notional / (P × tick_size / 100)` with `PERCENT_OF_PAR` ([4.8](#48-parameter-forms)). A launched market is given it as each instrument's `price-basis`. |
 | `starting_price` | number > 0 | `fundamental.r_bar` | A whole, positive number of ticks. Required unless `fundamental.r_bar` is given. |
 | `fundamental` | mapping | no process | The fundamental value process, below. |
 
@@ -475,10 +477,29 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | `reflection` | `NON_NEGATIVE` or `NONE` | `NON_NEGATIVE` | Whether the value is reflected at zero. With `NON_NEGATIVE`, a negative `r_bar` or `initial_value` is refused. |
 | `jumps` | mapping | none | Jumps at random times, below (T-0073). |
 | `stochastic_volatility` | mapping | a constant volatility | A volatility that varies over time, below (T-0073). |
+| `factors` | mapping of names to loadings | none | Common factors the value loads on, below (T-0081). |
 
 Exactly one of `sigma_s`, `sigma_s_bps`, and `daily_volatility_pct` is required. Every key but `reflection` and `session_length` also takes the `per_instrument` and `column` forms of [4.8](#48-parameter-forms).
 
 The volatility is always the whole of it: jumps take part of its variance, and a varying volatility averages to it, so an instrument's volatility over a long run is the same with either block or without ([F-006](../features/006-fundamental-value/requirements.md) R-09 to R-11).
+
+`fundamental.factors` (T-0081): named common factors, each one random walk shared by every instrument that loads on it, so that instruments move together, as the securities of a yield curve do ([F-006](../features/006-fundamental-value/requirements.md) R-12). A name is lower case, letters, digits and underscores. Each factor's value is the instrument's loading on it, signed:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `sigma_s` | number | The loading as a price a square root of a second. |
+| `daily_volatility_pct` | number | The loading as a percentage of the starting price over the session, converted as the volatility's is. |
+
+Exactly one is required; both take the `per_instrument` and `column` forms of [4.8](#48-parameter-forms), and a loading of zero is none. The factors are part of the volatility, as jumps are: the instrument's own process carries the volatility's variance less the sum of its loadings squared, and loadings that, with any jumps, carry more than the volatility are refused. Two instruments' moves over a second have the covariance of the sum, over the factors, of the products of their loadings.
+
+```yaml
+fundamental:
+  daily_volatility_pct: { column: daily_volatility_pct }
+  kappa: 0.0001
+  factors:
+    level: { daily_volatility_pct: { column: level_pct } }
+    slope: { daily_volatility_pct: { column: slope_pct } }
+```
 
 `fundamental.jumps`, a Poisson process of jumps whose sizes are independent and centred on zero:
 
@@ -643,7 +664,7 @@ A parameter in a "Relative key" column, and the keys of `fundamental`, may diffe
 |-------------|-------------------|----------------------------------------------|
 | `_ticks`, or a size with no suffix | ticks, or shares | the value |
 | `_bps` | basis points of price | `P × value / 10 000` ticks |
-| `_notional` | an amount of money | `value / (P × tick_size)` shares |
+| `_notional` | an amount of money | `value / (P × tick_size)` shares, or `value / (P × tick_size / 100)` units of face value for `price_basis: PERCENT_OF_PAR` |
 | `_pct` | percent | as the key says (`daily_volatility_pct`, [4.3](#43-instruments)) |
 | none, a price (`sigma_n`, `limit_price`, `r_bar`, `initial_value`, `sigma_s`) | price units | `value / tick_size` ticks |
 
@@ -675,7 +696,7 @@ instruments:
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `table` * | file name | | The CSV file, relative to the scenario file's directory. A scenario given as text, not read from a file, cannot have one. |
-| `tick_size`, `lot_size`, `asset_class` | as in [4.3](#43-instruments) | as in 4.3 | The same for every instrument of the table. |
+| `tick_size`, `lot_size`, `asset_class`, `price_basis` | as in [4.3](#43-instruments) | as in 4.3 | The same for every instrument of the table. |
 | `fundamental` | mapping, as in [4.3](#43-instruments) | no process | One block for every instrument, its values relative to each instrument's price or read from its row. |
 
 The file has a header row. `symbol` and `price` are required columns: `symbol` is the instrument's id, and `price` its starting price, a whole number of ticks. Every other column is a figure a parameter may read with `column`, and need not be a number unless one does. Blank lines and lines starting with `#` are ignored, so the file can say where its figures came from. A field may be in double quotes, and a quote inside one is written twice.
@@ -743,11 +764,13 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 ### 5.3 In a bundle
 
-A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, and an `each-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, the order-entry, market-data, and drop-copy ports, `readiness-file`, and `work-dir`.
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, an `each-instrument:` mapping and a `by-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`, and `clock.rate`.
 
-`each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick-size`, `min-price`, `max-price`, `min-qty`, `max-qty`, `lot-size`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
+`each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick`, `lowest-price`, `highest-price`, `min-qty`, `max-qty`, `lot-size`, `price-basis`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
 
-**The market's clock** (T-0080). A `market.yaml` that moves the market's clock, with `market.clock.start` (an ISO-8601 instant) or `market.clock.offset` (a duration, ISO-8601 or the short form `-6h`), may not set `market.clock.anchor`: the simulator writes it, as the moment it writes the market's configuration, and from it knows how far the market's clock is from the machine's. It stamps every order's `TransactTime` (60) in the market's time, for a market that checks it against its own clock, as FIX allows. Releases 0.1.23 and 0.1.24 do not: they replace an order's `TransactTime` with their own time, so their check of it never refuses one (M-20). `market.clock.rate`, if set, must be 1: the simulator's time runs at the machine's speed. Refused: a `start` that is not an instant, an `offset` that is not a duration, an `anchor` beside either, and another rate. A clock not moved leaves the anchor to `market.yaml` like any other setting.
+`by-instrument:` (T-0081) holds settings for one instrument, by its symbol, in the market's own keys, which go into that instrument after `each-instrument:`'s: reference data such as a bond's coupon and maturity, for example. It may not set the fields the simulator writes, as `each-instrument:` may not, and a symbol the scenario does not list is refused by `validate` and `up`.
+
+**The market's clock** (T-0080). A `market.yaml` that moves the market's clock, with `market.clock.start` (an ISO-8601 instant) or `market.clock.offset` (a duration, ISO-8601 or the short form `-6h`), may not set `market.clock.anchor`: the simulator writes it, as the moment it writes the market's configuration, and from it knows how far the market's clock is from the machine's. It stamps every order's `TransactTime` (60) in the market's time, for a market that checks it against its own clock, as FIX allows. Releases 0.1.23 and 0.1.24 do not: they replace an order's `TransactTime` with their own time, so their check of it never refuses one (M-20). `market.clock.rate` is the simulator's to write (T-0081): the scenario's `time_rate`, 1 unless it is `ACCELERATED`, so that the market's time runs as fast as the simulator's; the market's clock then reads `start` (or the anchor plus `offset`) at the anchor and runs at the rate, and orders are stamped in it. An `ACCELERATED` scenario's `market.yaml` must move the clock, so that it says where the market's time starts. Refused: a `start` that is not an instant, an `offset` that is not a duration, an `anchor` beside either, a `rate`, and an accelerated scenario whose clock is not moved. A clock not moved leaves the anchor to `market.yaml` like any other setting.
 
 ### 5.4 A launched market's settings
 
@@ -776,7 +799,7 @@ The value is the reason, as text, and may not be empty. Refused: a listed settin
 What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
 1. The bundle's `market.yaml`'s `market:` mapping (5.4).
-2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `shard` 0, and whatever `market.yaml`'s `each-instrument:` gives (5.4); `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 
@@ -857,7 +880,7 @@ Each option takes one value and may be given once.
 
 1. Loads and validates the files. Nothing is connected if they are not valid.
 2. Checks that the market's ports accept a TCP connection (2 s timeout).
-3. Refuses a scenario with `time_mode: ACCELERATED`, before any session is opened.
+3. Refuses a scenario with `time_mode: ACCELERATED`, before any session is opened: it needs a market whose clock runs at its rate, which only `up` sets (T-0081).
 4. Opens every agent's sessions, one agent after another, and waits for each connector to be `READY`: logged on, and its order entry answered by the market (F-003 R-18). If any session fails to log on, or the market answers no check of order entry within the logon timeout, the sessions already open are logged out and the run fails. No agent has started.
 5. Starts the agents and the private signals.
 6. Advances simulated time in step with the wall clock, `--step-ms` at a time, until the scenario's duration is reached or the process is interrupted (`SIGINT`, `SIGTERM`). Once a second of simulated time it looks at the agents' connectors: if none has been `READY` for longer than `market.unreachable_limit`, the market is taken to have stopped answering, and the run stops in order (step 7) and fails: `no agent has held its sessions with the market for more than <limit> (deployment.market.unreachable_limit): the market is not answering`. One agent holding its sessions is enough to go on, whatever the others are doing.
@@ -1009,7 +1032,7 @@ No migration or deprecation policy exists yet.
 | Scenario `overrides`, `observability`, `extends`, `market_event_subscription`, the `MATCH(...)` selector, `market_data.trades` and `market_data.incremental` | [ADR-009](decisions/009-scenario-configuration-model.md) | Refused. |
 | Agent kinds beyond the four | [ADR-005](decisions/005-agent-taxonomy.md) | `kind` accepts only `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. |
 | User-supplied kinds through an `AgentFactory` service, with their own parameter schemas | [ADR-004](decisions/004-agent-architecture.md), [ADR-009](decisions/009-scenario-configuration-model.md) | No such interface. The four parameter schemas are files in `simulator-config`. |
-| `time_mode: ACCELERATED` | [ADR-001](decisions/001-time-model.md) | Validates. `run` refuses it. |
+| `time_mode: ACCELERATED` as ADR-001 describes it, simulated time driven by a controller's broadcast as fast as events allow | [ADR-001](decisions/001-time-model.md) | Built as a fixed rate (T-0081): the wall clock paced at `time_rate`, with a launched market's clock at the same rate. No broadcast. |
 | Deployment `topology: B` / `C`, `controller`, `processes`, `market.launch`, TLS | [ADR-003](decisions/003-market-connectivity.md), [ADR-009](decisions/009-scenario-configuration-model.md) | Refused. |
 | The `up` command, starting the market from a bundle, and a bundle's `market.yaml` being given to it | [F-010](../features/010-scenario-bundles/requirements.md) R-05 to R-07 | Not built. A bundle's `market.yaml` is checked to be a YAML mapping and not otherwise read. |
 | The per-instrument report | [F-010](../features/010-scenario-bundles/requirements.md) R-08 | Not built. |

@@ -182,7 +182,8 @@ final class SimulatorCliTest {
     @Test
     void runShouldRefuseAcceleratedTimeWithoutStartingAnything() throws IOException {
         final Path accelerated = directory.resolve("accelerated.yaml");
-        Files.writeString(accelerated, VALID.replace("duration: 1s", "duration: 1s, time_mode: ACCELERATED"));
+        Files.writeString(accelerated, VALID.replace("duration: 1s",
+                "duration: 1s, time_mode: ACCELERATED, time_rate: 10"));
         final RecordingLink link = new RecordingLink();
 
         final int status = SimulatorCli.execute(
@@ -190,7 +191,7 @@ final class SimulatorCliTest {
                 print(out), print(err), new StopSignal(), address -> link);
 
         assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
-        assertThat(text(err)).contains("ACCELERATED").contains("not supported yet");
+        assertThat(text(err)).contains("ACCELERATED").contains("one that up launches");
         assertThat(link.opened).as("no session was opened").isZero();
         assertThat(link.closed).isTrue();
     }

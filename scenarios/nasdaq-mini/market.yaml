@@ -47,8 +47,6 @@ market:
       enabled: true
       library-poll-idle-ms: 0
     termination-shutdown-timeout-seconds: 20
-  clock:
-    rate: 1.0
   config:
     source: "YAML"
   drop-copy:

@@ -60,7 +60,7 @@ None at the feature level — the scheduler's behaviour is governed entirely by 
 ## Out of Scope (v1)
 
 - **Wall-clock anchoring throttle** — the scheduler itself advances simulated time as fast as the host can. Keeping step with real time is done around it by `WallClockPacer`, in the same module, delivered with [F-008](../008-running-a-scenario/requirements.md).
-- **Accelerated-time clock-broadcast integration** — driving the scheduler from the controller's clock signal in `ACCELERATED` mode is part of the controller integration (deferred; the `run` command refuses `ACCELERATED` scenarios).
+- **Accelerated-time clock-broadcast integration** — driving the scheduler from the controller's clock signal in `ACCELERATED` mode is part of the controller integration (deferred). `ACCELERATED` runs at a fixed rate instead: `WallClockPacer` paces simulated time at the scenario's `time_rate` times the wall clock (T-0081).
 - **Persistent scheduling** — events do not survive process restart; the kernel is in-memory only.
 - **Priority lanes** — all scheduled tasks share a single FIFO-tie-break ordering. Per-task priority is not modelled. (The two delivery lanes of an agent's mailbox, F-002 R-04, are a separate thing.)
 

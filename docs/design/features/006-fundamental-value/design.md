@@ -31,6 +31,7 @@
 | How is the volatility kept at the table's figure? | Jumps take part of the variance, and the varying volatility is scaled to average it. | The table's volatility is what the bundle must get right (F-010). With `volatility` the whole, a scenario can add either without re-tuning, and `ValueAgent`'s belief, which knows only `volatility`, stays right on average. |
 | How does a varying volatility stay exact and lazy? | It is held on a grid of fixed steps, a fiftieth of its half life and at most 10 s, starting when the process does. | The value over a gap at a varying volatility has no closed form. With the volatility constant within a step the draw is exact there, and a fixed grid makes the model the same however often the value is asked for. Walking a gap step by step makes the cost follow simulated time again, but at 10 s steps a 3-hour run takes about a thousand steps an instrument. |
 | Where does randomness come from? | One seed source given to the engine; each instrument and each subscription gets its own generator from it. | Instruments and subscribers stay independent, and a seeded run is repeatable, which the statistical tests rely on. ADR-006 does not require reproducibility, but nothing is lost by having it. |
+| How do instruments move together? (T-0081) | Common factors: named random walks shared by the instruments that load on them, each loading signed; the factors are part of each instrument's volatility (R-12) | The user chose a curve factor for the Treasury bundle on 2026-10-27, after declining a common factor for the equity bundles (T-0073). A loading in the volatility's own units, as a part of the daily volatility, lets a table give it per instrument and keeps the table's volatility the whole. Factors as random walks, not mean-reverting, keep each one a single exact Gaussian draw per gap; with the bundles' reversion of hours the difference does not show in a day. Shared by name in the engine, they need no new scenario section: an instrument names the factors it loads on. |
 
 ## Implementation Approach
 
@@ -58,6 +59,8 @@ where `k` is the reversion rate. With `k = 0` the mean is the current value and 
 `value(instrument)` advances the process to the clock's current time and returns it. It is public because the controller needs it — for reporting, and for tests — and it is unreachable from agent code.
 
 All methods are synchronised: observations are produced on the thread that advances the clock, while configuration and reads may come from another.
+
+**Common factors** (T-0081, R-12). `addInstrument(instrument, parameters, factorLoadings)` gives an instrument loadings on named factors; a factor first named starts then, at zero, with its own random stream from the engine's seeds. A factor is a `Factor`: a value and the time it was drawn to, advanced by one Gaussian draw of variance `gap` seconds when an instrument is read later than that, and left alone when read at or before it. An instrument's value is its process at the time plus the sum of its loadings times its factors at the time. Because observations and reads come in time order, every instrument sees each factor's one path. `ScenarioFundamentals` gives the process the volatility the factors leave, `sqrt(volatility² − Σ loading²)`, so the instrument's whole volatility is the scenario's.
 
 ### The agent's belief
 

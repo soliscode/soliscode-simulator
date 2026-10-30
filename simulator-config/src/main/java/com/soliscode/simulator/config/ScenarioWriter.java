@@ -19,6 +19,7 @@ import com.soliscode.simulator.config.Scenario.FundamentalSpec;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.Scenario.JumpSpec;
 import com.soliscode.simulator.config.Scenario.PopulationSpec;
+import com.soliscode.simulator.config.Scenario.PriceBasis;
 import com.soliscode.simulator.config.Scenario.VolatilitySpec;
 
 /**
@@ -53,6 +54,9 @@ public final class ScenarioWriter {
         final Long duration = scenario.durationNanos();
         header.put("duration", duration == null ? "ongoing" : Durations.format(duration));
         header.put("time_mode", scenario.timeMode().name());
+        if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED) {
+            header.put("time_rate", scenario.timeRate());
+        }
         if (scenario.seed() != null) {
             header.put("seed", scenario.seed());
         }
@@ -80,6 +84,9 @@ public final class ScenarioWriter {
         }
         node.put("tick_size", BigDecimal.valueOf(tick));
         node.put("lot_size", instrument.lotSize());
+        if (instrument.priceBasis() != PriceBasis.PER_UNIT) {
+            node.put("price_basis", instrument.priceBasis().name());
+        }
         node.put("starting_price", Forms.toPrice(instrument.startingPriceTicks(), tick));
         final FundamentalSpec process = instrument.fundamental();
         if (process != null) {
@@ -101,6 +108,11 @@ public final class ScenarioWriter {
                 final ObjectNode v = fundamental.putObject("stochastic_volatility");
                 v.put("half_life", Durations.format(varying.halfLifeNanos()));
                 v.put("volatility_of_volatility", varying.volatilityOfVolatility());
+            }
+            if (!process.factors().isEmpty()) {
+                final ObjectNode factors = fundamental.putObject("factors");
+                process.factors().forEach((name, loading) ->
+                        factors.putObject(name).put("sigma_s", Forms.toPrice(loading, tick)));
             }
         }
         return node;

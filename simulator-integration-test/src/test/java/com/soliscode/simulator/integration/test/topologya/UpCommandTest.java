@@ -126,7 +126,7 @@ final class UpCommandTest {
         final Path settings = bundle.resolve("market.yaml");
         final String start = Instant.now().minus(Duration.ofHours(9)).truncatedTo(ChronoUnit.SECONDS).toString();
         Files.writeString(settings, Files.readString(settings)
-                .replace("  clock:\n    rate: 1.0\n", "  clock:\n    rate: 1.0\n    start: \"" + start + "\"\n")
+                .replace("  config:\n", "  clock:\n    start: \"" + start + "\"\n  config:\n")
                 .replaceAll("(?m)^  market\\.clock\\.(anchor|start): .*\n", ""));
 
         final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
@@ -136,6 +136,35 @@ final class UpCommandTest {
         assertThat(run.resolve(MarketProcess.CONFIGURATION)).content().contains("start: \"" + start + "\"")
                 .contains("anchor: ");
         assertThat(run.resolve(MarketProcess.LOG)).content().contains("CUSTOM CLOCK");
+        final List<String> report = Files.readAllLines(run.resolve("report.csv"));
+        assertThat(Long.parseLong(report.get(1).split(",")[4])).as("AAA trades").isPositive();
+    }
+
+    /**
+     * An accelerated scenario runs its simulated time at its rate, and the
+     * market's clock runs as fast (T-0081): 30 s of the scenario in about
+     * 3 s, with the market told the rate, from the start market.yaml gives.
+     */
+    @Test
+    void anAcceleratedScenarioRunsItsTimeAndTheMarketsClockAtItsRate() throws IOException {
+        final Path bundle = bundle("duration: 30s, time_mode: ACCELERATED, time_rate: 10", READY_TIMEOUT);
+        final Path settings = bundle.resolve("market.yaml");
+        final String start = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
+        Files.writeString(settings, Files.readString(settings)
+                .replace("  config:\n", "  clock:\n    start: \"" + start + "\"\n  config:\n")
+                .replaceAll("(?m)^  market\\.clock\\.(anchor|start): .*\n", ""));
+
+        final long began = System.nanoTime();
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).as(text(err)).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).containsPattern("Scenario up-test ran 30\\.000 s of simulated time in [0-9]\\.\\d{3} s"
+                + " and reached its duration\\.");
+        assertThat(Duration.ofNanos(System.nanoTime() - began)).as("far less than 30 s, start-up included")
+                .isLessThan(Duration.ofSeconds(28));
+        final Path run = runDirectory();
+        assertThat(run.resolve(MarketProcess.CONFIGURATION)).content().contains("rate: 10.0").contains("anchor: ");
+        assertThat(run.resolve(MarketProcess.LOG)).content().contains("rate=10.0");
         final List<String> report = Files.readAllLines(run.resolve("report.csv"));
         assertThat(Long.parseLong(report.get(1).split(",")[4])).as("AAA trades").isPositive();
     }

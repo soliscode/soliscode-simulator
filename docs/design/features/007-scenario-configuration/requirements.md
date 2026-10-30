@@ -92,7 +92,7 @@ Assembling starts nothing. The caller registers the agents with its kernel and s
 
 A file that uses a block this slice does not implement is refused, so that a scenario never runs with part of it silently dropped. `events`, `event_generators`, and `controls` are accepted only when empty. `latency`, `market_event_subscription`, `overrides`, `observability`, and `extends` are refused as unknown keys. An instrument selector other than `ALL` or `EXPLICIT`, such as `MATCH(...)`, is refused by name.
 
-`scenario.duration` and `scenario.time_mode` are validated and recorded on the loaded scenario. Loading does nothing with them; the `run` command of [F-008](../008-running-a-scenario/requirements.md) stops at the duration and refuses `ACCELERATED`. `ACCELERATED` with an ongoing duration is refused, as ADR-009 requires.
+`scenario.duration` and `scenario.time_mode` are validated and recorded on the loaded scenario. Loading does nothing with them; the `run` command of [F-008](../008-running-a-scenario/requirements.md) stops at the duration and runs `ACCELERATED` at `scenario.time_rate` (T-0081). `ACCELERATED` with an ongoing duration is refused, as ADR-009 requires, and so is `ACCELERATED` without a `time_rate` and a `time_rate` without `ACCELERATED`.
 
 ### R-11 — Instruments may come from a table, and settings may be relative to price
 
@@ -137,7 +137,8 @@ The scenario file. Keys marked * are required.
 | | `description` | Free text. |
 | | `seed` | Integer, or `null` for an unseeded run (the default). |
 | | `duration` | Simulated time, such as `30s`, `1m`, `6h30m`, `7d`; or `ongoing` or absent for a run that goes until stopped. Recorded only. |
-| | `time_mode` | `WALL_CLOCK` (default) or `ACCELERATED`. Recorded only. |
+| | `time_mode` | `WALL_CLOCK` (default) or `ACCELERATED` ([F-008](../008-running-a-scenario/requirements.md) R-05). |
+| | `time_rate` | Simulated seconds a wall-clock second; required with `ACCELERATED`, refused without it (T-0081). |
 | `instruments[]` | `id` * | Symbol, unique in the scenario. |
 | | `asset_class` | Recorded only. |
 | | `tick_size` | Price of one tick; default 1. |

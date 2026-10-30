@@ -39,6 +39,11 @@
             "ACCELERATED"
           ]
         },
+        "time_rate": {
+          "description": "For ACCELERATED: simulated seconds a wall-clock second (T-0081).",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
         "seed": {
           "type": [
             "integer",
@@ -108,6 +113,13 @@
         "lot_size": {
           "type": "integer",
           "minimum": 1
+        },
+        "price_basis": {
+          "description": "What a price is of (T-0081): PER_UNIT, as for a share, or PERCENT_OF_PAR, as for a bond, whose quantity is face value and whose notional is quantity times price over 100. Default PER_UNIT.",
+          "enum": [
+            "PER_UNIT",
+            "PERCENT_OF_PAR"
+          ]
         },
         "starting_price": {
           "type": "number",
@@ -299,6 +311,13 @@
           "type": "integer",
           "minimum": 1
         },
+        "price_basis": {
+          "description": "What a price is of (T-0081): PER_UNIT, as for a share, or PERCENT_OF_PAR, as for a bond, whose quantity is face value and whose notional is quantity times price over 100. Default PER_UNIT.",
+          "enum": [
+            "PER_UNIT",
+            "PERCENT_OF_PAR"
+          ]
+        },
         "fundamental": {
           "$ref": "#/$defs/fundamental"
         }
@@ -344,6 +363,29 @@
         },
         "stochastic_volatility": {
           "$ref": "#/$defs/stochasticVolatility"
+        },
+        "factors": {
+          "description": "Common factors the value loads on (T-0081), by name: each one random walk shared by every instrument that loads on it. Their variance is part of the volatility.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/factor"
+          }
+        }
+      }
+    },
+    "factor": {
+      "description": "An instrument's loading on a common factor, signed: sigma_s, as a price a square root of a second, or daily_volatility_pct, a percentage of the price over the session.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sigma_s": {
+          "$ref": "agents/forms.schema.json#/$defs/number"
+        },
+        "daily_volatility_pct": {
+          "$ref": "agents/forms.schema.json#/$defs/number"
         }
       }
     },

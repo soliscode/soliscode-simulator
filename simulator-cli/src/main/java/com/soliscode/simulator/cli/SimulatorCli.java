@@ -281,9 +281,10 @@ public final class SimulatorCli {
         }
         final Path settings = bundle.marketSettings();
         final List<String> refusals;
+        final @Nullable String marketYaml;
         try {
-            refusals = MarketSettings.refusals(settings == null ? null
-                    : Files.readString(settings, StandardCharsets.UTF_8), bundle.deployment().launch());
+            marketYaml = settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8);
+            refusals = MarketSettings.refusals(marketYaml, bundle.deployment().launch());
         } catch (final IOException e) {
             err.println(directory + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
             return null;
@@ -291,7 +292,7 @@ public final class SimulatorCli {
         final List<String> problems = new ArrayList<>();
         refusals.forEach(refusal -> problems.add(Bundle.MARKET + ": " + refusal));
         if (bundle.deployment().launch() != null) {
-            MarketConfiguration.tickRefusals(bundle.scenario()).forEach(r -> problems.add(Bundle.SCENARIO + ": " + r));
+            problems.addAll(MarketConfiguration.scenarioRefusals(bundle.scenario(), marketYaml));
         }
         if (!problems.isEmpty()) {
             err.println(directory + ": " + problems.size() + " problem" + (problems.size() == 1 ? "" : "s"));

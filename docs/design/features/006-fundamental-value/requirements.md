@@ -16,7 +16,7 @@ The `FundamentalEngine` keeps, for each instrument it is given, an Ornstein-Uhle
 
 `dr = reversion · (mean − r) · dt + volatility · dW`
 
-configured with a long-term mean, a mean-reversion rate, a volatility, and a starting value. Values are prices in ticks; time is seconds of simulated time. Instruments do not influence one another.
+configured with a long-term mean, a mean-reversion rate, a volatility, and a starting value. Values are prices in ticks; time is seconds of simulated time. Instruments do not influence one another, except through the common factors they load on (R-12).
 
 ### R-02 — The process advances on simulated time, lazily and exactly
 
@@ -66,6 +66,16 @@ An instrument's process can have a volatility that varies (T-0073): its logarith
 
 A process without them is the Ornstein-Uhlenbeck process of R-01, drawing exactly the same values from the same seed as before they existed. The scenario keys are in [F-007](../007-scenario-configuration/requirements.md) R-06 and [api-contracts](../../system/api-contracts.md) 4.3; a key the code does not implement is refused.
 
+### R-12 — Instruments can move together through common factors
+
+Added by T-0081, as the user chose (2026-10-27) for the Treasury bundle, whose securities move together along the yield curve. A scenario can name common factors, such as a curve's level and slope. Each factor is one random walk, a standard Brownian motion in seconds of simulated time, shared by every instrument that loads on it. An instrument's value is its own process (R-01, with R-09 and R-10 if asked for) plus, for each factor, its loading times the factor.
+
+- **A loading is signed.** Two instruments loading with the same sign move together, with opposite signs apart. The covariance of two instruments' moves over a second is the sum, over the factors, of the products of their loadings.
+- **The factors are part of the volatility**, not added to it, as jumps are (R-09). The instrument's own process carries `volatility² − Σ loading²` a second, so the variance accumulated per second is still `volatility²`. Factors (with any jumps) carrying more than that are refused.
+- **A factor does not revert.** Only the instrument's own part reverts to its mean. With the slow reversion the bundles use, two to three hours, the difference does not show within a day.
+- **A factor is drawn exactly** over each gap, to the latest time any instrument is read at. Like a process (R-02), it does not run backwards, and the engine reads in time order.
+- **Without factors** a process is R-01's, and draws exactly the same values from the same seed as before they existed.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verification |
@@ -89,6 +99,8 @@ A process without them is the Ornstein-Uhlenbeck process of R-01, drawing exactl
 | AC-16 | With a varying volatility the variance per second averages `volatility²`, returns have the excess kurtosis of a Gaussian at a log-normal volatility, `3 (e^(4 s²) − 1)`, and the autocorrelation of absolute returns follows the closed form for the half life and `s` at a tenth, one, and five half lives, and is gone after twenty. | Unit (`FundamentalProcessTest`) |
 | AC-17 | With jumps and a varying volatility, the distribution of the value after a fixed time is the same whether it is asked for once or every 0.7 s on the way; without either the process draws the same values as the plain Ornstein-Uhlenbeck process from the same seed. | Unit (`FundamentalProcessTest`) |
 | AC-18 | A scenario's `jumps` and `stochastic_volatility` blocks reach the engine in its units, from absolute and table forms; jumps beyond the volatility, a share outside 0 to 1 or with no rate, a half life that is not a duration, and unknown keys are refused; `validate --expand` writes them out and they load back equal. | Unit (`ScenarioFundamentalsTest`, `ScenarioFormsTest`) |
+| AC-19 | Instruments loading only on one factor move in proportion to their loadings, and the opposite way for a negative loading; with an instrument's own volatility and two factors, its variance a second is its own plus its loadings squared, and the correlation of two instruments is their loadings' covariance over their volatilities; a loading that is not finite is refused. | Unit (`FundamentalEngineTest`) |
+| AC-20 | A scenario's `factors` reach the engine as loadings in ticks, signed, from `daily_volatility_pct` (table and `per_instrument` forms) and `sigma_s`; the instrument's own volatility is what they leave of the whole; factors carrying more than the volatility, a factor with no loading, and a name not in lower case are refused; `validate --expand` writes them out and they load back equal. | Unit (`ScenarioFormsTest`, `ScenarioFundamentalsTest`) |
 
 ## Configuration
 
@@ -103,6 +115,7 @@ The Java shapes. [F-007](../007-scenario-configuration/requirements.md) fills th
 | | `floorAtZero` | Whether the value is reflected at zero. |
 | | `jumps` | `ratePerSecond`, `sizeStdDev`, and `sizes` (`NORMAL` or `LAPLACE`), or none (R-09). |
 | | `stochasticVolatility` | `halfLifeSeconds` and `volatilityOfVolatility`, or none (R-10). |
+| Instrument (`FundamentalEngine.addInstrument`) | `factorLoadings` | Its loading on each common factor, by name, in ticks per square root of a second, signed (R-12). `FundamentalParameters.volatility` is then the instrument's own part only; `ScenarioFundamentals` takes it from the whole. |
 | Subscription | `noiseStdDev` | The agent's observation noise, in ticks. |
 | | `observationsPerSecond` | How often the agent observes, in simulated time. |
 | `ValueAgent.Parameters`, one per instrument | `mean`, `reversionPerSecond`, `volatility` | That instrument's process as the agent understands it. |
@@ -128,7 +141,7 @@ The Java shapes. [F-007](../007-scenario-configuration/requirements.md) fills th
 - **Delivery to agents in another process** — the engine delivers through a `MailboxSink` in its own process. Carrying observations over the control plane is part of ADR-002 / ADR-008.
 - **Scenario configuration** — delivered in [F-007](../007-scenario-configuration/requirements.md).
 - **Metrics of the process** (the value over time, price against fundamental) — ADR-010. `FundamentalEngine.value` is the hook they will read.
-- **Regime switching and cross-instrument structure** — deferred by ADR-006 itself. Jumps and the volatility are each instrument's own, so instruments still do not move together (constitution row 108).
+- **Regime switching** — deferred by ADR-006 itself. Cross-instrument structure is the common factors of R-12 (T-0081): constant loadings, factors without jumps, a varying volatility or reversion of their own, and no correlation between the factors.
 
 ## Dependencies
 

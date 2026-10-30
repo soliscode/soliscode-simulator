@@ -184,6 +184,8 @@ public final class PriceGrid {
         OffTickListener IGNORE = (symbol, field, price, ticks) -> { };
 
         /**
+         * Told of one price off its instrument's tick, after it was taken at the nearest.
+         *
          * @param symbol the instrument
          * @param field  the field's name and tag
          * @param price  the price as it arrived

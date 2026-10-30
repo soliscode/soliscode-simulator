@@ -7,7 +7,6 @@ import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -58,6 +57,7 @@ import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
 import com.soliscode.simulator.connector.LibraryLockTimes;
+import com.soliscode.simulator.connector.VenueClock;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
@@ -113,7 +113,7 @@ final class ScaleHarness {
         final List<String> names = new ArrayList<>();
         // The moment the market's time counts from, if the bundle moves its clock (T-0080).
         final Instant anchor = Instant.now();
-        Duration venueClockOffset = Duration.ZERO;
+        VenueClock venueClock = VenueClock.MACHINE;
         if (bundle == null) {
             scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
             measured = run;
@@ -130,7 +130,7 @@ final class ScaleHarness {
                     "a bundle run needs the bundle's market.yaml");
             final String settingsText = Files.readString(settings);
             Files.writeString(profile, marketProfile(scenario, names, settingsText, workDirectory, anchor));
-            venueClockOffset = MarketConfiguration.venueClockOffset(settingsText, anchor);
+            venueClock = MarketConfiguration.venueClock(settingsText, anchor, scenario.timeRate());
             LOG.info("Scale run of bundle {}: {} instruments, {} agents, for {} s", bundle.directory(),
                     measured.instruments(), measured.agents(), run.seconds());
         }
@@ -154,7 +154,7 @@ final class ScaleHarness {
                 defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
                 defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
                 defaults.subscriptionRequestMode(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
-                Integer.getInteger("scale.libraries", defaults.libraries()), venueClockOffset,
+                Integer.getInteger("scale.libraries", defaults.libraries()), venueClock,
                 ArtioMarketLink.Address.prices(scenario)));
         final List<CountingConnector> connectors = new ArrayList<>();
         try {

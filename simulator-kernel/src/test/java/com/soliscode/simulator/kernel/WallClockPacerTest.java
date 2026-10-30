@@ -33,6 +33,37 @@ final class WallClockPacerTest {
         assertThat(wall.now).as("wall clock covered the same span").isEqualTo(220 * MILLI);
     }
 
+    /** ACCELERATED (T-0081): at a rate of 10, each 50 ms step of simulated time takes 5 ms of the wall clock. */
+    @Test
+    void shouldRunSimulatedTimeAtItsRateTimesTheWallClock() {
+        final WallClockPacer pacer = new WallClockPacer(scheduler, STEP, wall, Long.MAX_VALUE,
+                WallClockPacer.UNWATCHED, 10.0);
+
+        final long covered = pacer.run(220 * MILLI, () -> false);
+
+        assertThat(covered).isEqualTo(220 * MILLI);
+        assertThat(scheduler.currentTime()).isEqualTo(220 * MILLI);
+        assertThat(wall.parks).containsExactly(5 * MILLI, 5 * MILLI, 5 * MILLI, 5 * MILLI, 2 * MILLI);
+        assertThat(wall.now).as("a tenth of the simulated span").isEqualTo(22 * MILLI);
+        assertThat(pacer.pacing().simulatedNanos()).isEqualTo(220 * MILLI);
+    }
+
+    @Test
+    void shouldCountHowFarBehindAnAcceleratedRunIsInSimulatedTime() {
+        // The first step's work takes 13 ms of wall time, 130 ms of simulated time at a rate of 10.
+        scheduler.scheduleAt(10 * MILLI, () -> wall.now += 13 * MILLI);
+        final WallClockPacer pacer = new WallClockPacer(scheduler, STEP, wall, Long.MAX_VALUE,
+                WallClockPacer.UNWATCHED, 10.0);
+
+        pacer.run(200 * MILLI, () -> false);
+
+        assertThat(pacer.pacing().mostBehindNanos()).as("80 ms of simulated time behind after the first step")
+                .isEqualTo(80 * MILLI);
+        assertThat(wall.now).isEqualTo(20 * MILLI);
+        assertThatThrownBy(() -> new WallClockPacer(scheduler, STEP, wall, Long.MAX_VALUE,
+                WallClockPacer.UNWATCHED, 0.0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void shouldRunTasksAtTheirSimulatedTimesInOrder() {
         final List<Long> ranAt = new ArrayList<>();

@@ -51,9 +51,9 @@ market:
   # The market's day starts at 09:25 New York time when it starts, whatever the time on this machine:
   # 2026-10-27 is a Tuesday, in daylight saving time (UTC-4). The simulator writes market.clock.anchor, the
   # moment the market's time counts from, as it starts the market, and stamps its orders in the market's
-  # time (T-0080). Its time runs at this machine's speed, so the rate is 1.
+  # time (T-0080). Its rate, how fast it runs, is the simulator's to write: 1, as the scenario runs on the
+  # wall clock (T-0081).
   clock:
-    rate: 1.0
     start: "2026-10-27T13:25:00Z"
   config:
     source: "YAML"

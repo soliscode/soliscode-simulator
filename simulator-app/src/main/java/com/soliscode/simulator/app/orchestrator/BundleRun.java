@@ -5,7 +5,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +34,7 @@ import com.soliscode.simulator.app.market.MarketProcessException;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.InstrumentFigures;
+import com.soliscode.simulator.connector.VenueClock;
 import com.soliscode.simulator.report.ReportSettings;
 
 /**
@@ -82,7 +82,7 @@ public final class BundleRun {
     private final AtomicReference<@Nullable MarketProcessException> marketExit = new AtomicReference<>();
     private final AtomicReference<Supplier<List<AgentStatus>>> agentStatuses = new AtomicReference<>(List::of);
     /** How far the launched market's clock is ahead of this machine's; set as it is started (T-0080). */
-    private Duration venueClockOffset = Duration.ZERO;
+    private VenueClock venueClock = VenueClock.MACHINE;
 
     /**
      * A run, not yet started. Its directory is created now.
@@ -183,9 +183,10 @@ public final class BundleRun {
                         deployment.market().compId()));
             }
             move(RunState.CONNECTING);
-            summary = new ScenarioRunner(options).run(bundle.scenario(),
+            // A market launched here runs its clock at the scenario's time rate (T-0081).
+            summary = new ScenarioRunner(options.withMarketAtScenarioRate(market != null)).run(bundle.scenario(),
                     markets.apply(ArtioMarketLink.Address.of(deployment, bundle.scenario())
-                            .withVenueClockOffset(venueClockOffset)), stop,
+                            .withVenueClock(venueClock)), stop,
                     new ScenarioRunner.Observer() {
                         @Override
                         public void running(final int agents) {
@@ -238,7 +239,7 @@ public final class BundleRun {
             configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
                     deployment.market().compId(), marketYaml, ports, MarketProcess.readinessFile(runDirectory),
                     MarketProcess.workDirectory(runDirectory), anchor);
-            venueClockOffset = MarketConfiguration.venueClockOffset(marketYaml, anchor);
+            venueClock = MarketConfiguration.venueClock(marketYaml, anchor, bundle.scenario().timeRate());
         } catch (final IllegalArgumentException e) {
             throw new MarketProcessException(e.getMessage(), List.of());
         }

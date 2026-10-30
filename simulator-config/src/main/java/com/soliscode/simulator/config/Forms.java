@@ -182,7 +182,7 @@ final class Forms {
             } else {
                 final double size = key.equals(sharesKey)
                         ? value
-                        : value / (instrument.startingPriceTicks() * instrument.tickSize());
+                        : value / instrument.notional(instrument.startingPriceTicks() * instrument.tickSize());
                 result.put(symbol, toLots(size, instrument.lotSize()));
             }
         }

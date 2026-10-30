@@ -309,7 +309,8 @@ final class ScenarioRunnerTest {
         link.cancels = CancelAnswer.UNANSWERED;
         final ScenarioRunner.Options defaults = ScenarioRunner.Options.defaults().withSessions("TEST", 7);
         final ScenarioRunner impatient = new ScenarioRunner(new ScenarioRunner.Options(defaults.sessionNames(),
-                defaults.stepNanos(), LATE_NANOS, defaults.kernelThreads(), null, defaults.unreachableLimitNanos()),
+                defaults.stepNanos(), LATE_NANOS, defaults.kernelThreads(), null, defaults.unreachableLimitNanos(),
+                false),
                 wall);
 
         final long started = System.nanoTime();
@@ -347,11 +348,12 @@ final class ScenarioRunnerTest {
     }
 
     @Test
-    void shouldRefuseAcceleratedTime() {
-        assertThatThrownBy(() -> runner().run(scenario(", duration: 1s, time_mode: ACCELERATED"), link, stop))
+    void shouldRefuseAcceleratedTimeAgainstAMarketWhoseClockItDidNotSet() {
+        assertThatThrownBy(() -> runner().run(scenario(", duration: 1s, time_mode: ACCELERATED, time_rate: 10"),
+                link, stop))
                 .isInstanceOf(ScenarioRunException.class)
                 .hasMessageContaining("ACCELERATED")
-                .hasMessageContaining("not supported yet");
+                .hasMessageContaining("a market whose clock runs at its time_rate");
 
         assertThat(log).as("refused before any session is opened").containsExactly("close link");
     }

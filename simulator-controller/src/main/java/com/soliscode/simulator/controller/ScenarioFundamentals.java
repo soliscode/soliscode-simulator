@@ -43,18 +43,26 @@ public final class ScenarioFundamentals {
         for (final InstrumentSpec instrument : scenario.instruments()) {
             final FundamentalSpec process = instrument.fundamental();
             if (process != null) {
-                engine.addInstrument(instrument.id(), parameters(process));
+                engine.addInstrument(instrument.id(), parameters(process), process.factors());
             }
         }
         return engine;
     }
 
-    /** The engine's form of one instrument's process, with its jumps and varying volatility if it has them. */
+    /**
+     * The engine's form of one instrument's own process, with its jumps
+     * and varying volatility if it has them. Its volatility is what the
+     * common factors leave of the instrument's, so that the two together
+     * have the instrument's volatility.
+     */
     static FundamentalParameters parameters(final FundamentalSpec process) {
         final JumpSpec jumps = process.jumps();
         final VolatilitySpec varying = process.stochasticVolatility();
+        // The instrument's own volatility: what the common factors leave of the whole (T-0081).
+        final double own = Math.sqrt(Math.max(0.0,
+                process.volatilityTicks() * process.volatilityTicks() - process.factorVariance()));
         return new FundamentalParameters(process.meanTicks(), process.reversionPerSecond(),
-                process.volatilityTicks(), process.initialValueTicks(), process.floorAtZero(),
+                own, process.initialValueTicks(), process.floorAtZero(),
                 jumps == null ? null : new Jumps(jumps.ratePerHour() / SECONDS_PER_HOUR, jumps.sizeTicks(),
                         JumpSizes.valueOf(jumps.distribution().name())),
                 varying == null ? null : new StochasticVolatility(varying.halfLifeNanos() / NANOS_PER_SECOND,

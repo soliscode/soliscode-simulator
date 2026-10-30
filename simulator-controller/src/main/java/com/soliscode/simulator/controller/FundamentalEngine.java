@@ -13,9 +13,17 @@ import com.soliscode.simulator.agent.api.PrivateSignal;
 
 /**
  * The controller's model of what each instrument is worth (ADR-006,
- * F-006): an independent Ornstein-Uhlenbeck process per instrument,
- * which exogenous events can move by a jump, and of which chosen
- * agents receive private noisy observations.
+ * F-006): an Ornstein-Uhlenbeck process per instrument, which
+ * exogenous events can move by a jump, and of which chosen agents
+ * receive private noisy observations.
+ *
+ * <p>Instruments may also load on common factors (T-0081): each factor
+ * is one random walk, a standard Brownian motion in seconds, shared by
+ * every instrument that loads on it. An instrument's value is its own
+ * process plus, for each factor, its loading times the factor, so two
+ * instruments loading on a factor with the same sign move together. A
+ * factor is advanced, exactly, to the latest time any instrument is
+ * read at; it does not run backwards.
  *
  * <p>The process is the controller's and stays here. An agent never
  * holds a reference to the engine; all it ever receives is a {@link
@@ -42,6 +50,8 @@ public final class FundamentalEngine {
     private final MailboxSink mailbox;
     private final Random seeds;
     private final Map<String, FundamentalProcess> processes = new HashMap<>();
+    private final Map<String, Map<String, Double>> loadings = new HashMap<>();
+    private final Map<String, Factor> factors = new HashMap<>();
     private final List<Subscription> subscriptions = new ArrayList<>();
     private boolean stopped;
     private long observationsDelivered;
@@ -58,15 +68,41 @@ public final class FundamentalEngine {
         this.seeds = Objects.requireNonNull(seedsArg, "seeds");
     }
 
-    /** Start an instrument's process at the current simulated time. */
+    /** Start an instrument's process at the current simulated time, loading on no common factor. */
     public synchronized void addInstrument(final String instrument, final FundamentalParameters parameters) {
+        addInstrument(instrument, parameters, Map.of());
+    }
+
+    /**
+     * Start an instrument's process at the current simulated time.
+     *
+     * @param factorLoadings its loading on each common factor, by name:
+     *                       how far its value moves, in its own units, for
+     *                       a move of the factor of one standard deviation
+     *                       over a second; signed. A factor first named
+     *                       here starts now, at zero
+     */
+    public synchronized void addInstrument(final String instrument, final FundamentalParameters parameters,
+                                           final Map<String, Double> factorLoadings) {
         Objects.requireNonNull(instrument, "instrument");
         Objects.requireNonNull(parameters, "parameters");
+        Objects.requireNonNull(factorLoadings, "factorLoadings");
         if (processes.containsKey(instrument)) {
             throw new IllegalArgumentException("instrument already has a fundamental process: " + instrument);
         }
+        for (final Map.Entry<String, Double> loading : factorLoadings.entrySet()) {
+            final double value = loading.getValue();
+            if (Double.isNaN(value) || Double.isInfinite(value)) {
+                throw new IllegalArgumentException("the loading of " + instrument + " on " + loading.getKey()
+                        + " must be finite, was: " + value);
+            }
+        }
         processes.put(instrument, new FundamentalProcess(
                 parameters, new Random(seeds.nextLong()), clock.currentTime()));
+        for (final String factor : factorLoadings.keySet()) {
+            factors.computeIfAbsent(factor, name -> new Factor(new Random(seeds.nextLong()), clock.currentTime()));
+        }
+        loadings.put(instrument, Map.copyOf(factorLoadings));
     }
 
     /**
@@ -74,7 +110,7 @@ public final class FundamentalEngine {
      * For the controller only: agents are not given this.
      */
     public synchronized double value(final String instrument) {
-        return process(instrument).advanceTo(clock.currentTime());
+        return valueAt(instrument, clock.currentTime());
     }
 
     /**
@@ -88,7 +124,8 @@ public final class FundamentalEngine {
         if (Double.isNaN(amount) || Double.isInfinite(amount)) {
             throw new IllegalArgumentException("jump must be finite, was: " + amount);
         }
-        return process(instrument).jump(clock.currentTime(), amount);
+        final long now = clock.currentTime();
+        return process(instrument).jump(now, amount) + shared(instrument, now);
     }
 
     /**
@@ -142,7 +179,7 @@ public final class FundamentalEngine {
         }
         // Stamped with the time it fell due, which is what the cadence promises,
         // even if the clock ran the task a little later.
-        final double value = process(subscription.instrument()).advanceTo(dueNanos);
+        final double value = valueAt(subscription.instrument(), dueNanos);
         final double noise = subscription.noiseStdDev() == 0.0
                 ? 0.0 : subscription.noiseStdDev() * subscription.rng().nextGaussian();
         mailbox.enqueue(subscription.agent(), new PrivateSignal(
@@ -151,12 +188,55 @@ public final class FundamentalEngine {
         scheduleNext(subscription, dueNanos);
     }
 
+    /** The instrument's own process at {@code nowNanos}, plus what the common factors give it. */
+    private double valueAt(final String instrument, final long nowNanos) {
+        return process(instrument).advanceTo(nowNanos) + shared(instrument, nowNanos);
+    }
+
+    /** The sum of the instrument's loadings times its factors, each brought to {@code nowNanos}. */
+    private double shared(final String instrument, final long nowNanos) {
+        final Map<String, Double> loaded = loadings.get(instrument);
+        if (loaded == null || loaded.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (final Map.Entry<String, Double> loading : loaded.entrySet()) {
+            total += loading.getValue() * Objects.requireNonNull(factors.get(loading.getKey())).advanceTo(nowNanos);
+        }
+        return total;
+    }
+
     private FundamentalProcess process(final String instrument) {
         final FundamentalProcess process = processes.get(Objects.requireNonNull(instrument, "instrument"));
         if (process == null) {
             throw new IllegalArgumentException("no fundamental process for instrument: " + instrument);
         }
         return process;
+    }
+
+    /**
+     * A common factor: a standard Brownian motion in seconds of simulated
+     * time, from zero when it starts, drawn exactly over each gap.
+     */
+    private static final class Factor {
+
+        private final Random rng;
+        private long asOfNanos;
+        private double value;
+
+        Factor(final Random rngArg, final long startNanos) {
+            this.rng = rngArg;
+            this.asOfNanos = startNanos;
+        }
+
+        /** The factor at {@code nowNanos}; at or before the last time computed, the value then. */
+        double advanceTo(final long nowNanos) {
+            if (nowNanos > asOfNanos) {
+                value += Math.sqrt((nowNanos - asOfNanos) / NANOS_PER_SECOND) * rng.nextGaussian();
+                asOfNanos = nowNanos;
+            }
+            return value;
+        }
     }
 
     /** One agent's stream of observations of one instrument. */

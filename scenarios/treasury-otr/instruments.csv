@@ -1,0 +1,26 @@
+# Treasury OTR (T-0081): the on-the-run U.S. Treasury notes and bonds, as of about mid-2025, from memory:
+# APPROXIMATE, and no market data. Coupons and dates are those of the auctions of about May and June 2025;
+# prices are near par, written as whole 256ths of a point. No CUSIP, which this table does not know.
+#
+# Columns:
+#   price               the starting price, in percent of par, a whole number of 1/256ths
+#   tenor_years         the original maturity
+#   coupon_pct, maturity, issue_date   the security's terms (given to the market as reference data)
+#   duration            modified duration, approximate, from which the volatilities follow
+#   spread_bps          a typical inside spread on an interdealer order book, as basis points of the price:
+#                       an eighth of a 32nd for the 2- and 3-year, a quarter of a 32nd for the 5- to
+#                       10-year, half a 32nd for the 20- and 30-year (the venues' ticks by tenor)
+#   daily_volatility_pct  the whole daily volatility of the price, in percent: duration times a daily yield
+#                       move of 6 bp for the curve's level, 2 bp for its slope, and 0.5 bp of the
+#                       security's own, added in quadrature
+#   level_pct, slope_pct  the price's loading on the curve's level and slope, in percent a day and signed:
+#                       a rise in yields lowers every price, and a steepening lowers long prices and raises
+#                       short ones (F-006, common factors)
+symbol,price,tenor_years,coupon_pct,maturity,issue_date,duration,spread_bps,daily_volatility_pct,level_pct,slope_pct
+UST2Y,100.0390625,2,3.875,2027-06-30,2025-06-30,1.9,0.390,0.1205,0.1140,0.0380
+UST3Y,99.9609375,3,3.875,2028-06-15,2025-06-16,2.8,0.391,0.1737,0.1680,0.0420
+UST5Y,99.8515625,5,3.875,2030-06-30,2025-06-30,4.5,0.782,0.2733,0.2700,0.0360
+UST7Y,99.6875,7,4.000,2032-06-30,2025-06-30,6.1,0.784,0.3675,0.3660,0.0122
+UST10Y,99.0625,10,4.250,2035-05-15,2025-05-15,8.0,0.789,0.4823,0.4800,-0.0240
+UST20Y,97.84375,20,4.750,2045-05-15,2025-05-15,13.0,1.597,0.7981,0.7800,-0.1560
+UST30Y,96.28125,30,4.750,2055-05-15,2025-05-15,16.5,1.623,1.0279,0.9900,-0.2640

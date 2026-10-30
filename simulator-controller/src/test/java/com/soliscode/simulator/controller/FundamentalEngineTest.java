@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -138,6 +139,62 @@ final class FundamentalEngineTest {
 
         assertThat(engine.value("MSFT")).as("no volatility, started at its mean").isEqualTo(400.0);
         assertThat(engine.value(AAPL)).isNotEqualTo(100.0);
+    }
+
+    // ---- common factors (T-0081) ---------------------------------------------
+
+    @Test
+    void instrumentsOnOneFactorAloneMoveInProportionToTheirLoadings() {
+        // No volatility of their own: each moves only with the factor.
+        engine.addInstrument("TWO", new FundamentalParameters(100.0, 0.0, 0.0, 100.0, false),
+                Map.of("level", 0.5));
+        engine.addInstrument("TEN", new FundamentalParameters(100.0, 0.0, 0.0, 100.0, false),
+                Map.of("level", 2.0));
+        engine.addInstrument("BILL", new FundamentalParameters(100.0, 0.0, 0.0, 100.0, false),
+                Map.of("level", -1.0));
+
+        for (int i = 0; i < 5; i++) {
+            clock.advanceSeconds(7.0);
+            final double two = engine.value("TWO") - 100.0;
+            final double ten = engine.value("TEN") - 100.0;
+            final double bill = engine.value("BILL") - 100.0;
+
+            assertThat(two).isNotZero();
+            assertThat(ten).as("four times the loading, four times the move").isCloseTo(4.0 * two, within(1e-9));
+            assertThat(bill).as("the opposite sign, the opposite way").isCloseTo(-2.0 * two, within(1e-9));
+        }
+    }
+
+    @Test
+    void anInstrumentsVarianceIsItsOwnPlusItsLoadingsSquaredAndOthersCorrelateThroughTheFactors() {
+        final int paths = 20_000;
+        final double[] a = new double[paths];
+        final double[] b = new double[paths];
+        for (int p = 0; p < paths; p++) {
+            final ManualClock pathClock = new ManualClock();
+            final FundamentalEngine pathEngine = new FundamentalEngine(pathClock, mailbox, new Random(1_000L + p));
+            // a: own 1.0, level 2.0, slope 2.0, a variance of 9 a second; b: own 0, level 2.0, slope -1.0.
+            pathEngine.addInstrument("A", new FundamentalParameters(0.0, 0.0, 1.0, 0.0, false),
+                    Map.of("level", 2.0, "slope", 2.0));
+            pathEngine.addInstrument("B", new FundamentalParameters(0.0, 0.0, 0.0, 0.0, false),
+                    Map.of("level", 2.0, "slope", -1.0));
+            pathClock.advanceSeconds(1.0);
+            a[p] = pathEngine.value("A");
+            b[p] = pathEngine.value("B");
+        }
+
+        assertThat(stdDev(a)).isCloseTo(3.0, within(0.06));
+        assertThat(stdDev(b)).isCloseTo(Math.sqrt(5.0), within(0.05));
+        // Covariance 2 * 2 + 2 * (-1) = 2, so the correlation is 2 / (3 * sqrt 5).
+        assertThat(correlation(a, b)).isCloseTo(2.0 / (3.0 * Math.sqrt(5.0)), within(0.02));
+    }
+
+    @Test
+    void shouldRejectALoadingThatIsNotFinite() {
+        assertThatThrownBy(() -> engine.addInstrument(AAPL, FundamentalParameters.price(100.0, 1.0, 5.0),
+                Map.of("level", Double.NaN)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("level");
     }
 
     // ---- jumps and the floor -----------------------------------------------
@@ -346,6 +403,20 @@ final class FundamentalEngineTest {
             sum += v;
         }
         return sum / values.length;
+    }
+
+    private static double correlation(final double[] x, final double[] y) {
+        final double mx = mean(x);
+        final double my = mean(y);
+        double sxy = 0.0;
+        double sxx = 0.0;
+        double syy = 0.0;
+        for (int i = 0; i < x.length; i++) {
+            sxy += (x[i] - mx) * (y[i] - my);
+            sxx += (x[i] - mx) * (x[i] - mx);
+            syy += (y[i] - my) * (y[i] - my);
+        }
+        return sxy / Math.sqrt(sxx * syy);
     }
 
     private static double stdDev(final double[] values) {

@@ -2,7 +2,6 @@ package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -49,9 +48,10 @@ import uk.co.real_logic.artio.session.Session;
  *
  * <p>Note on {@code transactTime}: FIX 4.4 expects the UTC timestamp
  * formatted as {@code YYYYMMDD-HH:MM:SS.sss}. It is the JVM's wall clock
- * at encode time plus the market's clock offset, so that a market whose
- * clock is set to another time of day (T-0080) sees orders stamped in
- * its own time; the offset is zero for a market on the machine's time.
+ * at encode time read on the market's clock ({@link VenueClock}), so that
+ * a market whose clock is set to another time of day (T-0080), or runs
+ * faster than the machine's (T-0081), sees orders stamped in its own
+ * time; for a market on the machine's time the two are the same.
  */
 public final class ArtioSessionSender implements SessionSender {
 
@@ -68,7 +68,7 @@ public final class ArtioSessionSender implements SessionSender {
     private final String compId;
     private final Lock libraryLock;
     private final LibraryLockTimes lockTimes;
-    private final Duration venueClockOffset;
+    private final VenueClock venueClock;
     private final PriceGrid prices;
 
     // Pre-allocated encoders. Reused across calls; reset before each populate.
@@ -86,24 +86,24 @@ public final class ArtioSessionSender implements SessionSender {
      *                       invokes handlers that may send
      */
     public ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg) {
-        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes(), Duration.ZERO, PriceGrid.NONE);
+        this(sessionArg, compIdArg, libraryLockArg, new LibraryLockTimes(), VenueClock.MACHINE, PriceGrid.NONE);
     }
 
     /**
      * As the three-argument constructor, counting each send's wait for
      * the lock and its time holding it in {@code lockTimesArg} (T-0062),
-     * stamping orders {@code venueClockOffsetArg} ahead of this
-     * machine's clock (T-0080), and pricing them on {@code pricesArg}'s
+     * stamping orders in the market's time as {@code venueClockArg}
+     * reads it (T-0080, T-0081), and pricing them on {@code pricesArg}'s
      * ticks (T-0086).
      */
     ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg,
-                       final LibraryLockTimes lockTimesArg, final Duration venueClockOffsetArg,
+                       final LibraryLockTimes lockTimesArg, final VenueClock venueClockArg,
                        final PriceGrid pricesArg) {
         this.session = Objects.requireNonNull(sessionArg, "session");
         this.compId = Objects.requireNonNull(compIdArg, "compId");
         this.libraryLock = Objects.requireNonNull(libraryLockArg, "libraryLock");
         this.lockTimes = Objects.requireNonNull(lockTimesArg, "lockTimes");
-        this.venueClockOffset = Objects.requireNonNull(venueClockOffsetArg, "venueClockOffset");
+        this.venueClock = Objects.requireNonNull(venueClockArg, "venueClock");
         this.prices = Objects.requireNonNull(pricesArg, "prices");
     }
 
@@ -361,7 +361,7 @@ public final class ArtioSessionSender implements SessionSender {
     }
 
     private byte[] nowFixTimestamp() {
-        return fixTimestamp(Instant.now().plus(venueClockOffset));
+        return fixTimestamp(venueClock.at(Instant.now()));
     }
 
     /** A FIX {@code UTCTimestamp} to the millisecond. */

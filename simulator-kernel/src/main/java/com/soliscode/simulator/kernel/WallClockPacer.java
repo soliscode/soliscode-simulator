@@ -6,7 +6,9 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Runs a {@link Scheduler} forward in step with the wall clock (ADR-001
- * {@code WALL_CLOCK} mode). A scheduler alone runs as fast as it can,
+ * {@code WALL_CLOCK} mode), or at a fixed multiple of it: at a rate of
+ * 10, ten simulated seconds pass in each wall-clock second ({@code
+ * ACCELERATED}, T-0081). A scheduler alone runs as fast as it can,
  * so agents that react to a live market would fire every wakeup before
  * a single report came back; pacing gives the market time to answer.
  *
@@ -57,6 +59,7 @@ public final class WallClockPacer {
     private final WallClock wallClock;
     private final long marginNanos;
     private final Watcher watcher;
+    private final double rate;
 
     private volatile long simulatedNanos;
     private volatile long wallNanos;
@@ -89,6 +92,22 @@ public final class WallClockPacer {
      */
     public WallClockPacer(final Scheduler schedulerArg, final long stepNanosArg, final WallClock wallClockArg,
                           final long marginNanosArg, final Watcher watcherArg) {
+        this(schedulerArg, stepNanosArg, wallClockArg, marginNanosArg, watcherArg, 1.0);
+    }
+
+    /**
+     * As the five-argument constructor, with simulated time running at
+     * {@code rateArg} times the wall clock. How far behind the run is, and
+     * the margin, are in simulated time.
+     *
+     * @param rateArg simulated seconds a wall-clock second; positive
+     */
+    public WallClockPacer(final Scheduler schedulerArg, final long stepNanosArg, final WallClock wallClockArg,
+                          final long marginNanosArg, final Watcher watcherArg, final double rateArg) {
+        if (!(rateArg > 0.0) || Double.isInfinite(rateArg)) {
+            throw new IllegalArgumentException("rate must be positive, was: " + rateArg);
+        }
+        this.rate = rateArg;
         this.scheduler = Objects.requireNonNull(schedulerArg, "scheduler");
         this.wallClock = Objects.requireNonNull(wallClockArg, "wallClock");
         this.watcher = Objects.requireNonNull(watcherArg, "watcher");
@@ -129,10 +148,10 @@ public final class WallClockPacer {
             scheduler.runUntil(simulatedStart + elapsed);
             final long stepEnd = wallClock.nanoTime();
             working += stepEnd - stepStart;
-            // Wait until the wall clock has covered the same span. If the step's
-            // own work took longer than the step, there is nothing left to wait.
-            final long ahead = wallStart + elapsed - stepEnd;
-            final long lag = Math.max(0L, -ahead);
+            // Wait until the wall clock has covered the same span, divided by the rate. If the
+            // step's own work took longer than that, there is nothing left to wait.
+            final long ahead = wallStart + Math.round(elapsed / rate) - stepEnd;
+            final long lag = Math.max(0L, Math.round(-ahead * rate));
             most = Math.max(most, lag);
             simulatedNanos = elapsed;
             wallNanos = stepEnd - wallStart;
@@ -166,7 +185,7 @@ public final class WallClockPacer {
      * @param wallNanos       wall-clock time taken
      * @param workingNanos    wall-clock time spent running steps, the rest
      *                        having been spent waiting for the wall clock
-     * @param behindNanos     how far behind the wall clock the run was at
+     * @param behindNanos     how far behind the wall clock, in simulated time, the run was at
      *                        the end of its latest step
      * @param mostBehindNanos the furthest behind it has been at the end of
      *                        a step

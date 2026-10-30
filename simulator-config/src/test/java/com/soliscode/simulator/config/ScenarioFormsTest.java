@@ -479,6 +479,114 @@ final class ScenarioFormsTest {
         assertThat(ScenarioLoader.parse("written", written)).as("written out:%n%s", written).isEqualTo(loaded);
     }
 
+    // ---- common factors and the price basis (T-0081) -------------------------
+
+    @Test
+    void factorsShouldTakeTheTablesFiguresSignedAndBePartOfTheVolatility() throws IOException {
+        final Scenario scenario = load(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental:
+                    kappa: 0
+                    daily_volatility_pct: { column: vol_pct }
+                    factors:
+                      level: { daily_volatility_pct: { column: vol_pct, times: 0.8 } }
+                      slope: { daily_volatility_pct: { per_instrument: { AAA: -0.3, BBB: 0.6, CCC: 0 } } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+        final double rootDay = Math.sqrt(23_400);
+        final FundamentalSpec aaa = scenario.instrument("AAA").fundamental();
+        final FundamentalSpec ccc = scenario.instrument("CCC").fundamental();
+
+        assertThat(aaa.factors()).containsOnlyKeys("level", "slope");
+        assertThat(aaa.factors().get("level")).isCloseTo(23_000 * 0.012 / rootDay, within(1e-12));
+        assertThat(aaa.factors().get("slope")).as("signed").isCloseTo(-23_000 * 0.003 / rootDay, within(1e-12));
+        assertThat(ccc.factors()).as("a loading of zero is no loading").containsOnlyKeys("level");
+        assertThat(aaa.volatilityTicks()).as("the volatility is still the whole")
+                .isCloseTo(23_000 * 0.015 / rootDay, within(1e-12));
+        assertThat(aaa.factorVariance()).isLessThan(aaa.volatilityTicks() * aaa.volatilityTicks());
+    }
+
+    @Test
+    void factorsCarryingMoreThanTheVolatilityOrWithoutALoadingShouldBeRefused() throws IOException {
+        final List<Problem> problems = problems(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental:
+                    kappa: 0
+                    daily_volatility_pct: { column: vol_pct }
+                    factors:
+                      level: { daily_volatility_pct: { column: vol_pct, times: 0.9 } }
+                      slope: { daily_volatility_pct: { per_instrument: { AAA: 1.0, BBB: 0, CCC: 0 } } }
+                      empty: {}
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        assertThat(problems).extracting(Problem::toString).containsExactlyInAnyOrder(
+                "instruments.fundamental.factors.empty: needs sigma_s or daily_volatility_pct: the loading of each "
+                        + "instrument on it",
+                problems.stream().map(Problem::toString)
+                        .filter(p -> p.startsWith("instruments.fundamental.factors: the factors of AAA carry more "
+                                + "variance than its volatility"))
+                        .findFirst().orElse("no refusal for AAA"));
+        assertThat(problems(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental: { kappa: 0, sigma_s: 0.1, factors: { Level: { sigma_s: 0.05 } } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"))).as("a factor's name is lower case")
+                .isNotEmpty();
+    }
+
+    @Test
+    void anInstrumentPricedAsAPercentOfParShouldSizeANotionalInFaceValue() {
+        final Scenario scenario = ScenarioLoader.parse("t", HEADER + """
+                instruments:
+                  - { id: NOTE, tick_size: 0.00390625, lot_size: 1000000, starting_price: 99.5,
+                      price_basis: PERCENT_OF_PAR }
+                  - { id: SHARE, tick_size: 0.01, starting_price: 99.5 }
+                populations:
+                  makers:
+                    kind: MarketMakerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 1, quote_notional: 49750000, inventory_limit: 1000000000 }
+                """);
+        final KindParameters.MarketMaker maker =
+                (KindParameters.MarketMaker) scenario.populations().get(0).parameters();
+
+        assertThat(scenario.instrument("NOTE").priceBasis()).isEqualTo(Scenario.PriceBasis.PERCENT_OF_PAR);
+        assertThat(maker.instrument("NOTE").quoteSize()).as("$49.75m at 99.5 is $50m of face, in lots of $1m")
+                .isEqualTo(50_000_000L);
+        assertThat(maker.instrument("SHARE").quoteSize()).as("a share is priced per unit")
+                .isEqualTo(500_000L);
+    }
+
+    @Test
+    void factorsAndThePriceBasisShouldBeWrittenOutInFullAndLoadBackEqual() throws IOException {
+        final Scenario loaded = load(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  price_basis: PERCENT_OF_PAR
+                  fundamental:
+                    kappa: 0.0001
+                    daily_volatility_pct: { column: vol_pct }
+                    factors:
+                      level: { daily_volatility_pct: { column: vol_pct, times: 0.7 } }
+                      slope: { sigma_s: { per_instrument: { AAA: -0.005, BBB: 0.001, CCC: 0.002 } } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        final String written = ScenarioWriter.write(loaded);
+
+        assertThat(written).contains("price_basis: PERCENT_OF_PAR").contains("factors:").contains("level:");
+        assertThat(ScenarioLoader.parse("written", written)).as("written out:%n%s", written).isEqualTo(loaded);
+    }
+
     // ---- instruments per agent ---------------------------------------------
 
     @Test

@@ -90,6 +90,40 @@ final class ScenarioFundamentalsTest {
     }
 
     @Test
+    void anInstrumentsOwnVolatilityShouldBeWhatItsFactorsLeaveOfTheWholeAndTheyShouldMoveItsValue() {
+        final Scenario scenario = ScenarioLoader.parse("t", """
+                schema_version: 1
+                scenario: { id: curve, seed: 7 }
+                instruments:
+                  - id: TWO
+                    starting_price: 100
+                    fundamental: { kappa: 0, sigma_s: 5.0, factors: { level: { sigma_s: 3.0 } } }
+                  - id: TEN
+                    starting_price: 100
+                    fundamental:
+                      kappa: 0
+                      sigma_s: 5.0
+                      factors: { level: { sigma_s: 3.0 }, slope: { sigma_s: 4.0 } }
+                populations:
+                  makers:
+                    kind: MarketMakerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, quote_size: 100, inventory_limit: 1000 }
+                """);
+
+        assertThat(ScenarioFundamentals.parameters(scenario.instrument("TWO").fundamental()).volatility())
+                .as("sqrt(25 - 9)").isCloseTo(4.0, within(1e-12));
+        assertThat(ScenarioFundamentals.parameters(scenario.instrument("TEN").fundamental()).volatility())
+                .as("all of it in the factors").isCloseTo(0.0, within(1e-12));
+
+        final ManualClock curveClock = new ManualClock();
+        final FundamentalEngine engine = ScenarioFundamentals.engine(scenario, curveClock, (agent, event) -> { });
+        curveClock.advanceSeconds(10.0);
+        assertThat(engine.value("TEN")).as("a value that moves with its factors alone").isNotEqualTo(100.0);
+    }
+
+    @Test
     void eachInstrumentsValueShouldStartAtItsStartingPriceUnlessToldOtherwise() {
         final FundamentalEngine engine = engine(scenario(""));
 

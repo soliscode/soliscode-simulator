@@ -107,9 +107,10 @@ public final class ScenarioRunner {
         final AtomicReference<@Nullable ScenarioRunException> lost = new AtomicReference<>();
         link.onLost(why -> lose(lost, new ScenarioRunException(why), scenario, stop));
         try {
-            if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED) {
+            if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED && !options.marketAtScenarioRate()) {
                 throw new ScenarioRunException("scenario " + scenario.id() + " asks for time_mode ACCELERATED, "
-                        + "which is not supported yet; only WALL_CLOCK scenarios can be run");
+                        + "which needs a market whose clock runs at its time_rate: one that up launches, and sets "
+                        + "the clock of; this market's is its own");
             }
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final FillTally tally = new FillTally(kernel);
@@ -145,8 +146,9 @@ public final class ScenarioRunner {
             }
 
             final long duration = scenario.durationNanos() == null ? Long.MAX_VALUE : scenario.durationNanos();
+            // ACCELERATED: simulated time runs at the scenario's rate, as the market's clock does (T-0081).
             final WallClockPacer pacer = new WallClockPacer(scheduler, options.stepNanos(), wallClock,
-                    RunSummary.BEHIND_MARGIN_NANOS, behindWatcher(scenario.id()));
+                    RunSummary.BEHIND_MARGIN_NANOS, behindWatcher(scenario.id()), scenario.timeRate());
             final long simulated = pacer.run(duration, stop::isRequested);
             final boolean stopped = simulated < duration;
             final WallClockPacer.Pacing pacing = pacer.pacing();
@@ -432,9 +434,14 @@ public final class ScenarioRunner {
      * @param unreachableLimitNanos how long, of wall-clock time, the run
      *                           goes on with no agent holding its sessions
      *                           with the market before it fails (T-0071)
+     * @param marketAtScenarioRate whether the market's clock runs at the
+     *                           scenario's time rate, as that of a market
+     *                           {@code up} launches does; an {@code
+     *                           ACCELERATED} scenario needs it (T-0081)
      */
     public record Options(Function<Scenario, List<String>> sessionNames, long stepNanos, long stopTimeoutNanos,
-                          int kernelThreads, @Nullable ReportSettings report, long unreachableLimitNanos) {
+                          int kernelThreads, @Nullable ReportSettings report, long unreachableLimitNanos,
+                          boolean marketAtScenarioRate) {
 
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         public static final long DEFAULT_STEP_NANOS = 50_000_000L;
@@ -455,7 +462,7 @@ public final class ScenarioRunner {
          */
         public static Options defaults() {
             return new Options(numbered(DEFAULT_SESSION_PREFIX, 1), DEFAULT_STEP_NANOS, DEFAULT_STOP_TIMEOUT_NANOS,
-                    DEFAULT_KERNEL_THREADS, null, Deployment.DEFAULT_UNREACHABLE_LIMIT_NANOS);
+                    DEFAULT_KERNEL_THREADS, null, Deployment.DEFAULT_UNREACHABLE_LIMIT_NANOS, false);
         }
 
         /** Agents named by a prefix and a running number from {@code firstNumber}. */
@@ -465,22 +472,31 @@ public final class ScenarioRunner {
 
         /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
         public Options withSessionNames(final Function<Scenario, List<String>> names) {
-            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos);
+            return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
+                    marketAtScenarioRate);
         }
 
         public Options withStepNanos(final long nanos) {
-            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos);
+            return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
+                    marketAtScenarioRate);
         }
 
         /** Report on the instruments as the settings say. */
         public Options withReport(final @Nullable ReportSettings settings) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings,
-                    unreachableLimitNanos);
+                    unreachableLimitNanos, marketAtScenarioRate);
         }
 
         /** Fail the run once no agent has held its sessions with the market for this long. */
         public Options withUnreachableLimitNanos(final long nanos) {
-            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report, nanos);
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report, nanos,
+                    marketAtScenarioRate);
+        }
+
+        /** Say whether the market's clock runs at the scenario's time rate: true for a market up launches. */
+        public Options withMarketAtScenarioRate(final boolean atRate) {
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
+                    unreachableLimitNanos, atRate);
         }
 
         private static Function<Scenario, List<String>> numbered(final String prefix, final int firstNumber) {

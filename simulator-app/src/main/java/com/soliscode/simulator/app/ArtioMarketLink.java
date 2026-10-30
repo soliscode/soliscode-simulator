@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -24,6 +23,7 @@ import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.connector.PriceGrid;
 import com.soliscode.simulator.connector.SubscriptionRequestMode;
+import com.soliscode.simulator.connector.VenueClock;
 
 /**
  * A {@link MarketLink} over FIX to a market that is already running.
@@ -46,7 +46,7 @@ public final class ArtioMarketLink implements MarketLink {
         this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
                 .withSubscriptionRequestMode(addressArg.subscriptionRequests())
                 .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds())
-                .withVenueClockOffset(addressArg.venueClockOffset())
+                .withVenueClock(addressArg.venueClock())
                 .withPrices(addressArg.prices()));
     }
 
@@ -134,24 +134,25 @@ public final class ArtioMarketLink implements MarketLink {
      * @param sessionMode    whether each agent has two sessions or one
      * @param heartbeatIntervalSeconds the FIX heartbeat interval each
      *                       session proposes at logon
-     * @param venueClockOffset how far the market's clock is ahead of this
-     *                       machine's: zero, unless the simulator set it
-     *                       to another time when it started the market
-     *                       (T-0080). Orders are stamped in its time.
+     * @param venueClock     the market's clock against this machine's: the
+     *                       machine's, unless the simulator set it to
+     *                       another time (T-0080) or rate (T-0081) when
+     *                       it started the market. Orders are stamped in
+     *                       its time.
      * @param prices         each instrument's tick, by which prices go to
      *                       the market as decimals and are read back
      *                       (T-0086): the scenario's
      */
     public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
                           SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode,
-                          int heartbeatIntervalSeconds, Duration venueClockOffset, PriceGrid prices) {
+                          int heartbeatIntervalSeconds, VenueClock venueClock, PriceGrid prices) {
 
         public Address {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(marketCompId, "marketCompId");
             Objects.requireNonNull(subscriptionRequests, "subscriptionRequests");
             Objects.requireNonNull(sessionMode, "sessionMode");
-            Objects.requireNonNull(venueClockOffset, "venueClockOffset");
+            Objects.requireNonNull(venueClock, "venueClock");
             Objects.requireNonNull(prices, "prices");
         }
 
@@ -160,7 +161,7 @@ public final class ArtioMarketLink implements MarketLink {
                        final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
                        final SessionMode sessionModeArg, final int heartbeatIntervalSecondsArg) {
             this(hostArg, orderEntryPortArg, marketDataPortArg, marketCompIdArg, subscriptionRequestsArg,
-                    sessionModeArg, heartbeatIntervalSecondsArg, Duration.ZERO, PriceGrid.NONE);
+                    sessionModeArg, heartbeatIntervalSecondsArg, VenueClock.MACHINE, PriceGrid.NONE);
         }
 
         /** An address with the default heartbeat interval. */
@@ -177,7 +178,7 @@ public final class ArtioMarketLink implements MarketLink {
             return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
                     deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
                             ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
-                    deployment.sessionMode(), deployment.heartbeatIntervalSeconds(), Duration.ZERO,
+                    deployment.sessionMode(), deployment.heartbeatIntervalSeconds(), VenueClock.MACHINE,
                     prices(scenario));
         }
 
@@ -193,10 +194,10 @@ public final class ArtioMarketLink implements MarketLink {
             return PriceGrid.of(ticks);
         }
 
-        /** This address, for a market whose clock is {@code offset} ahead of this machine's. */
-        public Address withVenueClockOffset(final Duration offset) {
+        /** This address, for a market whose clock reads as {@code clock} says. */
+        public Address withVenueClock(final VenueClock clock) {
             return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests, sessionMode,
-                    heartbeatIntervalSeconds, offset, prices);
+                    heartbeatIntervalSeconds, clock, prices);
         }
     }
 }

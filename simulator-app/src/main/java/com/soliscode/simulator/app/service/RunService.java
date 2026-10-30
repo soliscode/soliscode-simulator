@@ -273,16 +273,17 @@ public final class RunService implements AutoCloseable {
             return null;
         }
         final Path settings = bundle.marketSettings();
+        @Nullable String marketYaml = null;
         try {
-            for (final String refusal : MarketSettings.refusals(settings == null ? null
-                    : Files.readString(settings, StandardCharsets.UTF_8), bundle.deployment().launch())) {
+            marketYaml = settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8);
+            for (final String refusal : MarketSettings.refusals(marketYaml, bundle.deployment().launch())) {
                 problems.add(Bundle.MARKET + ": " + refusal);
             }
         } catch (final IOException e) {
             problems.add(Bundle.MARKET + ": cannot be read: " + e.getMessage());
         }
         if (bundle.deployment().launch() != null) {
-            MarketConfiguration.tickRefusals(bundle.scenario()).forEach(r -> problems.add(Bundle.SCENARIO + ": " + r));
+            problems.addAll(MarketConfiguration.scenarioRefusals(bundle.scenario(), marketYaml));
         }
         return problems.isEmpty() ? bundle : null;
     }

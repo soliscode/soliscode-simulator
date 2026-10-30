@@ -343,8 +343,16 @@ final class ScenarioLoaderTest {
                     assertThat(p.message()).contains("does not trade instrument MSFT");
                 });
         assertThat(problemsOf(base.replace("scenario: { id: test }",
-                "scenario: { id: test, time_mode: ACCELERATED, duration: ongoing }") + NOISE))
+                "scenario: { id: test, time_mode: ACCELERATED, time_rate: 10, duration: ongoing }") + NOISE))
                 .singleElement().satisfies(p -> assertThat(p.location()).isEqualTo("scenario.duration"));
+        assertThat(problemsOf(base.replace("scenario: { id: test }",
+                "scenario: { id: test, time_mode: ACCELERATED, duration: 1h }") + NOISE))
+                .as("an ACCELERATED scenario's rate").singleElement()
+                .satisfies(p -> assertThat(p.location()).isEqualTo("scenario.time_rate"));
+        assertThat(problemsOf(base.replace("scenario: { id: test }",
+                "scenario: { id: test, time_rate: 10 }") + NOISE))
+                .as("a rate without ACCELERATED").singleElement()
+                .satisfies(p -> assertThat(p.message()).contains("only an ACCELERATED scenario"));
         assertThat(problemsOf(base.replace("kappa: 0.5, sigma_s: 1.0", "r_bar: -5, kappa: 0.5, sigma_s: 1.0") + NOISE))
                 .singleElement().satisfies(p -> assertThat(p.message()).contains("reflection"));
     }

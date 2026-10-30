@@ -30,13 +30,13 @@ Agents are numbered in the scenario's order: populations in file order, and with
 
 `run` first checks that both of the market's ports accept a connection. It then opens every agent's sessions, one agent after another. If a port cannot be reached, or any session does not log on, the run is refused: the sessions already opened are logged out, the message names what failed, and the exit status is 1. No agent has been started and no order sent. Each agent is announced to the kernel before its sessions are opened, so what its connector sends before the agent is registered, its first `READY` among it, reaches it after its `onStart` (F-002 R-03, T-0067).
 
-### R-05 — Simulated time keeps step with the wall clock
+### R-05 — Simulated time keeps step with the wall clock, or a multiple of it
 
 During a run simulated time advances at the rate of the wall clock (ADR-001 `WALL_CLOCK`). Time moves in steps of `--step-ms` (default 50): each step runs everything due within it, then waits until the wall clock has covered the same span since the run began. A step whose work overran is not waited for, so the run catches up instead of falling steadily behind.
 
 A run that cannot keep up says so (T-0062). Once it is more than a second behind the wall clock at the end of a step, the runner logs a warning naming how far behind it is; once it is back within a step it logs that it caught up, and how far behind it had been. The next time it falls behind it warns again. Its summary gives the wall-clock time the run took, and, if it was ever more than a second behind, a line saying by how much at most, so that a slow run is not taken for a normal one.
 
-A scenario with `time_mode: ACCELERATED` is refused by `run`, with a message that it is not supported yet. `validate` accepts it.
+A scenario with `time_mode: ACCELERATED` runs its simulated time at its `time_rate` times the wall clock (T-0081): the pacer waits, after each step, until the wall clock has covered the step divided by the rate, and counts how far behind it is in simulated time. It needs a market whose clock runs at the same rate, which only a market `up` launches has ([F-010](../010-scenario-bundles/requirements.md) R-06); `run`, and `up` against a market already running, refuse it before any session is opened. `validate` accepts it. Everything an agent does is on simulated time, so it does it `time_rate` times as often a wall-clock second: a bundle's sustainable rate is what the machine and the market can carry, measured in the F-010 design. What stays on the wall clock: logon, heartbeat, logout and reconnect timeouts, the check of order entry, the wait for final reports as the run ends, and the unreachable limit.
 
 ### R-06 — A run ends at its duration, or when asked
 
@@ -112,7 +112,7 @@ The limit runs from the last moment any connector was seen `READY`, so the time 
 | AC-06 | Agents are numbered in the scenario's order from the configured first number. | Unit (`ScenarioRunnerTest`) |
 | AC-07 | Shutdown is in order: nothing is sent before every agent is connected, and no session is logged out before the agents' cancels are sent. | Unit (`ScenarioRunnerTest`) |
 | AC-08 | When one agent's sessions cannot be opened, the sessions already open are closed, nothing was sent, and the run never started. | Unit (`ScenarioRunnerTest`) |
-| AC-09 | `ACCELERATED` is refused before any session is opened. | Unit (`ScenarioRunnerTest`, `SimulatorCliTest`) |
+| AC-09 | `ACCELERATED` is refused before any session is opened by `run`, against a market whose clock the simulator did not set; against one `up` launches, simulated time runs at `time_rate` times the wall clock, and the market's clock as fast. | Unit (`ScenarioRunnerTest`, `SimulatorCliTest`, `WallClockPacerTest`), Integration (`UpCommandTest`) |
 | AC-10 | The summary names each agent's session, population, kind, fills, traded quantity, and positions. | Unit (`ScenarioRunnerTest`) |
 | AC-11 | Through the `run` command against the embedded market, a five-second scenario runs for five seconds of wall time, trades, prints its summary, exits 0, and leaves no session logged on; everything the takers traded they traded with the maker. | Integration (`ScenarioRunSmokeTest`) |
 | AC-12 | Through the `run` command, a scenario with no duration runs until stopped, and then exits 0 with no session left logged on. | Integration (`ScenarioRunSmokeTest`) |
@@ -176,7 +176,7 @@ Without them `up` fails with "Failed to start Artio runtime" after starting the 
 
 - **`deployment.yaml`** — delivered in [F-009](../009-deployment-configuration/requirements.md): `run <scenario> <deployment>` takes the market's address, session mode, request mode, and session names from a file, and the options below remain for when there is none.
 - **Starting the market from `run`** — `run` needs the market up. `up` starts it, for a bundle (R-10).
-- **`ACCELERATED` time** — needs the controller's clock broadcast and a market that honours it (ADR-001, ADR-003).
+- **`ACCELERATED` time as ADR-001 describes it** — simulated time driven as fast as events allow by a controller's clock broadcast, which a market would follow. What is built is a fixed rate (T-0081, above).
 - **Report files and metrics** — the summary is printed, not written. ADR-010.
 - **An executable jar or installed `simulator` script** — the command is run as a class.
 - **Shared session mode from the options** — the options describe split sessions; a deployment file can ask for shared ([F-009](../009-deployment-configuration/requirements.md)).
