@@ -6,6 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
@@ -25,6 +26,7 @@ final class FillLedger implements MailboxSink {
     private final MailboxSink delegate;
     private final Map<AgentId, AtomicLong> netByAgent = new ConcurrentHashMap<>();
     private final Map<AgentInstrument, AtomicLong> netByAgentAndInstrument = new ConcurrentHashMap<>();
+    private final Map<ClOrdId, AtomicLong> filledByOrder = new ConcurrentHashMap<>();
     private final AtomicLong fills = new AtomicLong();
     private final AtomicLong tradedQuantity = new AtomicLong();
 
@@ -39,10 +41,17 @@ final class FillLedger implements MailboxSink {
             netByAgent.computeIfAbsent(target, id -> new AtomicLong()).addAndGet(signed);
             netByAgentAndInstrument.computeIfAbsent(new AgentInstrument(target, report.instrument()),
                     key -> new AtomicLong()).addAndGet(signed);
+            filledByOrder.computeIfAbsent(report.clOrdId(), id -> new AtomicLong()).addAndGet(report.lastQty());
             fills.incrementAndGet();
             tradedQuantity.addAndGet(report.lastQty());
         }
         delegate.enqueue(target, event);
+    }
+
+    /** The quantity the market has reported filled under the order's ClOrdID. */
+    long filled(final ClOrdId order) {
+        final AtomicLong filled = filledByOrder.get(order);
+        return filled == null ? 0L : filled.get();
     }
 
     /** Net quantity bought less sold that the market has reported to the agent, across all instruments. */

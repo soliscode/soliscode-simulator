@@ -22,7 +22,10 @@ public record ReportSettings(Path directory, long intervalNanos, long returnInte
     public static final long DEFAULT_INTERVAL_NANOS = 300_000_000_000L;
     /** Returns over 30 seconds. */
     public static final long DEFAULT_RETURN_INTERVAL_NANOS = 30_000_000_000L;
-    /** A trading day of 6 h 30 m, as the scenario's {@code daily_volatility_pct} assumes by default. */
+    /**
+     * A trading day of 6 h 30 m, as the scenario's {@code daily_volatility_pct} assumes by default: for a
+     * scenario that sets no {@code session_length}.
+     */
     public static final long DEFAULT_SESSION_NANOS = 23_400_000_000_000L;
 
     public ReportSettings {
@@ -41,5 +44,10 @@ public record ReportSettings(Path directory, long intervalNanos, long returnInte
 
     public ReportSettings withIntervalNanos(final long nanos) {
         return new ReportSettings(directory, nanos, returnIntervalNanos, sessionNanos, targets);
+    }
+
+    /** These settings scaling volatility to a trading day of this length: the scenario's {@code session_length}. */
+    public ReportSettings withSessionNanos(final long nanos) {
+        return new ReportSettings(directory, intervalNanos, returnIntervalNanos, nanos, targets);
     }
 }

@@ -10,6 +10,7 @@ import java.util.Random;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
+import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.config.KindParameters;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.Scenario.FundamentalSpec;
@@ -45,8 +46,13 @@ public final class ScenarioAgents {
                         connectors.connectorFor(population, index),
                         () -> "no connector for population " + population.name());
                 final Random rng = seeds.random("population:" + population.name(), index);
-                members.add(new Member(population.name(), index,
-                        agent(scenario, population, index, connector, rng)));
+                final TradingAgent agent = agent(scenario, population, index, connector, rng);
+                final Scenario.PhaseSpec phases = population.phases();
+                if (phases.aware()) {
+                    agent.setPhaseBehaviour(new PhaseBehaviour(true, phases.callOrderProbability(),
+                            OrderType.valueOf(phases.callOrderType()), phases.extendedHoursActivity()));
+                }
+                members.add(new Member(population.name(), index, agent));
             }
         }
         return members;

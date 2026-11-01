@@ -211,7 +211,9 @@ public final class NoiseAgent extends LiquidityTakerAgent {
         final long count = wakeupCount.incrementAndGet();
         // The next arrival is scheduled whatever this one does; see MarketMakerAgent.onWakeup.
         try {
-            if (connector().state() == MarketConnectorState.READY) {
+            // An agent aware of the trading phases sends only while its instrument trades continuously, and in
+            // extended hours only at some arrivals (T-0088).
+            if (connector().state() == MarketConnectorState.READY && actsInContinuousTrading(0)) {
                 final Side side = rng().nextBoolean() ? Side.BUY : Side.SELL;
                 final TimeInForce timeInForce =
                         orderType == OrderType.MARKET ? TimeInForce.IMMEDIATE_OR_CANCEL : TimeInForce.DAY;

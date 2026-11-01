@@ -13,6 +13,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
+import com.soliscode.simulator.agent.api.TradingStatusEvent.Phase;
 import com.soliscode.simulator.agent.api.WakeupContext;
 
 /**
@@ -122,7 +123,9 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     public final long fairValue(final int instrument) {
         final long bid = externalBestBid(instrument);
         final long ask = externalBestAsk(instrument);
-        if (bid != NO_PRICE && ask != NO_PRICE) {
+        // In a call nothing trades, so the other makers' quotes, which follow one another, would drift
+        // with nothing to hold them (T-0081): an agent aware of phases holds to the last trade (T-0088).
+        if (bid != NO_PRICE && ask != NO_PRICE && phase(instrument) != Phase.CALL) {
             return (bid + ask) / 2L;
         }
         final long last = lastTradePrice(instrument);
@@ -131,6 +134,11 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         }
         if (last == ownFillPrice[instrument]) {
             return ownFillUnshaded[instrument];
+        }
+        if (phase(instrument) == Phase.CALL) {
+            // Nothing prints in a call: an order of the agent's at the last price is its own quote, not a fill
+            // still to be reported, and reading it as one would flip the quotes on each requote (T-0088).
+            return last;
         }
         if (workingQuantityAt(instrument, Side.BUY, last) > 0L
                 || workingQuantityAt(instrument, Side.SELL, last) > 0L) {
@@ -179,6 +187,11 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     }
 
     @Override
+    protected void afterTradingPhase(final int instrument, final Phase phase) {
+        requote(instrument);
+    }
+
+    @Override
     protected void afterSessionState(final @Nullable MarketConnectorState state) {
         if (state == MarketConnectorState.READY) {
             requoteAll();
@@ -192,7 +205,18 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     }
 
     private void requote(final int instrument) {
-        if (connector().state() != MarketConnectorState.READY) {
+        if (connector().state() != MarketConnectorState.READY || !phaseKnown(instrument)) {
+            // Not yet told the phase: quoting a closed instrument would only be refused (T-0088).
+            return;
+        }
+        final Phase phase = phase(instrument);
+        if (phase == Phase.HALTED) {
+            // Nothing trades: the quotes are withdrawn until trading resumes (T-0088).
+            quote(instrument, NO_PRICE, 0L, NO_PRICE, 0L);
+            return;
+        }
+        if (phase == Phase.CLOSED) {
+            // A closed instrument takes no order and no cancel; the venue ends day orders at its close.
             return;
         }
         requotes++;
@@ -204,14 +228,18 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         long bid = fair - p.halfSpreadTicks() - skew;
         long ask = fair + p.halfSpreadTicks() - skew;
 
-        // Provide liquidity, never take it: stay inside everyone else's quotes.
-        final long othersAsk = externalBestAsk(instrument);
-        if (othersAsk != NO_PRICE) {
-            bid = Math.min(bid, othersAsk - 1L);
-        }
-        final long othersBid = externalBestBid(instrument);
-        if (othersBid != NO_PRICE) {
-            ask = Math.max(ask, othersBid + 1L);
+        // Provide liquidity, never take it: stay inside everyone else's quotes. Not in a call (T-0088), where
+        // nothing matches until the cross and orders gather to meet in it: a taker's order for the cross is priced
+        // at this maker's quote, and moving away from it would leave the cross nothing to trade.
+        if (phase != Phase.CALL) {
+            final long othersAsk = externalBestAsk(instrument);
+            if (othersAsk != NO_PRICE) {
+                bid = Math.min(bid, othersAsk - 1L);
+            }
+            final long othersBid = externalBestBid(instrument);
+            if (othersBid != NO_PRICE) {
+                ask = Math.max(ask, othersBid + 1L);
+            }
         }
         ask = Math.max(ask, bid + 1L);
 

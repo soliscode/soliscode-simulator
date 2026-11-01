@@ -184,8 +184,9 @@ final class ArtioMarketConnectorTest {
             assertThat(mdr.subscriptionType())
                     .isEqualTo(FixOutboundMessage.SubscriptionType.SUBSCRIBE);
         }
-        // oe session received nothing
-        assertThat(oe.sent()).isEmpty();
+        // The order-entry session asks for each instrument's trading status, and nothing else (T-0088).
+        assertThat(oe.sent()).extracting(m -> ((FixOutboundMessage.SecurityStatusRequest) m).instrument())
+                .containsExactly("AAPL", "MSFT");
     }
 
     @Test

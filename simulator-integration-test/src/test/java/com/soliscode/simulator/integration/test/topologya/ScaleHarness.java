@@ -135,7 +135,7 @@ final class ScaleHarness {
                     measured.instruments(), measured.agents(), run.seconds());
         }
         final InstrumentTape tape = new InstrumentTape(
-                scenario.instruments().stream().map(InstrumentSpec::id).toList());
+                scenario.instruments().stream().map(InstrumentSpec::id).toList(), scenario.sessionNanos());
 
         final ScaleResult result = new ScaleResult(measured);
         final long marketStart = System.nanoTime();
@@ -153,7 +153,8 @@ final class ScaleHarness {
                 defaults.engineLogDir(), Integer.getInteger("scale.pollFragments", defaults.pollFragmentLimit()),
                 defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
                 defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
-                defaults.subscriptionRequestMode(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
+                defaults.subscriptionRequestMode(), defaults.tradingStatusRequests(),
+                defaults.tradingStatusRequestType(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
                 Integer.getInteger("scale.libraries", defaults.libraries()), venueClock,
                 ArtioMarketLink.Address.prices(scenario)));
         final List<CountingConnector> connectors = new ArrayList<>();

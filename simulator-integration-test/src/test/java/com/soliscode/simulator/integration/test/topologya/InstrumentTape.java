@@ -28,25 +28,39 @@ import com.soliscode.simulator.agent.api.MarketDataEvent;
  * was sent. It is sampled once a wall-clock second, after the settling
  * period: the spread and size are the means of those samples, and the
  * volatility is the standard deviation of the mid's log returns over
- * {@value #RETURN_SECONDS} s, scaled to a day of {@value
- * #SESSION_SECONDS} s. Every trade is between two agents and is
+ * {@value #RETURN_SECONDS} s, scaled to the scenario's trading day,
+ * its {@code session_length} or 6h30m. Every trade is between two agents and is
  * reported to both, so trades and volume are half of the fills seen.
  */
 final class InstrumentTape {
 
     static final int RETURN_SECONDS = 30;
-    static final int SESSION_SECONDS = 23_400;
+    /** The trading day of a scenario that gives none: 6h30m, as the scenario loader takes it. */
+    static final long DEFAULT_SESSION_NANOS = 23_400_000_000_000L;
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
     private static final double BASIS_POINTS = 10_000.0;
     private static final double PERCENT = 100.0;
 
     private final List<String> symbols;
+    /** The day the volatility is scaled to, in seconds. */
+    private final double sessionSeconds;
     private final Map<String, long[]> best = new ConcurrentHashMap<>();
     private final Map<String, Figures> figures = new LinkedHashMap<>();
     private volatile boolean settled;
 
-    InstrumentTape(final List<String> symbolsArg) {
+    /**
+     * A tape of the scenario's instruments, its volatility scaled to the
+     * scenario's day, as the report's is (T-0088).
+     *
+     * @param symbolsArg     the scenario's instruments
+     * @param sessionNanosArg the scenario's trading day ({@code
+     *                       Scenario.sessionNanos()}), or {@code null}
+     *                       for the default of 6h30m
+     */
+    InstrumentTape(final List<String> symbolsArg, final @Nullable Long sessionNanosArg) {
         this.symbols = List.copyOf(symbolsArg);
+        this.sessionSeconds = (sessionNanosArg == null ? DEFAULT_SESSION_NANOS : sessionNanosArg) / NANOS_PER_SECOND;
         for (final String symbol : symbols) {
             figures.put(symbol, new Figures());
         }
@@ -131,7 +145,7 @@ final class InstrumentTape {
             final double priceTarget = number(row.get("price")) * PERCENT;
             final double spreadTarget = number(row.get("spread_bps"));
             final double volTarget = number(row.get("daily_volatility_pct"));
-            final Line line = of.line();
+            final Line line = of.line(sessionSeconds);
             if (line.samples() == 0) {
                 unquoted++;
             }
@@ -280,7 +294,7 @@ final class InstrumentTape {
             return changes;
         }
 
-        synchronized Line line() {
+        synchronized Line line(final double daySeconds) {
             final double[] returns = new double[Math.max(0, returnMids.size() - 1)];
             for (int i = 1; i < returnMids.size(); i++) {
                 returns[i - 1] = Math.log(returnMids.get(i) / returnMids.get(i - 1));
@@ -288,7 +302,7 @@ final class InstrumentTape {
             final double mean = Arrays.stream(returns).average().orElse(0.0);
             final double variance = returns.length < 2 ? Double.NaN
                     : Arrays.stream(returns).map(r -> (r - mean) * (r - mean)).sum() / (returns.length - 1);
-            final double daily = Math.sqrt(variance * SESSION_SECONDS / RETURN_SECONDS) * PERCENT;
+            final double daily = Math.sqrt(variance * daySeconds / RETURN_SECONDS) * PERCENT;
             return new Line(midFirst, midLast,
                     samples == 0 ? Double.NaN : spreadTicksSum / samples,
                     samples == 0 ? Double.NaN : spreadBpsSum / samples,

@@ -51,6 +51,39 @@ final class InboundMarketDataDecoderTest {
     }
 
     @Test
+    void shouldLeaveOutBidsAndOffersBelowOneTickForAnInstrumentWithPositivePrices() {
+        // T-0088: a venue may show a market-on-open order at 0; held, it would be the best offer, at nothing.
+        final InboundMarketDataDecoder positive = new InboundMarketDataDecoder(
+                PriceGrid.positive(Map.of("AAPL", BigDecimal.ONE)), PriceGrid.OffTickListener.IGNORE);
+
+        final MarketDataEvent event = decodeWith(positive,
+                "55=AAPL|268=4|269=0|270=100|271=300|269=0|270=0|271=50|"
+                + "269=1|270=0|271=70|269=1|270=101|271=200|", true);
+
+        assertThat(event.bids()).containsExactly(new DepthLevel(100, 300));
+        assertThat(event.asks()).containsExactly(new DepthLevel(101, 200));
+        assertThat(positive.unpricedLevels()).isEqualTo(2L);
+
+        final MarketDataEvent added = decodeWith(positive, "268=2|279=0|269=1|55=AAPL|270=0|271=80|"
+                + "279=0|269=1|55=AAPL|270=-1|271=10|", false);
+        final MarketDataEvent deleted = decodeWith(positive, "268=1|279=2|269=1|55=AAPL|270=0|", false);
+
+        assertThat(added.asks()).containsExactly(new DepthLevel(101, 200));
+        assertThat(deleted.asks()).containsExactly(new DepthLevel(101, 200));
+        assertThat(positive.unpricedLevels()).isEqualTo(5L);
+    }
+
+    @Test
+    void shouldKeepLevelsAtZeroAndBelowForAnInstrumentWhosePricesMayBeNegative() {
+        final MarketDataEvent event = snapshot(
+                "55=AAPL|268=3|269=0|270=-5|271=300|269=1|270=0|271=70|269=1|270=3|271=200|", 1L);
+
+        assertThat(event.bids()).containsExactly(new DepthLevel(-5, 300));
+        assertThat(event.asks()).containsExactly(new DepthLevel(0, 70), new DepthLevel(3, 200));
+        assertThat(decoder.unpricedLevels()).isZero();
+    }
+
+    @Test
     void shouldDecodeSnapshotOfEmptyBook() {
         final MarketDataEvent event = snapshot("262=R1|55=AAPL|268=0|", 1L);
 

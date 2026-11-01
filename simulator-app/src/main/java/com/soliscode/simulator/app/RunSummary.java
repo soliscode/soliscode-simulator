@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.soliscode.simulator.agents.core.TradingAgent;
+
 /**
  * What a run did, for printing when it ends.
  *
@@ -48,6 +50,20 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
         return agents.stream().filter(AgentLine::failed).count();
     }
 
+    /**
+     * Instruments, across all agents and counted once per agent, that an
+     * agent aware of phases took to trade continuously because the market
+     * had not said their phase within {@link TradingAgent#PHASE_WAIT_NANOS}
+     * of simulated time (T-0088).
+     */
+    public long totalPhasesAssumed() {
+        long total = 0L;
+        for (final AgentLine agent : agents) {
+            total += agent.phasesAssumed();
+        }
+        return total;
+    }
+
     /** Whether the run fell further behind the wall clock than {@link #BEHIND_MARGIN_NANOS}. */
     public boolean fellBehind() {
         return mostBehindNanos > BEHIND_MARGIN_NANOS;
@@ -55,8 +71,11 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
 
     /**
      * The summary as text: one line for the run, one saying how far it
-     * fell behind the wall clock if it fell further than the margin, and
-     * one per agent; a failed agent's line says so.
+     * fell behind the wall clock if it fell further than the margin, one
+     * saying how many instruments were taken to trade without the market
+     * saying their phase if any were, and one per agent; a failed agent's
+     * line says so, and so does the line of an agent that took any
+     * instrument's phase to be trading for want of the market's word.
      */
     public String describe() {
         final StringBuilder text = new StringBuilder();
@@ -68,10 +87,19 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
                     + "not keep up, and its agents acted later than the scenario says.%n",
                     mostBehindNanos / NANOS_PER_SECOND));
         }
+        final long assumed = totalPhasesAssumed();
+        if (assumed > 0L) {
+            text.append(String.format(Locale.ROOT, "  Agents took %d instrument(s) to trade continuously because "
+                    + "the market had not said their phase within %.3f s of simulated time; they may have been "
+                    + "closed or in a call (phases-assumed= below).%n",
+                    assumed, TradingAgent.PHASE_WAIT_NANOS / NANOS_PER_SECOND));
+        }
         for (final AgentLine agent : agents) {
-            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%n",
+            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%s%n",
                     agent.agentId(), agent.population(), agent.index(), agent.kind(), agent.fills(),
-                    agent.tradedQuantity(), agent.positions(), agent.failed() ? "  FAILED" : ""));
+                    agent.tradedQuantity(), agent.positions(),
+                    agent.phasesAssumed() > 0 ? "  phases-assumed=" + agent.phasesAssumed() : "",
+                    agent.failed() ? "  FAILED" : ""));
         }
         return text.toString();
     }
@@ -90,7 +118,12 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
      * @param failed     whether the kernel took it out of service
      *                   because its handlers kept throwing (F-002 R-08);
      *                   its figures are then as of when it failed
+     * @param phasesAssumed instruments it took to trade continuously
+     *                   because the market had not said their phase
+     *                   within {@link TradingAgent#PHASE_WAIT_NANOS}
+     *                   (T-0088); zero for an agent unaware of phases
      */
     public record AgentLine(String agentId, String population, int index, String kind, long fills,
-                            long tradedQuantity, Map<String, Long> positions, boolean failed) { }
+                            long tradedQuantity, Map<String, Long> positions, boolean failed,
+                            int phasesAssumed) { }
 }

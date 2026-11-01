@@ -68,7 +68,7 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | Module | Holds today | Status |
 |--------|-------------|--------|
 | `simulator-api` | A `package-info.java` only. Reserved for domain types shared across tiers. | **Designed** (empty) |
-| `simulator-agent-api` | The agent programming interface. `Agent` (abstract base with twelve overridable handlers), the sealed `Event` hierarchy, `LifecycleState`, `KernelHandle` (simulated time and wakeups), `MailboxSink` (how producers deliver events), the `MarketConnector` interface with its request and state types (`Order`, `CancelRequest`, `ReplaceRequest`, `MarketDataSubscriptionRequest`, `MarketConnectorState`, `SessionMode`), and `AgentDriver` (the kernel's access to an agent). | **Built** |
+| `simulator-agent-api` | The agent programming interface. `Agent` (abstract base with thirteen overridable handlers), the sealed `Event` hierarchy, `LifecycleState`, `KernelHandle` (simulated time and wakeups), `MailboxSink` (how producers deliver events), the `MarketConnector` interface with its request and state types (`Order`, `CancelRequest`, `ReplaceRequest`, `MarketDataSubscriptionRequest`, `MarketConnectorState`, `SessionMode`), and `AgentDriver` (the kernel's access to an agent). | **Built** |
 | `simulator-kernel` | `Scheduler` and `DefaultScheduler` (the discrete-event scheduler), `AgentKernel` (per-agent mailboxes, the per-agent guard, lifecycle, the failure rule), `WallClockPacer`. | **Built**. The `LatencyApplier` of ADR-008 is **Designed**. |
 | `simulator-connector` | The FIX 4.4 connector. `ArtioConnectorBootstrap` (one Aeron `MediaDriver` and Artio `FixEngine` per JVM, several `FixLibrary`s, each with its poll thread and its lock, the timer thread), `ArtioMarketConnector` (one per agent), `ArtioSessionSender` (outbound encoding), `ArtioInboundSessionHandler` and `InboundMarketDataDecoder` (inbound decoding and per-instrument books), `Reconnector` with `ReconnectPolicy`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`. FIX codecs are generated at build time from `src/main/resources/fix/FIX44.xml`. | **Built**. TLS, drop copy, and unsubscribe are **Designed**. |
 | `simulator-agents-core` | `TradingAgent` (order tracking, position and profit and loss, market view) with `OrderTracker`, `PositionBook`, `OpenOrder`. The behavioural bases `LiquidityProviderAgent` and `LiquidityTakerAgent`. Four kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. `ScenarioAgents`, which builds agents from a loaded scenario. | **Partly built**: four kinds. `ExecutionAlgoAgent` and eight further kinds from [ADR-005](decisions/005-agent-taxonomy.md) are **Designed**. |
@@ -384,7 +384,7 @@ The handlers `onMarketEvent` and `onControl` and the event types `MarketEvent` a
 | Thread | Count | Started by | What runs on it |
 |--------|-------|------------|-----------------|
 | Scheduler thread: the thread that calls `WallClockPacer.run`. In the `run` command this is the JVM's main thread. | 1 | The JVM | Before pacing: loading configuration, opening sessions, `register` (so every agent's `onInit` and `onStart`). During pacing: every scheduled task, which means agent wakeups and fundamental value observations. After pacing: shutdown. |
-| `ForkJoinPool` workers | 2 by default (`ScenarioRunner.Options.kernelThreads`) | `ScenarioRunner` | Mailbox drains: agent handlers for execution reports, cancel rejects, market data, session state, private signals, and stop. |
+| `ForkJoinPool` workers | 2 by default (`ScenarioRunner.Options.kernelThreads`) | `ScenarioRunner` | Mailbox drains: agent handlers for execution reports, cancel rejects, market data, failed subscriptions, trading status, session state, private signals, and stop. |
 | `simulator-artio-poll-0`, `-1`, ... (daemon) | One per library, 4 by default | `ArtioConnectorBootstrap` | Its library's `FixLibrary.poll` in a loop, parking 1 ms when idle. Inside `poll`: Artio's own session traffic, inbound decoding for the library's sessions, and `MailboxSink.enqueue`. It never runs an agent handler. |
 | `simulator-artio-timer` (daemon) | 1 | `ArtioConnectorBootstrap` | Reconnect attempts and subscription-confirmation checks, on wall-clock time. |
 | `simulator-shutdown` | 1, only while the JVM is shutting down | `SimulatorCli.main` | The shutdown hook: requests a stop and waits up to 30 s for the run to end. |
@@ -413,6 +413,8 @@ Wakeups run inline because simulated time must advance one event at a time, each
 Each connector is given the next library in turn, and both its sessions belong to it, so one poll thread reads all of an agent's inbound messages, in order. A send waits only for its own library's poll and its own library's other senders.
 
 Each lock is fair so that a sender waits for at most one poll. It is reentrant, so code that already holds it, such as a session callback running inside `poll` that restores a subscription, can send without deadlocking. A test fails the build if any other class calls `trySend` or `FixLibrary.poll` (rule L-8).
+
+**One lock of the connector's own, taken after the library's.** Each `ArtioMarketConnector` guards its trading-status state with `tradingStatusLock` (T-0088, [F-003](../features/003-market-connector/design.md)), which the poll thread, the agent's thread and the timer thread all take. The order is always the library's lock first, then `tradingStatusLock`, never the reverse: the poll thread takes it while holding the library's lock, inside `poll`, and nothing is sent, so no library's lock is taken, while it is held. The agent's thread takes it, lets it go, and only then sends.
 
 ### 7.2 Consequences worth knowing
 
@@ -456,7 +458,7 @@ Full key tables are in [F-007 requirements, Configuration](../features/007-scena
 | `schema_version` | Must be `1`. | |
 | `scenario` | `id`, `description`, `seed`, `duration` (a simulated time such as `30s` or `6h30m`, or `ongoing` or absent for run-until-stopped), `time_mode`. | `time_mode: ACCELERATED` passes validation and is refused by `run`. |
 | `instruments[]` | `id`, `asset_class`, `tick_size`, `starting_price`, and an optional `fundamental` block (`kappa`, `sigma_s`, `r_bar`, `initial_value`, `reflection`). Prices are written as prices and held as whole ticks. | |
-| `populations.<name>` | `kind` (one of `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`), `count`, `instruments` (`ALL`, `EXPLICIT([...])`, or a YAML list), `parameters`, `private_signal` (required for `ValueAgent`), `market_data.depth`. | `latency`, `market_event_subscription`, `overrides`, the `MATCH(...)` selector, `market_data.trades`, `market_data.incremental`. |
+| `populations.<name>` | `kind` (one of `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`), `count`, `instruments` (`ALL`, `EXPLICIT([...])`, `WHERE(column=value)`, or a YAML list), `instruments_per_agent`, `parameters`, `private_signal` (required for `ValueAgent`), `market_data.depth`, `phases`. | `latency`, `market_event_subscription`, `overrides`, the `MATCH(...)` selector, `market_data.trades`, `market_data.incremental`. |
 | `events`, `event_generators`, `controls` | Accepted only when empty. | Any content. |
 | `observability`, `extends` | | Refused as unknown keys. |
 
@@ -493,7 +495,7 @@ Full key tables are in [F-009 requirements, Configuration](../features/009-deplo
 |-----|-------|----------------------------------|
 | `schema_version` | Must be `1`. | |
 | `deployment.topology` | `A`, or absent. | `B`, `C`. |
-| `deployment.sessions` | `mode` (`split` or `shared`), `name_pattern` (default `SIM_AGENT{n}`, with placeholders `{n}`, `{population}`, `{index}`), `first_number`, `names` (explicit names for individual agents). | |
+| `deployment.sessions` | `mode` (`split` or `shared`), `name_pattern` (default `SIM_AGENT{n}`, with placeholders `{n}`, `{population}`, `{index}`), `first_number`, `names` (explicit names for individual agents), `heartbeat_interval`, `status_requests` (`order_entry`, `market_data` or `none`: the session that asks each instrument's status, T-0088), `status_request_type` (`subscribe` or `snapshot`: whether it asks for changes, 263=1, or where each stands only, 263=0, T-0088). | |
 | `deployment.market.connect_to` | `host`, `port_a` (order entry), `port_b` (market data, required in split mode and refused in shared mode), `comp_id` (default `MARKET`). Exactly one of this and `launch`. | `tls`. |
 | `deployment.market.market_data_requests` | `per-instrument` (default) or `combined`. | |
 | `deployment.market.launch` | `jar` or `release`, `settings`, `ready_timeout`, `stop_timeout`, `heap`, `comp_id`, `ports` ([F-010](../features/010-scenario-bundles/requirements.md) R-05, T-0057). Taken only by `up`. | |
@@ -535,9 +537,9 @@ These are set in code, with defaults. The feature documents give some of them pr
 | Logout timeout | 5 s | `BootstrapConfig` |
 | Poll fragment limit, idle park | 10, 1 ms | `BootstrapConfig` |
 | Reconnect backoff | 1 s rising to 30 s, unlimited attempts | `ReconnectPolicy.defaults()` |
-| Subscription confirmation | 2 s timeout, 3 requests | `SubscriptionConfirmPolicy.defaults()` |
+| Subscription confirmation | 2 s, doubling, 3 requests, within 16 s (F-003 R-14) | `SubscriptionConfirmPolicy.defaults()` |
 
-One connector setting has moved to the deployment file: the heartbeat interval proposed at logon, `sessions.heartbeat_interval`, default 30 s. The deployment file is the intended home for the rest of the connector settings ([F-009 design, open questions](../features/009-deployment-configuration/design.md)).
+Three connector settings have moved to the deployment file: the heartbeat interval proposed at logon, `sessions.heartbeat_interval`, default 30 s, and the session that asks for each instrument's status, `sessions.status_requests`, default `order_entry`, with what it asks for, `sessions.status_request_type`, default `subscribe` (T-0088). The deployment file is the intended home for the rest of the connector settings ([F-009 design, open questions](../features/009-deployment-configuration/design.md)).
 
 ## 9. Where the ADRs and the code differ
 
@@ -552,7 +554,7 @@ The ADRs are proposals and were written before the code. This table lists each p
 | Wakeups | A wakeup is enqueued into the mailbox like any other event ([ADR-004](decisions/004-agent-architecture.md)). | A wakeup is dispatched inline on the scheduler thread, under the agent's guard. It goes to the mailbox only if the guard is held. | `AgentKernel.scheduleWakeup`, `deliverInline` |
 | Failure rule | Two consecutive errors within a window fail an agent ([ADR-004](decisions/004-agent-architecture.md)). | A second error within the window of the previous one fails it, whatever succeeded in between. The feature document explains why ([F-002 R-08](../features/002-agent-kernel/requirements.md)). | `AgentKernel.handleHandlerError` |
 | Lifecycle | The kernel drives `CONNECTING` and `SUBSCRIBING` as real phases and pauses delivery in `DEGRADED` ([ADR-004](decisions/004-agent-architecture.md)). | The connector is connected before the agent is registered. The kernel passes through `CONNECTING` and `SUBSCRIBING` at once and never sets `DEGRADED`. | `AgentKernel.register`, section 5.1 |
-| Handlers | Nine handlers, ten with `onPrivateSignal` ([ADR-004](decisions/004-agent-architecture.md), [ADR-006](decisions/006-valuation-model.md)). The ADR-004 table was later amended to add two more. | Twelve: the ten, plus `onOrderCancelReject` and `onMarketDataSubscriptionFailed`. [F-002 R-06](../features/002-agent-kernel/requirements.md) lists them. | `Agent` |
+| Handlers | Nine handlers, ten with `onPrivateSignal` ([ADR-004](decisions/004-agent-architecture.md), [ADR-006](decisions/006-valuation-model.md)). The ADR-004 table was later amended to add two more. | Thirteen: the ten, plus `onOrderCancelReject`, `onMarketDataSubscriptionFailed` and `onTradingStatus` (T-0088). [F-002 R-06](../features/002-agent-kernel/requirements.md) lists them. | `Agent` |
 | Where `MarketConnector` lives | `simulator-agent-api` depends on the connector's API, and `simulator-agents-core` depends on `simulator-connector` ([ADR-004](decisions/004-agent-architecture.md), [ADR-005](decisions/005-agent-taxonomy.md)). | The `MarketConnector` interface is in `simulator-agent-api`. `simulator-connector` depends on `simulator-agent-api`, and `simulator-agents-core` does not depend on `simulator-connector` at all. | Module poms |
 | Extension mechanism | New kinds register through `ServiceLoader` with an `AgentFactory`, and supply their own parameter schema ([ADR-004](decisions/004-agent-architecture.md), [ADR-009](decisions/009-scenario-configuration-model.md)). | No `AgentFactory` exists. The four kinds are an enum in `simulator-config` and a `switch` in `ScenarioAgents`. | `AgentKind`, `ScenarioAgents` |
 | Wall-clock mode | The scheduler is anchored to `System.nanoTime()` ([ADR-002](decisions/002-concurrency%20model.md)). | The scheduler knows nothing of real time. `WallClockPacer` drives it in steps and waits between them. | `WallClockPacer` |

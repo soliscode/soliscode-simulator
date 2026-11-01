@@ -1,14 +1,14 @@
 # Feature 010 — Scenario bundles and orchestration: Design
 
-**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. NASDAQ Mini is built (T-0056). Starting the market, `up`, and the orchestrator behind it are built (T-0057). The admin interface over the orchestrator is built (T-0065). The report (T-0058) is designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
+**Status: Partly built.** Bundles, the instrument table, the parameter forms, and dividing instruments between agents are built (T-0055); see "What T-0055 built" below. NASDAQ Mini is built (T-0056). Starting the market, `up`, and the orchestrator behind it are built (T-0057). The admin interface over the orchestrator is built (T-0065). NYSE Mini (T-0080), Treasury OTR (T-0081), and NASDAQ Regular and Full (T-0088) are built. The report (T-0058) is designed. See [requirements.md](requirements.md) for the rules and [market-requests.md](market-requests.md) for the market's side.
 
 ## Summary
 
-A scenario becomes a directory of data, a **bundle**, that one command can start: `up <bundle>` validates it, expands it, starts the market it describes as a separate process, runs the agents, reports on each instrument, and stops everything it started. The first bundle is NASDAQ Mini, 100 symbols at realistic price levels, spreads, and volatilities on fewer than 100 agents. The second, NYSE Mini (T-0080), runs 100 NYSE-listed stocks through one NYSE trading day on the market's schedule. The third, Treasury OTR (T-0081), runs the on-the-run U.S. Treasuries on an interdealer order book through the market's Treasury week, its securities moving together along the curve, and runs accelerated.
+A scenario becomes a directory of data, a **bundle**, that one command can start: `up <bundle>` validates it, expands it, starts the market it describes as a separate process, runs the agents, reports on each instrument, and stops everything it started. The first bundle is NASDAQ Mini, 100 symbols at realistic price levels, spreads, and volatilities on fewer than 100 agents. The second, NYSE Mini (T-0080), runs 100 NYSE-listed stocks through one NYSE trading day on the market's schedule. The third, Treasury OTR (T-0081), runs the on-the-run U.S. Treasuries on an interdealer order book through the market's Treasury week, its securities moving together along the curve, and runs accelerated. NASDAQ Regular and NASDAQ Full (T-0088) run every NASDAQ-listed stock, a regular session and the full day, with agents that act on the market's trading phases.
 
 ## Scope
 
-In: the bundle's files and their validation; an instrument table; parameters relative to price and taken from the table; a deployment that launches the market; deriving the market's instrument and session lists; the `up` command; a per-instrument report; the NASDAQ Mini and NYSE Mini bundles.
+In: the bundle's files and their validation; an instrument table; parameters relative to price and taken from the table; a deployment that launches the market; deriving the market's instrument and session lists; the `up` command; a per-instrument report; the NASDAQ Mini, NYSE Mini, Treasury OTR, NASDAQ Regular and NASDAQ Full bundles.
 
 Out: see [requirements.md, Out of Scope](requirements.md#out-of-scope-this-feature).
 
@@ -333,7 +333,7 @@ Neither run had a price come back off its tick, an inbound message that failed t
 
 The third bundle, `scenarios/treasury-otr/`, asked for by the user on 2026-10-23: the on-the-run U.S. Treasuries on a general interdealer order book, not a particular venue. It needed three things of the simulator, each built here or just before: prices on FIX as the venues send them (T-0086), notional in face value (`price_basis`), and moves correlated along the curve (common factors, F-006 R-12). It needed of the market exact prices to 1/256, notional by price basis, and the Treasury week, which release 0.1.24 brought (the market's T-0288 to T-0291 and T-0294, asked for by the user from the simulator's survey of 2026-10-27).
 
-**What the Treasury market needs, against what the market and the agents can do** (release 0.1.24):
+**What the Treasury market needs, against what the market and the agents can do** (release 0.1.24; unchanged in 0.1.25 but for RFQ, which T-0087 takes up):
 
 | Treasury market | The market | In Treasury OTR |
 |-----------------|------------|------------------|
@@ -377,6 +377,112 @@ The third bundle, `scenarios/treasury-otr/`, asked for by the user on 2026-10-23
 | NYSE Mini | 4 | 10 m in 150 s | 1.27 s | 182,749 | 1.90 | 1.18 |
 
 So Treasury OTR keeps pace at 5, and runs at 5; NASDAQ Mini and NYSE Mini keep pace at 2, which takes NYSE Mini's day (T-0085) from 6h40m to 3h20m. Faster, a run falls behind, and it also trades less in simulated time: the market answers in the same wall-clock time, which is more simulated time, so agents see their fills and the book later. Treasury OTR's trades fall from 98,217 at 5 to 60,059 at 20 over the same 20 simulated minutes. Volatilities over 10 or 20 minutes vary more than these differences, so the table's last two columns say only that nothing changed grossly. The rate is a property of this machine and the market's release as much as of the bundle.
+
+### NASDAQ Regular and Full (T-0088)
+
+Two bundles of every stock NASDAQ lists, asked for by the user on 2026-10-30 while the market builds RFQ: `scenarios/nasdaq-regular/`, one regular session, and `scenarios/nasdaq-full/`, NASDAQ's whole day, from one instrument table. They brought three things to the simulator that NYSE's bundles (T-0090) reuse: agents that act on the market's trading phases (F-005 R-14), the connector's reading of `SecurityStatus` (F-003 R-22), and a generator for instrument tables. And one to the scenario format: the `WHERE(column=value)` selector, by which each population takes a tier's stocks from the table.
+
+**The table.** `tools/instrument-tables/generate.py nasdaq <nasdaqlisted.txt> <instruments.csv>` reads Nasdaq Trader's symbol directory and writes every stock-like listing: 3,440 from the directory of 2026-10-30 08:31 New York time (Global Select 1,317, Global Market 702, Capital Market 1,421). It leaves out ETFs, test issues, and, by the words of their names, warrants, rights, SPAC-style units, preferreds, notes, depositary shares that are not American (fractions of a preferred) and depositary warrants; ADRs, partnerships' units ("units representing limited partner interests", kept by the user's decision of 2026-11-01), and issuers the directory flags for their financial status, stay in. The directory gives no price, size or volume, so each stock's price, daily volatility and spread are drawn from a log-normal model by tier, from a hash of the symbol, the same every time, and the file says they are synthetic:
+
+| Tier | Price, median (σ of log) | Daily volatility | Spread |
+|------|--------------------------|------------------|--------|
+| Global Select (Q) | $60 (0.9) | 2.0% (0.35) | 5 bp (0.6) |
+| Global Market (G) | $15 (0.9) | 3.5% (0.35) | 25 bp (0.6) |
+| Capital Market (S) | $4 (1.0) | 6.0% (0.4) | 80 bp (0.6) |
+
+Both bundles carry the same table, `instruments.csv`, and are regenerated together. Prices are held between $1 and $2,000, since the market has one tick an instrument (a cent), and a spread is at least a cent. Nasdaq Trader serves only the current day's directory, so the copy used is kept. It is not checked in, by the user's decision of 2026-11-01, since Nasdaq Trader's terms for keeping copies were not checked: it is at `~/.soliscode/instrument-tables/nasdaqlisted-2026-10-30.txt` on the development machine (348,774 bytes, SHA-256 `dd96591f…ab40077`, as the table's header records, so that any copy can be checked before it is used). The table can be made again from it, and is, byte for byte, into both bundles (checked 2026-11-01). Both bundles' tables come from one run of the generator, copied, so they are identical; regenerating writes one and copies it to the other.
+
+**Symbols that are words.** With every listed stock, 22 tickers appear unquoted in production sources: 18 of them only in the FIX dictionary (OPEN among them), and four as words of the code, API, BID, ROOT and RUN. AC-11's scan now counts a symbol as named only in quotes, as code names one, and leaves out the FIX dictionary, whose enumeration values (`"Z"`) are one or two letters in quotes; decided with the user on 2026-10-30.
+
+**What NASDAQ needs, against what the market and the agents can do** (release 0.1.25):
+
+| NASDAQ | The market | In the bundles |
+|--------|------------|----------------|
+| Pre-market from 04:00, continuous, before the opening cross | No continuous trading before an opening cross (its T-0336) | **Approximated** in Full: continuous from 04:00 with no crosses (`auctions: NONE`), closed outside the day (`break-state: CLOSED`). Regular starts at 09:25 |
+| The opening cross at 09:30, orders gathering before it | An uncross at `opening-uncross-time`, only at or before `open-time` | **Modelled** in Regular: uncross 09:30:00, open 09:30:01 |
+| Continuous trading to 16:00, closing orders gathering meanwhile | Continuous trading ends when the closing call starts (its T-0327) | **Approximated** in Regular: the closing call from 15:59 |
+| The closing cross at 16:00 | An uncross at `closing-uncross-time` | **Modelled** in Regular |
+| After-hours to 20:00 | Closed after the closing cross (its T-0336) | **Approximated** in Full, as one continuous session to 20:00; left out of Regular |
+| Market- and limit-on-open and -on-close, imbalance-only orders | MOO, LOO, MOC, LOC (its feature 035), with close orders on TimeInForce 59=5, not FIX 4.4's 59=7 (its T-0337); no imbalance-only orders (asked as its [T-0344](https://gitlab.com/soliscode/soliscode-market/-/work_items/344)) | **Partly.** Takers send limit or market orders At the Opening (59=2), and At the Close (59=7), which 0.1.25, as 0.1.24, refuses until T-0337; no imbalance-only orders |
+| Imbalance and indicative-price messages (NOII) | None (its T-0331) | **Left out.** The agents would read them as news, 326 values 5 to 16, and not act on them |
+| Unpriced orders in the book | Market-on-open and -on-close orders published as levels at 0 (its T-0339) | **Worked around**: on the scenario's grid of positive prices the connector leaves out bids and offers below one tick (F-003 R-11). The first trial of the opening, before this, had value traders take a best offer of 0: the market refused 63,485 of their orders |
+| Trading status per stock | `SecurityStatus` to every order-entry session and to market-data subscribers: 326 17 continuous, 21 pre-open and opening and intraday calls, 22 closing call, 20 pre-close, 18 closed, 2 halted, 9 suspended; no 625, and no 324 or 325 to tell an answer from a change (its [T-0345](https://gitlab.com/soliscode/soliscode-market/-/work_items/345)). 9, 20 and 22 mean other things in FIX 4.4 (its T-0340) | **Modelled**: the agents act on it (F-005 R-14), reading 326 by FIX 4.4's meaning. The pre-close, 20, is unknown to that reading and passes at once to the closing call; 22 is read as a call, and which call it is from whether the stock has traded; a suspension, 9, would be read as news, and the agents would go on trading |
+| Halts, limit-up/limit-down: bands around a 5-minute average, a limit state, a pause | A fixed band around the last trade that refuses orders outside it; no pause (its T-0328) | **Approximated.** A 5% band around the last trade. No halt is scheduled; agents withdraw if one comes |
+| Round lots of 100, odd lots accepted | A lot size that refuses other quantities (its T-0329) | **Approximated.** A lot of one share |
+| A cent tick, $0.0001 under $1 | One tick per instrument (its T-0333) | **Approximated**: the table starts no stock under $1, but a stock near it with a high volatility can trade below $1 in a run, still on a cent |
+| Thousands of stocks | One matching thread; about half a megabyte of heap a stock; 1,000 resting orders a session by default; each stock's status sent to every order-entry session at each change; market data for every instrument since 0.1.25 (0.1.24 served instrument ids 0 to 999 only, its T-0341) | Order-state and resting-order pools raised to 300,000, resting orders a session to 2,000; the market given 6 GB. A change every stock makes at once (the open, the closing call, the close) is about 145 × 3,440 ≈ 498,800 status messages, and as many status requests go out as agents subscribe; the trials saw 22 × 346. The rate a machine sustains, these bursts included, is measured on the new one (T-0089) |
+
+**The agents.** Every population is phase-aware. Per stock, by tier: Global Select, about 2.3 makers, 3.8 value traders and 2.3 momentum traders (raised from 2, 3 and 1.5 after the trials below, the user's choice); Global Market and Capital Market, one maker and one value trader. 145 agents. Value traders send limit orders for the crosses at a fifth of the arrivals on which they would have traded, and momentum traders market orders at a tenth. In Full, takers act at a tenth of their arrivals in extended hours (`extended_hours_activity: 0.1`), which takes effect once the market sends `TradingSessionSubID` (625) `1` or `5` with the extended sessions' status, as asked on its T-0336 (T-0092); until then they trade at their regular rate all day. The market should also send 625 `2` with the opening call: without it, the agents take a call after continuous pre-market trading for the closing call.
+
+**Trials** (2026-11-01, release 0.1.25, `up` accelerated at a time rate of 2, this machine, at load averages of 4 to 22; `runs/t0088-0125/` in the task's worktree, git-ignored). Each ran a copy of a bundle, made by T-0088's `trial.py`, with its clock started just before one change of phase:
+- **Stocks:** every tenth stock of each tier, 346 in all: Global Select 132, Global Market 71, Capital Market 143.
+- **Agents:** as many per stock as the bundle has, as near as whole agents allow, 22 in all.
+  - Global Select: 2.33 makers, 3.82 value traders and 2.30 momentum traders per stock. The bundle has 2.30, 3.80 and 2.28.
+  - The other two tiers: 1.01 makers and 1.01 value traders per stock.
+- **Clocks:** the market's clock starts when the market does, and the agents about ten wall-clock seconds later. So a trial "from 09:25" starts its report at about 09:25:20, and its changes of phase fall about 20 simulated seconds earlier in the report than the round figures suggest.
+
+The figures come from the reports every 30 simulated seconds, by tier, in the order Global Select, Global Market, Capital Market (Q / G / S). "Spread" and "volatility" are medians against the table's. Volatility is over 30-second returns, scaled to the scenario's trading day (16 h for Full), and is taken over the stocks that traded. A phase's stocks are those that traded in the 30-second intervals it covers.
+
+| Trial | Simulated | Behind, at most | Phases, by the market's log | Trades | Stocks traded Q / G / S | Spread Q / G / S | Volatility Q / G / S |
+|-------|-----------|-----------------|-----------------------------|--------|-------------------------|------------------|----------------------|
+| Regular, the open (from 09:25:19) | 660 s in 330 s | 0.11 s | Nothing traded in the pre-open. Every stock's opening cross at 09:30:00 to 09:30:01; in the interval holding it, 113 / 25 / 23 stocks traded. Then trading | 95,670 | 124 / 40 / 41 | 1.31 / 1.04 / 1.04 | 3.62 / 0.36 / 0.45 |
+| Regular, the close (from 15:55:20) | 360 s in 180 s | 0.10 s | Trading to the 15:59 closing call; nothing in the call; the closing cross at 16:00 traded 10 Global Select stocks; every stock closed, and the end of day at 16:00:30 put every stock in the next day's pre-open | 52,549 | 108 / 23 / 18 | 1.16 / 1.04 / 1.04 | 3.13 / 0.36 / 0.51 |
+| Full, pre-market (from 03:55:19) | 660 s in 330 s | 0.10 s | Closed, and nothing quoted, sent or refused, until 04:00. Then trading in every stock: 70 / 13 / 6 stocks in the first interval | 79,032 | 116 / 24 / 22 | 1.34 / 1.04 / 1.04 | 5.33 / 0.44 / 0.70 |
+| Full, after-hours (from 19:55:36) | 360 s in 180 s | 0.14 s | Trading to 20:00. Every stock closed, and the end of day ran; after it nothing was quoted, traded or refused | 50,278 | 97 / 13 / 11 | 1.19 / 1.04 / 1.04 | 2.77 / 0.46 / 0.60 |
+
+No agent took a stock's phase because the wait ran out: no run's summary has a `phases-assumed` count. Every run exited 0.
+
+**The market's order entry fell behind (its [T-0346](https://gitlab.com/soliscode/soliscode-market/-/work_items/346), a regression in 0.1.25).** In every trial the market's order-entry session layer fell further and further behind its matching engine: 165 s at the open, 65 s at the close, 145 s and 80 s in Full. So fills and statuses reached the agents later and later. That accounts for Global Select's wider spreads and higher volatility, against 0.1.24's trials of 2026-10-30, whose Q spreads were 1.05, 1.04, 1.06 and 1.08. It also accounts for three times as many replaces refused because the order had already filled (25,000 against 8,000 at the open). A control run settled the cause: the same simulator build, on the same opening trial, an hour later on 0.1.24, logged no lag, and had a Q spread of 1.04 and a Q volatility of 1.48 (against 1.31 and 3.62 on 0.1.25). Global Select's volatility against the table is for T-0089 to bring into band (#89), once the market has a fix.
+
+What the market refused:
+- **Close orders, 2,891, all in the closing call.** The agents sent At the Close (59=7), as FIX 4.4 defines it. Release 0.1.25, like 0.1.24, does not take it (its T-0337). So the closing cross held only the makers' quotes, and 10 stocks traded in it.
+- **Nothing in Full's pre-market, and nothing after either close.** At the Opening (59=2) orders in the opening call were all taken.
+- **A few orders at a change of phase in the closing trial:** 4 in the pre-close and the call as they began, and 20 as the stock closed.
+- **Replaces and cancels of orders already filled:** the agents had not yet been told, because of [T-0346](https://gitlab.com/soliscode/soliscode-market/-/work_items/346).
+
+**After the close in Regular.** The market's end of day, 30 s after the closing cross, moves every stock into the next day's pre-open, so a stock is closed for only those 30 s. The makers then quote the next day's opening call, as they should for the phase the market gives them. Full closes at 20:00, and the end of day leaves its stocks closed.
+
+**What the first trials found** (2026-10-30, release 0.1.24, `runs/t0088/`), each fixed in T-0088 before the runs above:
+- **Market orders shown at 0.** The market publishes market-on-open orders as book levels at 0 (its T-0339). Value traders took a best offer of nothing, and 63,485 of their orders were refused. The connector now leaves out levels below one tick on the scenario's grid of positive prices.
+- **Silence about the starting phase.** The market tells a new subscriber nothing of a stock in continuous trading, or of one closed since it started.
+  - Agents that started in the afternoon took the closing call for the opening one, and sent 3,161 At the Opening orders into it.
+  - Makers quoted closed stocks before 04:00: 1,802 refusals, then 1,298 after a first fix.
+  - Fixes: the connector asks for each stock's status; an agent counts a trade it sees arrive as trading since the close; and an aware agent sends nothing for a stock until it is told the phase.
+- **A partial instrument schedule.** Building the trading-phases test, a schedule naming only some of its times stopped the market at start-up (its T-0338); the tests' schedules and NASDAQ Regular's are complete. NASDAQ Full's names only its open and close, which is enough with `auctions: NONE`: the market starts with it, as its T-0338 says, and the trial copies ran on it.
+- **A status lost while subscribing.** The connector now keeps every stock's latest status and tells it at subscription.
+- **Makers stepping away from orders for the cross.** In a call, a maker's rule of staying inside the others' quotes made it move its ask above a value trader's order for the cross, priced at that ask. So the cross had nothing to trade. Makers no longer apply the rule in a call.
+
+**NASDAQ Regular as checked in** (2026-11-01, release 0.1.25, `up` on the bundle itself, on the wall clock from about 09:25:30, stopped after about 10.5 minutes; `runs/t0088-0125/nasdaq-regular-scale2`). On this machine the bundle runs like this:
+- 3,440 stocks and 145 agents.
+- 1×: 634 s of simulated time in 634 s, never a second behind, at load averages of 6 to 18.
+- Every stock through the 09:30 opening cross. The market took 35 s to uncross them all and 35 s more to mark them continuous.
+- 76,022 trades.
+
+**Every stock gets market data.** Release 0.1.25 fixed the market's T-0341: 0.1.24 served instrument ids 0 to 999 only, and refused about 28,000 subscriptions as unknown. Every subscription was confirmed. The first run on 0.1.25 found that the connector's wait for confirmation, 2 s for each of 3 requests, was too short for some 15,300 subscriptions sent at once. Its re-sends made the market slower still (37,955 requests), and 142 agents gave up on 6,698 of their stocks. The connector now doubles each wait and keeps waiting while confirmations are still arriving, within 16 s (F-003 R-14). The last of the 26,971 requests reached the market 11.1 s after the first (when its data arrived the log does not say), so the deadline, which runs from each subscription's first request, had something under 5 s to spare. T-0089's larger and busier runs may need more; the timeout is set in code (`SubscriptionConfirmPolicy.defaults()`), and T-0104 would put it in the deployment file. With that, no subscription failed, and the market had 26,971 requests.
+
+The stocks traded, and the medians against the table's, by tier:
+
+| Tier | Stocks traded | Trades | Spread | Volatility |
+|------|---------------|--------|--------|------------|
+| Global Select | 1,213 of 1,317 | 74,549 | 1.16 | — |
+| Global Market | 208 of 702 | 1,105 | 1.06 | 0.22 |
+| Capital Market | 101 of 1,421 | 368 | 1.06 | 0.29 |
+
+- **Global Select's volatility can't be read** from 10 minutes. Most of its stocks have 2 to 6 thirty-second returns, and those read 0.
+- **The thin tiers trade little,** as in the trials: one maker and one value trader a stock.
+- **The market's order entry fell behind** (its [T-0346](https://gitlab.com/soliscode/soliscode-market/-/work_items/346)), to 362 s and 56,003 events by the end. Without that regression, Global Select's spread would be nearer the trials' figures on 0.1.24, about 1.04.
+- **284 auction orders were refused** as they reached a stock that had already uncrossed. Every stock's status reaches every agent's session at each change of phase, about 145 × 3,440 ≈ 498,800 messages, so an agent hears of the open a little after it happens.
+
+The full bundle's rate and a whole day, measured on the new machine, are T-0089's.
+
+**What the trials say of the bundles:**
+- **Global Select ran away at the bundle's first numbers, and no longer does at its present ones.**
+  - At 2 makers, 3 value traders and 1.5 momentum traders per stock, the same trials gave Global Select 3 to 18 times the table's volatility, its price moving several percent in a minute against a daily volatility of about 2%. Two makers following each other's quotes, with three value traders, did not hold the price to value.
+  - The user chose about 2.3, 3.8 and 2.3 per stock on 2026-10-30, on a trial of the closing phase whose copy happened to have about those numbers (counts rounded up, each agent on more stocks), which gave 1.15 times (`runs/t0088/before-resize/close-ceil`).
+  - The trials of 2026-10-30 on release 0.1.24, at the bundle's numbers, gave 1.4 to 2.3 times: 2.08 in the same closing phase. The control run of 2026-11-01 on 0.1.24 gave 1.48. Those on 0.1.25 give 2.8 to 5.3, inflated by the market's order entry falling behind (its [T-0346](https://gitlab.com/soliscode/soliscode-market/-/work_items/346)). With 12 to 22 thirty-second returns a stock in a run of 6 to 11 minutes, the ratio cannot tell 1.15 from 2.1. What the trials show is that the prices no longer run away. Above NASDAQ Mini's band of 0.75 to 1.5 (AC-10), Global Select's volatility is for T-0089 to bring in when it sizes the populations.
+- **Global Market and Capital Market are thin.** With one maker and one value trader per stock, a third to a half of Global Market's stocks, and under a third of Capital Market's, trade in ten minutes, and their volatility is below the table's. A lone maker has no outside quote to follow, so its price moves only when its value trader trades.
+- **Volatility in Full.** Full spreads the table's daily volatility over 16 hours, as `session_length: 16h` says, and the report scales the volatility it measures to the same day: the loaded scenario keeps its `session_length` (`Scenario.sessionNanos`), and `up` and `run` pass it to the report (`ReportSettings.sessionNanos`), which uses 6h30m only for a scenario that sets none. The figure measured before this, 1.4 for Full's Global Select against a 6h30m day, is about 2.2 against 16 hours (×√(16/6.5) ≈ 1.57), in line with Regular's 2.1 to 2.3.
+- **The phase wait in accelerated runs.** The agents' phase wait (F-005 R-14) is two simulated seconds, so only 2/*r* wall-clock seconds at a rate *r*, while the answers to the connectors' status requests come in wall-clock time. The summary `up` prints and writes says how many instruments the agents took to trade because the wait ran out (a sentence for the run, and `phases-assumed=` on each agent's line), and a run that shows any traded instruments that may have been closed or in a call at its start.
 
 ### NASDAQ Mini, as first sketched
 

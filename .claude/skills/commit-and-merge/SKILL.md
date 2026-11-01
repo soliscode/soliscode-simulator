@@ -8,7 +8,7 @@ argument-hint: "[T-####]"
 
 Run this only on the user's explicit "commit and merge" for the task on the current branch. It pushes `main` and changes the issue, which cannot be taken back quietly. If the user said only "commit", do step 2 and stop.
 
-1. **Check.** `git rev-parse --abbrev-ref HEAD` gives `T-####-<slug>`; N is its number. Every acceptance box on the issue is ticked and the Outcome is there (`glab issue view N`); if not, stop and say what is missing. The gates for the change have passed on this tree.
+1. **Check.** `git rev-parse --abbrev-ref HEAD` gives `T-####-<slug>`; N is its number. Every acceptance box on the issue is ticked and the Outcome is there (`glab issue view N`); if not, stop and say what is missing. The gates for the change have passed on this tree. The branch has been reviewed (`codex-review`): the stand-in approved it, and Codex reviewed the approved version, or the issue says why Codex could not.
 2. **Commit on the branch.** Stage explicitly: never `git add -A`, `git commit -a` or a bare `git stash`. Never stage `.claude/settings.local.json`, `.mcp.json`, `.claude/scheduled_tasks.lock`, or anything under `runs/` or `target/`. Message: `T-####: <summary>`, a body saying what changed, and the trailer `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>`.
 3. **Squash-merge**, once each of #N's child tasks is closed or ready, with its boxes ticked and its Outcome (`gitlab-task`, "Finishing", lists them); add a `-m "Closes #M"` for each open child:
 

@@ -2,6 +2,8 @@ package com.soliscode.simulator.connector;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -37,6 +40,7 @@ import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
+import com.soliscode.simulator.agent.api.TradingStatusEvent;
 
 /**
  * Artio-backed {@link MarketConnector}. One instance per agent; holds
@@ -55,17 +59,19 @@ import com.soliscode.simulator.agent.api.TimeInForce;
  * #onOrderCancelReject} / {@link #onMarketData} / {@link
  * #onSessionStateChange} are called from the underlying transport's
  * I/O thread. The two paths share the atomic state reference and the
- * record of active market-data subscriptions; no other mutable state
- * is touched concurrently.
+ * record of active market-data subscriptions, and the trading-status
+ * state, which is guarded by its own lock (T-0088); no other mutable
+ * state is touched concurrently.
  *
  * <p>Market-data subscriptions (F-003 R-10, R-14). A subscription that
  * has been sent is not yet one that is in effect: a request the market
  * loses or ignores sends no reject. (Before the market's release 1.0.4
  * it lost one that arrived straight after logon.) So every
  * subscription is pending until market data has arrived for each of
- * its instruments. A pending subscription is sent again when its
- * confirmation timeout passes, and reported to the agent as failed if
- * the market rejects it or the allowed requests run out.
+ * its instruments. A pending subscription is sent again when a wait,
+ * doubled at each request, passes with none of its instruments confirmed,
+ * and reported to the agent as failed if the market rejects it, the
+ * allowed requests run out, or the policy's deadline passes.
  *
  * <p>Subscriptions live on the market-data session, so they are lost
  * when it drops. The connector remembers every one it has sent and
@@ -98,6 +104,8 @@ public final class ArtioMarketConnector implements MarketConnector {
     private static final long CHECK_PRICE_TICKS = 1L;
     /** Checks whose answers are still recognised: many more than one logon sends by default. */
     private static final int CHECK_IDS_KEPT = 256;
+    /** Status requests awaiting their first answer that are remembered: more than a large table's instruments. */
+    private static final int STATUS_REQUESTS_KEPT = 16_384;
 
     private final AgentId agentId;
     private final KernelHandle kernel;
@@ -108,6 +116,23 @@ public final class ArtioMarketConnector implements MarketConnector {
     /** Every ClOrdID this connector sends, the agent's and the checks' (R-19). */
     private final ClOrdIdSource clOrdIds = new ClOrdIdSource();
     private final AtomicLong mdReqSequence = new AtomicLong();
+    private final AtomicLong statusReqSequence = new AtomicLong();
+    /** Which session carries the status requests, or none (R-22). */
+    private volatile TradingStatusRequests statusRequests = TradingStatusRequests.ORDER_ENTRY;
+    /** Whether the status requests subscribe to changes or ask only where each instrument stands (R-22). */
+    private volatile TradingStatusRequestType statusRequestType = TradingStatusRequestType.SUBSCRIBE;
+    /**
+     * Set when the session carrying the status requests logs on again: the
+     * market's subscriptions went down with it, so every instrument told its
+     * status is subscribed to anew once the connector is READY again.
+     */
+    private final AtomicBoolean statusSubscriptionsOwed = new AtomicBoolean();
+    /**
+     * Set when the other session logs on again: it may have missed changes the
+     * market sends unasked, so where each instrument stands is asked for once
+     * READY again. Its subscription, on the session that stayed up, is in place.
+     */
+    private final AtomicBoolean statusSnapshotsOwed = new AtomicBoolean();
     /** The ClOrdIDs of the latest checks sent, so that late answers to them are known for what they are. */
     private final Set<ClOrdId> checkIds = Collections.synchronizedSet(Collections.newSetFromMap(
             new LinkedHashMap<ClOrdId, Boolean>() {
@@ -121,6 +146,36 @@ public final class ArtioMarketConnector implements MarketConnector {
 
     /** Every subscription in effect or being established; re-sent if the market-data session is re-established. */
     private final List<MarketDataSubscriptionRequest> activeSubscriptions = new CopyOnWriteArrayList<>();
+    /**
+     * Guards the six trading-status fields below (T-0088): the poll thread, the
+     * agent and the timer reach them. Taken after a library's lock, never before
+     * one: nothing is sent while it is held.
+     */
+    private final Object tradingStatusLock = new Object();
+    /**
+     * The status requests whose first answer has not come, by {@code
+     * SecurityStatusReqID}: a status naming one answers it; a later one
+     * naming it is a change sent on the subscription. The oldest are let go,
+     * for a market that answers none.
+     */
+    private final Map<String, String> unansweredStatusRequests = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(final Map.Entry<String, String> eldest) {
+            return size() > STATUS_REQUESTS_KEPT;
+        }
+    };
+    /** The instruments of the subscriptions active, being sent, or failed, whose trading status the agent is told. */
+    private final Set<String> subscribedInstruments = new HashSet<>();
+    /** The latest status saying a phase, by instrument, subscribed or not, told the agent when it subscribes. */
+    private final Map<String, TradingStatusEvent> latestTradingStatus = new HashMap<>();
+    /** The last trading status told the agent, by instrument, as {@code 326/625}. */
+    private final Map<String, String> lastTradingStatus = new HashMap<>();
+    /** Instruments told an unasked status since the connector last asked for theirs: a later answer is stale. */
+    private final Set<String> toldSinceAsked = new HashSet<>();
+    /** The session each instrument's trading status is taken from: the first to send one since the sessions changed. */
+    private final Map<String, Long> tradingStatusSource = new HashMap<>();
+    /** Subscriptions that failed after being sent: their instruments' trading status is still told (T-0088). */
+    private final List<MarketDataSubscriptionRequest> failedSubscriptions = new CopyOnWriteArrayList<>();
     /** Subscriptions that have been sent but not yet confirmed by market data. */
     private final List<PendingSubscription> pendingSubscriptions = new CopyOnWriteArrayList<>();
     /** Set when the session carrying market data drops; cleared once subscriptions have been re-sent. */
@@ -278,6 +333,26 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
+     * Choose the session that carries the connector's {@code
+     * SecurityStatusRequest}s, or none (F-003 R-22). Must be called
+     * before the first {@link #subscribe}.
+     */
+    public void setTradingStatusRequests(final TradingStatusRequests requests) {
+        this.statusRequests = Objects.requireNonNull(requests, "requests");
+    }
+
+    /**
+     * Choose whether the connector's {@code SecurityStatusRequest}s
+     * subscribe to each instrument's changes ({@code 263=1}) or ask only
+     * where it stands ({@code 263=0}), for a venue that refuses a
+     * subscription (F-003 R-22). Must be called before the first {@link
+     * #subscribe}.
+     */
+    public void setTradingStatusRequestType(final TradingStatusRequestType type) {
+        this.statusRequestType = Objects.requireNonNull(type, "type");
+    }
+
+    /**
      * Number of times a subscription request has been sent again
      * because no market data confirmed the previous one.
      */
@@ -432,14 +507,85 @@ public final class ArtioMarketConnector implements MarketConnector {
         // Tracked before the send, so market data arriving at once confirms it.
         final PendingSubscription pending = new PendingSubscription(request, false);
         pendingSubscriptions.add(pending);
+        // And its instruments' trading status: what the market has said of them already, and what it says at once.
+        synchronized (tradingStatusLock) {
+            subscribedInstruments.addAll(request.instruments());
+            for (final String instrument : request.instruments()) {
+                final TradingStatusEvent latest = latestTradingStatus.get(instrument);
+                if (latest != null) {
+                    tellTradingStatus(latest);
+                }
+            }
+        }
         try {
             sendPending(pending);
         } catch (final ConnectorNotReadyException e) {
             // Never sent: the caller is told, and nothing is replayed later.
             pendingSubscriptions.remove(pending);
+            recomputeSubscribedInstruments();
             throw e;
         }
         activeSubscriptions.add(request);
+        requestTradingStatus(request.instruments(), FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+    }
+
+    /**
+     * Ask the market for each instrument's trading status (T-0088): a
+     * market may send none for an instrument in the phase it started in,
+     * so an agent would not learn that it is closed, or trading, until it
+     * changes. One {@code SecurityStatusRequest} (35=e) for each, on the
+     * session {@link #setTradingStatusRequests} names, or none: a
+     * subscription ({@code 263=1}), for where it stands and every change
+     * after, or, for an instrument already subscribed to on a session that
+     * stayed up, a snapshot ({@code 263=0}); every request is a snapshot
+     * when {@link #setTradingStatusRequestType} says so, and changes are
+     * then what the market sends unasked. Every subscribed instrument is
+     * asked for, whether or not the agent acts on phases: the connector
+     * knows nothing of its agent, and keeps the latest status of each for
+     * telling at subscribe. No {@code 263=2} is ever sent: nothing
+     * unsubscribes while connected, and a market's subscriptions end with
+     * the session they were made on. A market that does not answer leaves
+     * the agent with what it sends unasked; a request the session cannot
+     * take is logged, and the rest of these are not sent.
+     */
+    private void requestTradingStatus(final List<String> instruments,
+                                      final FixOutboundMessage.SubscriptionType type) {
+        final TradingStatusRequests requests = statusRequests;
+        if (requests == TradingStatusRequests.NONE) {
+            return;
+        }
+        final SessionSender session = requests == TradingStatusRequests.MARKET_DATA
+                ? marketDataSession : orderEntrySession;
+        final String sessionName = requests == TradingStatusRequests.MARKET_DATA ? "MD" : "OE";
+        final FixOutboundMessage.SubscriptionType sent = statusRequestType == TradingStatusRequestType.SNAPSHOT
+                ? FixOutboundMessage.SubscriptionType.SNAPSHOT : type;
+        for (final String instrument : instruments) {
+            final String id = agentId.value() + "-ST-" + statusReqSequence.incrementAndGet();
+            synchronized (tradingStatusLock) {
+                toldSinceAsked.remove(instrument);
+                unansweredStatusRequests.put(id, instrument);
+            }
+            try {
+                send(session, new FixOutboundMessage.SecurityStatusRequest(id, instrument, sent), sessionName);
+            } catch (final ConnectorNotReadyException e) {
+                synchronized (tradingStatusLock) {
+                    unansweredStatusRequests.remove(id);
+                }
+                LOG.warn("Connector for agent {}: could not ask for the trading status of {} and later ones: {}",
+                        agentId, instrument, e.getMessage());
+                return;
+            }
+        }
+    }
+
+    /** The instruments of every subscription active, being sent, or failed, after one has gone. */
+    private void recomputeSubscribedInstruments() {
+        synchronized (tradingStatusLock) {
+            subscribedInstruments.clear();
+            activeSubscriptions.forEach(request -> subscribedInstruments.addAll(request.instruments()));
+            pendingSubscriptions.forEach(pending -> subscribedInstruments.addAll(pending.request.instruments()));
+            failedSubscriptions.forEach(request -> subscribedInstruments.addAll(request.instruments()));
+        }
     }
 
     /** A subscribe request for some of a subscription's instruments, under a fresh {@code MDReqID}. */
@@ -511,6 +657,99 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
+     * Deliver an instrument's trading status to the agent's mailbox
+     * (T-0088). Called by the transport adapter when a FIX {@code
+     * SecurityStatus} (35=f) arrives on either session. Only an
+     * instrument the agent has subscribed to is told, since a market may
+     * send every instrument's status to every session; the latest of
+     * every instrument is kept, and told when the agent subscribes to it,
+     * since a market may send it before then. One sent in the moments of
+     * the first logon, before the sessions reach this connector, is not
+     * seen (the bootstrap routes them only once both have logged on); the
+     * request made at subscribe asks for it again.
+     *
+     * <p>A market may send each status on both of an agent's sessions,
+     * and one session may lag the other, so that a status from it comes
+     * after a newer one from the other. An instrument's statuses are
+     * therefore taken from one session only, the first to send one since
+     * the sessions last changed ({@link #onSessionStateChange}); and a
+     * status the agent was last told, the same {@code
+     * SecurityTradingStatus} and {@code TradingSessionSubID}, is not told
+     * again.
+     *
+     * <p>An answer to the connector's own {@code SecurityStatusRequest}
+     * says where the instrument stands, but does not choose the session
+     * statuses are taken from: a market may answer on the session it was
+     * asked on and send its changes on the other. Only an unasked status
+     * that says a phase chooses the session, or makes a later answer
+     * stale: news (an imbalance, {@link TradingStatusEvent.Phase#INFORMATION})
+     * or a status of no known meaning says nothing of where the
+     * instrument stands, and is told without either.
+     *
+     * @param sessionId the Artio session it arrived on
+     * @param answer    whether it answers a request (see {@link
+     *                  #onSecurityStatus})
+     */
+    public void onTradingStatus(final TradingStatusEvent event, final long sessionId, final boolean answer) {
+        Objects.requireNonNull(event, "event");
+        final TradingStatusEvent.Phase phase = event.phase();
+        final boolean saysPhase =
+                phase != TradingStatusEvent.Phase.INFORMATION && phase != TradingStatusEvent.Phase.UNKNOWN;
+        // Under the lock: the agent subscribes, and the timer fails subscriptions, on threads of their own.
+        synchronized (tradingStatusLock) {
+            if (!answer) {
+                final Long source = saysPhase
+                        ? tradingStatusSource.putIfAbsent(event.instrument(), sessionId)
+                        : tradingStatusSource.get(event.instrument());
+                if (source != null && source != sessionId) {
+                    return;
+                }
+                if (saysPhase) {
+                    toldSinceAsked.add(event.instrument());
+                }
+            } else if (toldSinceAsked.contains(event.instrument())) {
+                // The market has said something since it was asked: the answer may be older than that.
+                return;
+            }
+            // The latest that says a phase, for telling at subscribe: news after a call must not hide the call.
+            if (saysPhase) {
+                latestTradingStatus.put(event.instrument(), event);
+            }
+            if (subscribedInstruments.contains(event.instrument())) {
+                tellTradingStatus(event);
+            }
+        }
+    }
+
+    /**
+     * A {@code SecurityStatus} as it came (T-0088): whether it answers a
+     * request is read from it here. It answers one when it names, in
+     * {@code SecurityStatusReqID} (324), a request of the connector's not
+     * yet answered; a later status naming the same request is a change
+     * the market sends on that subscription ({@code 263=1}), taken as an
+     * unasked one. Without 324, it answers one when its {@code
+     * UnsolicitedIndicator} (325) is {@code N}.
+     *
+     * @param requestId  its {@code SecurityStatusReqID}, if it has one
+     * @param solicited  whether its {@code UnsolicitedIndicator} is {@code N}
+     */
+    void onSecurityStatus(final TradingStatusEvent event, final long sessionId, final @Nullable String requestId,
+                          final boolean solicited) {
+        synchronized (tradingStatusLock) {
+            final boolean answer = requestId == null ? solicited : unansweredStatusRequests.remove(requestId) != null;
+            onTradingStatus(event, sessionId, answer);
+        }
+    }
+
+    /** Tell the agent the status, unless it is the one it was last told; under the trading-status lock. */
+    private void tellTradingStatus(final TradingStatusEvent event) {
+        final String status = event.securityTradingStatus() + "/" + event.tradingSessionSubId();
+        if (!status.equals(lastTradingStatus.put(event.instrument(), status))) {
+            mailbox.enqueue(agentId, event);
+        }
+    }
+
+    /**
      * Market data for an instrument confirms every pending subscription
      * waiting on it. When the last restored subscription is confirmed
      * the connector is whole again; {@code READY} is announced before
@@ -561,6 +800,10 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     public void onSessionStateChange(final SessionRole role, final boolean nowLoggedOn) {
         Objects.requireNonNull(role, "role");
+        // A session came or went: each instrument's statuses are taken from whichever sends one next.
+        synchronized (tradingStatusLock) {
+            tradingStatusSource.clear();
+        }
         if (!nowLoggedOn) {
             if (sessionMode == SessionMode.SHARED) {
                 orderEntryClosed = true;
@@ -584,6 +827,13 @@ public final class ArtioMarketConnector implements MarketConnector {
             if (role == SessionRole.ORDER_ENTRY) {
                 startOrderEntryCheck();
             }
+            // Statuses the session missed while it was down may not be sent again: ask (T-0088), once the
+            // connector is READY again, past the window after a logon in which a market may lose orders.
+            if (carriesStatusRequests(role)) {
+                statusSubscriptionsOwed.set(true);
+            } else {
+                statusSnapshotsOwed.set(true);
+            }
             if (marketDataSessionDropped && marketDataSession.isLoggedOn()) {
                 marketDataSessionDropped = false;
                 restoreSubscriptions();
@@ -602,6 +852,15 @@ public final class ArtioMarketConnector implements MarketConnector {
     /** In shared mode the single session carries market data whatever role it reports. */
     private boolean carriesMarketData(final SessionRole role) {
         return role == SessionRole.MARKET_DATA || sessionMode == SessionMode.SHARED;
+    }
+
+    /** Whether the session in this role carries the status requests; with none sent, neither does. */
+    private boolean carriesStatusRequests(final SessionRole role) {
+        return switch (statusRequests) {
+            case ORDER_ENTRY -> carriesOrderEntry(role);
+            case MARKET_DATA -> carriesMarketData(role);
+            case NONE -> false;
+        };
     }
 
     /**
@@ -656,6 +915,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     private void sendPending(final PendingSubscription pending) {
         final int sendNumber = pending.sends.incrementAndGet();
+        // Counted before the requests go, so that market data arriving at once is progress in this wait.
+        pending.unconfirmedAtArm = pending.unconfirmed.size();
         pending.mdReqIds.clear();
         final List<String> silent = new ArrayList<>();
         for (final String instrument : pending.request.instruments()) {
@@ -672,9 +933,17 @@ public final class ArtioMarketConnector implements MarketConnector {
                 sendRequest(pending, List.of(instrument));
             }
         }
+        // Never past the deadline: after waits with progress, less may be left than the doubled wait.
+        armConfirmation(pending, Math.min(confirmPolicy.waitAfterSend(sendNumber),
+                confirmPolicy.deadlineNanos() - pending.waitedNanos.get()));
+    }
+
+    /** Schedule the next look at whether market data has confirmed the subscription, after {@code waitNanos}. */
+    private void armConfirmation(final PendingSubscription pending, final long waitNanos) {
         final ReconnectScheduler scheduler = confirmationScheduler;
         if (scheduler != null) {
-            scheduler.scheduleIn(confirmPolicy.timeoutNanos(), () -> checkConfirmed(pending, sendNumber));
+            final int arm = pending.arms.incrementAndGet();
+            scheduler.scheduleIn(waitNanos, () -> checkConfirmed(pending, arm, waitNanos));
         }
     }
 
@@ -685,17 +954,40 @@ public final class ArtioMarketConnector implements MarketConnector {
     }
 
     /**
-     * Runs when a request's confirmation timeout passes. If market data
-     * has not confirmed the subscription, send the request again, or
-     * report the subscription as failed once the allowed requests are
-     * used up.
+     * Runs when a wait for market data passes (F-003 R-14). A market slow
+     * to serve many subscriptions at once is not failing: if any of the
+     * subscription's instruments was confirmed during the wait, nothing is
+     * sent and no request is counted, and the same wait begins again for
+     * the rest. Only a whole wait with none confirmed sends the request
+     * again, the next wait twice as long, or reports the subscription as
+     * failed once the allowed requests are used up. However it goes, the
+     * remainder fails once the policy's deadline has passed since the
+     * first request, so that a market confirming one instrument a minute
+     * cannot hold a subscription forever.
      */
-    private void checkConfirmed(final PendingSubscription pending, final int sendNumber) {
-        if (!pendingSubscriptions.contains(pending) || pending.sends.get() != sendNumber) {
+    private void checkConfirmed(final PendingSubscription pending, final int arm, final long waitNanos) {
+        if (!pendingSubscriptions.contains(pending) || pending.arms.get() != arm) {
             return;
         }
         if (!marketDataSession.isLoggedOn()) {
             // The session is down; its re-establishment starts over.
+            return;
+        }
+        final int sendNumber = pending.sends.get();
+        // Saturating: with very many requests allowed, the waits and the deadline reach Long.MAX_VALUE.
+        final long waited = pending.waitedNanos.accumulateAndGet(waitNanos,
+                (sum, wait) -> sum > Long.MAX_VALUE - wait ? Long.MAX_VALUE : sum + wait);
+        final long deadline = confirmPolicy.deadlineNanos();
+        final int unconfirmed = pending.unconfirmed.size();
+        if (waited >= deadline) {
+            failSubscription(pending, MarketDataSubscriptionFailedEvent.Reason.NO_MARKET_DATA,
+                    "no market data for " + pending.unconfirmed + " after " + sendNumber + " request(s)");
+            return;
+        }
+        if (unconfirmed < pending.unconfirmedAtArm) {
+            // Progress, not failure: wait the same again for the rest, up to the deadline.
+            pending.unconfirmedAtArm = unconfirmed;
+            armConfirmation(pending, Math.min(waitNanos, deadline - waited));
             return;
         }
         if (sendNumber >= confirmPolicy.maxSends()) {
@@ -735,6 +1027,9 @@ public final class ArtioMarketConnector implements MarketConnector {
             return;
         }
         activeSubscriptions.remove(pending.request);
+        // The agent still trades the instruments, without market data: it is still told their status (T-0088).
+        failedSubscriptions.add(pending.request);
+        recomputeSubscribedInstruments();
         LOG.error("Connector for agent {}: subscription to {} failed ({}): {}",
                 agentId, pending.request.instruments(), reason, text);
         mailbox.enqueue(agentId, new MarketDataSubscriptionFailedEvent(
@@ -760,6 +1055,12 @@ public final class ArtioMarketConnector implements MarketConnector {
         private final boolean restored;
         private final Set<String> unconfirmed = ConcurrentHashMap.newKeySet();
         private final AtomicInteger sends = new AtomicInteger();
+        /** Waits scheduled; a check that is not the latest's does nothing. */
+        private final AtomicInteger arms = new AtomicInteger();
+        /** How long the checks have waited in all since the first request: bounded by the policy's deadline. */
+        private final AtomicLong waitedNanos = new AtomicLong();
+        /** Instruments still silent when the present wait began: fewer at its end is progress. */
+        private volatile int unconfirmedAtArm;
         /** {@code MDReqID}s of the latest send, one per instrument asked for; a reject of any fails the whole. */
         private final Set<String> mdReqIds = ConcurrentHashMap.newKeySet();
         private volatile boolean confirmed;
@@ -912,6 +1213,20 @@ public final class ArtioMarketConnector implements MarketConnector {
 
         if (oeUp && mdUp && !awaitingRestoredSubscription() && orderEntryCheck.get() == null) {
             transitionTo(MarketConnectorState.READY);
+            // Each flag taken and cleared in one step, so that a logon in between is not lost.
+            final boolean subscriptionsOwed = statusSubscriptionsOwed.getAndSet(false);
+            final boolean snapshotsOwed = statusSnapshotsOwed.getAndSet(false);
+            if (subscriptionsOwed || snapshotsOwed) {
+                // Subscribed anew if the session carrying them came back, which covers a snapshot owed too.
+                final FixOutboundMessage.SubscriptionType type = subscriptionsOwed
+                        ? FixOutboundMessage.SubscriptionType.SUBSCRIBE : FixOutboundMessage.SubscriptionType.SNAPSHOT;
+                // Every instrument the agent is told the status of, failed subscriptions' included, once each.
+                final List<String> instruments;
+                synchronized (tradingStatusLock) {
+                    instruments = List.copyOf(subscribedInstruments);
+                }
+                requestTradingStatus(instruments, type);
+            }
         } else {
             // A session not LoggedOn, restored subscriptions with no market
             // data yet, or order entry not yet confirmed (and we're not

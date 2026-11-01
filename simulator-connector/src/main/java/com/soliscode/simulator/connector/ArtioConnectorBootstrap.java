@@ -830,6 +830,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         connector.setSubscriptionConfirmation(this::scheduleOnTimer, config.subscriptionConfirmPolicy);
         connector.setOrderEntryConfirmation(this::scheduleOnTimer, config.orderEntryConfirmPolicy);
         connector.setSubscriptionRequestMode(config.subscriptionRequestMode);
+        connector.setTradingStatusRequests(config.tradingStatusRequests);
+        connector.setTradingStatusRequestType(config.tradingStatusRequestType);
         connector.setLogoutTimeout(this::scheduleOnTimer, config.logoutTimeoutNanos);
         final ReconnectPolicy policy = config.reconnectPolicy;
         if (policy == null) {
@@ -1148,6 +1150,12 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param subscriptionRequestMode whether a subscription to several
      *                        instruments is one request each or one for
      *                        all (F-003 R-07)
+     * @param tradingStatusRequests the session that carries the
+     *                        connector's {@code SecurityStatusRequest}s,
+     *                        or none (F-003 R-22)
+     * @param tradingStatusRequestType whether those requests subscribe to
+     *                        each instrument's changes or ask only where
+     *                        it stands (F-003 R-22)
      * @param heartbeatIntervalSeconds the {@code HeartBtInt} (108) each
      *                        session proposes in its Logon, 1 to 3600
      *                        (F-003 R-06)
@@ -1175,6 +1183,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             SubscriptionConfirmPolicy subscriptionConfirmPolicy,
             OrderEntryConfirmPolicy orderEntryConfirmPolicy,
             SubscriptionRequestMode subscriptionRequestMode,
+            TradingStatusRequests tradingStatusRequests,
+            TradingStatusRequestType tradingStatusRequestType,
             int heartbeatIntervalSeconds,
             long logoutTimeoutNanos,
             int libraries,
@@ -1200,6 +1210,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             Objects.requireNonNull(subscriptionConfirmPolicy, "subscriptionConfirmPolicy");
             Objects.requireNonNull(orderEntryConfirmPolicy, "orderEntryConfirmPolicy");
             Objects.requireNonNull(subscriptionRequestMode, "subscriptionRequestMode");
+            Objects.requireNonNull(tradingStatusRequests, "tradingStatusRequests");
+            Objects.requireNonNull(tradingStatusRequestType, "tradingStatusRequestType");
             if (logonTimeoutNanos <= 0L) {
                 throw new IllegalArgumentException(
                         "logonTimeoutNanos must be positive, was: " + logonTimeoutNanos);
@@ -1224,7 +1236,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
          * Default configuration: no log dir override, fragmentLimit=10,
          * idle-park=1 ms, logon timeout=10 s, reconnect enabled with
          * {@link ReconnectPolicy#defaults()}, one subscription request
-         * per instrument, a heartbeat interval of 30 s, a logout timeout
+         * per instrument, status requests on the order-entry session
+         * that subscribe to changes,
+         * a heartbeat interval of 30 s, a logout timeout
          * of 5 s, {@value ArtioConnectorBootstrap#DEFAULT_LIBRARIES} libraries.
          * Honors F-003 R-05, R-06, R-07, R-09, R-10 + F-004 R-06.
          */
@@ -1232,14 +1246,16 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(null, 10, 1_000_000L, 10_000_000_000L,
                     ReconnectPolicy.defaults(), SubscriptionConfirmPolicy.defaults(),
                     OrderEntryConfirmPolicy.defaults(), SubscriptionRequestMode.PER_INSTRUMENT,
-                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS, DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES,
-                    VenueClock.MACHINE, PriceGrid.NONE);
+                    TradingStatusRequests.ORDER_ENTRY, TradingStatusRequestType.SUBSCRIBE,
+                    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+                    DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES, VenueClock.MACHINE, PriceGrid.NONE);
         }
 
         /** This configuration with a different heartbeat interval, proposed as {@code HeartBtInt} at logon. */
         public BootstrapConfig withHeartbeatIntervalSeconds(final int seconds) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     seconds, logoutTimeoutNanos, libraries, venueClock, prices);
         }
 
@@ -1247,6 +1263,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withLogoutTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, nanos, libraries, venueClock, prices);
         }
 
@@ -1254,6 +1271,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withLogonTimeoutNanos(final long nanos) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, nanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
         }
 
@@ -1261,6 +1279,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withEngineLogDir(final Path directory) {
             return new BootstrapConfig(directory, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
         }
 
@@ -1268,6 +1287,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withReconnectPolicy(final @Nullable ReconnectPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     policy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
         }
 
@@ -1275,6 +1295,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withSubscriptionConfirmPolicy(final SubscriptionConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, policy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
         }
 
@@ -1282,6 +1303,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withOrderEntryConfirmPolicy(final OrderEntryConfirmPolicy policy) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, policy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
         }
 
@@ -1289,13 +1311,31 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withSubscriptionRequestMode(final SubscriptionRequestMode mode) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, mode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+        }
+
+        /** This configuration with the session that carries the status requests, or none (F-003 R-22). */
+        public BootstrapConfig withTradingStatusRequests(final TradingStatusRequests requests) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    requests, tradingStatusRequestType, heartbeatIntervalSeconds, logoutTimeoutNanos, libraries,
+                    venueClock, prices);
+        }
+
+        /** This configuration with status requests that subscribe to changes or ask only for snapshots. */
+        public BootstrapConfig withTradingStatusRequestType(final TradingStatusRequestType type) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, type, heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock,
+                    prices);
         }
 
         /** This configuration with a different number of FixLibraries, each with its own lock and poll thread. */
         public BootstrapConfig withLibraries(final int count) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, count, venueClock, prices);
         }
 
@@ -1312,6 +1352,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withVenueClock(final VenueClock clock) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, clock, prices);
         }
 
@@ -1319,6 +1360,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         public BootstrapConfig withPrices(final PriceGrid grid) {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
                     heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, grid);
         }
     }

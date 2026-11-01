@@ -79,7 +79,11 @@ final class ArtioMarketConnectorResubscribeTest {
                 .containsOnly(FixOutboundMessage.SubscriptionType.SUBSCRIBE);
         assertThat(sent).extracting(FixOutboundMessage.MarketDataRequest::mdReqId)
                 .as("each re-sent subscription has a new MDReqID").doesNotHaveDuplicates();
-        assertThat(oe.sent()).as("nothing on the order-entry session").isEmpty();
+        // On order entry, a status request for each instrument at each subscription; those owed after the
+        // reconnect wait until the connector is READY again, which needs market data first.
+        assertThat(oe.sent()).extracting(m -> ((FixOutboundMessage.SecurityStatusRequest) m).instrument())
+                .as("only status requests on the order-entry session")
+                .containsExactly("AAPL", "MSFT");
     }
 
     @Test
@@ -450,6 +454,125 @@ final class ArtioMarketConnectorResubscribeTest {
         assertThat(marketDataRequests(md)).hasSize(MAX_SENDS);
     }
 
+    // ---- waiting for market data: backoff, progress, deadline (F-003 R-14) ---
+
+    @Test
+    void eachWaitWithNoMarketDataShouldBeTwiceTheOneBefore() {
+        connector.subscribe(AAPL);
+        assertThat(timer.pendingDelays()).as("after the first request").containsExactly(CONFIRM_TIMEOUT_NANOS);
+
+        timer.fireNext();
+        assertThat(timer.pendingDelays()).as("after the second").containsExactly(2 * CONFIRM_TIMEOUT_NANOS);
+
+        timer.fireNext();
+        assertThat(timer.pendingDelays()).as("after the third").containsExactly(4 * CONFIRM_TIMEOUT_NANOS);
+        assertThat(marketDataRequests(md)).hasSize(MAX_SENDS);
+
+        timer.fireNext();
+        assertThat(onlyFailure().text()).isEqualTo("no market data for [AAPL] after 3 request(s)");
+        assertThat(timer.pendingCount()).isZero();
+    }
+
+    @Test
+    void theDefaultWaitsShouldBeTwoFourAndEightSecondsWithinSixteen() {
+        final SubscriptionConfirmPolicy defaults = SubscriptionConfirmPolicy.defaults();
+
+        assertThat(defaults.waitAfterSend(1)).isEqualTo(2_000_000_000L);
+        assertThat(defaults.waitAfterSend(2)).isEqualTo(4_000_000_000L);
+        assertThat(defaults.waitAfterSend(3)).isEqualTo(8_000_000_000L);
+        assertThat(defaults.deadlineNanos()).isEqualTo(16_000_000_000L);
+        assertThat(new SubscriptionConfirmPolicy(defaults.timeoutNanos(), 64).deadlineNanos())
+                .as("too long to count is never").isEqualTo(Long.MAX_VALUE);
+    }
+
+    @Test
+    void aWaitInWhichSomeInstrumentsWereConfirmedShouldBeginAgainWithoutARequest() {
+        connector.subscribe(new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT", "IBM"), 5, false, false));
+        assertThat(marketDataRequests(md)).hasSize(3);
+
+        marketData("AAPL");
+        timer.fireNext();
+
+        assertThat(marketDataRequests(md)).as("progress is not failure: nothing sent").hasSize(3);
+        assertThat(connector.subscriptionResends()).isZero();
+        assertThat(timer.pendingDelays()).as("the same wait again, no request counted")
+                .containsExactly(CONFIRM_TIMEOUT_NANOS);
+        assertThat(failures()).isEmpty();
+
+        marketData("MSFT");
+        marketData("IBM");
+        timer.fireAll();
+        assertThat(marketDataRequests(md)).hasSize(3);
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void aWaitInWhichNoInstrumentWasConfirmedShouldSendTheRestAgain() {
+        connector.subscribe(new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT"), 5, false, false));
+        marketData("AAPL");
+        timer.fireNext();
+
+        timer.fireNext();
+
+        final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
+        assertThat(sent).hasSize(3);
+        assertThat(sent.get(2).instruments()).containsExactly("MSFT");
+        assertThat(connector.subscriptionResends()).isEqualTo(1L);
+        assertThat(timer.pendingDelays()).as("the second request's wait, twice the first")
+                .containsExactly(2 * CONFIRM_TIMEOUT_NANOS);
+    }
+
+    @Test
+    void theDeadlineShouldFailTheRemainderOfASubscriptionStillMakingProgress() {
+        final List<String> nine = List.of("I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9");
+        final MarketDataSubscriptionRequest slow = new MarketDataSubscriptionRequest(nine, 5, false, false);
+        connector.subscribe(slow);
+
+        // One instrument a wait: progress every time, but the deadline, 2^3 first waits, still comes.
+        for (int i = 0; i < 7; i++) {
+            marketData(nine.get(i));
+            timer.fireNext();
+            assertThat(failures()).as("before the deadline, after wait %d", i + 1).isEmpty();
+        }
+        marketData(nine.get(7));
+        timer.fireNext();
+
+        final MarketDataSubscriptionFailedEvent failed = onlyFailure();
+        assertThat(failed.request()).isEqualTo(slow);
+        assertThat(failed.reason()).isEqualTo(MarketDataSubscriptionFailedEvent.Reason.NO_MARKET_DATA);
+        assertThat(failed.text()).isEqualTo("no market data for [I9] after 1 request(s)");
+        assertThat(marketDataRequests(md)).as("never sent again").hasSize(nine.size());
+        assertThat(timer.pendingCount()).isZero();
+    }
+
+    @Test
+    void aResendAfterWaitsWithProgressShouldWaitNoLongerThanTheDeadlineLeaves() {
+        final MarketDataSubscriptionRequest three =
+                new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT", "IBM"), 5, false, false);
+        connector.subscribe(three);
+
+        timer.fireNext();                       // T: nothing, so all three again; waited T
+        marketData("AAPL");
+        timer.fireNext();                       // 2T more: progress, re-armed 2T; waited 3T
+        marketData("MSFT");
+        timer.fireNext();                       // progress again, re-armed 2T; waited 5T
+        timer.fireNext();                       // nothing: IBM again; waited 7T, 1T left of 8T
+        assertThat(marketDataRequests(md).getLast().instruments()).containsExactly("IBM");
+        assertThat(timer.pendingDelays()).as("cut to the deadline, not the doubled 4T")
+                .containsExactly(CONFIRM_TIMEOUT_NANOS);
+
+        timer.fireNext();
+        assertThat(onlyFailure().text()).isEqualTo("no market data for [IBM] after 3 request(s)");
+        assertThat(timer.pendingCount()).isZero();
+    }
+
+    @Test
+    void doublingShouldSaturateOnlyWhenTheProductDoesNotFit() {
+        // 2^32 ns shifted 30 places is 2^62, which fits; 31 places would not.
+        assertThat(new SubscriptionConfirmPolicy(1L << 32, 30).deadlineNanos()).isEqualTo(1L << 62);
+        assertThat(new SubscriptionConfirmPolicy(1L << 32, 31).deadlineNanos()).isEqualTo(Long.MAX_VALUE);
+    }
+
     @Test
     void shouldConfirmEachInstrumentOfOneSubscriptionSeparately() {
         final MarketDataSubscriptionRequest both =
@@ -459,8 +582,10 @@ final class ArtioMarketConnectorResubscribeTest {
 
         marketData("AAPL");
         fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("AAPL confirmed in the wait: progress, so nothing sent").hasSize(2);
+        fireOutstandingChecks();
         final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);
-        assertThat(sent).as("MSFT still silent, so MSFT alone is asked for again").hasSize(3);
+        assertThat(sent).as("a wait with MSFT still silent, so MSFT alone is asked for again").hasSize(3);
         assertThat(sent.get(2).instruments()).containsExactly("MSFT");
 
         marketData("MSFT");
@@ -490,6 +615,8 @@ final class ArtioMarketConnectorResubscribeTest {
         connector.subscribe(new MarketDataSubscriptionRequest(List.of("AAPL", "MSFT", "IBM"), 5, false, false));
 
         marketData("MSFT");
+        fireOutstandingChecks();
+        assertThat(marketDataRequests(md)).as("MSFT confirmed in the wait: progress, so nothing sent").hasSize(1);
         fireOutstandingChecks();
 
         final List<FixOutboundMessage.MarketDataRequest> sent = marketDataRequests(md);

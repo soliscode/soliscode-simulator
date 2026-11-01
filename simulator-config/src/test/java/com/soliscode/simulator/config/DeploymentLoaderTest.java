@@ -14,6 +14,8 @@ import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.config.Deployment.MarketAddress;
 import com.soliscode.simulator.config.Deployment.MarketDataRequests;
 import com.soliscode.simulator.config.Deployment.SessionName;
+import com.soliscode.simulator.config.Deployment.StatusRequestType;
+import com.soliscode.simulator.config.Deployment.StatusRequests;
 import com.soliscode.simulator.config.ScenarioException.Problem;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,6 +65,8 @@ final class DeploymentLoaderTest {
         assertThat(deployment.heartbeatIntervalSeconds()).as("the FIX 4.4 convention").isEqualTo(30);
         assertThat(deployment.market()).isEqualTo(new MarketAddress("market.local", 9876, 9877, "MARKET"));
         assertThat(deployment.marketDataRequests()).isEqualTo(MarketDataRequests.PER_INSTRUMENT);
+        assertThat(deployment.statusRequests()).as("on order entry").isEqualTo(StatusRequests.ORDER_ENTRY);
+        assertThat(deployment.statusRequestType()).as("subscribing").isEqualTo(StatusRequestType.SUBSCRIBE);
         assertThat(deployment.naming().pattern()).isEqualTo("SIM_AGENT{n}");
         assertThat(deployment.naming().firstNumber()).isEqualTo(1);
         assertThat(deployment.naming().names()).isEmpty();
@@ -77,6 +81,8 @@ final class DeploymentLoaderTest {
                   sessions:
                     mode: split
                     heartbeat_interval: 10s
+                    status_requests: market_data
+                    status_request_type: snapshot
                     name_pattern: "DESK-{population}-{index}"
                     first_number: 10
                     names:
@@ -89,6 +95,8 @@ final class DeploymentLoaderTest {
         assertThat(deployment.market()).isEqualTo(new MarketAddress("10.0.0.7", 1, 65_535, "VENUE"));
         assertThat(deployment.heartbeatIntervalSeconds()).isEqualTo(10);
         assertThat(deployment.marketDataRequests()).isEqualTo(MarketDataRequests.COMBINED);
+        assertThat(deployment.statusRequests()).isEqualTo(StatusRequests.MARKET_DATA);
+        assertThat(deployment.statusRequestType()).isEqualTo(StatusRequestType.SNAPSHOT);
         assertThat(deployment.naming().pattern()).isEqualTo("DESK-{population}-{index}");
         assertThat(deployment.naming().firstNumber()).isEqualTo(10);
         assertThat(deployment.naming().names()).containsExactly(new SessionName("makers", 0, "MM.PRIMARY"));
@@ -113,6 +121,47 @@ final class DeploymentLoaderTest {
                 "deployment:\n  sessions: { mode: split }\n")).sessionMode()).isEqualTo(SessionMode.SPLIT);
         assertThat(DeploymentLoader.parse("combined.yaml", MINIMAL + "    market_data_requests: combined\n")
                 .marketDataRequests()).isEqualTo(MarketDataRequests.COMBINED);
+    }
+
+    @Test
+    void shouldLoadEachSessionForStatusRequestsOrNone() {
+        assertThat(statusRequestsOf("order_entry")).isEqualTo(StatusRequests.ORDER_ENTRY);
+        assertThat(statusRequestsOf("market_data")).isEqualTo(StatusRequests.MARKET_DATA);
+        assertThat(statusRequestsOf("none")).isEqualTo(StatusRequests.NONE);
+        assertThat(DeploymentLoader.parse("shared.yaml", """
+                schema_version: 1
+                deployment:
+                  sessions: { mode: shared, status_requests: market_data }
+                  market:
+                    connect_to: { host: market.local, port_a: 9876 }
+                """).statusRequests()).as("the one session carries them either way").isEqualTo(
+                        StatusRequests.MARKET_DATA);
+        assertThat(Deployment.local(new MarketAddress("127.0.0.1", 1, 2, "MARKET"),
+                MarketDataRequests.PER_INSTRUMENT, "SIM", 1).statusRequests()).isEqualTo(StatusRequests.ORDER_ENTRY);
+    }
+
+    @Test
+    void shouldLoadEachStatusRequestType() {
+        assertThat(statusRequestTypeOf("subscribe")).isEqualTo(StatusRequestType.SUBSCRIBE);
+        assertThat(statusRequestTypeOf("snapshot")).isEqualTo(StatusRequestType.SNAPSHOT);
+        assertThat(Deployment.local(new MarketAddress("127.0.0.1", 1, 2, "MARKET"),
+                MarketDataRequests.PER_INSTRUMENT, "SIM", 1).statusRequestType())
+                .isEqualTo(StatusRequestType.SUBSCRIBE);
+    }
+
+    @Test
+    void shouldRefuseAStatusRequestTypeItDoesNotKnow() {
+        assertThat(problemsOf(MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions: { status_request_type: unsubscribe }\n")))
+                .singleElement().satisfies(p -> assertThat(p.location())
+                        .isEqualTo("deployment.sessions.status_request_type"));
+    }
+
+    @Test
+    void shouldRefuseAStatusRequestsSettingItDoesNotKnow() {
+        assertThat(problemsOf(MINIMAL.replace("deployment:\n", "deployment:\n  sessions: { status_requests: both }\n")))
+                .singleElement().satisfies(p -> assertThat(p.location())
+                        .isEqualTo("deployment.sessions.status_requests"));
     }
 
     @Test
@@ -453,5 +502,15 @@ final class DeploymentLoaderTest {
         } catch (final IOException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static StatusRequestType statusRequestTypeOf(final String value) {
+        return DeploymentLoader.parse(value + ".yaml", MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions: { status_request_type: " + value + " }\n")).statusRequestType();
+    }
+
+    private static StatusRequests statusRequestsOf(final String value) {
+        return DeploymentLoader.parse(value + ".yaml", MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions: { status_requests: " + value + " }\n")).statusRequests();
     }
 }

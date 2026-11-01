@@ -1,9 +1,11 @@
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.agrona.collections.Object2IntHashMap;
 import org.jspecify.annotations.Nullable;
@@ -29,6 +31,8 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StopContext;
 import com.soliscode.simulator.agent.api.TimeInForce;
+import com.soliscode.simulator.agent.api.TradingStatusEvent;
+import com.soliscode.simulator.agent.api.TradingStatusEvent.Phase;
 import com.soliscode.simulator.agents.core.OrderTracker.TrackedOrder;
 
 /**
@@ -66,6 +70,16 @@ public abstract class TradingAgent extends Agent {
     public static final long NO_PRICE = Long.MIN_VALUE;
 
     /**
+     * How long, in simulated time, an agent aware of phases waits for the
+     * market to say an instrument's phase before it takes the instrument to
+     * trade continuously (T-0088): the market's answer to the connector's
+     * status request normally comes within it. The answer comes in
+     * wall-clock time, so a run at an accelerated rate gives it less: each
+     * instrument the wait runs out for is counted ({@link #phasesAssumed}).
+     */
+    public static final long PHASE_WAIT_NANOS = 2_000_000_000L;
+
+    /**
      * How long, in simulated time, an order may wait for the report
      * that finished it before it counts as stranded. A run waits as long,
      * of wall-clock time, for the final reports of the orders its agents
@@ -99,6 +113,27 @@ public abstract class TradingAgent extends Agent {
     private final int[] askLevels;
     private final long[] lastTradePrice;
     private final long[] lastTradeQuantity;
+    private final Phase[] phases;
+    /** Whether each instrument has traded in its regular session since it was last closed. */
+    private final boolean[] tradedSinceClosed;
+    /** Whether each instrument's call is the closing call. */
+    private final boolean[] closingCall;
+    /** Whether the market has said each instrument's phase (T-0088). */
+    private final boolean[] phaseHeard;
+    /** When an aware agent first asked whether it knew a phase: its wait for the market to say starts then. */
+    private long phaseWaitFrom = Long.MIN_VALUE;
+    /** Whether each instrument was taken to trade continuously because the wait for its phase ran out. */
+    private final boolean[] phaseAssumed;
+    /**
+     * How many instruments were, for the run's summary: written by the
+     * agent's handlers alone, read from any thread.
+     */
+    private final AtomicInteger phasesAssumed = new AtomicInteger();
+    /** Whether market data has been seen for each instrument: its first last-trade is a baseline, not a trade. */
+    private final boolean[] seenMarketData;
+    /** Whether each instrument's call reopens it after a halt, or is otherwise intraday. */
+    private final boolean[] reopeningCall;
+    private PhaseBehaviour phaseBehaviour = PhaseBehaviour.UNAWARE;
 
     private boolean degradedSinceReady;
     private long sendFailures;
@@ -141,6 +176,101 @@ public abstract class TradingAgent extends Agent {
         this.askLevels = new int[n];
         this.lastTradePrice = new long[n];
         this.lastTradeQuantity = new long[n];
+        this.phases = new Phase[n];
+        Arrays.fill(phases, Phase.TRADING);
+        this.tradedSinceClosed = new boolean[n];
+        this.closingCall = new boolean[n];
+        this.seenMarketData = new boolean[n];
+        this.phaseHeard = new boolean[n];
+        this.phaseAssumed = new boolean[n];
+        this.reopeningCall = new boolean[n];
+    }
+
+    /**
+     * How the agent acts on the market's trading phases (T-0088). Set
+     * before the agent starts; {@link PhaseBehaviour#UNAWARE} until then.
+     */
+    public final void setPhaseBehaviour(final PhaseBehaviour behaviour) {
+        this.phaseBehaviour = Objects.requireNonNull(behaviour, "behaviour");
+    }
+
+    /** How the agent acts on the market's trading phases. */
+    public final PhaseBehaviour phaseBehaviour() {
+        return phaseBehaviour;
+    }
+
+    /**
+     * The instrument's trading phase, as the market last said: {@link
+     * Phase#TRADING} until it says otherwise, and always for an agent
+     * that is not aware of phases.
+     */
+    public final Phase phase(final int instrument) {
+        return phaseBehaviour.aware() ? phases[instrument] : Phase.TRADING;
+    }
+
+    /**
+     * Whether an agent may act on the instrument's phase (T-0088): always
+     * for one not aware of phases; for an aware one, once the market has
+     * said the phase, or once {@link #PHASE_WAIT_NANOS} of simulated time
+     * has passed since it first asked without the market saying, after
+     * which it takes the instrument to trade continuously, and counts it
+     * ({@link #phasesAssumed}). Until then an aware agent sends nothing for
+     * it, so that it does not quote or take an instrument that is in fact
+     * closed or in a call.
+     */
+    public final boolean phaseKnown(final int instrument) {
+        if (!phaseBehaviour.aware() || phaseHeard[instrument]) {
+            return true;
+        }
+        final long now = kernel().currentTime();
+        if (phaseWaitFrom == Long.MIN_VALUE) {
+            phaseWaitFrom = now;
+        }
+        if (now - phaseWaitFrom < PHASE_WAIT_NANOS) {
+            return false;
+        }
+        if (!phaseAssumed[instrument]) {
+            phaseAssumed[instrument] = true;
+            if (phasesAssumed.incrementAndGet() == 1) {
+                LOG.warn("Agent {}: the market had not said the phase of {} within {} ms of simulated time; taking "
+                        + "it to trade continuously, though it may be closed or in a call. Any other instrument the "
+                        + "wait runs out for is taken the same way, and the run's summary counts them", id(),
+                        instruments[instrument], PHASE_WAIT_NANOS / 1_000_000L);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * How many of its instruments an agent aware of phases took to trade
+     * continuously because the market had not said their phase within
+     * {@link #PHASE_WAIT_NANOS} (T-0088), each counted once, whether or not
+     * the market said it later. Safe to read from any thread.
+     */
+    public final int phasesAssumed() {
+        return phasesAssumed.get();
+    }
+
+    /**
+     * Whether the instrument is in its closing call: as the market said
+     * by {@code TradingSessionSubID}, or, if it did not say, a call after
+     * the instrument has traded in its regular session since it was last
+     * closed: the market said it was trading, or a trade was seen arriving
+     * while it was taken to be trading or in a call. A trade seen in a call
+     * is a cross, or, after a reconnect, the restored market data showing
+     * that the instrument traded while the sessions were down.
+     */
+    public final boolean inClosingCall(final int instrument) {
+        return phase(instrument) == Phase.CALL && closingCall[instrument];
+    }
+
+    /**
+     * Whether the instrument is in a call that reopens it: one entered
+     * from a halt, or that the market says is an intraday auction ({@code
+     * TradingSessionSubID} 6). Neither the opening nor the closing call.
+     */
+    public final boolean inReopeningCall(final int instrument) {
+        return phase(instrument) == Phase.CALL && reopeningCall[instrument];
     }
 
     /**
@@ -604,6 +734,12 @@ public abstract class TradingAgent extends Agent {
     protected void afterMarketData(final MarketDataEvent e) { }
 
     /**
+     * Called after this class has recorded a change of an instrument's
+     * trading phase, for an agent aware of phases (T-0088).
+     */
+    protected void afterTradingPhase(final int instrument, final Phase phase) { }
+
+    /**
      * Called after this class has processed a connector state change.
      *
      * @param state the new state, or {@code null} if the event named
@@ -681,11 +817,68 @@ public abstract class TradingAgent extends Agent {
             bidLevels[instrument] = copyLevels(e.bids(), bidPrices[instrument], bidSizes[instrument]);
             askLevels[instrument] = copyLevels(e.asks(), askPrices[instrument], askSizes[instrument]);
             if (e.lastTradeQty() > 0L) {
+                // A market may say nothing of an instrument in continuous trading (T-0088): a trade seen
+                // arriving while it is taken to trade in its regular session counts as trading since it
+                // was last closed, so that the next call is the closing one. So does one seen in a call: a
+                // cross, or, in the market data restored after a reconnect, which comes before the answer to
+                // the status request, a trade made while the sessions were down, which a drop in the
+                // opening call and a return in the closing call would otherwise leave taken for the opening.
+                final Phase held = phases[instrument];
+                if (seenMarketData[instrument] && (held == Phase.TRADING || held == Phase.CALL)
+                        && (e.lastTradePriceTicks() != lastTradePrice[instrument]
+                                || e.lastTradeQty() != lastTradeQuantity[instrument])) {
+                    tradedSinceClosed[instrument] = true;
+                }
                 lastTradePrice[instrument] = e.lastTradePriceTicks();
                 lastTradeQuantity[instrument] = e.lastTradeQty();
             }
+            seenMarketData[instrument] = true;
         }
         afterMarketData(e);
+    }
+
+    /**
+     * Records the instrument's trading phase (T-0088). A status that is
+     * news rather than a change of phase, or one FIX 4.4 does not define,
+     * changes nothing.
+     */
+    @Override
+    public final void onTradingStatus(final TradingStatusEvent e) {
+        final int instrument = indexOf(e.instrument());
+        final Phase phase = e.phase();
+        if (instrument < 0 || phase == Phase.INFORMATION || phase == Phase.UNKNOWN) {
+            return;
+        }
+        final Phase previous = phases[instrument];
+        phaseHeard[instrument] = true;
+        phases[instrument] = phase;
+        if (phase == Phase.TRADING) {
+            tradedSinceClosed[instrument] = true;
+        } else if (phase == Phase.CLOSED) {
+            tradedSinceClosed[instrument] = false;
+        } else if (phase == Phase.CALL) {
+            if (e.saysOpening() || e.saysClosing() || e.saysIntradayAuction()
+                    || TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
+                // The market's word decides; a call in the pre-trading session is the opening one, of a new day.
+                reopeningCall[instrument] = e.saysIntradayAuction();
+                closingCall[instrument] = e.saysClosing();
+                if (TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
+                    tradedSinceClosed[instrument] = false;
+                }
+            } else {
+                // Without it: a call after a halt reopens the instrument, and one call following another keeps
+                // what it was; otherwise it is the close's if the instrument has traded since it was closed.
+                reopeningCall[instrument] = previous == Phase.HALTED
+                        || (previous == Phase.CALL && reopeningCall[instrument]);
+                closingCall[instrument] = !reopeningCall[instrument] && tradedSinceClosed[instrument];
+            }
+        } else if (phase == Phase.EXTENDED && TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
+            // Pre-market: a new trading day has begun, whether or not the market said it closed.
+            tradedSinceClosed[instrument] = false;
+        }
+        if (phaseBehaviour.aware()) {
+            afterTradingPhase(instrument, phase);
+        }
     }
 
     @Override

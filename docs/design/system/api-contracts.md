@@ -38,8 +38,8 @@ Sources: [ADR-003](decisions/003-market-connectivity.md), [F-003](../features/00
 | `TargetCompID` (56) | The market's CompID. From the deployment's `comp_id` or `--market-comp-id`, default `MARKET`. |
 | `SenderCompID` (49), split mode | `<agent id>.OE` on the order-entry session, `<agent id>.MD` on the market-data session |
 | `SenderCompID` (49), shared mode | `<agent id>` on the one session |
-| Order-entry session carries | Out: 35=D, F, G. In: 35=8, 9. |
-| Market-data session carries | Out: 35=V. In: 35=W, X, Y. |
+| Order-entry session carries | Out: 35=D, F, G, and e by default (`sessions.status_requests`, [5.1](#51-keys)). In: 35=8, 9, f. |
+| Market-data session carries | Out: 35=V, and e when the deployment says `market_data`. In: 35=W, X, Y, f. |
 | Logon timeout | 10 s per session |
 
 The agent id is the session name the deployment assigns (see [5.2](#52-session-names)). The market must be configured to accept those CompIDs.
@@ -60,7 +60,7 @@ Sent on the order-entry session by `MarketConnector.submit`.
 | 55 | `Symbol` | Always | The order's instrument id | |
 | 54 | `Side` | Always | `1` buy, `2` sell | The enumeration also carries `3` to `9`, written unchanged if an agent uses them. Built-in agents send only `1` and `2`. |
 | 40 | `OrdType` | Always | `1` market, `2` limit | `3` stop and `4` stop limit are written unchanged if used, but no stop price is sent. |
-| 59 | `TimeInForce` | Always | `0` day, `3` immediate or cancel | `1`, `2`, `4`, `5`, `6`, `7` are written unchanged if used. No expiry date is sent. |
+| 59 | `TimeInForce` | Always | `0` day, `3` immediate or cancel; `2` at the opening and `7` at the close from agents aware of the trading phases, in a call (T-0088) | `1`, `4`, `5`, `6` are written unchanged if used. No expiry date is sent. |
 | 38 | `OrderQty` | Always | Whole number, greater than 0 | |
 | 44 | `Price` | Unless `OrdType=1` | The limit price: its ticks times the instrument's tick, as an exact decimal | Omitted for a market order. |
 | 60 | `TransactTime` | Always | UTC, `yyyyMMdd-HH:mm:ss.SSS` | The JVM's wall clock at encode time, not simulated time, plus the market's clock offset: zero, unless the simulator started the market with its clock moved (5.4, T-0080). |
@@ -120,7 +120,7 @@ Sent on the market-data session by `MarketConnector.subscribe`, and again by the
 | `per-instrument` (default) | One 35=V per instrument, each with `NoRelatedSym=1` and its own `MDReqID` | serves one symbol per request |
 | `combined` | One 35=V naming every instrument under one `MDReqID` | serves every symbol a request names |
 
-**Confirmation and re-send.** The connector treats a subscription as in effect only when market data has arrived for each of its instruments. If an instrument is still silent 2 s (wall clock) after a request, the connector sends a new request for the silent instruments only, up to 3 requests in all. After the third, or at once on a 35=Y, it gives up and tells the agent.
+**Confirmation and re-send.** The connector treats a subscription as in effect only when market data has arrived for each of its instruments. The connector waits 2 s (wall clock) after the first request, 4 s after the second and 8 s after the third. A wait in which some of the subscription's instruments were confirmed begins again, as long, with nothing sent; a wait with none confirmed sends a new request for the silent instruments only, up to 3 requests in all. After the third request's wait passes with none confirmed, 16 s after the first request whatever the progress, or at once on a 35=Y, it gives up on the silent instruments and tells the agent ([F-003](../features/003-market-connector/requirements.md) R-14).
 
 **Depth 0.** `MarketDataSubscriptionRequest` documents depth 0 as best bid and offer only. FIX 4.4 defines `MarketDepth=0` as full book and `1` as top of book. The connector writes the number it is given. The scenario loader turns a configured depth of 0 into 1, so a run never sends 0.
 
@@ -194,7 +194,7 @@ Read on the market-data session. **Replaces** the connector's book for the instr
 | 268 | `NoMDEntries` | Required | The connector reads exactly this many entries. `0` gives an empty book. |
 | 269 | `MDEntryType` | Required per entry | `0` bid, `1` offer, `2` trade. Other types are skipped. |
 | 270 | `MDEntryPx` | Required for bid, offer, trade | A decimal price, divided by the instrument's tick. |
-| 271 | `MDEntrySize` | Required for bid, offer, trade | Whole number, not negative. A bid or offer of size 0 is not kept as a level. |
+| 271 | `MDEntrySize` | Required for bid, offer, trade | Whole number, not negative. A bid or offer of size 0 is not kept as a level, nor one priced below one tick on a grid of positive prices, the scenario's (T-0088, F-003 R-11). |
 
 A trade entry sets the instrument's last trade price and quantity. Every other field is ignored.
 
@@ -213,7 +213,7 @@ Read on the market-data session. **Applied as a delta** to the connector's book 
 
 | Action | Effect on the level at `MDEntryPx` |
 |--------|------------------------------------|
-| `0` new, `1` change | Set to `MDEntrySize`, inserting the level if it is not held. Size 0 removes it. The two actions are treated alike. |
+| `0` new, `1` change | Set to `MDEntrySize`, inserting the level if it is not held. Size 0 removes it. The two actions are treated alike. A level below one tick on a grid of positive prices is not held. |
 | `2` delete | Removed. Deleting a level that is not held does nothing. |
 
 A delta received before any snapshot is applied to an empty book.
@@ -234,6 +234,18 @@ Read on the market-data session.
 
 A reject of any one request fails the whole subscription it belongs to: the agent receives a `MarketDataSubscriptionFailedEvent` with reason `REJECTED`, and the connector forgets the subscription. A reject naming a request the connector is not waiting on is ignored.
 
+### 2.10a SecurityStatus (35=f), In
+
+**Built** (T-0088, [F-003](../features/003-market-connector/requirements.md) R-22). Read on either session. The simulator asks for it: one `SecurityStatusRequest` (35=e) for each instrument it subscribes to, with `SecurityStatusReqID` (324) `<agent>-ST-<n>`, `Symbol` (55) and `SubscriptionRequestType` (263) `1`, where the instrument stands and every change after. It goes on the session the deployment's `sessions.status_requests` names ([5.1](#51-keys)): order entry by default, market data, or none, when nothing is asked. When that session logs on again after a drop, each instrument is subscribed to again, with `1`; when only the other session does, the subscription is still in place and each is asked for with `0`, a snapshot. Both are sent once the connector is `READY` again. With `sessions.status_request_type: snapshot`, every request is `0`, for a venue that refuses `1`; changes are then only what it sends unasked. No `2` (unsubscribe) is sent: a market's subscriptions end with the session they were made on.
+
+| Tag | Field | Read | Notes |
+|-----|-------|------|-------|
+| 55 | `Symbol` | Always | Required: a status without one is malformed, dropped and counted. |
+| 326 | `SecurityTradingStatus` | If present | 0 when absent. Read by FIX 4.4's meaning into a phase: trading 3, 17, 23; a call 1, 14, 21, 22; halted 2; closed 4, 18, 19; news 5 to 10, 12, 13, 15, 16; anything else unknown. |
+| 625 | `TradingSessionSubID` | If present | Values as later FIX versions enumerate them: `1` pre-trading and `5` post-trading make continuous trading extended hours; `2` opening, `4` closing and `6` intraday auction say which call it is. |
+
+A resent status (`PossDupFlag=Y`) the session missed is taken, as any resent application message is; one it took in is dropped. The latest status of every instrument that says a phase is kept, and told the agent when it subscribes to the instrument. The agent is told, as a `TradingStatusEvent`, only of instruments it subscribes to (a failed subscription's included), and only when 326 or 625 changes. An instrument's statuses are taken from one of its sessions, the first to send an unasked status that says a phase (not news, 326 5 to 10, 12, 13, 15, 16, nor one of no known meaning) since either session last logged on or off. An answer to the simulator's request is taken from either session: the first status naming a request in 324 not yet answered, or, without 324, one with 325 `N`; it is not told if an unasked status saying a phase has been taken for the instrument since the request. A later status naming an answered request is a change sent on the subscription, and is taken as an unasked one.
+
 ### 2.11 Interactions
 
 | Operation | Request | Success | Refusal | Notes |
@@ -242,18 +254,19 @@ A reject of any one request fails the whole subscription it belongs to: the agen
 | Cancel | 35=F | 35=8 with `ExecType=4` | 35=9 with `CxlRejResponseTo=1` | |
 | Replace | 35=G | 35=8 with `ExecType=5`, `ClOrdID` the new id, `OrigClOrdID` the old | 35=9 with `CxlRejResponseTo=2` | Later reports for the order carry the new id. |
 | Subscribe | 35=V | 35=W, then 35=W or 35=X on each change | 35=Y, or silence | Silence is handled by re-sending. |
+| Ask for trading status | 35=e, one per subscribed instrument, 263=1 (263=0 with `sessions.status_request_type: snapshot`) | 35=f, then 35=f on each change (for 263=1) | Silence, or a reject, ignored | Sent with each subscription and after a reconnect, on the session `sessions.status_requests` names, or not at all (T-0088); 35=f is also taken unasked. |
 
 **Ordering.** The market sends 35=8 and 35=9 from different components and their relative order is not guaranteed. A 35=9 saying an order is finished can arrive before the 35=8 that finished it, and a fill can be reported under the `ClOrdID` of a cancel or replace that is then rejected. `TradingAgent` is written for this ([domain-model.md, section 6.3](domain-model.md#63-an-order-as-an-agent-sees-it), [F-005](../features/005-agent-behaviours/requirements.md) R-06).
 
 **Any other inbound application message** is accepted and ignored.
 
-**Messages that fail to decode.** An execution report or cancel reject that cannot be decoded is logged at ERROR with the raw message, counted, and dropped. The agent does not receive it.
+**Messages that fail to decode.** An execution report, cancel reject, or security status (one without a `Symbol`) that cannot be decoded is logged at ERROR with the raw message, counted, and dropped. The agent does not receive it.
 
 **Disconnects.** When a session drops unexpectedly the connector logs it on again, starting 1 s later and doubling the wait up to 30 s, without limit. It then sends every remembered subscription again under new `MDReqID`s. It does not re-send orders.
 
 ### 2.12 Messages the simulator does not use
 
-`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `BusinessMessageReject` handling, and every other application message.
+`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `BusinessMessageReject` handling, and every other application message.
 
 ## 3. Agent-facing Java API
 
@@ -279,6 +292,7 @@ public abstract class Agent {
     public void onOrderCancelReject(OrderCancelRejectEvent e);
     public void onMarketDataSubscriptionFailed(MarketDataSubscriptionFailedEvent e);
     public void onSessionState(SessionStateEvent e);
+    public void onTradingStatus(TradingStatusEvent e);
     public void onPrivateSignal(PrivateSignal s);
     public void onMarketEvent(MarketEvent e);   // never called today
     public void onControl(ControlEvent e);      // never called today
@@ -345,7 +359,7 @@ public interface MarketConnector {
 | `state` | The aggregate state: `NEW`, `CONNECTING`, `READY`, `DEGRADED`, `STOPPING`, `STOPPED`, `FAILED`. |
 | `connect`, `disconnect` | Called by whoever runs the agents, not by agent code. Both are idempotent. |
 
-The four sending methods return without waiting for the market. Each one either hands its message to the session or throws `ConnectorNotReadyException`. Nothing is queued for later and nothing is dropped silently.
+The four sending methods return without waiting for the market. Each one either hands its message to the session or throws `ConnectorNotReadyException`. Nothing is queued for later and nothing is dropped silently. The connector's own `SecurityStatusRequest`s, sent with a subscription, are best-effort: one the session does not take is logged, not thrown (F-003 R-13, R-22).
 
 `ConnectorNotReadyException` (unchecked) is thrown when:
 
@@ -388,6 +402,7 @@ All implement the sealed interface `Event`, which has `long deliveredAt()` and `
 | `MarketDataEvent` | `String instrument`, `List<DepthLevel> bids`, `List<DepthLevel> asks`, `long lastTradePriceTicks`, `long lastTradeQty`. `DepthLevel(long priceTicks, long quantity)` | No |
 | `MarketDataSubscriptionFailedEvent` | `MarketDataSubscriptionRequest request`, `Reason reason` (`REJECTED` or `NO_MARKET_DATA`), `String text` (nullable) | Yes |
 | `SessionStateEvent` | `String newState`, the name of a `MarketConnectorState` | Yes |
+| `TradingStatusEvent` | `String instrument`, `int securityTradingStatus` (326, 0 if absent), `String tradingSessionSubId` (625, nullable). `phase()` gives `TRADING`, `EXTENDED`, `CALL`, `HALTED`, `CLOSED`, `INFORMATION` or `UNKNOWN`; `saysOpening()`, `saysClosing()` and `saysIntradayAuction()` read 625 | Yes |
 | `PrivateSignal` | `String category`, `String instrument`, `double value` | Yes |
 | `WakeupEvent` | `String reasonTag` | No |
 | `StopEvent` | `String reason` (nullable) | Yes |
@@ -404,13 +419,14 @@ Notes on content:
 
 ### 3.5 `TradingAgent`
 
-Module `simulator-agents-core`. Every built-in kind extends it, and a new kind that trades should too. It implements `onExecutionReport`, `onOrderCancelReject`, `onMarketData`, and `onSessionState` as `final`, keeps the agent's orders, positions, and market view up to date, and calls hooks afterwards.
+Module `simulator-agents-core`. Every built-in kind extends it, and a new kind that trades should too. It implements `onExecutionReport`, `onOrderCancelReject`, `onMarketData`, `onSessionState` and `onTradingStatus` as `final`, keeps the agent's orders, positions, and market view up to date, and calls hooks afterwards.
 
 | Group | Members |
 |-------|---------|
 | Construction | `TradingAgent(AgentId id, MarketConnector connector, List<String> instruments)`. Instruments are fixed, at least one, no duplicates. `indexOf(String)` gives an instrument's index. |
 | Sending | `submit(instrument, side, type, timeInForce, quantity, priceTicks)` returns an `OpenOrder` or null. `cancel(OpenOrder)`, `replace(OpenOrder, newQuantity, newPriceTicks)`, `subscribe(request)`, `subscribeToInstruments(depth, includeTrades, incremental)` return whether the request was sent. `cancelAllOpenOrders()` returns the number sent. None of them throws `ConnectorNotReadyException`: a refused send returns null or false and is counted in `sendFailures()`. |
-| Hooks | `onFill`, `onOrderClosed`, `onReconnected`, `afterExecutionReport`, `afterOrderCancelReject`, `afterMarketData`, `afterSessionState` |
+| Hooks | `onFill`, `onOrderClosed`, `onReconnected`, `afterExecutionReport`, `afterOrderCancelReject`, `afterMarketData`, `afterSessionState`, `afterTradingPhase` (only for an agent aware of phases) |
+| Trading phases (T-0088) | `setPhaseBehaviour(PhaseBehaviour)` before it starts, `phaseBehaviour()`; `phase(i)`, continuous trading until the market says otherwise and always for an agent unaware of phases; `inClosingCall(i)`, `inReopeningCall(i)`; `phaseKnown(i)`, false for an aware agent until the market has said the phase or `PHASE_WAIT_NANOS` (two simulated seconds) has passed, before which it sends nothing for the instrument. `LiquidityTakerAgent.actsInContinuousTrading(i)`. [F-005](../features/005-agent-behaviours/requirements.md) R-14 |
 | Orders | `openOrderCount()`, `openOrder(int)`, `workingQuantity`, `workingQuantityAt`, `bestWorkingPrice`, `isStranded`, `strandedOrderCount()` |
 | Position and P&L | `position`, `realisedPnl`, `unrealisedPnl`, `boughtQuantity`, `soldQuantity` |
 | Market view | `bestBid`, `bestAsk`, `bidPrice`/`bidSize`/`askPrice`/`askSize` by level (at most 10 per side), `lastTradePrice`, `markTimesTwo`. `NO_PRICE` (`Long.MIN_VALUE`) means there is no such price. |
@@ -471,7 +487,7 @@ Unknown keys are refused throughout, including inside `parameters`. A repeated m
 | `sigma_s` | number >= 0 | | Volatility per square root of a second, in price units. |
 | `sigma_s_bps` | number >= 0 | | The same, in basis points of the starting price. |
 | `daily_volatility_pct` | number >= 0 | | Volatility over a session, in percent of the starting price, converted to `sigma_s` as `P × (v / 100) / sqrt(T)`, with `P` the starting price in ticks and `T` the session in seconds. |
-| `session_length` | duration | `6h30m` | `T` above. Only with `daily_volatility_pct`. |
+| `session_length` | duration | `6h30m` | `T` above, and the day the report scales volatility to. With any volatility form; every fundamental block must agree on it (one with `daily_volatility_pct` and none works to 6h30m). |
 | `r_bar` | number | the starting price | Long-term mean, in price units. |
 | `initial_value` | number | the starting price | Value at the start, in price units. |
 | `reflection` | `NON_NEGATIVE` or `NONE` | `NON_NEGATIVE` | Whether the value is reflected at zero. With `NON_NEGATIVE`, a negative `r_bar` or `initial_value` is refused. |
@@ -530,11 +546,12 @@ Each entry's key is the population's name.
 |-----|------|---------|---------|
 | `kind` * | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent` | | The agent kind. |
 | `count` * | integer >= 1 | | Number of agents. |
-| `instruments` * | `ALL`, `EXPLICIT([A, B])`, or a list of ids | | What the population trades. Every id must be declared, and none twice. `ALL` is the catalogue in file order. |
+| `instruments` * | `ALL`, `EXPLICIT([A, B])`, `WHERE(column=value)`, or a list of ids | | What the population trades. Every id must be declared, and none twice. `ALL` is the catalogue in file order. `WHERE(tier=Q)`, or `WHERE(tier=G\|S)` for several values, takes the rows of the instrument table whose column holds one of the values, in table order (T-0088); it needs a table with that column, and is refused if it selects nothing. |
 | `instruments_per_agent` | integer >= 1 | all of them | Each agent trades this many of the population's instruments: agent `i` of `count` takes that many consecutive instruments from position `floor(i × n / count)` of the `n`, wrapping round. `count × instruments_per_agent` must cover the `n`, and it may not exceed `n`. Refused for `NoiseAgent`, whose agents are dealt one instrument each. |
 | `parameters` * | mapping | | The kind's settings, below. |
 | `private_signal` | mapping | | `ValueAgent` only, and required for it. |
 | `market_data` | mapping | | `depth`: integer 0 to 10, default 5. 0 is treated as 1. |
+| `phases` | mapping | unaware | How the agents act on the market's trading phases (T-0088, [F-005](../features/005-agent-behaviours/requirements.md) R-14). Without it they take every instrument to trade continuously. With it: `aware` (default `true`); `call_order_probability`, 0 to 1, default 0, a taker's chance, at an arrival in a call on which it would have traded, of an order for the auction; `call_order_type`, `LIMIT` (default) or `MARKET`; `extended_hours_activity`, 0 to 1, default 1, a taker's chance at an arrival in extended hours of acting at all. The last three are refused with `aware: false`, all three for a `MarketMakerAgent`, and the two call-order keys for a `NoiseAgent`, none of which acts on them. Written out by `--expand`. |
 
 A parameter with a second key in its row may be given by either key, not both; see [4.8](#48-parameter-forms) for what the relative keys mean and for the `per_instrument` and `column` forms every such key takes. A parameter with a single key in its row takes one number for the whole population.
 
@@ -722,6 +739,8 @@ Unknown keys are refused. Keys marked * are required.
 | | `market` * | mapping | | |
 | `deployment.sessions` | `mode` | `split` or `shared` | `split` | Two sessions per agent, or one. |
 | | `heartbeat_interval` | duration, whole seconds, `1s` to `3600s` | `30s` | The `HeartBtInt` (108) every session proposes in its Logon. |
+| | `status_requests` | `order_entry`, `market_data` or `none` | `order_entry` | The session that carries each agent's `SecurityStatusRequest`s ([2.10a](#210a-securitystatus-35f-in)), or none: the agent then hears only what the market sends unasked. In shared mode the one session carries them unless `none`. |
+| | `status_request_type` | `subscribe` or `snapshot` | `subscribe` | What those requests ask for: `subscribe` sends `SubscriptionRequestType` (263) `1`, where each instrument stands and every change after; `snapshot` sends `0` every time, for a venue that refuses a subscription ([2.10a](#210a-securitystatus-35f-in)). |
 | | `name_pattern` | text | `SIM_AGENT{n}` | Rule for an agent with no name of its own. |
 | | `first_number` | integer >= 0 | 1 | The first agent's `{n}`. |
 | | `names` | list of `{ population, index, name }` | empty | Names for individual agents. `index` is an integer >= 0. |
@@ -734,7 +753,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
 | `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
-| | `release` | three numbers, `0.1.24` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
+| | `release` | three numbers, `0.1.25` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
 | | `settings` | path | `market.yaml` | The market's own settings, passed through ([F-010](../features/010-scenario-bundles/requirements.md) R-06). In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | duration | `60s` | How long the market has to write its readiness file. |
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
@@ -919,10 +938,11 @@ With `--expand`, the same lines are printed as YAML comments, each starting `# `
 ```
 Scenario <id> ran <seconds> s of simulated time in <seconds> s and <reached its duration | was stopped>.
   It fell behind the wall clock by as much as <seconds> s: it could not keep up, and its agents acted later than the scenario says.
-  <agent id>  <population>[<index>] <kind>  fills=<n> traded=<n> positions={<instrument>=<n>, ...}  [FAILED]
+  Agents took <n> instrument(s) to trade continuously because the market had not said their phase within 2.000 s of simulated time; they may have been closed or in a call (phases-assumed= below).
+  <agent id>  <population>[<index>] <kind>  fills=<n> traded=<n> positions={<instrument>=<n>, ...}  [phases-assumed=<n>]  [FAILED]
 ```
 
-The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. `FAILED` marks an agent the kernel took out of service.
+The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. The `Agents took` line, and `phases-assumed` on an agent's line, appear only when an agent aware of the trading phases (F-005 R-14) took an instrument to trade because the market had not said its phase within the phase wait; the count is of instruments, each counted once per agent (T-0088). `FAILED` marks an agent the kernel took out of service.
 
 Problems go to standard error. A refused file is reported as:
 
@@ -970,7 +990,7 @@ The market is ready when it says so, not when its ports open: it binds its accep
 | `spread_ticks`, `spread_bps`, `spread_bps_target`, `spread_vs_target` | The best bid and offer's spread, weighted by how long each book stood while it had both sides, in ticks and in basis points of the mid; the table's `spread_bps`; their ratio |
 | `top_size` | The mean of the sizes at the best bid and offer, weighted the same way |
 | `quoted_pct` | The share of the period the book had both sides |
-| `volatility_daily_pct`, `volatility_target_pct`, `volatility_vs_target` | The standard deviation of the mid's log returns every 30 s, scaled to a 6 h 30 m day, in percent; the table's `daily_volatility_pct`; their ratio |
+| `volatility_daily_pct`, `volatility_target_pct`, `volatility_vs_target` | The standard deviation of the mid's log returns every 30 s, scaled to the scenario's trading day (`session_length`, 6 h 30 m when it sets none, T-0088), in percent; the table's `daily_volatility_pct`; their ratio |
 | `returns` | How many returns that is from |
 
 A figure the period gave nothing to measure, and a target the table does not give, is empty. `report.txt` is a short summary: the period, trades and volume in all, the unobserved and untraded instruments, and, against the table, the spread of the price, spread, and volatility ratios across the instruments.
@@ -1036,5 +1056,5 @@ No migration or deprecation policy exists yet.
 | Deployment `topology: B` / `C`, `controller`, `processes`, `market.launch`, TLS | [ADR-003](decisions/003-market-connectivity.md), [ADR-009](decisions/009-scenario-configuration-model.md) | Refused. |
 | The `up` command, starting the market from a bundle, and a bundle's `market.yaml` being given to it | [F-010](../features/010-scenario-bundles/requirements.md) R-05 to R-07 | Not built. A bundle's `market.yaml` is checked to be a YAML mapping and not otherwise read. |
 | The per-instrument report | [F-010](../features/010-scenario-bundles/requirements.md) R-08 | Not built. |
-| Connector settings in a file (logon timeout, reconnect policy, subscription confirmation) | [F-003](../features/003-market-connector/requirements.md) Configuration | The values are fixed defaults in code: 10 s logon, 1 s to 30 s unlimited reconnect, 2 s and 3 requests. No file or option sets them. |
+| Connector settings in a file (logon timeout, reconnect policy, subscription confirmation) | [F-003](../features/003-market-connector/requirements.md) Configuration | The values are fixed defaults in code: 10 s logon, 1 s to 30 s unlimited reconnect, 2 s doubling and 3 requests within 16 s. No file or option sets them. |
 | Report files and metrics | [ADR-010](decisions/010-observability.md) | The run summary is printed only. |

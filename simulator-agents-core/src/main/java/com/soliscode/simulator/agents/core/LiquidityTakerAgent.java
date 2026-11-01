@@ -11,6 +11,7 @@ import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
+import com.soliscode.simulator.agent.api.TradingStatusEvent.Phase;
 
 /**
  * Behavioural base for agents that act at moments of their own
@@ -91,14 +92,73 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
      * best bid for a sell. Whatever does not trade at that price is
      * cancelled by the market, so nothing is left resting.
      *
-     * @return the order, or {@code null} if there is no opposite quote
-     *         or the connector did not send
+     * <p>An agent aware of the trading phases (T-0088) does so only
+     * while the instrument trades continuously, and in extended hours
+     * only at some arrivals ({@link #actsInContinuousTrading}). In a call
+     * it may send an order for the auction instead ({@link
+     * #auctionOrder}); halted or closed, it sends nothing.
+     *
+     * @return the order, or {@code null} if there is no opposite quote,
+     *         the phase takes none, or the connector did not send
      */
     protected final @Nullable OpenOrder take(final int instrument, final Side side, final long quantity) {
+        final Phase phase = phase(instrument);
+        if (phase == Phase.CALL) {
+            return auctionOrder(instrument, side, quantity);
+        }
+        if (!actsInContinuousTrading(instrument)) {
+            return null;
+        }
         final long price = PositionBook.isBuy(side) ? bestAsk(instrument) : bestBid(instrument);
         if (price == NO_PRICE) {
             return null;
         }
         return submit(instrument, side, OrderType.LIMIT, TimeInForce.IMMEDIATE_OR_CANCEL, quantity, price);
+    }
+
+    /**
+     * Whether a taker acts at this arrival in the instrument's phase: in
+     * the regular session always, in extended hours with the probability
+     * {@link PhaseBehaviour#extendedHoursActivity()} gives, and otherwise
+     * not. Draws from the agent's random source only in extended hours.
+     */
+    protected final boolean actsInContinuousTrading(final int instrument) {
+        if (!phaseKnown(instrument)) {
+            return false;
+        }
+        return switch (phase(instrument)) {
+            case TRADING -> true;
+            case EXTENDED -> rng.nextDouble() < phaseBehaviour().extendedHoursActivity();
+            default -> false;
+        };
+    }
+
+    /**
+     * In a call, with the probability {@link PhaseBehaviour} gives, an
+     * order for the auction: on the open in the opening call, on the
+     * close in the closing call (FIX 4.4's TimeInForce 2 and 7); a limit
+     * order at the best opposite quote, or the last trade, or a market
+     * order. One at a time for an instrument: none while one is working.
+     * None in a call that reopens the instrument after a halt.
+     */
+    private @Nullable OpenOrder auctionOrder(final int instrument, final Side side, final long quantity) {
+        final PhaseBehaviour behaviour = phaseBehaviour();
+        // FIX 4.4 has no TimeInForce for a cross that reopens an instrument after a halt: wait for trading.
+        if (inReopeningCall(instrument)) {
+            return null;
+        }
+        if (workingQuantity(instrument, Side.BUY) > 0L || workingQuantity(instrument, Side.SELL) > 0L
+                || rng.nextDouble() >= behaviour.callOrderProbability()) {
+            return null;
+        }
+        final TimeInForce tif = inClosingCall(instrument) ? TimeInForce.AT_THE_CLOSE : TimeInForce.AT_THE_OPENING;
+        if (behaviour.callOrderType() == OrderType.MARKET) {
+            return submit(instrument, side, OrderType.MARKET, tif, quantity, 0L);
+        }
+        long price = PositionBook.isBuy(side) ? bestAsk(instrument) : bestBid(instrument);
+        if (price == NO_PRICE) {
+            price = lastTradePrice(instrument);
+        }
+        return price == NO_PRICE ? null : submit(instrument, side, OrderType.LIMIT, tif, quantity, price);
     }
 }

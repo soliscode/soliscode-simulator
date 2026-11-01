@@ -17,7 +17,9 @@
 # MSFT with the same trading rules, which most smokes trade (most only
 # AAPL), and NICKEL and BOND, on ticks of 0.05 and 1/256, priced no
 # higher than 100 and 1,000, so that a tick count sent as a price, such
-# as 401 nickels as 401, is refused.
+# as 401 nickels as 401, is refused. MSFT has an opening cross at 09:30:00,
+# a second before its open, for the trading-phase smoke (T-0088); the
+# others open at 09:30 without one.
 #
 # Prices are decimals, as on the wire (release 0.1.24): the simulator
 # sends each price as its ticks times the instrument's tick (T-0086).
@@ -79,9 +81,9 @@ market:
   # in UTC; release 0.1.24 made the default time zone America/New_York, where it would be 07:00.
   trading-schedule:
     timezone: UTC
-  # The notional limits are off (0). Release 0.1.24 refuses a market order before the first trade
-  # while any notional limit is set, though the book has an opposite side (the market's T-0323), and
-  # the smokes' noise agents send market orders.
+  # The notional limits are off (0): no smoke tests them. Release 0.1.24 refused a market order before
+  # the first trade while any notional limit was set (the market's T-0323, fixed in 0.1.25), and the
+  # smokes' noise agents send market orders.
   risk:
     max-net-long-position: 1000000
     max-net-short-position: 1000000
@@ -141,6 +143,13 @@ market:
       max-qty: 10000000
       lot-size: 1
       shard: 0
+      # Every time, or release 0.1.24 fails to start (a missing one is not defaulted).
+      schedule:
+        opening-uncross-time: "09:30:00"
+        open-time: "09:30:01"
+        pre-close-time: "16:20:00"
+        closing-uncross-time: "16:25:00"
+        post-close-end-time: "16:30:00"
     - id: 3
       symbol: NICKEL
       tick: "0.05"

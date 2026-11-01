@@ -12,7 +12,7 @@ package com.soliscode.simulator.agent.api;
 public sealed interface Event
         permits WakeupEvent, MarketDataEvent, ExecutionReportEvent,
                 OrderCancelRejectEvent, MarketDataSubscriptionFailedEvent,
-                SessionStateEvent, MarketEvent, PrivateSignal,
+                SessionStateEvent, MarketEvent, PrivateSignal, TradingStatusEvent,
                 ControlEvent, StopEvent {
 
     /** Simulated nanosecond timestamp at which this event was enqueued. */

@@ -119,7 +119,8 @@ public final class BundleRun {
     /**
      * Every run of a bundle reports on its instruments (F-010 R-08), into
      * its own directory, beside the bundle's instrument table: the given
-     * settings' intervals, or the defaults.
+     * settings' intervals, or the defaults, and the scenario's trading day,
+     * its {@code session_length}, if it sets one (T-0088).
      */
     private static ReportSettings reportSettings(final @Nullable ReportSettings given, final Path directory,
                                                  final Bundle bundle) {
@@ -133,8 +134,10 @@ public final class BundleRun {
             }
         }
         final ReportSettings defaults = ReportSettings.in(directory, targets);
-        return given == null ? defaults : new ReportSettings(directory, given.intervalNanos(),
-                given.returnIntervalNanos(), given.sessionNanos(), targets);
+        final ReportSettings settings = given == null ? defaults : new ReportSettings(directory,
+                given.intervalNanos(), given.returnIntervalNanos(), given.sessionNanos(), targets);
+        final Long day = bundle.scenario().sessionNanos();
+        return day == null ? settings : settings.withSessionNanos(day);
     }
 
     /** What the run is doing now. */
@@ -145,6 +148,11 @@ public final class BundleRun {
     /** Every agent as it is now; empty until they are started. Safe from any thread, during or after the run. */
     public List<AgentStatus> agents() {
         return agentStatuses.get().get();
+    }
+
+    /** How the run reports on its instruments: the settings it gives the scenario runner. */
+    @Nullable ReportSettings report() {
+        return options.report();
     }
 
     /** The run's directory. */

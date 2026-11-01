@@ -34,6 +34,24 @@ public final class Durations {
     }
 
     /**
+     * A positive duration as a person writes it, largest unit first, in
+     * whole parts: {@code 6h30m}, {@code 1m30s}, {@code 16h}. For messages;
+     * {@link #parseNanos} reads it back.
+     */
+    static String describe(final long nanos) {
+        final StringBuilder text = new StringBuilder();
+        long left = nanos;
+        for (final String unit : LARGEST_FIRST) {
+            final long per = NANOS_PER_UNIT.get(unit);
+            if (left >= per) {
+                text.append(left / per).append(unit);
+                left %= per;
+            }
+        }
+        return text.isEmpty() ? "0s" : text.toString();
+    }
+
+    /**
      * The duration in nanoseconds: one or more number-and-unit parts
      * with nothing between them.
      *

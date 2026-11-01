@@ -13,7 +13,7 @@
     <artifactId>simulator-agent-api</artifactId>
     <packaging>jar</packaging>
 
-    <description>The agent programming interface: the Agent base class and its twelve handlers, lifecycle states, the events, MarketConnector, KernelHandle, and MailboxSink. Plain Java, no Spring. Per ADR-004 and ADR-006. The AgentFactory ServiceLoader interface of ADR-004 is not built.</description>
+    <description>The agent programming interface: the Agent base class and its thirteen handlers, lifecycle states, the events, MarketConnector, KernelHandle, and MailboxSink. Plain Java, no Spring. Per ADR-004 and ADR-006. The AgentFactory ServiceLoader interface of ADR-004 is not built.</description>
 
     <dependencies>
         <dependency>

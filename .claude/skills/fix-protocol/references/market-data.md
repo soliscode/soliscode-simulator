@@ -174,33 +174,7 @@ Requests and receives the current trading status of an instrument.
 
 ### SecurityTradingStatus (tag 326) Values
 
-| Value | Name |
-|-------|------|
-| 1 | OpeningDelay |
-| 2 | TradingHalt |
-| 3 | Resume |
-| 4 | IsFastMarket (No Longer Used) |
-| 5 | UnknownOrInvalid |
-| 6 | PreOpen |
-| 7 | RandomOpeningClose |
-| 8 | DueToRelatedSecurity |
-| 9 | InReserve |
-| 10 | NewsInfluenced |
-| 11 | OrderImbalance |
-| 12 | LullinBuying |
-| 13 | NoneSellers |
-| 14 | OpeningRotation |
-| 15 | FireDrill |
-| 16 | PreCross |
-| 17 | Cross |
-| 18 | PostClose |
-| 19 | NoMarket |
-| 20 | UnknownOrInvalid |
-| 21 | ReadyToTrade |
-| 22 | NotAvailableForTrading |
-| 23 | NotTradedOnThisMarket |
-| 24 | UnknownOrInvalid |
-| 25 | PreClose |
+FIX 4.4's values; the full table, as in the FIX 4.4 dictionary, is in `enumerations.md`. Corrected 2026-10-30 (T-0088). In brief: `1` OpeningDelay, `2` TradingHalt, `3` Resume, `4` NoOpenNoResume, `5` to `10`, `12`, `13`, `15`, `16` price, range and imbalance indications and the like, `14` ITSPreOpening, `17` ReadyToTrade (start of session), `18` NotAvailableForTrading (end of session), `19` NotTradedOnThisMarket, `20` UnknownOrInvalid, `21` PreOpen, `22` OpeningRotation, `23` FastMarket.
 
 ---
 
@@ -212,7 +186,7 @@ Requests and receives the status of a named trading session (e.g., pre-open, con
 | Tag | Field | Notes |
 |-----|-------|-------|
 | 336 | TradingSessionID | Session name (e.g., "OPEN", "CLOSE") |
-| 340 | TradingSessionSubID | Sub-session |
+| 625 | TradingSessionSubID | Sub-session: FIX 4.4 leaves it free text; later versions use `1` pre-trading, `2` opening, `3` trading, `4` closing, `5` post-trading, `6` intraday auction |
 | 341 | TradSesStatus | See enumeration below |
 | 342 | TradSesStartTime | UTC time session started |
 | 343 | TradSesOpenTime | |

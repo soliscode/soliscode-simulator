@@ -263,7 +263,11 @@ public final class SimulatorCli {
                 targets = Map.of();
             }
         }
-        return ReportSettings.in(directory, targets).withIntervalNanos(arguments.reportEveryNanos());
+        final ReportSettings settings = ReportSettings.in(directory, targets)
+                .withIntervalNanos(arguments.reportEveryNanos());
+        // Volatility scaled to the scenario's trading day, its session_length, if it sets one (T-0088).
+        final Long day = scenario.sessionNanos();
+        return day == null ? settings : settings.withSessionNanos(day);
     }
 
     /**

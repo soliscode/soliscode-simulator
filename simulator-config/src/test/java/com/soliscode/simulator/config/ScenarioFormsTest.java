@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.soliscode.simulator.config.KindParameters.MarketMaker.Quoting;
 import com.soliscode.simulator.config.Scenario.FundamentalSpec;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
+import com.soliscode.simulator.config.Scenario.PhaseSpec;
 import com.soliscode.simulator.config.Scenario.PopulationSpec;
 import com.soliscode.simulator.config.ScenarioException.Problem;
 
@@ -339,7 +341,7 @@ final class ScenarioFormsTest {
     }
 
     @Test
-    void volatilityShouldBeGivenInExactlyOneFormAndASessionLengthOnlyWithADailyFigure() throws IOException {
+    void volatilityShouldBeGivenInExactlyOneForm() throws IOException {
         final List<Problem> problems = problems(TABLE, HEADER + """
                 instruments:
                   table: instruments.csv
@@ -348,10 +350,74 @@ final class ScenarioFormsTest {
                 populations:
                 """ + maker("half_spread_ticks: 1, quote_size: 1"));
 
-        assertThat(problems).extracting(Problem::toString).containsExactlyInAnyOrder(
+        assertThat(problems).extracting(Problem::toString).containsExactly(
                 "instruments.fundamental.sigma_s_bps: give sigma_s or sigma_s_bps, not both: they are two forms "
-                        + "of one parameter",
-                "instruments.fundamental.session_length: session_length is used only with daily_volatility_pct");
+                        + "of one parameter");
+    }
+
+    @Test
+    void theScenarioShouldKeepItsTradingDayForTheReportWithAnyFormOfVolatility() throws IOException {
+        final Scenario daily = load(TABLE, HEADER + """
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.01
+                  fundamental: { kappa: 0, daily_volatility_pct: 2, session_length: 16h }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+        final Scenario sigma = ScenarioLoader.parse("t", HEADER + """
+                instruments:
+                  - { id: AAA, tick_size: 0.01, starting_price: 230, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                  - { id: BBB, tick_size: 0.01, starting_price: 20,
+                      fundamental: { kappa: 0, sigma_s: 0.01, session_length: 24h } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+        final Scenario none = ScenarioLoader.parse("t", HEADER + """
+                instruments:
+                  - { id: AAA, tick_size: 0.01, starting_price: 230,
+                      fundamental: { kappa: 0, daily_volatility_pct: 1 } }
+                populations:
+                """ + maker("half_spread_ticks: 1, quote_size: 1"));
+
+        assertThat(daily.sessionNanos()).isEqualTo(16L * 3_600_000_000_000L);
+        assertThat(sigma.sessionNanos()).as("the report's day, with a volatility not given daily")
+                .isEqualTo(24L * 3_600_000_000_000L);
+        assertThat(none.sessionNanos()).as("none given: the default, 6h30m").isNull();
+        assertThat(ScenarioLoader.parse("written", ScenarioWriter.write(daily))).isEqualTo(daily);
+    }
+
+    @Test
+    void blocksThatDisagreeOnTheTradingDayShouldBeRefused() {
+        final ScenarioException refused = catchThrowableOfType(ScenarioException.class,
+                () -> ScenarioLoader.parse("t", HEADER + """
+                        instruments:
+                          - { id: AAA, tick_size: 0.01, starting_price: 230,
+                              fundamental: { kappa: 0, daily_volatility_pct: 1, session_length: 16h } }
+                          - { id: BBB, tick_size: 0.01, starting_price: 20,
+                              fundamental: { kappa: 0, daily_volatility_pct: 1 } }
+                        populations:
+                        """ + maker("half_spread_ticks: 1, quote_size: 1")));
+
+        assertThat(refused).isNotNull();
+        assertThat(refused.problems()).extracting(Problem::toString).singleElement()
+                .as("at the block, which has no session_length, and the default day as it is written")
+                .satisfies(p -> assertThat(p).startsWith("instruments[1].fundamental: the trading day "
+                        + "here is 6h30m, and at instruments[0].fundamental 16h"));
+
+        final ScenarioException reversed = catchThrowableOfType(ScenarioException.class,
+                () -> ScenarioLoader.parse("t", HEADER + """
+                        instruments:
+                          - { id: AAA, tick_size: 0.01, starting_price: 230,
+                              fundamental: { kappa: 0, daily_volatility_pct: 1 } }
+                          - { id: BBB, tick_size: 0.01, starting_price: 20,
+                              fundamental: { kappa: 0, daily_volatility_pct: 1, session_length: 16h } }
+                        populations:
+                        """ + maker("half_spread_ticks: 1, quote_size: 1")));
+
+        assertThat(reversed).isNotNull();
+        assertThat(reversed.problems()).extracting(Problem::toString).singleElement()
+                .as("at the key the block gives")
+                .satisfies(p -> assertThat(p).startsWith("instruments[1].fundamental.session_length: the trading "
+                        + "day here is 16h, and at instruments[0].fundamental 6h30m"));
     }
 
     // ---- jumps and a varying volatility (T-0073) ----------------------------
@@ -683,6 +749,219 @@ final class ScenarioFormsTest {
                 .doesNotContain("column").doesNotContain("_bps").doesNotContain("notional").doesNotContain("table:");
     }
 
+    // ---- selecting by a column, and the trading phases (T-0088) -------------
+
+    @Test
+    void whereShouldSelectTheRowsWhoseColumnHoldsOneOfTheValuesInTableOrder() throws IOException {
+        final Scenario scenario = load(TABLE, FROM_TABLE + """
+                  some:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: WHERE(name=Gamma|Alpha)
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                  one:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: WHERE( name = Beta )
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                """);
+
+        assertThat(scenario.population("some").instruments()).containsExactly("AAA", "CCC");
+        assertThat(scenario.population("one").instruments()).containsExactly("BBB");
+    }
+
+    @Test
+    void whereShouldBeRefusedForAColumnTheTableLacksOrWhenItSelectsNothing() throws IOException {
+        final List<Problem> problems = problems(TABLE, FROM_TABLE + """
+                  missing:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: WHERE(tier=Q)
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                  none:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: WHERE(name=Delta)
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                """);
+
+        assertThat(problems).extracting(Problem::toString)
+                .anySatisfy(p -> assertThat(p).startsWith("populations.missing.instruments")
+                        .contains("names the column tier"))
+                .anySatisfy(p -> assertThat(p).startsWith("populations.none.instruments")
+                        .contains("WHERE(name=Delta) selects no instrument"));
+    }
+
+    @Test
+    void whereShouldBeRefusedInAScenarioThatListsItsInstruments() {
+        final ScenarioException refused = catchThrowableOfType(ScenarioException.class,
+                () -> ScenarioLoader.parse("t", HEADER + """
+                        instruments:
+                          - { id: AAA, starting_price: 100, tick_size: 0.01 }
+                        populations:
+                          some:
+                            kind: MomentumAgent
+                            count: 1
+                            instruments: WHERE(name=Alpha)
+                            parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1,
+                                          wakeup_rate_hz: 1 }
+                        """));
+
+        assertThat(refused).isNotNull();
+        assertThat(refused.problems()).extracting(Problem::toString).as("the only refusal")
+                .hasSize(1).allSatisfy(p -> assertThat(p).contains("WHERE(...) selects from an instrument table"));
+    }
+
+    @Test
+    void aMalformedWhereOrExplicitShouldBeRefusedAsMalformedWithTheRightForm() throws IOException {
+        final List<Problem> problems = problems(TABLE, FROM_TABLE + """
+                  bare:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: WHERE(tier)
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                  unbracketed:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: EXPLICIT(AAA, BBB)
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                """);
+
+        assertThat(problems).extracting(Problem::toString).containsExactlyInAnyOrder(
+                "populations.bare.instruments: 'WHERE(tier)' is a malformed WHERE: write WHERE(column=value), or "
+                        + "WHERE(column=value1|value2) for any of several values, naming a column of the "
+                        + "instrument table",
+                "populations.unbracketed.instruments: 'EXPLICIT(AAA, BBB)' is a malformed EXPLICIT: write "
+                        + "EXPLICIT([A, B]), the instrument ids in square brackets");
+    }
+
+    @Test
+    void aPopulationShouldBeUnawareOfPhasesWithoutAPhasesBlockAndTakeTheDefaultsWithAnEmptyOne()
+            throws IOException {
+        final Scenario scenario = load(TABLE, FROM_TABLE + maker("half_spread_ticks: 1, quote_size: 1") + """
+                  aware:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: ALL
+                    phases: {}
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                  set:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: ALL
+                    phases: { call_order_probability: 0.25, call_order_type: MARKET, extended_hours_activity: 0.1 }
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                """);
+
+        assertThat(scenario.population("makers").phases()).isEqualTo(PhaseSpec.UNAWARE);
+        assertThat(scenario.population("aware").phases()).isEqualTo(new PhaseSpec(true, 0.0, "LIMIT", 1.0));
+        assertThat(scenario.population("set").phases()).isEqualTo(new PhaseSpec(true, 0.25, "MARKET", 0.1));
+    }
+
+    @Test
+    void phaseSettingsOutOfRangeOrWithoutAwarenessShouldBeRefused() throws IOException {
+        final List<Problem> problems = problems(TABLE, FROM_TABLE + """
+                  high:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: ALL
+                    phases: { call_order_probability: 1.5, extended_hours_activity: -0.5 }
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                  unaware:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: ALL
+                    phases: { aware: false, call_order_type: MARKET }
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                  stop:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: ALL
+                    phases: { call_order_type: STOP, auction: true }
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                """);
+
+        assertThat(problems).extracting(Problem::toString)
+                .anySatisfy(p -> assertThat(p).contains("populations.high.phases").contains("call_order_probability"))
+                .anySatisfy(p -> assertThat(p).contains("populations.high.phases").contains("extended_hours_activity"))
+                .anySatisfy(p -> assertThat(p).startsWith("populations.unaware.phases").contains("aware: true"))
+                .anySatisfy(p -> assertThat(p).contains("populations.stop.phases").contains("call_order_type"))
+                .anySatisfy(p -> assertThat(p).contains("populations.stop.phases").contains("auction"));
+    }
+
+    @Test
+    void phaseSettingsAKindDoesNotActOnShouldBeRefused() throws IOException {
+        final List<Problem> problems = problems(TABLE, FROM_TABLE + maker("half_spread_ticks: 1, quote_size: 1")
+                .replace("    instruments: ALL\n", "    instruments: ALL\n    phases: { call_order_type: MARKET, "
+                        + "extended_hours_activity: 0.5 }\n") + """
+                  noise:
+                    kind: NoiseAgent
+                    count: 3
+                    instruments: ALL
+                    phases: { call_order_probability: 0.5, extended_hours_activity: 0.5 }
+                    parameters: { wakeup_rate_hz: 1, order_size: 1 }
+                """);
+
+        assertThat(problems).extracting(Problem::toString).containsExactlyInAnyOrder(
+                "populations.makers.phases.call_order_type: MarketMakerAgent does not act on it",
+                "populations.makers.phases.extended_hours_activity: MarketMakerAgent does not act on it",
+                "populations.noise.phases.call_order_probability: NoiseAgent does not act on it");
+    }
+
+    @Test
+    void anAwareMakerAndNoiseTraderShouldBeWrittenWithOnlyTheKeysTheyActOnAndLoadBackEqual() throws IOException {
+        final Scenario loaded = load(TABLE, FROM_TABLE + maker("half_spread_ticks: 1, quote_size: 1")
+                .replace("    instruments: ALL\n", "    instruments: ALL\n    phases: { aware: true }\n") + """
+                  noise:
+                    kind: NoiseAgent
+                    count: 3
+                    instruments: ALL
+                    phases: { extended_hours_activity: 0.25 }
+                    parameters: { wakeup_rate_hz: 1, order_size: 1 }
+                """);
+
+        final String written = ScenarioWriter.write(loaded);
+
+        assertThat(written).doesNotContain("call_order").contains("extended_hours_activity: 0.25")
+                .containsOnlyOnce("extended_hours_activity");
+        assertThat(ScenarioLoader.parse("written", written)).as("written out:%n%s", written).isEqualTo(loaded);
+    }
+
+    @Test
+    void everyBundleWrittenOutInFullShouldLoadBackEqual() throws IOException {
+        final List<Path> bundles;
+        try (Stream<Path> entries = Files.list(repositoryRoot().resolve("scenarios"))) {
+            bundles = entries.filter(BundleLoader::isBundle).sorted().toList();
+        }
+        assertThat(bundles).isNotEmpty();
+        for (final Path bundle : bundles) {
+            final Scenario loaded = BundleLoader.load(bundle).scenario();
+
+            final String written = ScenarioWriter.write(loaded);
+
+            assertThat(ScenarioLoader.parse("written", written)).as("%s written out", bundle.getFileName())
+                    .isEqualTo(loaded);
+        }
+    }
+
+    @Test
+    void phasesAndWhereShouldBeWrittenOutAndLoadBackEqual() throws IOException {
+        final Scenario loaded = load(TABLE, FROM_TABLE + """
+                  momentum:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: WHERE(name=Alpha|Beta)
+                    phases: { call_order_probability: 0.2, call_order_type: MARKET, extended_hours_activity: 0.1 }
+                    parameters: { short_window: 2, long_window: 4, order_size: 1, max_position: 1, wakeup_rate_hz: 1 }
+                """);
+
+        final String written = ScenarioWriter.write(loaded);
+
+        assertThat(written).contains("call_order_type: MARKET").contains("extended_hours_activity: 0.1")
+                .doesNotContain("WHERE");
+        assertThat(ScenarioLoader.parse("written", written)).as("written out:%n%s", written).isEqualTo(loaded);
+    }
+
     // ---- helpers -----------------------------------------------------------
 
     private List<Long> halfSpreads(final String parameters) throws IOException {
@@ -711,6 +990,15 @@ final class ScenarioFormsTest {
                 () -> ScenarioLoader.load(file));
         assertThat(refused).as("refused").isNotNull();
         return refused.problems();
+    }
+
+    private static Path repositoryRoot() {
+        for (@Nullable Path dir = Path.of("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
+            if (Files.isDirectory(dir.resolve("scenarios"))) {
+                return dir;
+            }
+        }
+        throw new IllegalStateException("no directory above " + Path.of("").toAbsolutePath() + " holds scenarios/");
     }
 
     private Path write(final @Nullable String table, final String yaml) throws IOException {

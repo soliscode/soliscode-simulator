@@ -61,7 +61,7 @@ Event hierarchy (sealed, in `simulator-agent-api`):
 public sealed interface Event
         permits WakeupEvent, MarketDataEvent, ExecutionReportEvent,
                 SessionStateEvent, MarketEvent, PrivateSignal,
-                ControlEvent, StopEvent {
+                ControlEvent, StopEvent, TradingStatusEvent {   // and the others listed in Event.java
     long deliveredAt();   // simulated time of mailbox arrival
     boolean isMustDeliver();
 }
@@ -141,6 +141,7 @@ final void accept(Event e) {
         case MarketDataEvent m -> onMarketData(m);
         case ExecutionReportEvent r -> onExecutionReport(r);
         case SessionStateEvent s -> onSessionState(s);
+        case TradingStatusEvent ts -> onTradingStatus(ts);   // T-0088
         case MarketEvent me -> onMarketEvent(me);
         case PrivateSignal ps -> onPrivateSignal(ps);
         case ControlEvent c -> onControl(c);

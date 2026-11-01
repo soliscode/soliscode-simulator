@@ -31,6 +31,10 @@ A deployment is a YAML mapping with two required keys: `schema_version`, which m
 - In `split` mode each agent has an order-entry session to `port_a` and a market-data session to `port_b`, named with the agent's name followed by `.OE` and `.MD`. `port_b` is required.
 - In `shared` mode each agent has one session, to `port_a`, named with the agent's name, carrying both. `port_b` must not be given.
 
+`deployment.sessions.status_requests` says which of an agent's sessions carries the connector's requests for its instruments' trading status (`SecurityStatusRequest`, 35=e, [F-003 R-22](../003-market-connector/requirements.md)): `order_entry` (the default), `market_data`, or `none`, when none is sent and the agent hears only what the market sends unasked. A venue may take the request on either session; FIX groups it with market data. In `shared` mode the one session carries them unless `none`. Any other value is refused. Added by T-0088. The option form of the `run` command has no option for it and uses the default.
+
+`deployment.sessions.status_request_type` says what those requests ask for, as the FIX field they set, `SubscriptionRequestType` (263), names it: `subscribe` (the default, 263=1), where each instrument stands and every change after; or `snapshot` (263=0, every time, after a reconnect too), where it stands only, for a venue that answers a snapshot but refuses a subscription. With `snapshot` the agent hears of changes only from what the venue sends unasked. Any other value is refused. It has no effect with `status_requests: none`. Added by T-0088; the `run` command uses the default.
+
 ### R-04 — The deployment says how market data is requested
 
 `deployment.market.market_data_requests` is `per-instrument` (the default) or `combined`: whether an agent's subscription to several instruments goes to the market as one request for each or as one request for all (F-003 R-07). `combined` is for a market that serves every symbol a request names.
@@ -86,6 +90,7 @@ Added by [F-010](../010-scenario-bundles/requirements.md) R-02. A scenario bundl
 | AC-10 | One scenario file runs to its duration against the embedded market under two deployment files — one of defaults, one that gives the agents different sessions by pattern and by name and combines market-data requests — and under both it trades in both instruments, each agent under the name its deployment gives it, and leaves no session logged on. | Integration (`DeploymentSmokeTest`) |
 | AC-11 | A bundle's deployment is loaded, checked against the bundle's scenario, and its problems reported with the bundle's others. | Unit (`BundleLoaderTest`, `SimulatorCliTest`) |
 | AC-12 | `market.launch` loads with every key and with its defaults; `connect_to` and `launch` together, and neither, are refused; `jar` and `release` together, shared sessions, equal ports, a bad duration, a bad release, and a bad heap are each refused at their place; in a bundle the jar is relative to the bundle and settings other than its `market.yaml` are refused. | Unit (`DeploymentLoaderTest`, `BundleLoaderTest`) |
+| AC-13 | `sessions.status_requests` loads as each of `order_entry` (also its default, and the command line's), `market_data` and `none`, and `sessions.status_request_type` as each of `subscribe` (also its default) and `snapshot`; any other value of either is refused at its place; each value reaches the address the connector is built from. | Unit (`DeploymentLoaderTest`, `ArtioMarketLinkAddressTest`) |
 
 ## Configuration
 
@@ -97,6 +102,8 @@ The deployment file. Keys marked * are required.
 | `deployment` | `topology` | `A`, the default and the only value accepted. |
 | `deployment.sessions` | `mode` | `split` (default) or `shared`. |
 | | `heartbeat_interval` | The FIX heartbeat interval proposed at logon, a duration in whole seconds from `1s` to `3600s`; default `30s`. |
+| | `status_requests` | The session that carries the requests for trading status: `order_entry` (default), `market_data`, or `none`. Added by T-0088. |
+| | `status_request_type` | What those requests ask for: `subscribe` (default, 263=1) or `snapshot` (263=0). Added by T-0088. |
 | | `name_pattern` | Default `SIM_AGENT{n}`. Placeholders `{n}`, `{population}`, `{index}`. |
 | | `first_number` | The first agent's `{n}`; default 1. |
 | | `names` | List of `{ population, index, name }`. |
@@ -109,7 +116,7 @@ The deployment file. Keys marked * are required.
 | | `port_b` | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | The market's CompID; default `MARKET`. |
 | `deployment.market.launch` | `jar` | Path to the market's executable jar. Either this or `release`. |
-| | `release` | A release of the market, such as `0.1.24`, whose jar is taken from the local Maven repository. Either this or `jar`. |
+| | `release` | A release of the market, such as `0.1.25`, whose jar is taken from the local Maven repository. Either this or `jar`. |
 | | `settings` | The market's own settings, passed through; default `market.yaml`. In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | How long the market has to become ready; default `60s`. |
 | | `stop_timeout` | How long the market has to exit when stopped, before it is killed; default `30s`. |

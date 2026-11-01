@@ -15,14 +15,16 @@ import com.soliscode.simulator.agent.api.TimeInForce;
  * one variant per FIX message type the connector emits.
  *
  * <p>v1 covers {@code NewOrderSingle} (35=D), {@code OrderCancelRequest}
- * (35=F), {@code OrderCancelReplaceRequest} (35=G), and {@code
- * MarketDataRequest} (35=V).
+ * (35=F), {@code OrderCancelReplaceRequest} (35=G), {@code
+ * MarketDataRequest} (35=V), and {@code SecurityStatusRequest} (35=e,
+ * T-0088).
  */
 public sealed interface FixOutboundMessage
         permits FixOutboundMessage.NewOrder,
                 FixOutboundMessage.OrderCancel,
                 FixOutboundMessage.OrderCancelReplaceRequest,
-                FixOutboundMessage.MarketDataRequest {
+                FixOutboundMessage.MarketDataRequest,
+                FixOutboundMessage.SecurityStatusRequest {
 
     record NewOrder(
             ClOrdId clOrdId,
@@ -69,6 +71,18 @@ public sealed interface FixOutboundMessage
             instruments = List.copyOf(instruments);
         }
     }
+
+    /**
+     * Asks for an instrument's trading status (T-0088): the market
+     * answers with a {@code SecurityStatus}. {@link
+     * SubscriptionType#SUBSCRIBE} ({@code SubscriptionRequestType=1})
+     * asks for where it stands and for every change after; {@link
+     * SubscriptionType#SNAPSHOT} ({@code SubscriptionRequestType=0})
+     * only for where it stands, for an instrument whose changes are
+     * already subscribed to on the session.
+     */
+    record SecurityStatusRequest(String securityStatusReqId, String instrument, SubscriptionType subscriptionType)
+            implements FixOutboundMessage { }
 
     enum SubscriptionType {
         /** FIX {@code SubscriptionRequestType=1} — subscribe. */

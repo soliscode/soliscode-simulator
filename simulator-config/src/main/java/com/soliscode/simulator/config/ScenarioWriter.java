@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 
+import org.jspecify.annotations.Nullable;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamWriteFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -62,7 +64,7 @@ public final class ScenarioWriter {
         }
         final ArrayNode instruments = root.putArray("instruments");
         for (final InstrumentSpec instrument : scenario.instruments()) {
-            instruments.add(instrument(instrument));
+            instruments.add(instrument(instrument, scenario.sessionNanos()));
         }
         final ObjectNode populations = root.putObject("populations");
         for (final PopulationSpec population : scenario.populations()) {
@@ -75,7 +77,8 @@ public final class ScenarioWriter {
         }
     }
 
-    private static ObjectNode instrument(final InstrumentSpec instrument) {
+    /** One instrument; its fundamental block, if it has one, carries the scenario's trading day if it sets one. */
+    private static ObjectNode instrument(final InstrumentSpec instrument, final @Nullable Long sessionNanos) {
         final double tick = instrument.tickSize();
         final ObjectNode node = NODES.objectNode();
         node.put("id", instrument.id());
@@ -96,6 +99,9 @@ public final class ScenarioWriter {
             fundamental.put("sigma_s", Forms.toPrice(process.volatilityTicks(), tick));
             fundamental.put("initial_value", Forms.toPrice(process.initialValueTicks(), tick));
             fundamental.put("reflection", process.floorAtZero() ? "NON_NEGATIVE" : "NONE");
+            if (sessionNanos != null) {
+                fundamental.put("session_length", Durations.format(sessionNanos));
+            }
             final JumpSpec jumps = process.jumps();
             if (jumps != null) {
                 final ObjectNode j = fundamental.putObject("jumps");
@@ -128,6 +134,19 @@ public final class ScenarioWriter {
             node.put("instruments_per_agent", population.instrumentsPerAgent());
         }
         node.putObject("market_data").put("depth", population.marketDataDepth());
+        if (population.phases().aware()) {
+            // Only the keys the kind acts on, as the loader takes only those (T-0088).
+            final ObjectNode phases = node.putObject("phases");
+            phases.put("aware", true);
+            final AgentKind kind = population.kind();
+            if (kind != AgentKind.MARKET_MAKER && kind != AgentKind.NOISE) {
+                phases.put("call_order_probability", population.phases().callOrderProbability());
+                phases.put("call_order_type", population.phases().callOrderType());
+            }
+            if (kind != AgentKind.MARKET_MAKER) {
+                phases.put("extended_hours_activity", population.phases().extendedHoursActivity());
+            }
+        }
         final ObjectNode p = node.putObject("parameters");
         final List<String> symbols = population.instruments();
         switch (population.parameters()) {

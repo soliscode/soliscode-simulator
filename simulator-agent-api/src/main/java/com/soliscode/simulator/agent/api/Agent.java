@@ -7,7 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Base class for every agent in the simulator. Concrete agent kinds
- * override one or more of the twelve {@code onX} handlers; default
+ * override one or more of the thirteen {@code onX} handlers; default
  * implementations are no-ops so a minimal agent overrides only what it
  * needs.
  *
@@ -69,6 +69,9 @@ public abstract class Agent {
 
     public void onMarketEvent(final MarketEvent e) { }
 
+    /** The market's trading status of an instrument changed (T-0088). */
+    public void onTradingStatus(final TradingStatusEvent e) { }
+
     public void onPrivateSignal(final PrivateSignal s) { }
 
     public void onControl(final ControlEvent e) { }
@@ -101,6 +104,7 @@ public abstract class Agent {
             case MarketDataSubscriptionFailedEvent sf -> onMarketDataSubscriptionFailed(sf);
             case SessionStateEvent s -> onSessionState(s);
             case MarketEvent me -> onMarketEvent(me);
+            case TradingStatusEvent ts -> onTradingStatus(ts);
             case PrivateSignal ps -> onPrivateSignal(ps);
             case ControlEvent c -> onControl(c);
             case StopEvent st -> onStop(StopContext.fromEvent(kernel(), st));

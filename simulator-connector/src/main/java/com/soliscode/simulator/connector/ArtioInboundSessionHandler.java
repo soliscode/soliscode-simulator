@@ -15,12 +15,14 @@ import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.TradingStatusEvent;
 import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
 import com.soliscode.simulator.connector.codec.decoder.HeaderDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.SecurityStatusDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.fields.DecimalFloat;
@@ -78,6 +80,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static final long MD_SNAPSHOT_MSG_TYPE = MarketDataSnapshotFullRefreshDecoder.MESSAGE_TYPE;
     private static final long MD_INCREMENTAL_MSG_TYPE = MarketDataIncrementalRefreshDecoder.MESSAGE_TYPE;
     private static final long MD_REQUEST_REJECT_MSG_TYPE = MarketDataRequestRejectDecoder.MESSAGE_TYPE;
+    private static final long SECURITY_STATUS_MSG_TYPE = SecurityStatusDecoder.MESSAGE_TYPE;
 
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
     private final LongConsumer evictBySessionId;
@@ -88,6 +91,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final ExecutionReportDecoder erDecoder = new ExecutionReportDecoder();
     private final OrderCancelRejectDecoder cancelRejectDecoder = new OrderCancelRejectDecoder();
     private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
+    private final SecurityStatusDecoder securityStatusDecoder = new SecurityStatusDecoder();
     private final InboundMarketDataDecoder mdDecoder;
     private final PriceGrid prices;
     private final PriceGrid.OffTickListener offTick;
@@ -173,6 +177,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             }
         } else if (messageType == MD_REQUEST_REJECT_MSG_TYPE) {
             onMarketDataRequestReject(buffer, offset, length, session);
+        } else if (messageType == SECURITY_STATUS_MSG_TYPE) {
+            // Resent ones too, which the session missed: in order, the last is where the instrument stands.
+            onSecurityStatus(buffer, offset, length, session);
         }
         return Action.CONTINUE;
     }
@@ -180,7 +187,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static boolean isApplicationMessage(final long messageType) {
         return messageType == EXECUTION_REPORT_MSG_TYPE || messageType == ORDER_CANCEL_REJECT_MSG_TYPE
                 || messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE
-                || messageType == MD_REQUEST_REJECT_MSG_TYPE;
+                || messageType == MD_REQUEST_REJECT_MSG_TYPE || messageType == SECURITY_STATUS_MSG_TYPE;
     }
 
     private void onExecutionReport(final DirectBuffer buffer, final int offset,
@@ -202,6 +209,45 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         } catch (final RuntimeException e) {
             onDecodeFailure.run();
             LOG.error("Failed to decode/dispatch ExecutionReport on session.id={}: {} raw=[{}]",
+                    session.id(), e.toString(), rawMessage(buffer, offset, length), e);
+        }
+    }
+
+    /** A SecurityStatus (35=f): the instrument's trading status, for the agent (T-0088). */
+    private void onSecurityStatus(final DirectBuffer buffer, final int offset, final int length,
+                                  final Session session) {
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector == null) {
+            // Expected, and not a warning: a market may send every instrument's status at logon, and on the
+            // first connect a session reaches its connector only once both of the agent's have logged on. Unless
+            // the deployment sends no status requests, the connector asks for each again when the agent
+            // subscribes (F-003 R-22).
+            LOG.debug("Inbound SecurityStatus for unknown session.id={}; dropping", session.id());
+            return;
+        }
+        try {
+            asciiBuffer.wrap(buffer);
+            final SecurityStatusDecoder d = securityStatusDecoder;
+            d.reset();
+            d.decode(asciiBuffer, offset, length);
+            final int symbolLength = d.symbolLength();
+            if (symbolLength == 0) {
+                throw new IllegalArgumentException("missing Symbol (55)");
+            }
+            connector.onSecurityStatus(new TradingStatusEvent(
+                    connector.kernelHandle().currentTime(),
+                    extractString(d.symbol(), symbolLength),
+                    d.hasSecurityTradingStatus() ? d.securityTradingStatus() : 0,
+                    d.hasTradingSessionSubID()
+                            ? extractString(d.tradingSessionSubID(), d.tradingSessionSubIDLength()) : null),
+                    session.id(),
+                    // The request it names, if any, and whether it says it was not sent unasked.
+                    d.hasSecurityStatusReqID()
+                            ? extractString(d.securityStatusReqID(), d.securityStatusReqIDLength()) : null,
+                    d.hasUnsolicitedIndicator() && !d.unsolicitedIndicator());
+        } catch (final RuntimeException e) {
+            onDecodeFailure.run();
+            LOG.error("Failed to decode/dispatch SecurityStatus on session.id={}: {} raw=[{}]",
                     session.id(), e.toString(), rawMessage(buffer, offset, length), e);
         }
     }

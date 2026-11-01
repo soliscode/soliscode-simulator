@@ -16,6 +16,7 @@ import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.SecurityStatusRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
 import uk.co.real_logic.artio.session.Session;
@@ -76,6 +77,7 @@ public final class ArtioSessionSender implements SessionSender {
     private final OrderCancelRequestEncoder cancelEncoder = new OrderCancelRequestEncoder();
     private final OrderCancelReplaceRequestEncoder replaceEncoder = new OrderCancelReplaceRequestEncoder();
     private final MarketDataRequestEncoder mdRequestEncoder = new MarketDataRequestEncoder();
+    private final SecurityStatusRequestEncoder statusRequestEncoder = new SecurityStatusRequestEncoder();
 
     /**
      * @param sessionArg     the Artio session to send on
@@ -164,6 +166,10 @@ public final class ArtioSessionSender implements SessionSender {
             case FixOutboundMessage.MarketDataRequest m -> {
                 populateMarketDataRequest(mdRequestEncoder, m);
                 yield mdRequestEncoder;
+            }
+            case FixOutboundMessage.SecurityStatusRequest s -> {
+                populateSecurityStatusRequest(statusRequestEncoder, s);
+                yield statusRequestEncoder;
             }
         };
     }
@@ -316,6 +322,19 @@ public final class ArtioSessionSender implements SessionSender {
      */
     private static PriceGrid.Tick tickOf(final PriceGrid prices, final String symbol) {
         return ArtioMarketConnector.CHECK_SYMBOL.equals(symbol) ? CHECK_TICK : prices.require(symbol);
+    }
+
+    /**
+     * A request for one instrument's trading status (T-0088): where it
+     * stands and every change after ({@code 263=1}), or where it stands
+     * only ({@code 263=0}).
+     */
+    static void populateSecurityStatusRequest(final SecurityStatusRequestEncoder encoder,
+                                              final FixOutboundMessage.SecurityStatusRequest s) {
+        encoder.reset();
+        encoder.securityStatusReqID(s.securityStatusReqId())
+                .subscriptionRequestType(subscriptionTypeWire(s.subscriptionType()));
+        encoder.instrument().symbol(s.instrument());
     }
 
     static void populateMarketDataRequest(final MarketDataRequestEncoder encoder,

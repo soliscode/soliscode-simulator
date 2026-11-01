@@ -23,6 +23,8 @@ import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.connector.PriceGrid;
 import com.soliscode.simulator.connector.SubscriptionRequestMode;
+import com.soliscode.simulator.connector.TradingStatusRequestType;
+import com.soliscode.simulator.connector.TradingStatusRequests;
 import com.soliscode.simulator.connector.VenueClock;
 
 /**
@@ -45,6 +47,8 @@ public final class ArtioMarketLink implements MarketLink {
         this.address = addressArg;
         this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
                 .withSubscriptionRequestMode(addressArg.subscriptionRequests())
+                .withTradingStatusRequests(addressArg.statusRequests())
+                .withTradingStatusRequestType(addressArg.statusRequestType())
                 .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds())
                 .withVenueClock(addressArg.venueClock())
                 .withPrices(addressArg.prices()));
@@ -131,6 +135,10 @@ public final class ArtioMarketLink implements MarketLink {
      * @param marketCompId   the CompID the market answers to
      * @param subscriptionRequests whether it is sent one market-data
      *                       request per instrument or one for all
+     * @param statusRequests which session carries the requests for
+     *                       instruments' trading status, or none
+     * @param statusRequestType whether those requests subscribe to changes
+     *                       or ask only where each instrument stands
      * @param sessionMode    whether each agent has two sessions or one
      * @param heartbeatIntervalSeconds the FIX heartbeat interval each
      *                       session proposes at logon
@@ -144,24 +152,32 @@ public final class ArtioMarketLink implements MarketLink {
      *                       (T-0086): the scenario's
      */
     public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
-                          SubscriptionRequestMode subscriptionRequests, SessionMode sessionMode,
+                          SubscriptionRequestMode subscriptionRequests, TradingStatusRequests statusRequests,
+                          TradingStatusRequestType statusRequestType, SessionMode sessionMode,
                           int heartbeatIntervalSeconds, VenueClock venueClock, PriceGrid prices) {
 
         public Address {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(marketCompId, "marketCompId");
             Objects.requireNonNull(subscriptionRequests, "subscriptionRequests");
+            Objects.requireNonNull(statusRequests, "statusRequests");
+            Objects.requireNonNull(statusRequestType, "statusRequestType");
             Objects.requireNonNull(sessionMode, "sessionMode");
             Objects.requireNonNull(venueClock, "venueClock");
             Objects.requireNonNull(prices, "prices");
         }
 
-        /** An address of a market on this machine's time, with no instruments priced. */
+        /**
+         * An address of a market on this machine's time, with no instruments
+         * priced, subscribed to trading status on order entry.
+         */
         public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
                        final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
                        final SessionMode sessionModeArg, final int heartbeatIntervalSecondsArg) {
             this(hostArg, orderEntryPortArg, marketDataPortArg, marketCompIdArg, subscriptionRequestsArg,
-                    sessionModeArg, heartbeatIntervalSecondsArg, VenueClock.MACHINE, PriceGrid.NONE);
+                    TradingStatusRequests.ORDER_ENTRY, TradingStatusRequestType.SUBSCRIBE, sessionModeArg,
+                    heartbeatIntervalSecondsArg,
+                    VenueClock.MACHINE, PriceGrid.NONE);
         }
 
         /** An address with the default heartbeat interval. */
@@ -178,26 +194,42 @@ public final class ArtioMarketLink implements MarketLink {
             return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
                     deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
                             ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
-                    deployment.sessionMode(), deployment.heartbeatIntervalSeconds(), VenueClock.MACHINE,
-                    prices(scenario));
+                    statusRequests(deployment.statusRequests()),
+                    deployment.statusRequestType() == Deployment.StatusRequestType.SNAPSHOT
+                            ? TradingStatusRequestType.SNAPSHOT : TradingStatusRequestType.SUBSCRIBE,
+                    deployment.sessionMode(),
+                    deployment.heartbeatIntervalSeconds(), VenueClock.MACHINE, prices(scenario));
+        }
+
+        /** The connector's name for a deployment's {@code sessions.status_requests}. */
+        static TradingStatusRequests statusRequests(final Deployment.StatusRequests requests) {
+            return switch (requests) {
+                case ORDER_ENTRY -> TradingStatusRequests.ORDER_ENTRY;
+                case MARKET_DATA -> TradingStatusRequests.MARKET_DATA;
+                case NONE -> TradingStatusRequests.NONE;
+            };
         }
 
         /**
          * Each of the scenario's instruments at its tick, as written: the
-         * tick is read as a number, and its shortest decimal is taken.
+         * tick is read as a number, and its shortest decimal is taken. The
+         * prices are positive, since a scenario's instruments start at
+         * positive prices: a market the simulator starts is given a lowest
+         * price of one tick for each, and one already running is taken to
+         * list none whose prices may be zero or below (F-003 R-11).
          */
         public static PriceGrid prices(final Scenario scenario) {
             final Map<String, BigDecimal> ticks = new LinkedHashMap<>();
             for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
                 ticks.put(instrument.id(), BigDecimal.valueOf(instrument.tickSize()));
             }
-            return PriceGrid.of(ticks);
+            return PriceGrid.positive(ticks);
         }
 
         /** This address, for a market whose clock reads as {@code clock} says. */
         public Address withVenueClock(final VenueClock clock) {
-            return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests, sessionMode,
-                    heartbeatIntervalSeconds, clock, prices);
+            return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests,
+                    statusRequests, statusRequestType, sessionMode, heartbeatIntervalSeconds, clock, prices);
         }
     }
 }

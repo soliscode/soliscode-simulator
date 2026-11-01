@@ -204,6 +204,17 @@
               "maximum": 10
             }
           }
+        },
+        "phases": {
+          "description": "How the agents act on the market's trading phases (T-0088): only while an instrument trades continuously, and in extended hours only at the share of arrivals extended_hours_activity gives; auction orders in a call (takers), nothing but a maker's cancels while it is halted, and nothing while it is closed.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "aware": { "type": "boolean" },
+            "call_order_probability": { "type": "number", "minimum": 0, "maximum": 1 },
+            "call_order_type": { "enum": ["LIMIT", "MARKET"] },
+            "extended_hours_activity": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
         }
       },
       "allOf": [

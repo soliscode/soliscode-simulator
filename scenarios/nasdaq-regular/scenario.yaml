@@ -1,0 +1,133 @@
+# NASDAQ Regular (T-0088): every stock listed on NASDAQ, 3,440 of them, through one regular session: orders
+# gathering from 09:25 New York time, the opening cross at 09:30, continuous trading, the closing cross at 16:00.
+# The symbols are real; their figures are synthetic, drawn by tier (instruments.csv says how). Nothing below
+# names a symbol: each population takes the stocks of a NASDAQ market tier from the table.
+#
+# The agents know the trading phases (decided with the user on 2026-10-30): they learn each stock's phase
+# from the market's SecurityStatus, take liquidity only while it trades continuously, send orders for the
+# crosses in the calls, and do nothing while it is halted or closed. The F-010 design, "NASDAQ Regular and
+# Full", says what that models and what it leaves out.
+#
+# Sized for the tiers' liquidity, not yet for a machine: how many of these agents a machine sustains is
+# measured on the M5 Pro (T-0089).
+schema_version: 1
+scenario:
+  id: nasdaq-regular
+  description: Every NASDAQ-listed stock through one regular session, with the opening and closing crosses
+  # From about 09:25:30 New York time to just past the closing cross at 16:00.
+  duration: 6h40m
+  seed: 20261030
+
+instruments:
+  table: instruments.csv
+  tick_size: 0.01
+  # One share: NASDAQ takes odd lots, and the market's lot size would refuse smaller orders.
+  lot_size: 1
+  asset_class: EQUITY
+  fundamental:
+    # As NASDAQ Mini's: the table's daily volatility over a 6h30m session, slow reversion, and fat tails and
+    # clustering from jumps and a varying volatility (T-0073).
+    daily_volatility_pct: { column: daily_volatility_pct }
+    kappa: 0.0001
+    jumps: { rate_per_hour: 2, variance_share: 0.25, distribution: LAPLACE }
+    stochastic_volatility: { half_life: 2h, volatility_of_volatility: 0.45 }
+
+populations:
+  # Global Select (Q), 1,317 stocks: about 2.3 makers, 3.8 value traders and 2.3 momentum traders on each.
+  # With two makers, three value traders and 1.5 momentum traders, prices ran away in the trials, at 3 to 18
+  # times the table's volatility; at these numbers they held. The user's choice, 2026-10-30; T-0089 sizes the
+  # populations on the new machine.
+  makers_global_select:
+    kind: MarketMakerAgent
+    count: 30
+    instruments: WHERE(tier=Q)
+    instruments_per_agent: 101
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 50000
+      inventory_limit_notional: 2000000
+      skew_lot_notional: 2000000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 1s
+  value_global_select:
+    kind: ValueAgent
+    count: 50
+    instruments: WHERE(tier=Q)
+    instruments_per_agent: 100
+    phases: { aware: true, call_order_probability: 0.2, call_order_type: LIMIT }
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 20000
+      max_position_notional: 1000000
+      wakeup_rate_hz: 1
+    private_signal: { sigma_n_bps: 5, observation_rate_hz: 0.5 }
+  momentum_global_select:
+    kind: MomentumAgent
+    count: 30
+    instruments: WHERE(tier=Q)
+    instruments_per_agent: 100
+    phases: { aware: true, call_order_probability: 0.1, call_order_type: MARKET }
+    parameters:
+      short_window: 5
+      long_window: 20
+      order_notional: 20000
+      max_position_notional: 200000
+      wakeup_rate_hz: 1
+
+  # Global Market (G), 702 stocks: one maker and one value trader on each.
+  makers_global_market:
+    kind: MarketMakerAgent
+    count: 7
+    instruments: WHERE(tier=G)
+    instruments_per_agent: 101
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 20000
+      inventory_limit_notional: 500000
+      skew_lot_notional: 500000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 2s
+  value_global_market:
+    kind: ValueAgent
+    count: 7
+    instruments: WHERE(tier=G)
+    instruments_per_agent: 101
+    phases: { aware: true, call_order_probability: 0.2, call_order_type: LIMIT }
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 10000
+      max_position_notional: 300000
+      wakeup_rate_hz: 0.5
+    private_signal: { sigma_n_bps: 10, observation_rate_hz: 0.25 }
+
+  # Capital Market (S), 1,421 stocks: one maker and one value trader on each.
+  makers_capital_market:
+    kind: MarketMakerAgent
+    count: 14
+    instruments: WHERE(tier=S)
+    instruments_per_agent: 102
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 10000
+      inventory_limit_notional: 200000
+      skew_lot_notional: 200000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 2s
+  value_capital_market:
+    kind: ValueAgent
+    count: 7
+    instruments: WHERE(tier=S)
+    instruments_per_agent: 204
+    phases: { aware: true, call_order_probability: 0.2, call_order_type: LIMIT }
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 5000
+      max_position_notional: 100000
+      wakeup_rate_hz: 0.5
+    private_signal: { sigma_n_bps: 20, observation_rate_hz: 0.25 }

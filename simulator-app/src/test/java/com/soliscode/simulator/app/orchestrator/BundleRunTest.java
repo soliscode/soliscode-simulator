@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -22,6 +24,7 @@ import com.soliscode.simulator.app.ScenarioRunner;
 import com.soliscode.simulator.app.StopSignal;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.BundleLoader;
+import com.soliscode.simulator.report.ReportSettings;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -69,20 +72,45 @@ final class BundleRunTest {
         assertThat(second.status().runId()).isEqualTo(first.status().runId() + "-2");
     }
 
+    @Test
+    void theReportShouldScaleVolatilityToTheScenariosTradingDay() throws IOException {
+        // As up gives it: the default report settings, which the scenario's trading day overrides.
+        final BundleRun day = new BundleRun(bundle("16h"), directory.resolve("runs"),
+                ScenarioRunner.Options.defaults().withReport(ReportSettings.in(directory, Map.of())),
+                address -> new RefusingLink(), new StopSignal(), CLOCK);
+        final BundleRun none = new BundleRun(bundle(), directory.resolve("runs"),
+                ScenarioRunner.Options.defaults().withReport(ReportSettings.in(directory, Map.of())),
+                address -> new RefusingLink(), new StopSignal(), CLOCK);
+
+        assertThat(day.report()).isNotNull();
+        assertThat(day.report().sessionNanos()).as("session_length: 16h").isEqualTo(16L * 3_600_000_000_000L);
+        assertThat(none.report()).isNotNull();
+        assertThat(none.report().sessionNanos()).as("no session_length: the default")
+                .isEqualTo(ReportSettings.DEFAULT_SESSION_NANOS);
+    }
+
     private Bundle bundle() throws IOException {
-        final Path bundle = directory.resolve("bundle");
+        return bundle(null);
+    }
+
+    /** A small bundle; with a session length, its instrument's fundamental value is spread over it. */
+    private Bundle bundle(final @Nullable String sessionLength) throws IOException {
+        final Path bundle = directory.resolve(sessionLength == null ? "bundle" : "bundle-" + sessionLength);
         Files.createDirectories(bundle);
+        final String instrument = sessionLength == null ? "{ id: AAA, starting_price: 10 }"
+                : "{ id: AAA, starting_price: 10, fundamental: { kappa: 0, daily_volatility_pct: 2, session_length: "
+                        + sessionLength + " } }";
         Files.writeString(bundle.resolve(Bundle.SCENARIO), """
                 schema_version: 1
                 scenario: { id: small, duration: 5s }
-                instruments: [ { id: AAA, starting_price: 10 } ]
+                instruments: [ %s ]
                 populations:
                   noise:
                     kind: NoiseAgent
                     count: 1
                     instruments: ALL
                     parameters: { wakeup_rate_hz: 1, order_size: 1 }
-                """);
+                """.formatted(instrument));
         Files.writeString(bundle.resolve(Bundle.DEPLOYMENT), """
                 schema_version: 1
                 deployment:

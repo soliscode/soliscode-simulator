@@ -19,6 +19,8 @@ import com.soliscode.simulator.config.Deployment.MarketDataRequests;
 import com.soliscode.simulator.config.Deployment.MarketLaunch;
 import com.soliscode.simulator.config.Deployment.SessionName;
 import com.soliscode.simulator.config.Deployment.SessionNaming;
+import com.soliscode.simulator.config.Deployment.StatusRequestType;
+import com.soliscode.simulator.config.Deployment.StatusRequests;
 import com.soliscode.simulator.config.ScenarioException.Problem;
 
 /**
@@ -170,8 +172,20 @@ public final class DeploymentLoader {
                                 launchNode.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID)),
                 "combined".equals(market.path("market_data_requests").asText())
                         ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT,
+                statusRequests(sessions.path("status_requests")),
+                "snapshot".equals(sessions.path("status_request_type").asText())
+                        ? StatusRequestType.SNAPSHOT : StatusRequestType.SUBSCRIBE,
                 new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names),
                 launch);
+    }
+
+    /** {@code sessions.status_requests}: the schema has refused any other value; absent, order entry. */
+    private static StatusRequests statusRequests(final JsonNode given) {
+        return switch (given.asText("order_entry")) {
+            case "market_data" -> StatusRequests.MARKET_DATA;
+            case "none" -> StatusRequests.NONE;
+            default -> StatusRequests.ORDER_ENTRY;
+        };
     }
 
     /** {@code market.launch}: the schema has checked the shapes; this checks what it cannot. */

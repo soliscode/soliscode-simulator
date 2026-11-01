@@ -53,9 +53,24 @@ public final class PriceGrid {
      *         more than {@value #MAX_TICK_SCALE} decimals
      */
     public static PriceGrid of(final Map<String, BigDecimal> ticksBySymbol) {
+        return grid(ticksBySymbol, false);
+    }
+
+    /**
+     * As {@link #of}, for instruments whose prices are positive: whose
+     * lowest price is one tick, as the scenario's instruments' are (T-0088).
+     * A bid or offer below one tick is then no price an order could meet,
+     * and market data showing one is not taken as a level ({@link
+     * Tick#positive()}).
+     */
+    public static PriceGrid positive(final Map<String, BigDecimal> ticksBySymbol) {
+        return grid(ticksBySymbol, true);
+    }
+
+    private static PriceGrid grid(final Map<String, BigDecimal> ticksBySymbol, final boolean positive) {
         final Map<String, Tick> ticks = new HashMap<>();
         for (final Map.Entry<String, BigDecimal> e : ticksBySymbol.entrySet()) {
-            ticks.put(Objects.requireNonNull(e.getKey(), "symbol"), Tick.of(e.getKey(), e.getValue()));
+            ticks.put(Objects.requireNonNull(e.getKey(), "symbol"), Tick.of(e.getKey(), e.getValue(), positive));
         }
         return new PriceGrid(Map.copyOf(ticks));
     }
@@ -84,6 +99,12 @@ public final class PriceGrid {
         }
     }
 
+    /** Whether the grid lists the instrument with positive prices (see {@link #positive}). */
+    public boolean isPositive(final String symbol) {
+        final Tick tick = ticks.get(symbol);
+        return tick != null && tick.positive();
+    }
+
     /** How many instruments the grid lists. */
     public int size() {
         return ticks.size();
@@ -92,11 +113,16 @@ public final class PriceGrid {
     /**
      * One instrument's tick, as the digits {@code unscaled} at {@code
      * scale} decimals: {@code 0.05} is 5 at 2, {@code 0.00390625} is
-     * 390625 at 8, {@code 5} is 5 at 0.
+     * 390625 at 8, {@code 5} is 5 at 0; and whether its prices are
+     * positive, its lowest price one tick.
      */
-    record Tick(String symbol, long unscaled, int scale) {
+    record Tick(String symbol, long unscaled, int scale, boolean positive) {
 
         static Tick of(final String symbol, final BigDecimal tick) {
+            return of(symbol, tick, false);
+        }
+
+        static Tick of(final String symbol, final BigDecimal tick, final boolean positive) {
             Objects.requireNonNull(tick, "tick");
             if (tick.signum() <= 0) {
                 throw new IllegalArgumentException("the tick of " + symbol + " must be positive, was " + tick);
@@ -109,7 +135,7 @@ public final class PriceGrid {
                 throw new IllegalArgumentException("the tick of " + symbol + ", " + tick.toPlainString()
                         + ", has more than " + MAX_TICK_SCALE + " decimals");
             }
-            return new Tick(symbol, t.unscaledValue().longValueExact(), t.scale());
+            return new Tick(symbol, t.unscaledValue().longValueExact(), t.scale(), positive);
         }
 
         /**

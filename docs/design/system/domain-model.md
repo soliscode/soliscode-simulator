@@ -34,7 +34,7 @@ flowchart LR
 | Market connector | An agent's only route to the market. Sends orders and subscriptions, delivers what comes back. | `MarketConnector`, `ArtioMarketConnector` |
 | Session | One FIX session between an agent and the market. An agent has two (split mode) or one (shared mode). | `simulator-connector` |
 | Kernel | Runs the agents: owns simulated time, each agent's mailbox, wakeups, and the lifecycle. | `AgentKernel`, `DefaultScheduler` |
-| Event | Anything delivered to an agent's handler. | `Event` and its ten record types |
+| Event | Anything delivered to an agent's handler. | `Event` and its eleven record types |
 | Fundamental engine | Holds what each instrument is "really" worth and sends chosen agents noisy observations of it. | `FundamentalEngine` |
 | Scenario | What runs: instruments and populations. | `scenario.yaml`, `Scenario` |
 | Deployment | Where it runs: the market's address, the session mode, each agent's session name. | `deployment.yaml`, `Deployment` |
@@ -66,13 +66,13 @@ An aggregate is a group of objects that is only ever changed together, by one ow
 
 | Aggregate | Root | Contains | Invariants |
 |-----------|------|----------|------------|
-| Agent | `Agent` | Its strategy state. For a `TradingAgent`: working orders, position and P&L per instrument, the latest book per instrument. | Exactly one thread runs an agent's handlers at any time, so agent state needs no locking. An agent's instruments are fixed at construction. Agent code observes its lifecycle state but never changes it. |
+| Agent | `Agent` | Its strategy state. For a `TradingAgent`: working orders, position and P&L per instrument, the latest book per instrument, and each instrument's trading phase (T-0088). | Exactly one thread runs an agent's handlers at any time, so agent state needs no locking. An agent's instruments are fixed at construction. Agent code observes its lifecycle state but never changes it. |
 | Mailbox | Kernel's per-agent slot | A must-deliver lane, which grows past its nominal 1024 entries, and a best-effort lane bounded at 1024. | The must-deliver lane is drained before the best-effort lane. A full best-effort lane drops its oldest entry. A failed agent receives nothing. |
-| Market connector | `ArtioMarketConnector` | One or two sessions, the list of subscriptions it has been asked for, the subscriptions awaiting confirmation. | One connector per agent. Outbound calls are accepted only in state `READY`. A message is either handed to the session or the caller gets an exception. |
-| Market-data book | Connector's decoder, one per session | One book per instrument: bid levels, ask levels, last trade. | A message is validated in full before the book is touched. Levels are held best first. |
+| Market connector | `ArtioMarketConnector` | One or two sessions, the list of subscriptions it has been asked for, the subscriptions awaiting confirmation; each instrument's latest trading status, the session it is taken from, and the last told the agent (T-0088). | One connector per agent. Outbound calls are accepted only in state `READY`. A message is either handed to the session or the caller gets an exception. |
+| Market-data book | Connector's decoder, one per session | One book per instrument: bid levels, ask levels, last trade. | A message is validated in full before the book is touched. Levels are held best first. On a grid of positive prices, a bid or offer below one tick is not held (T-0088). |
 | Fundamental process | `FundamentalEngine` | One process per instrument and one subscription per (agent, instrument). | A process has one value at any simulated time. Agents never hold a reference to the engine. |
 | Scenario | `Scenario` | Instruments and populations, with defaults applied and prices in ticks. | Built only by the loader, so always valid: every instrument a population names exists and every setting a kind needs is present. |
-| Deployment | `Deployment` | Market address, session mode, request mode, session naming. | Checked against a scenario before use: every agent gets exactly one name and no two agents share one. |
+| Deployment | `Deployment` | Market address, session mode, request mode, the session that asks for status and whether it subscribes, session naming. | Checked against a scenario before use: every agent gets exactly one name and no two agents share one. |
 
 Agents are isolated from one another. There is no API by which one agent can send to, or read from, another ([ADR-004](decisions/004-agent-architecture.md)).
 
@@ -87,6 +87,7 @@ Every delivery to an agent is an `Event`. The kernel routes each event type to o
 | `MarketDataEvent` | `onMarketData` | best-effort | Connector, one per FIX 35=W or 35=X | The full book for one instrument after the update, plus the most recent trade seen. |
 | `MarketDataSubscriptionFailedEvent` | `onMarketDataSubscriptionFailed` | must-deliver | Connector | A subscription is not in effect and the connector has stopped trying. Reason `REJECTED` or `NO_MARKET_DATA`. |
 | `SessionStateEvent` | `onSessionState` | must-deliver | Connector | The connector's aggregate state changed. Carries the new state's name as text. |
+| `TradingStatusEvent` | `onTradingStatus` | must-deliver | Connector, from FIX `SecurityStatus` (35=f), for a subscribed instrument, once a change (T-0088) | The market's trading status of an instrument: 326 and 625, read by FIX 4.4's meaning into a phase. |
 | `PrivateSignal` | `onPrivateSignal` | must-deliver | Fundamental engine | A private observation for this agent only. The one category in use is `FUNDAMENTAL_OBSERVATION`. |
 | `WakeupEvent` | `onWakeup` | best-effort | Kernel scheduler | A wakeup the agent asked for has come due. Carries the tag the agent supplied. |
 | `StopEvent` | `onStop` | must-deliver | Kernel | The agent is being stopped. Carries a reason: `scenario-end` from a run, `failed` when the kernel fails the agent. |
@@ -226,7 +227,7 @@ stateDiagram-v2
 - A subscription is confirmed only by market data arriving, because a request the market loses or ignores without rejecting it would otherwise go unnoticed. Before the market's release 1.0.4 it lost a request sent just after logon; it no longer does. The 2 s wait is wall-clock time.
 - A subscription to several instruments is one subscription to the agent. On the wire it is one request per instrument (the default) or one combined request, chosen by the deployment. Each instrument is confirmed separately, and only the silent ones are asked for again.
 - A first-time pending subscription does not hold the connector back from `READY`. One restored after a reconnect does: the connector stays `DEGRADED` until every restored subscription is confirmed or has failed.
-- A failed subscription is forgotten. The agent is told through `MarketDataSubscriptionFailedEvent` and may subscribe again.
+- A failed subscription is forgotten. The agent is told through `MarketDataSubscriptionFailedEvent` and may subscribe again. Its instruments' trading status is still told (T-0088, F-003 R-22).
 
 Sources: [ADR-003](decisions/003-market-connectivity.md), [F-003](../features/003-market-connector/requirements.md) R-03, R-04, R-07, R-10, R-14.
 
@@ -300,9 +301,10 @@ The agent API's enumerations carry the FIX 4.4 values. The connector writes what
 |---------------|---------|-------------------------|
 | `DAY` | Yes | Market-maker quotes, `NoiseAgent` limit orders |
 | `IMMEDIATE_OR_CANCEL` | Yes | Momentum and value agents (marketable limit orders), `NoiseAgent` market orders |
-| `GOOD_TILL_CANCEL`, `AT_THE_OPENING`, `FILL_OR_KILL`, `GOOD_TILL_CROSSING`, `GOOD_TILL_DATE`, `AT_THE_CLOSE` | Value only | No |
+| `AT_THE_OPENING`, `AT_THE_CLOSE` | Yes | Momentum and value agents aware of the trading phases, in a call: a `LIMIT` order at the best opposite quote or the last trade, or a `MARKET` order, for the cross (T-0088, F-005 R-14) |
+| `GOOD_TILL_CANCEL`, `FILL_OR_KILL`, `GOOD_TILL_CROSSING`, `GOOD_TILL_DATE` | Value only | No |
 
-The built-in agents therefore send three combinations: a resting `LIMIT` / `DAY` order, a marketable `LIMIT` / `IMMEDIATE_OR_CANCEL` order priced at the best opposite quote, and a `MARKET` / `IMMEDIATE_OR_CANCEL` order. `TradingAgent` always sends a replace as a `LIMIT` order, and a replace carries no time in force on the wire.
+The built-in agents therefore send a resting `LIMIT` / `DAY` order, a marketable `LIMIT` / `IMMEDIATE_OR_CANCEL` order priced at the best opposite quote, and a `MARKET` / `IMMEDIATE_OR_CANCEL` order; and, aware of the phases, `LIMIT` or `MARKET` orders `AT_THE_OPENING` or `AT_THE_CLOSE`. `TradingAgent` always sends a replace as a `LIMIT` order, and a replace carries no time in force on the wire.
 
 How the market treats each value is the market's business and is not specified here.
 

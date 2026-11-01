@@ -68,11 +68,12 @@ final class ArtioMarketConnectorSharedModeTest {
         connector.subscribe(new MarketDataSubscriptionRequest(
                 List.of("AAPL"), 0, true, true));
 
-        // Three messages, all on the same session.
-        assertThat(shared.sent()).hasSize(3);
+        // Four messages, all on the same session: the subscription's status request too (T-0088).
+        assertThat(shared.sent()).hasSize(4);
         assertThat(shared.sent().get(0)).isInstanceOf(FixOutboundMessage.NewOrder.class);
         assertThat(shared.sent().get(1)).isInstanceOf(FixOutboundMessage.OrderCancel.class);
         assertThat(shared.sent().get(2)).isInstanceOf(FixOutboundMessage.MarketDataRequest.class);
+        assertThat(shared.sent().get(3)).isInstanceOf(FixOutboundMessage.SecurityStatusRequest.class);
         assertThat(cancelId).isNotEqualTo(orderId);
     }
 

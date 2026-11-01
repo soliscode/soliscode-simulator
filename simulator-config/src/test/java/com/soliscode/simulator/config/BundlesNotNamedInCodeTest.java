@@ -27,6 +27,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * instrument table; test sources only for the bundle's name, since
  * tests use common tickers such as AAPL as examples.
  *
+ * <p>A symbol counts as named only in quotes, {@code "OPEN"} or {@code
+ * 'OPEN'}, as code that names one writes it (decided with the user on
+ * 2026-10-30, T-0088). With every stock an exchange lists, some tickers
+ * are ordinary words of the code, such as OPEN, BID and RUN, which as
+ * words name no symbol. The FIX dictionary, a copy of the standard's,
+ * is not scanned for symbols: its enumeration values, such as {@code
+ * "Z"}, are one or two letters in quotes, as some tickers are.
+ *
  * <p>The bundles are found in the repository's {@code scenarios/}
  * directory, so this test names none of them itself.
  */
@@ -34,6 +42,8 @@ final class BundlesNotNamedInCodeTest {
 
     private static final Set<String> SCANNED = Set.of("java", "json", "yaml", "yml", "xml", "properties", "csv",
             "txt", "md");
+    /** Copies of a standard, not the project's own text: scanned for bundle names, not for symbols. */
+    private static final Set<String> STANDARDS = Set.of("simulator-connector/src/main/resources/fix/FIX44.xml");
 
     @Test
     void noSourceNamesABundleOrProductionCodeOneOfItsSymbols() throws IOException {
@@ -53,10 +63,10 @@ final class BundlesNotNamedInCodeTest {
             for (final Path file : sources(root, "main")) {
                 final String text = Files.readString(file, StandardCharsets.UTF_8);
                 report(found, root, file, name, bundleName, text);
-                if (symbol != null) {
+                if (symbol != null && !STANDARDS.contains(root.relativize(file).toString())) {
                     final Matcher matcher = symbol.matcher(text);
                     if (matcher.find()) {
-                        found.add(root.relativize(file) + " names " + matcher.group(1) + ", a symbol of " + name);
+                        found.add(root.relativize(file) + " names " + matcher.group(2) + ", a symbol of " + name);
                     }
                 }
             }
@@ -78,22 +88,20 @@ final class BundlesNotNamedInCodeTest {
     }
 
     @Test
-    void theScanFindsASymbolButNotAWordThatHasItInside() {
-        final Pattern pattern = symbolPattern(List.of(Pattern.quote("META"), Pattern.quote("ON")));
+    void theScanFindsAQuotedSymbolButNotTheSameWordUnquoted() {
+        final Pattern pattern = symbolPattern(List.of(Pattern.quote("META"), Pattern.quote("OPEN")));
 
-        assertThat(List.of("\"META\"", "symbol: META", "(ON)", "ON,"))
+        assertThat(List.of("\"META\"", "symbol = 'OPEN';", "List.of(\"OPEN\")"))
                 .allMatch(text -> pattern.matcher(text).find());
-        // T-0079: the market's jar keeps its settings list under META-INF.
-        assertThat(List.of("META-INF/market-settings.json", "METADATA", "ONE", "PRE-ON"))
+        // T-0079: the market's jar keeps its settings list under META-INF; T-0088: OPEN is a word of the code.
+        assertThat(List.of("META-INF/market-settings.json", "symbol: META", "Phase.OPEN", "\"OPENING\"",
+                "\"META-INF\""))
                 .noneMatch(text -> pattern.matcher(text).find());
     }
 
-    /**
-     * The symbols, each as a word of its own: not part of a longer word,
-     * nor joined to one by a hyphen, as {@code META} is in {@code META-INF}.
-     */
+    /** The symbols, each in double or single quotes on its own, as code that names one writes it. */
     private static Pattern symbolPattern(final List<String> quotedSymbols) {
-        return Pattern.compile("(?<![\\w-])(" + String.join("|", quotedSymbols) + ")(?![\\w-])");
+        return Pattern.compile("([\"'])(" + String.join("|", quotedSymbols) + ")\\1");
     }
 
     /** The bundle's name, in any case, with its words joined by a hyphen, an underscore, a space, or nothing. */

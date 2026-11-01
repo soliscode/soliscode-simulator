@@ -36,6 +36,12 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *                           market chooses them when it is started
  * @param marketDataRequests how a subscription to several instruments
  *                           is requested
+ * @param statusRequests     which session carries the requests for
+ *                           instruments' trading status, or none
+ *                           ({@code sessions.status_requests}, F-003 R-22)
+ * @param statusRequestType  whether those requests subscribe to each
+ *                           instrument's changes or ask only where it
+ *                           stands ({@code sessions.status_request_type})
  * @param naming             what each agent's sessions are called
  * @param launch             how to start the market, when the simulator
  *                           starts it ({@code market.launch}, F-010 R-05);
@@ -49,6 +55,8 @@ public record Deployment(
         long unreachableLimitNanos,
         MarketAddress market,
         MarketDataRequests marketDataRequests,
+        StatusRequests statusRequests,
+        StatusRequestType statusRequestType,
         SessionNaming naming,
         @Nullable MarketLaunch launch) {
 
@@ -70,6 +78,8 @@ public record Deployment(
         Objects.requireNonNull(sessionMode, "sessionMode");
         Objects.requireNonNull(market, "market");
         Objects.requireNonNull(marketDataRequests, "marketDataRequests");
+        Objects.requireNonNull(statusRequests, "statusRequests");
+        Objects.requireNonNull(statusRequestType, "statusRequestType");
         Objects.requireNonNull(naming, "naming");
         if (heartbeatIntervalSeconds < 1 || heartbeatIntervalSeconds > MAX_HEARTBEAT_INTERVAL_SECONDS) {
             throw new IllegalArgumentException("heartbeatIntervalSeconds must be between 1 and "
@@ -84,21 +94,22 @@ public record Deployment(
     /**
      * A deployment without a file: split sessions to a market at the
      * given address, agents named by a prefix and a running number,
-     * the default heartbeat interval and unreachable limit.
+     * the default heartbeat interval and unreachable limit, status
+     * requests on the order-entry session that subscribe to changes.
      */
     public static Deployment local(final MarketAddress market,
                                    final MarketDataRequests marketDataRequests,
                                    final String sessionPrefix,
                                    final int firstNumber) {
         return new Deployment("command line", SessionMode.SPLIT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-                DEFAULT_UNREACHABLE_LIMIT_NANOS, market, marketDataRequests,
-                new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()), null);
+                DEFAULT_UNREACHABLE_LIMIT_NANOS, market, marketDataRequests, StatusRequests.ORDER_ENTRY,
+                StatusRequestType.SUBSCRIBE, new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()), null);
     }
 
     /** This deployment with the market at another address: a launched market, once its ports are chosen. */
     public Deployment withMarket(final MarketAddress address) {
         return new Deployment(source, sessionMode, heartbeatIntervalSeconds, unreachableLimitNanos, address,
-                marketDataRequests, naming, launch);
+                marketDataRequests, statusRequests, statusRequestType, naming, launch);
     }
 
     /**
@@ -172,6 +183,35 @@ public record Deployment(
         PER_INSTRUMENT,
         /** One request naming every instrument. */
         COMBINED
+    }
+
+    /**
+     * Which of an agent's sessions carries the connector's requests for
+     * instruments' trading status ({@code SecurityStatusRequest}, F-003
+     * R-22), or none. A venue may take them on order entry or with market
+     * data; in shared mode the one session carries them unless none.
+     */
+    public enum StatusRequests {
+        /** On the order-entry session: the default. */
+        ORDER_ENTRY,
+        /** On the market-data session. */
+        MARKET_DATA,
+        /** None: agents hear only what the market sends unasked. */
+        NONE
+    }
+
+    /**
+     * What the requests for trading status ask for, as FIX's {@code
+     * SubscriptionRequestType} (263) on them says (F-003 R-22).
+     */
+    public enum StatusRequestType {
+        /** {@code 263=1}: where each instrument stands and every change after. The default. */
+        SUBSCRIBE,
+        /**
+         * {@code 263=0}: where each stands only, for a venue that refuses a
+         * subscription; changes are what it sends unasked.
+         */
+        SNAPSHOT
     }
 
     /**

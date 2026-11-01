@@ -19,6 +19,7 @@ import com.soliscode.simulator.config.Scenario.FundamentalSpec;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.Scenario.JumpDistribution;
 import com.soliscode.simulator.config.Scenario.JumpSpec;
+import com.soliscode.simulator.config.Scenario.PhaseSpec;
 import com.soliscode.simulator.config.Scenario.PopulationSpec;
 import com.soliscode.simulator.config.Scenario.PriceBasis;
 import com.soliscode.simulator.config.Scenario.TimeMode;
@@ -57,6 +58,9 @@ public final class ScenarioLoader {
     private static final double SECONDS_PER_HOUR = 3_600.0;
     private static final double PERCENT = 100.0;
     private static final Pattern EXPLICIT_SELECTOR = Pattern.compile("EXPLICIT\\(\\[(.*)]\\)");
+    /** {@code WHERE(column=value)}, or several values: {@code WHERE(tier=G|S)} (T-0088). */
+    private static final Pattern WHERE_SELECTOR =
+            Pattern.compile("WHERE\\(\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*([^)]*)\\)");
     private static final Pattern FUNCTION_SELECTOR = Pattern.compile("([A-Z_]+)\\(.*\\)");
 
     private static final JsonSchema SCHEMA = Documents.schema("scenario.schema.json");
@@ -187,6 +191,12 @@ public final class ScenarioLoader {
         private @Nullable InstrumentTable table;
         private @Nullable Path tableFile;
         private Forms forms;
+        /** The trading day the scenario's fundamental blocks agree on, given or implied by a daily figure. */
+        private @Nullable Long dayNanos;
+        /** Where {@link #dayNanos} was first set, for a refusal of a block that disagrees. */
+        private String dayAt = "";
+        /** Whether any block gave {@code session_length}; if none did, the scenario sets no session length. */
+        private boolean dayGiven;
 
         Resolver(final JsonNode rootArg, final List<Problem> problemsArg, final @Nullable Path directoryArg) {
             this.root = rootArg;
@@ -219,6 +229,7 @@ public final class ScenarioLoader {
                     duration,
                     timeMode,
                     timeRate,
+                    dayGiven ? dayNanos : null,
                     List.copyOf(instruments.values()),
                     populations);
         }
@@ -373,6 +384,7 @@ public final class ScenarioLoader {
          */
         private Map<String, FundamentalSpec> fundamentals(final JsonNode process, final String at,
                                                           final List<InstrumentSpec> of) {
+            noteSessionLength(process, at);
             final Map<String, Long> start = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : of) {
                 start.put(instrument.id(), instrument.startingPriceTicks());
@@ -433,6 +445,35 @@ public final class ScenarioLoader {
             final JsonNode length = process.path("session_length");
             final long nanos = length.isTextual() ? Durations.parseNanos(length.asText()) : 0L;
             return (nanos > 0L ? nanos : Durations.parseNanos(DEFAULT_SESSION_LENGTH)) / NANOS_PER_SECOND;
+        }
+
+        /**
+         * Notes the trading day a fundamental block works to: its {@code
+         * session_length}, or the default if it gives a daily figure without
+         * one. The report scales the volatility it measures to one day, so
+         * every block that gives one or implies one must agree on it.
+         */
+        private void noteSessionLength(final JsonNode process, final String at) {
+            final JsonNode length = process.path("session_length");
+            final long given = length.isTextual() ? Durations.parseNanos(length.asText()) : 0L;
+            final boolean daily = Forms.given(process, "daily_volatility_pct") || factorsUseDaily(process);
+            if (given <= 0L && !daily) {
+                return;
+            }
+            final long nanos = given > 0L ? given : Durations.parseNanos(DEFAULT_SESSION_LENGTH);
+            dayGiven |= given > 0L;
+            final Long day = dayNanos;
+            if (day == null) {
+                dayNanos = nanos;
+                dayAt = at;
+            } else if (day != nanos) {
+                // At the key when the block gives one; at the block when it takes the default.
+                problem(given > 0L ? at + ".session_length" : at, "the trading day here is "
+                        + Durations.describe(nanos) + ", and at " + dayAt + " " + Durations.describe(day)
+                        + "; a scenario has one, which the report scales "
+                        + "volatility to, so give the same session_length in each block (a block with a "
+                        + "daily_volatility_pct and no session_length works to " + DEFAULT_SESSION_LENGTH + ")");
+            }
         }
 
         private static boolean factorsUseDaily(final JsonNode process) {
@@ -504,9 +545,8 @@ public final class ScenarioLoader {
             final boolean isDaily = "daily_volatility_pct".equals(key);
             final JsonNode length = process.path("session_length");
             final double sessionSeconds = sessionSeconds(process);
-            if (!length.isMissingNode() && !isDaily && !factorsUseDaily(process)) {
-                problem(at + ".session_length", "session_length is used only with daily_volatility_pct");
-            } else if (length.isTextual() && Durations.parseNanos(length.asText()) <= 0L) {
+            // Given with any form: the report scales the volatility it measures to the scenario's trading day.
+            if (length.isTextual() && Durations.parseNanos(length.asText()) <= 0L) {
                 problem(at + ".session_length", "'" + length.asText() + "' is not a duration; write e.g. 6h30m");
             }
             if (key == null) {
@@ -673,9 +713,56 @@ public final class ScenarioLoader {
                 };
                 final int depth = node.path("market_data").path("depth").asInt(DEFAULT_MARKET_DATA_DEPTH);
                 populations.add(new PopulationSpec(field.getKey(), kind, count, traded, perAgent, resolved,
-                        Math.max(1, depth)));
+                        Math.max(1, depth), phases(node.path("phases"), kind, at + ".phases")));
             }
             return populations;
+        }
+
+        /**
+         * How the population's agents act on the trading phases (T-0088):
+         * unaware without a {@code phases} block; with one, {@code aware}
+         * (default true), {@code call_order_probability} (from 0 to 1,
+         * default 0), {@code call_order_type} ({@code LIMIT}, the
+         * default, or {@code MARKET}) and {@code extended_hours_activity}
+         * (from 0 to 1, default 1). A key the kind does not act on is
+         * refused: a market maker takes no liquidity, and a noise trader
+         * sends no auction orders.
+         */
+        private PhaseSpec phases(final JsonNode node, final AgentKind kind, final String at) {
+            if (!node.isObject()) {
+                return PhaseSpec.UNAWARE;
+            }
+            final List<String> unused = switch (kind) {
+                case MARKET_MAKER -> List.of("call_order_probability", "call_order_type", "extended_hours_activity");
+                case NOISE -> List.of("call_order_probability", "call_order_type");
+                default -> List.of();
+            };
+            for (final String key : unused) {
+                if (node.has(key)) {
+                    problem(at + "." + key, kind.scenarioName() + " does not act on it");
+                }
+            }
+            final boolean aware = node.path("aware").asBoolean(true);
+            final double probability = node.path("call_order_probability").asDouble(0.0);
+            if (!(probability >= 0.0 && probability <= 1.0)) {
+                problem(at + ".call_order_probability", "must be from 0 to 1, was " + probability);
+            }
+            final String type = node.path("call_order_type").asText("LIMIT");
+            final double extended = node.path("extended_hours_activity").asDouble(1.0);
+            if (!(extended >= 0.0 && extended <= 1.0)) {
+                problem(at + ".extended_hours_activity", "must be from 0 to 1, was " + extended);
+            }
+            if (!aware && (node.has("call_order_probability") || node.has("call_order_type")
+                    || node.has("extended_hours_activity"))) {
+                problem(at, "call_order_probability, call_order_type and extended_hours_activity need aware: true");
+            }
+            return aware
+                    ? new PhaseSpec(true, clampUnit(probability), type, clampUnit(extended))
+                    : PhaseSpec.UNAWARE;
+        }
+
+        private static double clampUnit(final double value) {
+            return Double.isNaN(value) ? 0.0 : Math.max(0.0, Math.min(1.0, value));
         }
 
         /** {@code instruments_per_agent}, checked, or {@code 0} when every agent trades them all. */
@@ -719,8 +806,11 @@ public final class ScenarioLoader {
             } else if (node.isTextual()) {
                 final String text = node.asText().trim();
                 final Matcher explicit = EXPLICIT_SELECTOR.matcher(text);
+                final Matcher where = WHERE_SELECTOR.matcher(text);
                 if ("ALL".equals(text)) {
                     return List.copyOf(instruments.keySet());
+                } else if (where.matches()) {
+                    return selectWhere(where.group(1), where.group(2), at);
                 } else if (explicit.matches()) {
                     for (final String id : explicit.group(1).split(",")) {
                         if (!id.isBlank()) {
@@ -730,12 +820,19 @@ public final class ScenarioLoader {
                     if (named.isEmpty()) {
                         problem(at, "EXPLICIT([]) names no instrument");
                     }
+                } else if (text.startsWith("WHERE(")) {
+                    problem(at, "'" + text + "' is a malformed WHERE: write WHERE(column=value), or "
+                            + "WHERE(column=value1|value2) for any of several values, naming a column of the "
+                            + "instrument table");
+                } else if (text.startsWith("EXPLICIT(")) {
+                    problem(at, "'" + text + "' is a malformed EXPLICIT: write EXPLICIT([A, B]), the instrument "
+                            + "ids in square brackets");
                 } else if (FUNCTION_SELECTOR.matcher(text).matches()) {
                     problem(at, "the selector " + text + " is not supported in this version; "
-                            + "use ALL, EXPLICIT([A, B]), or a list of instrument ids");
+                            + "use ALL, EXPLICIT([A, B]), WHERE(column=value), or a list of instrument ids");
                 } else {
                     problem(at, "'" + text + "' is not an instrument selection; "
-                            + "use ALL, EXPLICIT([A, B]), or a list of instrument ids");
+                            + "use ALL, EXPLICIT([A, B]), WHERE(column=value), or a list of instrument ids");
                 }
             }
             final List<String> traded = new ArrayList<>();
@@ -750,6 +847,40 @@ public final class ScenarioLoader {
                 }
             }
             return traded;
+        }
+
+        /**
+         * The instruments of the table whose figure in {@code column} is one
+         * of {@code values}, separated by {@code |}, in the table's order
+         * (T-0088).
+         */
+        private List<String> selectWhere(final String column, final String values, final String at) {
+            final InstrumentTable read = table;
+            if (read == null) {
+                problem(at, "WHERE(...) selects from an instrument table; this scenario lists its instruments");
+                return List.of();
+            }
+            if (!read.columns().contains(column)) {
+                problem(at, "WHERE(...) names the column " + column + ", which " + read.name() + " does not have");
+                return List.of();
+            }
+            final List<String> wanted = new ArrayList<>();
+            for (final String value : values.split("\\|")) {
+                if (!value.isBlank()) {
+                    wanted.add(value.trim());
+                }
+            }
+            final List<String> selected = new ArrayList<>();
+            for (final InstrumentTable.Row row : read.rows()) {
+                if (wanted.contains(row.figures().getOrDefault(column, "").trim())
+                        && instruments.containsKey(row.symbol())) {
+                    selected.add(row.symbol());
+                }
+            }
+            if (selected.isEmpty()) {
+                problem(at, "WHERE(" + column + "=" + values + ") selects no instrument");
+            }
+            return selected;
         }
 
         private KindParameters marketMaker(final JsonNode p, final List<InstrumentSpec> traded, final String at) {

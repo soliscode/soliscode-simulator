@@ -18,6 +18,8 @@
           "properties": {
             "mode": { "enum": ["split", "shared"] },
             "heartbeat_interval": { "type": "string", "minLength": 1 },
+            "status_requests": { "enum": ["order_entry", "market_data", "none"] },
+            "status_request_type": { "enum": ["subscribe", "snapshot"] },
             "name_pattern": { "type": "string", "minLength": 1 },
             "first_number": { "type": "integer", "minimum": 0 },
             "names": {

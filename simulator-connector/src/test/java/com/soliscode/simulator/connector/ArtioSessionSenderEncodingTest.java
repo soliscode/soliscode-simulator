@@ -17,6 +17,7 @@ import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.SecurityStatusRequestEncoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestDecoder;
 import com.soliscode.simulator.connector.codec.decoder.NewOrderSingleDecoder;
 import com.soliscode.simulator.connector.codec.decoder.OrderCancelReplaceRequestDecoder;
@@ -215,6 +216,24 @@ final class ArtioSessionSenderEncodingTest {
         assertThat(decoded.ordType()).isEqualTo(OrderType.MARKET.wireValue());
         assertThat(decoded.orderQty().value()).isEqualTo(75L);
         assertThat(decoded.hasPrice()).isFalse();
+    }
+
+    @Test
+    void shouldEncodeASecurityStatusRequestSubscribingToOneInstrumentOrASnapshotOfIt() {
+        final SecurityStatusRequestEncoder encoder = new SecurityStatusRequestEncoder();
+
+        ArtioSessionSender.populateSecurityStatusRequest(encoder, new FixOutboundMessage.SecurityStatusRequest(
+                "AGENT01-ST-1", "AAPL", FixOutboundMessage.SubscriptionType.SUBSCRIBE));
+
+        assertThat(wire(encoder)).contains("|35=e|").contains("|324=AGENT01-ST-1|").contains("|55=AAPL|")
+                .contains("|263=1|");
+
+        // The encoder is reused: a snapshot after a subscription carries nothing of it.
+        ArtioSessionSender.populateSecurityStatusRequest(encoder, new FixOutboundMessage.SecurityStatusRequest(
+                "AGENT01-ST-2", "MSFT", FixOutboundMessage.SubscriptionType.SNAPSHOT));
+
+        assertThat(wire(encoder)).contains("|324=AGENT01-ST-2|").contains("|55=MSFT|").contains("|263=0|")
+                .doesNotContain("263=1").doesNotContain("AAPL");
     }
 
     @Test

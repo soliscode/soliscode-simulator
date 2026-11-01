@@ -1,5 +1,5 @@
 # Settings for the market Treasury OTR runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.24),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.25),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
@@ -177,7 +177,7 @@ market:
   # A maker rests two orders on each of 100 symbols: 2000 per session. 0 is no limit, here per firm and
   # on how far ahead a good-till-date order may expire.
   pre-trade:
-    # A market order with no price to count it at against the notional limits is refused (release 0.1.24,
+    # A market order with no price to count it at against the notional limits is refused (release 0.1.25,
     # its default). The agents send none, and the limits are off.
     market-order-notional:
       no-reference: "REJECT"
@@ -213,24 +213,29 @@ market:
       quote-response: 1.0
   readiness-timeout-seconds: 60
   rfq:
+    allow-dealer-quote-update: true
     anonymization:
       strategy: "ANONYMOUS"
     done-away-notification: false
     enabled: false
     max-concurrent-rfqs: 0
+    max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
+    quote-presentation: "LIVE"
     quote-selection:
       strategy: "BEST_PRICE"
     quote-type:
       default-value: "INDICATIVE"
     quote-window:
       default-type: "TIMER"
+      max-timer-seconds: 300
       min-dealers: 1
       timer-seconds: 15
+    # Kept at 10, 0.1.24's default; 0.1.25 makes 0 (no limit) the default and arms this timer, which
+    # matters only once RFQ is on (T-0087).
     selection-timeout-seconds: 10
-  # Off (0, release 0.1.24's default): the limits are not part of the scenario. Set high instead, a
-  # limit still applies, and the market then refuses a market order before the first trade, with no
-  # price to count it at (the market's T-0323).
+  # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
+  # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)
   risk:
     max-daily-notional: 0
     max-daily-qty: 0
@@ -413,7 +418,7 @@ left-out:
 # Settings for every instrument, in the market's own keys (market.instruments[] in its documentation), which
 # the simulator writes into each instrument (T-0080). The scenario gives the rest: symbol, tick, and lot.
 each-instrument:
-  # The session's times, which the market reads only for an instrument (0.1.24's settings list has no
+  # The session's times, which the market reads only for an instrument (0.1.25's settings list has no
   # venue-wide open or close).
   schedule:
     open-time: "18:30"

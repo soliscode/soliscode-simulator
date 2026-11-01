@@ -184,6 +184,27 @@ final class ScenarioAgentsTest {
     }
 
     @Test
+    void eachAgentShouldActOnThePhasesAsItsPopulationSaysAndOthersNotAtAll() {
+        final Scenario scenario = ScenarioLoader.parse("test", String.format(SCENARIO, "")
+                .replace("    kind: ValueAgent\n    count: 2\n",
+                        "    kind: ValueAgent\n    count: 2\n"
+                        + "    phases: { call_order_probability: 0.3, call_order_type: MARKET, "
+                        + "extended_hours_activity: 0.1 }\n")
+                .replace("    kind: MarketMakerAgent\n    count: 1\n",
+                        "    kind: MarketMakerAgent\n    count: 1\n    phases: { aware: true }\n"));
+
+        final List<Member> members = build(scenario);
+
+        final PhaseBehaviour value = new PhaseBehaviour(true, 0.3, OrderType.MARKET, 0.1);
+        assertThat(((TradingAgent) members.get(1).agent()).phaseBehaviour()).isEqualTo(value);
+        assertThat(((TradingAgent) members.get(2).agent()).phaseBehaviour()).isEqualTo(value);
+        assertThat(((TradingAgent) members.get(0).agent()).phaseBehaviour())
+                .isEqualTo(new PhaseBehaviour(true, 0.0, OrderType.LIMIT, 1.0));
+        assertThat(((TradingAgent) members.get(3).agent()).phaseBehaviour()).as("no phases block")
+                .isEqualTo(PhaseBehaviour.UNAWARE);
+    }
+
+    @Test
     void makerShouldQuoteEachInstrumentAroundItsConfiguredPrice() {
         final MarketMakerAgent maker = (MarketMakerAgent) build(scenario("")).get(0).agent();
         final FakeKernel kernel = new FakeKernel();

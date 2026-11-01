@@ -6,6 +6,8 @@ import java.util.List;
 
 import org.agrona.DirectBuffer;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataEvent.DepthLevel;
@@ -38,11 +40,22 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
  * the nearest and reported to the {@link PriceGrid.OffTickListener}. A
  * priced message for an instrument the grid does not list is malformed.
  *
+ * <p>For an instrument whose prices are positive ({@link
+ * PriceGrid#positive}), a bid or offer below one tick is not held
+ * (T-0088): no order can meet it. It is how a venue may show a market
+ * order resting for a cross, which has no price; held, it would be the
+ * best offer, at nothing. Each is counted ({@link #unpricedLevels()}),
+ * and the first on the session logged at INFO, each instrument's first
+ * at DEBUG. An instrument whose prices may
+ * be zero or negative, such as a spread, keeps every level.
+ *
  * <p>Not thread-safe. One instance per Artio session, owned by the
  * library poll thread. Steady-state decoding allocates only the
  * returned event and its level lists.
  */
 final class InboundMarketDataDecoder {
+
+    private static final Logger LOG = LoggerFactory.getLogger(InboundMarketDataDecoder.class);
 
     private static final byte ENTRY_TYPE_BID = '0';
     private static final byte ENTRY_TYPE_OFFER = '1';
@@ -68,6 +81,7 @@ final class InboundMarketDataDecoder {
     private final List<InstrumentBook> books = new ArrayList<>();
     private final PriceGrid prices;
     private final PriceGrid.OffTickListener offTick;
+    private long unpricedLevels;
 
     // Scratch state for the message being decoded.
     private byte[] entryAction = new byte[INITIAL_ENTRIES];
@@ -344,11 +358,34 @@ final class InboundMarketDataDecoder {
         } else {
             return;
         }
+        if (book.tick != null && book.tick.positive() && entryPrice[i] < 1L) {
+            // Not a level an order can meet: a market order resting for a cross, as some venues show one.
+            unpricedLevels++;
+            if (!book.unpricedLogged) {
+                book.unpricedLogged = true;
+                // The first on the session at INFO, each instrument's first after it at DEBUG: a session
+                // subscribing to thousands would otherwise log thousands of lines.
+                if (unpricedLevels == 1L) {
+                    LOG.info("Market data for {} shows a {} at a price of {} ticks; such levels are not held, "
+                            + "as no order can meet them (later instruments are logged at DEBUG)", book.symbol,
+                            type == ENTRY_TYPE_BID ? "bid" : "offer", entryPrice[i]);
+                } else {
+                    LOG.debug("Market data for {} shows a {} at a price of {} ticks; not held", book.symbol,
+                            type == ENTRY_TYPE_BID ? "bid" : "offer", entryPrice[i]);
+                }
+            }
+            return;
+        }
         if (!snapshot && entryAction[i] == ACTION_DELETE) {
             side.remove(entryPrice[i]);
         } else {
             side.upsert(entryPrice[i], entrySize[i]);
         }
+    }
+
+    /** How many bids and offers below one tick, of instruments with positive prices, have been left out. */
+    long unpricedLevels() {
+        return unpricedLevels;
     }
 
     private @Nullable InstrumentBook findBook() {
@@ -378,6 +415,7 @@ final class InboundMarketDataDecoder {
         private final BookSide asks = new BookSide(false);
         private long lastTradePriceTicks;
         private long lastTradeQty;
+        private boolean unpricedLogged;
 
         InstrumentBook(final String symbolArg, final PriceGrid.@Nullable Tick tickArg) {
             this.symbol = symbolArg;

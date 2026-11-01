@@ -26,6 +26,11 @@ import org.jspecify.annotations.Nullable;
  * @param timeRate      simulated seconds a wall-clock second: 1 for
  *                      {@code WALL_CLOCK}, the scenario's {@code
  *                      time_rate} for {@code ACCELERATED} (T-0081)
+ * @param sessionNanos  the trading day, from the {@code session_length}
+ *                      the fundamental blocks give, which a daily
+ *                      volatility is spread over and the report scales
+ *                      the volatility it measures to; {@code null} if
+ *                      none gives one, for the default of 6h30m (T-0088)
  * @param instruments   the instrument catalogue, in file order
  * @param populations   the agent populations, in file order
  */
@@ -36,6 +41,7 @@ public record Scenario(
         @Nullable Long durationNanos,
         TimeMode timeMode,
         double timeRate,
+        @Nullable Long sessionNanos,
         List<InstrumentSpec> instruments,
         List<PopulationSpec> populations) {
 
@@ -44,6 +50,9 @@ public record Scenario(
         Objects.requireNonNull(timeMode, "timeMode");
         if (!(timeRate > 0.0) || Double.isInfinite(timeRate)) {
             throw new IllegalArgumentException("timeRate must be positive, was: " + timeRate);
+        }
+        if (sessionNanos != null && sessionNanos <= 0L) {
+            throw new IllegalArgumentException("sessionNanos must be positive, was: " + sessionNanos);
         }
         instruments = List.copyOf(instruments);
         populations = List.copyOf(populations);
@@ -261,6 +270,29 @@ public record Scenario(
     public record VolatilitySpec(long halfLifeNanos, double volatilityOfVolatility) { }
 
     /**
+     * How a population's agents act on the market's trading phases
+     * (T-0088): not at all, or as the agents' {@code PhaseBehaviour}
+     * says.
+     *
+     * @param aware                 whether they act on the phases
+     * @param callOrderProbability  for a taker, the chance at an arrival
+     *                              in a call of an order for the auction
+     * @param callOrderType         {@code LIMIT} or {@code MARKET}
+     * @param extendedHoursActivity for a taker, the chance at an arrival
+     *                              in extended hours of acting at all
+     */
+    public record PhaseSpec(boolean aware, double callOrderProbability, String callOrderType,
+                            double extendedHoursActivity) {
+
+        /** Not aware of the phases. */
+        public static final PhaseSpec UNAWARE = new PhaseSpec(false, 0.0, "LIMIT", 1.0);
+
+        public PhaseSpec {
+            Objects.requireNonNull(callOrderType, "callOrderType");
+        }
+    }
+
+    /**
      * One population: {@code count} agents of one kind on the same
      * settings.
      *
@@ -275,6 +307,8 @@ public record Scenario(
      *                            #instrumentsOf(int)}
      * @param parameters          the kind's settings
      * @param marketDataDepth     book depth each agent subscribes to
+     * @param phases              how its agents act on the market's
+     *                            trading phases (T-0088)
      */
     public record PopulationSpec(
             String name,
@@ -283,17 +317,27 @@ public record Scenario(
             List<String> instruments,
             int instrumentsPerAgent,
             KindParameters parameters,
-            int marketDataDepth) {
+            int marketDataDepth,
+            PhaseSpec phases) {
 
         public PopulationSpec {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(parameters, "parameters");
+            Objects.requireNonNull(phases, "phases");
             instruments = List.copyOf(instruments);
             if (instrumentsPerAgent < 0 || instrumentsPerAgent > instruments.size()) {
                 throw new IllegalArgumentException("instrumentsPerAgent must be from 0 to " + instruments.size()
                         + ", was: " + instrumentsPerAgent);
             }
+        }
+
+        /** A population unaware of the trading phases. */
+        public PopulationSpec(final String nameArg, final AgentKind kindArg, final int countArg,
+                              final List<String> instrumentsArg, final int instrumentsPerAgentArg,
+                              final KindParameters parametersArg, final int marketDataDepthArg) {
+            this(nameArg, kindArg, countArg, instrumentsArg, instrumentsPerAgentArg, parametersArg,
+                    marketDataDepthArg, PhaseSpec.UNAWARE);
         }
 
         /**

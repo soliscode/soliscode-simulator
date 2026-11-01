@@ -151,7 +151,7 @@ market:
   persistence:
     enabled: false
   pre-trade:
-    # A market order with no price to count it at against the notional limits is refused (release 0.1.24,
+    # A market order with no price to count it at against the notional limits is refused (release 0.1.25,
     # its default). The agents send none, and the limits are off.
     market-order-notional:
       no-reference: "REJECT"
@@ -186,24 +186,27 @@ market:
       quote-response: 1.0
   readiness-timeout-seconds: 60
   rfq:
+    allow-dealer-quote-update: true
     anonymization:
       strategy: "ANONYMOUS"
     done-away-notification: false
     enabled: false
     max-concurrent-rfqs: 0
+    max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
+    quote-presentation: "LIVE"
     quote-selection:
       strategy: "BEST_PRICE"
     quote-type:
       default-value: "INDICATIVE"
     quote-window:
       default-type: "TIMER"
+      max-timer-seconds: 300
       min-dealers: 1
       timer-seconds: 15
     selection-timeout-seconds: 10
-  # Off (0, release 0.1.24's default): the limits are not part of the scenario. Set high instead, a
-  # limit still applies, and the market then refuses a market order before the first trade, with no
-  # price to count it at (the market's T-0323).
+  # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
+  # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)
   risk:
     max-daily-notional: 0
     max-daily-qty: 0

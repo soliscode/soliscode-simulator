@@ -24,7 +24,7 @@ An agent can be announced before it is registered (`AgentKernel.expect`), as a r
 
 ### R-04 — A full best-effort lane drops its oldest event, a must-deliver event is never dropped
 
-The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `ControlEvent`, `MarketEvent`, `PrivateSignal`, and `StopEvent`. The *best-effort* lane takes `MarketDataEvent` and `WakeupEvent`.
+The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `TradingStatusEvent` (T-0088), `ControlEvent`, `MarketEvent`, `PrivateSignal`, and `StopEvent`. The *best-effort* lane takes `MarketDataEvent` and `WakeupEvent`.
 
 - **Best-effort.** The lane is bounded (default 1024). When it is full, the oldest unread event in it is discarded and a per-agent overflow counter increments.
 - **Must-deliver.** An event is never dropped to make room, and its producer is never made to wait. The lane has a nominal capacity (default 1024) and grows past it as it must. The first time an agent's backlog passes the nominal capacity a warning is logged, once per agent. The largest backlog an agent has had is kept.
@@ -46,9 +46,9 @@ Lifecycle states (kernel-driven): `NEW → INITIALIZING → CONNECTING → SUBSC
 
 A `TradingAgent` also refuses to send a new order or a replace once it is stopping, stopped, or failed, so a fill delivered in that window cannot make a strategy put new orders into the market. It can still cancel. Decided with the user on 2026-10-11 (T-0043).
 
-### R-06 — Twelve overridable handlers; default implementations are no-ops
+### R-06 — Thirteen overridable handlers; default implementations are no-ops
 
-The `Agent` abstract class exposes twelve `onX` handlers: the ten of ADR-004 and ADR-006 (`onInit`, `onStart`, `onWakeup`, `onMarketData`, `onExecutionReport`, `onSessionState`, `onMarketEvent`, `onPrivateSignal`, `onControl`, `onStop`) and two added with the connector's cancel, replace, and subscription work, `onOrderCancelReject` (F-003 R-12) and `onMarketDataSubscriptionFailed` (F-003 R-14). Each default implementation is empty (no-op) so a minimal agent overrides only what it needs.
+The `Agent` abstract class exposes thirteen `onX` handlers: the ten of ADR-004 and ADR-006 (`onInit`, `onStart`, `onWakeup`, `onMarketData`, `onExecutionReport`, `onSessionState`, `onMarketEvent`, `onPrivateSignal`, `onControl`, `onStop`), two added with the connector's cancel, replace, and subscription work, `onOrderCancelReject` (F-003 R-12) and `onMarketDataSubscriptionFailed` (F-003 R-14), and `onTradingStatus`, added with the market's trading status (F-003 R-22, T-0088). Each default implementation is empty (no-op) so a minimal agent overrides only what it needs.
 
 ### R-07 — Must-deliver events are handled first; within a lane, in arrival order
 
@@ -100,7 +100,7 @@ The default `onStop` implementation invokes `TradingAgent.cancelAllOpenOrders()`
 | AC-06 | Multiple producer threads enqueueing to the same agent see exactly-once-or-not-at-all delivery (no lost or duplicated events). | Unit (multi-threaded) |
 | AC-07 | Once a stop is requested, of what is queued ahead of it only execution reports and cancel rejects reach the agent; events of every other kind, whether queued before the request or arriving after it, and wakeups already scheduled, are withheld and counted. After `onStop` nothing is delivered, order reports included. `onStop` runs exactly once however often a stop is requested. | Unit (`AgentKernelStopTest`) |
 | AC-08 | The default `onStop` of a `TradingAgent` invokes `cancelAllOpenOrders()` exactly once. | Unit (with mock connector) |
-| AC-09 | The 12 handlers of R-06 are public methods on `Agent` with no-op defaults. | Compile-time + Unit |
+| AC-09 | The 13 handlers of R-06 are public methods on `Agent` with no-op defaults. | Compile-time + Unit |
 | AC-10 | A drain task that finds the mailbox empty releases the guard; a producer arriving after release atomically re-arms the guard and submits a new drain task. | Unit (multi-threaded) |
 | AC-11 | A wakeup an agent schedules reaches that agent and no other; every handle an agent is given, in each context and from the base class, is one and the same and is not another agent's; no method of `KernelHandle` takes an agent id and the kernel is not a `KernelHandle`; the kernel's own method can still wake any agent. | Unit (`AgentKernelWakeupTest`) |
 | AC-12 | An event and a wakeup that arrive while an agent's `onStart` is running are handled after it returns, in order, and never beside it; an agent whose `onStart` throws has later events dropped, not handled. | Unit (`AgentKernelStartTest`) |

@@ -18,7 +18,7 @@ All work is tracked as issues, and child tasks under them, in [`soliscode/solisc
 | Blocked | open + `workflow::blocked` + a `**Blocked by:** #N` line at the top of the description + a *relates to* link to each blocker. All three, never a subset. |
 | Done | closed, no `workflow::` label, every acceptance checkbox ticked, an Outcome paragraph at the end |
 
-**Labels:** `feature::F-###` for each feature the task touches (`docs/design/features/NNN-*/`; an ADR number is not a feature number, so never guess one), and topical labels such as `claude` where they help. Swap a label with `glab issue update N --unlabel workflow::planned --label workflow::in-progress`; don't rewrite the whole set.
+**Labels:** `feature::F-###` for each feature the task touches (`docs/design/features/NNN-*/`; an ADR number is not a feature number, so never guess one), and topical labels such as `claude` where they help. The label picker also shows the `soliscode` group's labels, which the market's issues use (`component:C-*`, topical labels such as `artio`, and `feature::F-011` and up): never put those on a simulator issue, and never delete them, since deleting one deletes it for the market too (decided with the user, 2026-10-26). `feature::F-003` and `feature::F-006` are group labels as well, shared by name with the market's own F-003 and F-006, so filter them by project (`glab issue list --label feature::F-003` in this repository), never across the group. Swap a label with `glab issue update N --unlabel workflow::planned --label workflow::in-progress`; don't rewrite the whole set.
 
 **What's next:** `glab issue list --label workflow::planned` (and `workflow::in-progress` for anything started).
 

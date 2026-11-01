@@ -24,6 +24,8 @@
 | How are command-line options and a file kept from diverging? | The options are turned into a `Deployment` (`Deployment.local`), and everything downstream takes a `Deployment`. | One path through the runner, so the two cannot behave differently. |
 | May options override a deployment file? | No: market and session options are refused beside a file. | An override that silently wins is how a run ends up against the wrong market. The file is small enough to copy. |
 | Where does the request mode sit? | `deployment.market.market_data_requests`. | It is a fact about the market — whether it serves every symbol of a request — so it belongs with the market, not with the sessions. |
+| Where does the session for status requests sit? | `deployment.sessions.status_requests` (T-0088). | It says which of an agent's sessions carries a message, as `mode` says how many there are: a "where", so not the scenario's, and with the sessions. `none` is a value of it rather than a switch of its own, so that one key cannot contradict another. |
+| What is the key for the request type called? | `sessions.status_request_type`, `subscribe` or `snapshot` (T-0088). | It names the FIX field it sets, `SubscriptionRequestType` (263), and FIX's own words for its two values, so a reader who knows the venue's FIX specification knows what is sent. A name for the effect, such as `status_updates`, would read oddly as `snapshot`, and would suggest that `snapshot` turns changes off, when the venue may still send them unasked. It sits beside `status_requests`, as both are about the same request. |
 | Should `port_b` be allowed in shared mode? | No; it is refused. | A port that would be ignored suggests a market-data session that will not exist. |
 | Unimplemented ADR-009 blocks: generic or specific message? | Specific, for `controller`, `processes`, and topology B and C (and `launch` until T-0057 built it). | A reader with ADR-009's example in hand should be told the block is known and not yet built, not that it is misspelt. |
 | One exception type or two? | `DeploymentException` beside `ScenarioException`, sharing the `Problem` record. | The command reports each file under its own name; the shape of a problem is the same. |
@@ -38,7 +40,7 @@ The resolver adds what the schema cannot say: `port_b` against the session mode,
 
 ### The model
 
-`Deployment` holds its source name, the `SessionMode` (the enum already in `simulator-agent-api`), a `MarketAddress`, a `MarketDataRequests` value, and a `SessionNaming` of pattern, first number, and explicit names. `simulator-config` does not depend on the connector, so `MarketDataRequests` is its own two-valued enum, mapped to the connector's `SubscriptionRequestMode` in `ArtioMarketLink.Address.of`.
+`Deployment` holds its source name, the `SessionMode` (the enum already in `simulator-agent-api`), a `MarketAddress`, a `MarketDataRequests` value, a `StatusRequests` and a `StatusRequestType` value (T-0088), and a `SessionNaming` of pattern, first number, and explicit names. `simulator-config` does not depend on the connector, so `MarketDataRequests` is its own two-valued enum, mapped to the connector's `SubscriptionRequestMode` in `ArtioMarketLink.Address.of`; `StatusRequests` (`ORDER_ENTRY`, `MARKET_DATA`, `NONE`) is mapped there to the connector's `TradingStatusRequests`, which `BootstrapConfig.withTradingStatusRequests` gives every connector, and `StatusRequestType` to `TradingStatusRequestType`, through `withTradingStatusRequestType`.
 
 ### Fitting
 

@@ -1,0 +1,42 @@
+# Trading phases smoke (T-0088, F-005 R-14): a market maker and a value
+# trader that act on the market's phases, in an instrument whose day the
+# test starts in its opening call. The value is far above where the maker
+# quotes, so the value trader wants to buy: in the call it sends an order
+# for the opening cross, which trades there.
+schema_version: 1
+scenario:
+  id: trading-phases
+  description: "Phase-aware maker and value trader through an opening cross"
+  seed: 2088
+
+instruments:
+  - id: MSFT
+    starting_price: 100
+    fundamental:
+      r_bar: 130
+      kappa: 0.5
+      sigma_s: 1.0
+      initial_value: 130
+
+populations:
+  market_maker:
+    kind: MarketMakerAgent
+    count: 1
+    instruments: ALL
+    phases: { aware: true }
+    parameters:
+      half_spread_ticks: 2
+      quote_size: 100
+      skew_lot_size: 100
+      skew_ticks_per_lot: 1
+      max_skew_ticks: 5
+      inventory_limit: 5000
+      requote_interval: 100ms
+
+  value:
+    kind: ValueAgent
+    count: 1
+    instruments: ALL
+    phases: { call_order_probability: 1.0, call_order_type: LIMIT }
+    parameters: { threshold_ticks: 2, order_size: 40, max_position: 2000, wakeup_rate_hz: 10 }
+    private_signal: { sigma_n: 1.0, observation_rate_hz: 5 }

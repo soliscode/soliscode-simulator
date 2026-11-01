@@ -61,11 +61,12 @@ Each entry under `populations` has a name (its key) and declares:
 |-----|---------|
 | `kind` | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, or `ValueAgent`. |
 | `count` | How many agents, at least one. |
-| `instruments` | What they trade: `ALL`, `EXPLICIT([A, B])`, or a YAML list of instrument ids. |
+| `instruments` | What they trade: `ALL`, `EXPLICIT([A, B])`, `WHERE(column=value)` (T-0088: the rows of the instrument table whose column holds the value, or one of several, `WHERE(tier=G\|S)`), or a YAML list of instrument ids. |
 | `instruments_per_agent` | Optional. How many of those each agent trades; see below. |
 | `parameters` | The kind's settings; see Configuration. |
 | `private_signal` | `ValueAgent` only, and required for it: `sigma_n`, the observation noise, and `observation_rate_hz`. |
 | `market_data` | Optional. `depth`, the book depth each agent subscribes to, 0 to 10; default 5. A depth of 0 means best bid and offer and is treated as 1. |
+| `phases` | Optional (T-0088). How the agents act on the market's trading phases ([F-005](../005-agent-behaviours/requirements.md) R-14): `aware`, `call_order_probability`, `call_order_type`, `extended_hours_activity`, as [api-contracts.md](../../system/api-contracts.md) section 4.4 gives them. Without it the agents are unaware of phases. A key the kind does not act on is refused: all but `aware` for a `MarketMakerAgent`, the two call-order keys for a `NoiseAgent`. |
 
 Every agent of a multi-instrument kind trades all the population's instruments, each on that instrument's own prices (F-005 R-02a), unless the population gives `instruments_per_agent`. Then agent `i` of `count` trades that many consecutive instruments of the population's list, starting at position `floor(i × n / count)` of the `n` and wrapping round to the start, so that the agents' windows are spread evenly and each instrument is traded by as nearly the same number of agents as the numbers allow (40 agents of 10 each over 100 instruments put four on every one). The windows must together cover every instrument, and a window may not be longer than the list. A `NoiseAgent` trades one instrument; a noise population that names several deals them out to its agents in turn, and takes no `instruments_per_agent`. The way of dividing instruments was chosen by the user on 2026-10-14 ([F-010](../010-scenario-bundles/design.md)).
 
@@ -90,7 +91,7 @@ Assembling starts nothing. The caller registers the agents with its kernel and s
 
 ### R-10 — Parts of ADR-009 this slice does not implement are refused, not ignored
 
-A file that uses a block this slice does not implement is refused, so that a scenario never runs with part of it silently dropped. `events`, `event_generators`, and `controls` are accepted only when empty. `latency`, `market_event_subscription`, `overrides`, `observability`, and `extends` are refused as unknown keys. An instrument selector other than `ALL` or `EXPLICIT`, such as `MATCH(...)`, is refused by name.
+A file that uses a block this slice does not implement is refused, so that a scenario never runs with part of it silently dropped. `events`, `event_generators`, and `controls` are accepted only when empty. `latency`, `market_event_subscription`, `overrides`, `observability`, and `extends` are refused as unknown keys. An instrument selector other than `ALL`, `EXPLICIT` or `WHERE`, such as `MATCH(...)`, is refused by name.
 
 `scenario.duration` and `scenario.time_mode` are validated and recorded on the loaded scenario. Loading does nothing with them; the `run` command of [F-008](../008-running-a-scenario/requirements.md) stops at the duration and runs `ACCELERATED` at `scenario.time_rate` (T-0081). `ACCELERATED` with an ongoing duration is refused, as ADR-009 requires, and so is `ACCELERATED` without a `time_rate` and a `time_rate` without `ACCELERATED`.
 
@@ -125,6 +126,8 @@ Added by [F-010](../010-scenario-bundles/requirements.md) (R-03, R-04), and spec
 | AC-12 | Instruments are read from a table, and each bad row is refused naming its line. Each form of R-11 expands per instrument with its rounding and minimums; two forms of one setting, a form a setting does not take, and a missing or extra `per_instrument` entry are refused. | Unit (`ScenarioFormsTest`) |
 | AC-13 | With `instruments_per_agent`, each agent trades its own evenly spaced window and is observed on only that; windows that leave an instrument untraded or do not fit are refused. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`) |
 | AC-14 | A scenario written with table and relative forms equals the same scenario written out by hand, its agents send the same orders and its value traders get the same observations from the same seed, and every scenario the writer writes loads back equal. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`) |
+| AC-15 | `WHERE(column=value)` takes the table's rows whose column holds the value, or one of several, in table order, and is refused for a column the table lacks, when it selects nothing, and in a scenario without a table. A `phases` block gives its defaults when empty and its values when set; a value out of range, a key without `aware: true`, and a key the kind does not act on are refused; and the writer writes only the keys a kind acts on, so that phases and `WHERE` written out load back equal, every bundle among them. A population's `phases` reach its agents. (T-0088) | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`) |
+| AC-16 | A fundamental block's `session_length`, with any form of the volatility, is kept on the loaded scenario and is the day the report scales measured volatility to (6h30m when none is given); blocks that give or imply different days are refused, and a scenario written out in full keeps its day (T-0088). | Unit (`ScenarioFormsTest`, `BundleRunTest`) |
 
 ## Configuration
 
@@ -147,7 +150,7 @@ The scenario file. Keys marked * are required.
 | `instruments` as a table | `table` *, `tick_size`, `lot_size`, `asset_class`, `fundamental` | R-11. |
 | `instruments[].fundamental` | `kappa` * | Reversion per second. |
 | | `sigma_s`, `sigma_s_bps`, or `daily_volatility_pct` * | Volatility: in price units, in basis points of price, or as a percentage over a session. |
-| | `session_length` | With `daily_volatility_pct`; default `6h30m`. |
+| | `session_length` | Any form of the volatility; the trading day: a `daily_volatility_pct` is spread over it, and the report scales the volatility it measures to it. Default `6h30m`. Every block that gives or implies one must agree. |
 | | `r_bar` | Long-term mean; default the starting price. |
 | | `initial_value` | Value at the start; default the starting price. |
 | | `reflection` | `NON_NEGATIVE` (default) or `NONE`. |
@@ -166,6 +169,7 @@ The scenario file. Keys marked * are required.
 | `ValueAgent` parameters | `threshold_ticks` or `threshold_bps` *, `order_size` or `order_notional` *, `max_position` or `max_position_notional` *, `wakeup_rate_hz` * | As F-006. |
 | `private_signal` | `sigma_n` or `sigma_n_bps` *, `observation_rate_hz` * | Observation noise, in price units or basis points, and rate. |
 | `market_data` | `depth` | Default 5. |
+| `phases` | `aware`, `call_order_probability`, `call_order_type`, `extended_hours_activity` | T-0088: how the agents act on the market's trading phases; defaults `true`, 0, `LIMIT`, 1. A key the kind does not act on is refused. |
 
 ## Edge Cases
 

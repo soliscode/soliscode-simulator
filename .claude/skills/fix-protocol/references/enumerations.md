@@ -439,38 +439,33 @@ All field value enumerations, organized by domain. Version columns indicate in w
 
 ## SecurityTradingStatus (tag 326)
 
+FIX 4.4's values, as in its dictionary (`simulator-connector/src/main/resources/fix/FIX44.xml`). Corrected 2026-10-30 (T-0088): this table had other names against most numbers.
+
 | Value | Name |
 |-------|------|
 | 1 | OpeningDelay |
 | 2 | TradingHalt |
 | 3 | Resume |
-| 4 | IsFrozen |
-| 5 | OpeningRotation |
-| 6 | FastMarket |
-| 7 | PreOpen |
-| 8 | PreCross |
-| 9 | Cross |
-| 10 | PostClose |
-| 11 | NoCancel |
-| 12 | IOCCross |
-| 13 | PriceIndication |
-| 14 | TradingRangeIndication |
-| 15 | MarketImbalanceBuy |
-| 16 | MarketImbalanceSell |
-| 17 | MarketOnCloseImbalanceBuy |
-| 18 | MarketOnCloseImbalanceSell |
-| 20 | NoMarketImbalance |
-| 21 | NoMarketOnCloseImbalance |
-| 22 | ITSPreOpening |
-| 23 | NewPriceIndication |
-| 24 | TradeDisseminationTime |
-| 25 | ReadyToTrade |
-| 26 | NotAvailableForTrading |
-| 27 | NotTradedOnThisMarket |
-| 28 | UnknownOrInvalid |
-| 29 | PreClose |
-| 101 | BatchedSettlement |
-| 201 | Halted |
+| 4 | NoOpenNoResume |
+| 5 | PriceIndication |
+| 6 | TradingRangeIndication |
+| 7 | MarketImbalanceBuy |
+| 8 | MarketImbalanceSell |
+| 9 | MarketOnCloseImbalanceBuy |
+| 10 | MarketOnCloseImbalanceSell |
+| 11 | (not assigned) |
+| 12 | NoMarketImbalance |
+| 13 | NoMarketOnCloseImbalance |
+| 14 | ITSPreOpening |
+| 15 | NewPriceIndication |
+| 16 | TradeDisseminationTime |
+| 17 | ReadyToTrade (start of session) |
+| 18 | NotAvailableForTrading (end of session) |
+| 19 | NotTradedOnThisMarket |
+| 20 | UnknownOrInvalid |
+| 21 | PreOpen |
+| 22 | OpeningRotation |
+| 23 | FastMarket |
 
 ---
 
