@@ -4,16 +4,18 @@
 
 What was used: the framework's installed `0.1.0-SNAPSHOT` (host SPI 0.5.0, action SPI 0.1.0, metadata 1.18), its `docs/consuming/README.md`, its plugin template, its conformance kit, and the market's admin interface (`../market/admin-ui`) as a worked example.
 
+**From 2026-10-31 the simulator files what it needs from the framework as issues in the framework's GitLab project, [soliscode/soliscode-webui](https://gitlab.com/soliscode/soliscode-webui/-/issues)**, as the user asked, and adds no more items here. W-1 to W-6 stay as the record. W-1 to W-4, still open, were filed that day: W-1 [#316](https://gitlab.com/soliscode/soliscode-webui/-/work_items/316), W-2 [#317](https://gitlab.com/soliscode/soliscode-webui/-/work_items/317), W-3 [#318](https://gitlab.com/soliscode/soliscode-webui/-/work_items/318), W-4 [#319](https://gitlab.com/soliscode/soliscode-webui/-/work_items/319). W-6's remainder (a shell served without `node_modules`, or given its gateway URL when served) is not pursued: the framework keeps the gateway allowlist fixed at build time on purpose ([#219](https://gitlab.com/soliscode/soliscode-webui/-/work_items/219)).
+
 ## Summary
 
 | Item | Kind | Worked around by |
 |------|------|------------------|
-| W-1 An action plugin cannot make a data source's tables re-read after a command | Proposed change | A short `refreshMs` (1 s) |
-| W-2 Only a record view takes params, so a table view cannot be scoped by a selection | Proposed change | Per-run tables serve every run's rows; a `filter` link narrows them |
-| W-3 The stock REST plugin serves no pull table and cannot template a path | Proposed change | Two plugins of the simulator's own |
-| W-4 A shell and a monolith from different builds fail silently | Report | The shell rebuilt from the same checkout as the monolith, as the browser test requires |
+| W-1 An action plugin cannot make a data source's tables re-read after a command | Proposed change. Filed as the framework's [#316](https://gitlab.com/soliscode/soliscode-webui/-/work_items/316) (2026-10-31) | A short `refreshMs` (1 s) |
+| W-2 Only a record view takes params, so a table view cannot be scoped by a selection | Proposed change. Filed as the framework's [#317](https://gitlab.com/soliscode/soliscode-webui/-/work_items/317) (2026-10-31) | Per-run tables serve every run's rows; a `filter` link narrows them |
+| W-3 The stock REST plugin serves no pull table and cannot template a path | Proposed change. Filed as the framework's [#318](https://gitlab.com/soliscode/soliscode-webui/-/work_items/318) (2026-10-31) | Two plugins of the simulator's own |
+| W-4 A shell and a monolith from different builds fail silently | Report. Filed as the framework's [#319](https://gitlab.com/soliscode/soliscode-webui/-/work_items/319) (2026-10-31) | The shell rebuilt from the same checkout as the monolith, as the browser test requires |
 | W-5 The framework is not published, and the monolith and the shell must come from matching builds | Answered 2026-10-19 (releases, ADR-0043) | One release for the jars, the monolith, and the shell's source (T-0068) |
-| W-6 Numbered releases of the SPI jars, the monolith, and the built shell, installable beside each other | Answered 2026-10-19 (0.1.1), the shell excepted | The simulator pins 0.1.1 and builds the shell from its tag (T-0068) |
+| W-6 Numbered releases of the SPI jars, the monolith, and the built shell, installable beside each other | Answered 2026-10-19 (0.1.1), the shell excepted; the shell's part not pursued, the framework's [#219](https://gitlab.com/soliscode/soliscode-webui/-/work_items/219) | The simulator pins 0.1.1 and builds the shell from its tag (T-0068) |
 
 ## W-1 — An action plugin cannot refresh a data source's tables
 
@@ -65,5 +67,5 @@ With W-4's version stamp, a shell and a monolith from one release would also be 
 
 **Meanwhile.** Nothing; the simulator's browser test needs a consistent checkout. T-0068 in the simulator moves it to a pinned release once one exists.
 
-**Answered** (2026-10-19, release 0.1.1, `RELEASES.md` and `docs/consuming/README.md` in the framework). Releases are `0.1.N`, tagged `v0.1.N`, each with sources and javadoc jars, published to `~/.soliscode/maven-repo` (to move to GitLab later) and read through a `webui-release` profile in `~/.m2/settings.xml`. The monolith is the main jar of `webui-monolith-app:<version>`, not a classifier. The shell is not a release artifact: its gateway URL and OIDC settings are fixed when it is built, so a consumer builds it from the release's tag (`git worktree add --detach <dir> v0.1.N`, `pnpm install --frozen-lockfile`, `VITE_SWP_URL=... pnpm build`), and serves it with that worktree's `vite preview`. T-0068 moved the simulator to 0.1.1 this way; nothing in its build or tests reads a webui checkout now. Still open from the proposal: a shell that can be served without `node_modules`, or one built for a gateway URL given when it is served.
+**Answered** (2026-10-19, release 0.1.1, `RELEASES.md` and `docs/consuming/README.md` in the framework). Releases are `0.1.N`, tagged `v0.1.N`, each with sources and javadoc jars, published to `~/.soliscode/maven-repo` (to move to GitLab later) and read through a `webui-release` profile in `~/.m2/settings.xml`. The monolith is the main jar of `webui-monolith-app:<version>`, not a classifier. The shell is not a release artifact: its gateway URL and OIDC settings are fixed when it is built, so a consumer builds it from the release's tag (`git worktree add --detach <dir> v0.1.N`, `pnpm install --frozen-lockfile`, `VITE_SWP_URL=... pnpm build`), and serves it with that worktree's `vite preview`. T-0068 moved the simulator to 0.1.1 this way; nothing in its build or tests reads a webui checkout now. Still open from the proposal: a shell that can be served without `node_modules`, or one built for a gateway URL given when it is served. Not pursued (2026-10-31; see the head of this document, and the framework's [#219](https://gitlab.com/soliscode/soliscode-webui/-/work_items/219)).
 

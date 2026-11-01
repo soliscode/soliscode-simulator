@@ -6,11 +6,11 @@ argument-hint: "<T-#### or issue number>"
 
 # Proceed with $ARGUMENTS
 
-The user's "proceed with T-####" is the go-ahead for this whole loop, including the two GitLab writes in it: the task's label swap and comments on its issue. Anything else in GitLab, and any commit, push or merge, waits for the user. The task procedure is the `gitlab-task` skill; read it if it is not loaded.
+The user's "proceed with T-####" is the go-ahead for this whole loop, including the GitLab writes in it: the task's label swap, comments on its issue, and child tasks under it for its own steps (`gitlab-task`, "Child tasks"). Anything else in GitLab, and any commit, push or merge, waits for the user. The task procedure is the `gitlab-task` skill; read it if it is not loaded.
 
 1. **Read the task**: `glab issue view N --comments` (N is the T-number without padding). Note every acceptance criterion; that list is the deliverable. If it is too large for one session, say so now and ask (split, descope, or attempt it all) before starting.
 2. **Decisions first.** If the task names decisions that are the user's, ask them now (AskUserQuestion, recommended option first) and record the answers where the task says.
-3. **Branch** before the first edit: `git checkout main && git pull --ff-only`, then `git checkout -b T-####-<kebab-slug>`. Swap the label: `glab issue update N --unlabel workflow::planned --label workflow::in-progress`.
+3. **Branch** before the first edit: `git checkout main && git pull --ff-only`, then `git checkout -b T-####-<kebab-slug>`. A child task (its body starts `Part of #P`) is worked on #P's branch instead. Swap the label: `glab issue update N --unlabel workflow::planned --label workflow::in-progress`.
 4. **Read the design** the task touches: `docs/design/system/constitution.md` and `architecture.md` before writing code, and the feature's `docs/design/features/NNN-*/` folder. Where the docs and the code disagree, the code and feature docs say what exists; the ADRs say what was intended (`architecture.md` section 9).
 5. **Implement.** For a bug, reproduce it first and keep the reproduction. A regression the work exposes is fixed in this task. Keep the docs that describe what changed in step, marking what is built and what is only designed.
 6. **Gates**: the `gates` skill for what changed. All green, zero new ErrorProne findings.
