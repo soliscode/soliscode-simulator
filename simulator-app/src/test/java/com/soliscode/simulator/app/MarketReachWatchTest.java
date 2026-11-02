@@ -7,11 +7,16 @@ import org.junit.jupiter.api.Test;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.kernel.WallClockPacer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -127,6 +132,36 @@ final class MarketReachWatchTest {
         @Override
         public MarketConnectorState state() {
             return state;
+        }
+
+        @Override
+        public QuoteReqId requestQuote(final RfqRequest request) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void passQuote(final QuoteId quote, final String instrument) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public QuoteId sendQuote(final DealerQuote quote) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void declineRequest(final QuoteReqId request, final String instrument) {
+            throw new UnsupportedOperationException();
         }
 
         @Override

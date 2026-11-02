@@ -14,9 +14,12 @@ import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.DealerQuote;
+import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MarketConnector;
@@ -26,7 +29,11 @@ import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StopContext;
@@ -142,6 +149,9 @@ public abstract class TradingAgent extends Agent {
     private long untrackedReports;
     private long untrackedFills;
     private long ordersGoneAtMarket;
+    private final RfqFills rfqIds = new RfqFills();
+    private long rfqFills;
+    private long businessRejects;
 
     /**
      * @param idArg          agent identifier
@@ -558,6 +568,27 @@ public abstract class TradingAgent extends Agent {
         return ordersGoneAtMarket;
     }
 
+    /** RFQ fills applied to the position (T-0087, F-005 R-15). */
+    public final long rfqFills() {
+        return rfqFills;
+    }
+
+    /** Business rejects ({@code BusinessMessageReject}, 35=j) the market sent this agent (T-0087). */
+    public final long businessRejects() {
+        return businessRejects;
+    }
+
+    /**
+     * The ids of the RFQ messages this agent is owed an answer for, read
+     * by a run once the agent has stopped (T-0087, F-005 R-15): an
+     * acceptance sent and not answered, a quote withdrawn and not
+     * confirmed. A run waits for them before logging out, as it waits for
+     * orders' final reports. Empty unless a kind says otherwise.
+     */
+    public List<ClOrdId> rfqAnswersDue() {
+        return List.of();
+    }
+
     // ---- order entry, for subclasses ---------------------------------------
 
     protected final MarketConnector connector() {
@@ -680,6 +711,124 @@ public abstract class TradingAgent extends Agent {
         return subscribe(new MarketDataSubscriptionRequest(List.of(instruments), depth, includeTrades, incremental));
     }
 
+    // ---- RFQ, for subclasses (T-0087) ---------------------------------------
+
+    /**
+     * Ask dealers for quotes in an instrument.
+     *
+     * @return the request's id, or {@code null} if it was not sent
+     */
+    protected final @Nullable QuoteReqId requestQuote(final int instrument, final Side side, final long quantity) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        try {
+            final QuoteReqId id = connector.requestQuote(new RfqRequest(instruments[instrument], side, quantity));
+            // A venue that executes the best quote itself fills under the request's id.
+            rfqIds.expect(id.value());
+            return id;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /**
+     * Accept a quote shown.
+     *
+     * @return the acceptance's id, under which its fill comes, or {@code null} if it was not sent
+     */
+    protected final @Nullable ClOrdId acceptQuote(final QuoteId quote, final int instrument, final Side side,
+                                                 final long quantity) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        try {
+            final ClOrdId id = connector.acceptQuote(new QuoteAcceptance(quote, instruments[instrument], side,
+                    quantity));
+            rfqIds.expect(id.value());
+            return id;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /** Pass on a quote shown, ending its request. Allowed while stopping. Returns whether it was sent. */
+    protected final boolean passQuote(final QuoteId quote, final int instrument) {
+        try {
+            connector.passQuote(quote, instruments[instrument]);
+            return true;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return false;
+        }
+    }
+
+    /**
+     * Quote, or revise a quote, in answer to an invitation.
+     *
+     * @return the quote's id, under which a fill of it comes, or {@code null} if it was not sent
+     */
+    protected final @Nullable QuoteId sendQuote(final QuoteReqId request, final int instrument,
+                                                final Side requesterSide, final long priceTicks,
+                                                final long quantity) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        try {
+            final QuoteId id = connector.sendQuote(new DealerQuote(request, instruments[instrument], requesterSide,
+                    priceTicks, quantity));
+            rfqIds.expect(id.value());
+            return id;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /** Withdraw a quote. Allowed while stopping. Returns whether it was sent. */
+    protected final boolean withdrawQuote(final QuoteReqId request, final QuoteId quote, final int instrument) {
+        try {
+            connector.withdrawQuote(request, quote, instruments[instrument]);
+            return true;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return false;
+        }
+    }
+
+    /**
+     * Decline an invitation, in an instrument this agent may not trade (a
+     * venue invites every dealer). Allowed while stopping. Returns whether it was sent.
+     */
+    protected final boolean declineRequest(final QuoteReqId request, final String instrument) {
+        try {
+            connector.declineRequest(request, instrument);
+            return true;
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return false;
+        }
+    }
+
+    /**
+     * An RFQ fill has been applied to the agent's position (T-0087).
+     *
+     * @param clOrdId the report's id: an acceptance's, a quote's, or a request's
+     */
+    protected void onRfqFill(final int instrument,
+                             final Side side,
+                             final long quantity,
+                             final long priceTicks,
+                             final ClOrdId clOrdId) { }
+
+    /** Called after this class has counted a business reject (T-0087). */
+    protected void afterBusinessReject(final BusinessRejectEvent e) { }
+
     // ---- hooks, for subclasses ---------------------------------------------
 
     /**
@@ -751,6 +900,12 @@ public abstract class TradingAgent extends Agent {
 
     @Override
     public final void onExecutionReport(final ExecutionReportEvent e) {
+        if (e.previouslyQuoted() || rfqIds.knows(e.clOrdId().value())) {
+            // An RFQ report: no order carries its id (T-0087, F-005 R-15).
+            applyRfqReport(e);
+            afterExecutionReport(e);
+            return;
+        }
         final TrackedOrder order = orders.find(e);
         if (order == null) {
             untrackedReports++;
@@ -893,6 +1048,14 @@ public abstract class TradingAgent extends Agent {
         afterSessionState(state);
     }
 
+    @Override
+    public final void onBusinessReject(final BusinessRejectEvent e) {
+        businessRejects++;
+        LOG.debug("Agent {}: business reject of {} {} ({}): {}", id(), e.refMsgType(), e.refId(), e.reason(),
+                e.text());
+        afterBusinessReject(e);
+    }
+
     /** Cancels the agent's working orders. A subclass that overrides this should call {@code super}. */
     @Override
     public void onStop(final StopContext ctx) {
@@ -936,6 +1099,27 @@ public abstract class TradingAgent extends Agent {
         if (order != null && e.leavesQty() == 0L) {
             closeOrder(order);
         }
+    }
+
+    private void applyRfqReport(final ExecutionReportEvent e) {
+        final ExecType type = e.execType();
+        if (type != ExecType.TRADE && type != ExecType.FILL && type != ExecType.PARTIAL_FILL) {
+            // A refused acceptance, or a status: nothing of the position changes.
+            return;
+        }
+        final long quantity = rfqIds.take(e.clOrdId().value(), e.cumQty());
+        if (quantity <= 0L) {
+            duplicateFillReports++;
+            return;
+        }
+        final int instrument = indexOf(e.instrument());
+        if (instrument < 0) {
+            untrackedFills++;
+            return;
+        }
+        rfqFills++;
+        positions.applyFill(instrument, e.side(), quantity, e.lastPriceTicks());
+        onRfqFill(instrument, e.side(), quantity, e.lastPriceTicks(), e.clOrdId());
     }
 
     private void closeOrder(final TrackedOrder order) {

@@ -187,17 +187,24 @@ market:
   readiness-timeout-seconds: 60
   rfq:
     allow-dealer-quote-update: true
+    # The release's defaults, 0.1.27 (T-0087): RFQ is off, so none of these acts.
+    allow-negotiation: false
     anonymization:
       strategy: "ANONYMOUS"
     done-away-notification: false
     enabled: false
+    expiry-batch-size: 50
     max-concurrent-rfqs: 0
     max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
+    negotiation-timeout-seconds: 0
+    no-dealer-list: "EVERYONE"
+    quantity-matching: "EXACT"
     quote-presentation: "LIVE"
     quote-selection:
       strategy: "BEST_PRICE"
     quote-type:
+      require-dealer-specification: false
       default-value: "INDICATIVE"
     quote-window:
       default-type: "TIMER"
@@ -205,6 +212,7 @@ market:
       min-dealers: 1
       timer-seconds: 15
     selection-timeout-seconds: 10
+    timer-batch-size: 50
   # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
   # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)
   risk:
@@ -298,7 +306,6 @@ left-out:
   market.artio.session.admin-port: "A port; the release binds it but reads it nowhere."
   market.artio.session.drop-copy-port: "Read only when drop copy is on; it is off."
   market.artio.session.order-entry-port: "Read only when market.order-entry.port is absent; the simulator always writes that."
-  market.artio.session.rfq-port: "A port; the release binds it but reads it nowhere."
   market.clock.anchor: "Unset, the venue clock is the machine's, from the moment the market starts."
   market.clock.offset: "Unset, the venue time is the machine's."
   market.clock.start: "Unset, the venue time is the machine's."
@@ -346,6 +353,8 @@ left-out:
   market.rate-limit.otr.max-ratio: "Unset, the order-to-trade ratio is not watched; rate limits are off."
   market.rate-limit.otr.window-seconds: "Required only with market.rate-limit.otr.max-ratio."
   market.rfq.execution-mode: "RFQ is off (market.rfq.enabled)."
+  market.rfq.quote-selection.weighted.price-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
+  market.rfq.quote-selection.weighted.size-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
   market.risk.persist.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.risk.persist.flush-interval-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.session.cold-spare.*: "Read only when market.session.mode is COLD_SPARE; this market is ACTIVE."

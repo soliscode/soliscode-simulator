@@ -145,7 +145,9 @@
             "MarketMakerAgent",
             "MomentumAgent",
             "NoiseAgent",
-            "ValueAgent"
+            "ValueAgent",
+            "RfqRequesterAgent",
+            "RfqDealerAgent"
           ]
         },
         "count": {
@@ -293,6 +295,50 @@
             "properties": {
               "parameters": {
                 "$ref": "agents/value.schema.json"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "RfqRequesterAgent"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "private_signal"
+            ],
+            "properties": {
+              "parameters": {
+                "$ref": "agents/rfq-requester.schema.json"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "RfqDealerAgent"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "private_signal"
+            ],
+            "properties": {
+              "parameters": {
+                "$ref": "agents/rfq-dealer.schema.json"
               }
             }
           }

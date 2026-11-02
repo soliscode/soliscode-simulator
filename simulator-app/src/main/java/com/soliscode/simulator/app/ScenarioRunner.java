@@ -220,12 +220,7 @@ public final class ScenarioRunner {
         for (final Member member : members) {
             final TradingAgent agent = member.agent();
             if (hasStopped(agent)) {
-                for (int i = 0; i < agent.openOrderCount(); i++) {
-                    final OpenOrder order = agent.openOrder(i);
-                    if (order.isFinalReportDue() && !agent.isStranded(order)) {
-                        due.add(order.clOrdId());
-                    }
-                }
+                due.addAll(dueOf(agent));
             }
         }
         final long patience = Math.min(options.stopTimeoutNanos(), TradingAgent.FINAL_REPORT_PATIENCE_NANOS);
@@ -233,7 +228,8 @@ public final class ScenarioRunner {
         due.removeIf(finals::isAnswered);
         while (!due.isEmpty()) {
             if (System.nanoTime() - deadline > 0L) {
-                LOG.warn("Scenario {}: the market had not sent the final report of {} order(s), {} among them, "
+                LOG.warn("Scenario {}: the market had not sent the final report of {} order(s) or RFQ message(s), "
+                        + "{} among them, "
                         + "{} ms after the agents stopped; logging out regardless", scenario.id(), due.size(),
                         due.get(0).value(), patience / 1_000_000L);
                 return;
@@ -241,6 +237,25 @@ public final class ScenarioRunner {
             LockSupport.parkNanos(STOP_POLL_NANOS);
             due.removeIf(finals::isAnswered);
         }
+    }
+
+    /**
+     * What a stopped agent is owed before its sessions are logged out:
+     * the final report of each order that has one due and is not
+     * stranded, and the answer to each RFQ message it is owed one for, an
+     * acceptance sent or a quote withdrawn, whose answer may be a trade
+     * (T-0087).
+     */
+    static List<ClOrdId> dueOf(final TradingAgent agent) {
+        final List<ClOrdId> due = new ArrayList<>();
+        for (int i = 0; i < agent.openOrderCount(); i++) {
+            final OpenOrder order = agent.openOrder(i);
+            if (order.isFinalReportDue() && !agent.isStranded(order)) {
+                due.add(order.clOrdId());
+            }
+        }
+        due.addAll(agent.rfqAnswersDue());
+        return due;
     }
 
     private void stopAgents(final AgentKernel kernel, final List<Member> members) {

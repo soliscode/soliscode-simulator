@@ -7,11 +7,17 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteResponseEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +72,33 @@ final class FinalReportsTest {
         assertThat(finals.isAnswered(id("O1"))).as("finished: the report that finished it is due").isFalse();
         assertThat(finals.isAnswered(id("O2"))).as("unknown to the market").isTrue();
         assertThat(finals.isAnswered(id("O3"))).as("refused, and still working").isTrue();
+    }
+
+    /** T-0087, F-008 R-07: what answers an acceptance in flight, or a quote withdrawn, at stop. */
+    @Test
+    void shouldTakeTheAnswerToAnRfqMessage() {
+        finals.arm();
+        finals.enqueue(AGENT, new ExecutionReportEvent(0L, id("A1"), null, "AAPL", Side.BUY, ExecType.TRADE, 0L,
+                100L, 100L, 100L, null, true));
+        finals.enqueue(AGENT, new ExecutionReportEvent(0L, id("A2"), null, "AAPL", Side.BUY, ExecType.REJECTED, 0L,
+                0L, 0L, 0L, "not live", true));
+        finals.enqueue(AGENT, new QuoteStatusEvent(0L, null, new QuoteId("Q1"), "AAPL",
+                QuoteStatusEvent.Status.CANCELED_FOR_SYMBOL, 1, null));
+        finals.enqueue(AGENT, new QuoteResponseEvent(0L, new QuoteId("Q2"), "AAPL",
+                QuoteResponseEvent.ResponseType.DONE_AWAY, 5, RfqEvent.NO_PRICE, null));
+        finals.enqueue(AGENT, new BusinessRejectEvent(0L, "AJ", "A3", 6, null));
+        finals.enqueue(AGENT, new QuoteStatusEvent(0L, new QuoteReqId("R1"), null, "AAPL",
+                QuoteStatusEvent.Status.EXPIRED, 7, null));
+        finals.enqueue(AGENT, new QuoteStatusEvent(0L, null, new QuoteId("Q3"), "AAPL",
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+
+        assertThat(finals.isAnswered(id("A1"))).as("an acceptance's fill").isTrue();
+        assertThat(finals.isAnswered(id("A2"))).as("an acceptance refused").isTrue();
+        assertThat(finals.isAnswered(id("Q1"))).as("a withdrawal confirmed").isTrue();
+        assertThat(finals.isAnswered(id("Q2"))).as("a quote done away").isTrue();
+        assertThat(finals.isAnswered(id("A3"))).as("a message refused").isTrue();
+        assertThat(finals.isAnswered(id("R1"))).as("a status of a request names no message owed").isFalse();
+        assertThat(finals.isAnswered(id("Q3"))).as("an acknowledgement: a withdrawal may still be due").isFalse();
     }
 
     private static ClOrdId id(final String value) {

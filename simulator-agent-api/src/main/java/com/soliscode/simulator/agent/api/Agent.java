@@ -72,6 +72,12 @@ public abstract class Agent {
     /** The market's trading status of an instrument changed (T-0088). */
     public void onTradingStatus(final TradingStatusEvent e) { }
 
+    /** The market said something about RFQ: an invitation, a quote shown, a status, a refusal, an outcome (T-0087). */
+    public void onRfq(final RfqEvent e) { }
+
+    /** The market refused one of the agent's messages at the business level (35=j, T-0087). */
+    public void onBusinessReject(final BusinessRejectEvent e) { }
+
     public void onPrivateSignal(final PrivateSignal s) { }
 
     public void onControl(final ControlEvent e) { }
@@ -105,6 +111,8 @@ public abstract class Agent {
             case SessionStateEvent s -> onSessionState(s);
             case MarketEvent me -> onMarketEvent(me);
             case TradingStatusEvent ts -> onTradingStatus(ts);
+            case RfqEvent q -> onRfq(q);
+            case BusinessRejectEvent b -> onBusinessReject(b);
             case PrivateSignal ps -> onPrivateSignal(ps);
             case ControlEvent c -> onControl(c);
             case StopEvent st -> onStop(StopContext.fromEvent(kernel(), st));

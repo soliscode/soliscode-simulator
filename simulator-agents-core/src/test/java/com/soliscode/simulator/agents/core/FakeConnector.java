@@ -7,11 +7,16 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
+import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.RfqRequest;
 
 /**
  * Capture-only {@link MarketConnector} for agent unit tests. Hands out
@@ -23,6 +28,7 @@ final class FakeConnector implements MarketConnector {
     private final AgentId agentId;
     private final List<Sent> sent = new ArrayList<>();
     private final List<MarketDataSubscriptionRequest> subscriptions = new ArrayList<>();
+    private final List<RfqSent> rfq = new ArrayList<>();
     private MarketConnectorState state = MarketConnectorState.READY;
     private int nextId = 1;
     private boolean broken;
@@ -73,6 +79,56 @@ final class FakeConnector implements MarketConnector {
     public void subscribe(final MarketDataSubscriptionRequest request) {
         requireReady();
         subscriptions.add(request);
+    }
+
+    @Override
+    public QuoteReqId requestQuote(final RfqRequest request) {
+        final QuoteReqId id = new QuoteReqId(nextId().value());
+        rfq.add(new RfqSent(id.value(), "R", request));
+        return id;
+    }
+
+    @Override
+    public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
+        final ClOrdId id = nextId();
+        rfq.add(new RfqSent(id.value(), "ACCEPT", acceptance));
+        return id;
+    }
+
+    @Override
+    public void passQuote(final QuoteId quote, final String instrument) {
+        rfq.add(new RfqSent(nextId().value(), "PASS", quote));
+    }
+
+    @Override
+    public QuoteId sendQuote(final DealerQuote quote) {
+        final QuoteId id = new QuoteId(nextId().value());
+        rfq.add(new RfqSent(id.value(), "S", quote));
+        return id;
+    }
+
+    @Override
+    public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
+        rfq.add(new RfqSent(nextId().value(), "Z", quote));
+    }
+
+    @Override
+    public void declineRequest(final QuoteReqId request, final String instrument) {
+        rfq.add(new RfqSent(nextId().value(), "AG", request));
+    }
+
+    /** The RFQ messages sent, in order. */
+    List<RfqSent> rfq() {
+        return List.copyOf(rfq);
+    }
+
+    /** The RFQ messages of one kind: R, ACCEPT, PASS, S, Z or AG. */
+    List<RfqSent> rfq(final String kind) {
+        return rfq.stream().filter(r -> r.kind().equals(kind)).toList();
+    }
+
+    void clearRfq() {
+        rfq.clear();
     }
 
     @Override
@@ -136,4 +192,7 @@ final class FakeConnector implements MarketConnector {
 
     /** One request and the id the connector returned for it; exactly one of the three is set. */
     record Sent(ClOrdId id, Order order, CancelRequest cancel, ReplaceRequest replace) { }
+
+    /** One RFQ message, the id the connector gave it, and what was sent: the request record or the id named. */
+    record RfqSent(String id, String kind, Object payload) { }
 }

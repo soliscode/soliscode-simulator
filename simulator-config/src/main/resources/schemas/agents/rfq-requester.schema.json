@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RfqRequesterAgent parameters",
+  "type": "object",
+  "required": [
+    "request_rate_hz"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "request_rate_hz": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "order_size": {
+      "$ref": "forms.schema.json#/$defs/shares"
+    },
+    "order_notional": {
+      "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "max_position": {
+      "$ref": "forms.schema.json#/$defs/shares"
+    },
+    "max_position_notional": {
+      "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "max_cost_ticks": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "max_cost_bps": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "quote_wait": {
+      "type": "string",
+      "minLength": 1
+    },
+    "quote_gather": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request_timeout": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
@@ -42,7 +43,11 @@ import com.soliscode.simulator.agent.api.MarketDataSubscriptionFailedEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.app.ArtioMarketLink;
@@ -547,6 +552,36 @@ final class ScaleHarness {
         @Override
         public void subscribe(final MarketDataSubscriptionRequest request) {
             delegate.subscribe(request);
+        }
+
+        @Override
+        public QuoteReqId requestQuote(final RfqRequest request) {
+            return delegate.requestQuote(request);
+        }
+
+        @Override
+        public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
+            return delegate.acceptQuote(acceptance);
+        }
+
+        @Override
+        public void passQuote(final QuoteId quote, final String instrument) {
+            delegate.passQuote(quote, instrument);
+        }
+
+        @Override
+        public QuoteId sendQuote(final DealerQuote quote) {
+            return delegate.sendQuote(quote);
+        }
+
+        @Override
+        public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
+            delegate.withdrawQuote(request, quote, instrument);
+        }
+
+        @Override
+        public void declineRequest(final QuoteReqId request, final String instrument) {
+            delegate.declineRequest(request, instrument);
         }
 
         @Override

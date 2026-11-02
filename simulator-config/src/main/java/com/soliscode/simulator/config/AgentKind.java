@@ -8,7 +8,9 @@ public enum AgentKind {
     MARKET_MAKER("MarketMakerAgent"),
     MOMENTUM("MomentumAgent"),
     NOISE("NoiseAgent"),
-    VALUE("ValueAgent");
+    VALUE("ValueAgent"),
+    RFQ_REQUESTER("RfqRequesterAgent"),
+    RFQ_DEALER("RfqDealerAgent");
 
     private final String scenarioName;
 

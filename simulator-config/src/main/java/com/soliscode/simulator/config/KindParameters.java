@@ -11,7 +11,8 @@ import java.util.Map;
  * wakes, is held once.
  */
 public sealed interface KindParameters
-        permits KindParameters.MarketMaker, KindParameters.Momentum, KindParameters.Noise, KindParameters.Value {
+        permits KindParameters.MarketMaker, KindParameters.Momentum, KindParameters.Noise, KindParameters.Value,
+                KindParameters.RfqRequester, KindParameters.RfqDealer {
 
     /**
      * {@code MarketMakerAgent} settings.
@@ -158,6 +159,97 @@ public sealed interface KindParameters
                 long orderSize,
                 long maxPosition,
                 double observationNoiseTicks) { }
+    }
+
+    /**
+     * {@code RfqRequesterAgent} settings (T-0087, F-005 R-16). What the
+     * agent believes about each instrument's process is that instrument's
+     * own {@link Scenario.FundamentalSpec}.
+     *
+     * @param requestRateHz       mean requests per simulated second
+     * @param quoteWaitNanos      how long after a request it chooses
+     * @param quoteGatherNanos    with no quote by then, how long after the first it chooses
+     * @param requestTimeoutNanos after how long a request the market has not ended is forgotten
+     * @param observationRateHz   observations of the value per simulated second
+     * @param byInstrument        the settings of each instrument the population trades, by symbol
+     */
+    record RfqRequester(
+            double requestRateHz,
+            long quoteWaitNanos,
+            long quoteGatherNanos,
+            long requestTimeoutNanos,
+            double observationRateHz,
+            Map<String, Requesting> byInstrument) implements KindParameters {
+
+        public RfqRequester {
+            byInstrument = Map.copyOf(byInstrument);
+        }
+
+        /** The settings for one instrument the population trades. */
+        public Requesting instrument(final String symbol) {
+            return KindParameters.of(byInstrument, symbol);
+        }
+
+        /**
+         * How a requester asks in one instrument.
+         *
+         * @param orderSize             size of each request
+         * @param maxPosition           largest position to build
+         * @param maxCostTicks          how far past its estimate it accepts a price
+         * @param observationNoiseTicks standard deviation of the noise on its observations
+         */
+        public record Requesting(long orderSize, long maxPosition, double maxCostTicks,
+                                 double observationNoiseTicks) { }
+    }
+
+    /**
+     * {@code RfqDealerAgent} settings (T-0087, F-005 R-17).
+     *
+     * @param sizePremium         share of the half spread added per reference size beyond the first
+     * @param passProbability     chance it passes on an invitation it could answer
+     * @param responseTimeNanos   mean delay before it quotes
+     * @param learningRate        share by which a win widens, and a loss narrows, its spread
+     * @param spreadMultiplierMin the narrowest its spread multiplier goes
+     * @param spreadMultiplierMax the widest
+     * @param requestTimeoutNanos after how long an invitation the market has not ended is forgotten
+     * @param observationRateHz   observations of the value per simulated second
+     * @param byInstrument        the settings of each instrument the population trades, by symbol
+     */
+    record RfqDealer(
+            double sizePremium,
+            double passProbability,
+            long responseTimeNanos,
+            double learningRate,
+            double spreadMultiplierMin,
+            double spreadMultiplierMax,
+            long requestTimeoutNanos,
+            double observationRateHz,
+            Map<String, Dealing> byInstrument) implements KindParameters {
+
+        public RfqDealer {
+            byInstrument = Map.copyOf(byInstrument);
+        }
+
+        /** The settings for one instrument the population trades. */
+        public Dealing instrument(final String symbol) {
+            return KindParameters.of(byInstrument, symbol);
+        }
+
+        /**
+         * How a dealer quotes one instrument, in ticks.
+         *
+         * @param halfSpreadTicks       distance from its estimate to its quote at the reference size
+         * @param referenceSize         the size the half spread is for
+         * @param inventoryLimit        position past which it does not trade
+         * @param skewLotSize           position that earns skewTicksPerLot of skew
+         * @param skewTicksPerLot       skew per lot
+         * @param maxSkewTicks          cap on the skew
+         * @param requoteThresholdTicks how far its price must move before it revises a live quote
+         * @param observationNoiseTicks standard deviation of the noise on its observations
+         */
+        public record Dealing(double halfSpreadTicks, long referenceSize, long inventoryLimit, long skewLotSize,
+                              double skewTicksPerLot, double maxSkewTicks, double requoteThresholdTicks,
+                              double observationNoiseTicks) { }
     }
 
     /**

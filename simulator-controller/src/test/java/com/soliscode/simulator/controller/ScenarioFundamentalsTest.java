@@ -175,6 +175,39 @@ final class ScenarioFundamentalsTest {
                         .isBetween(340.0, 400.0));
     }
 
+    /** T-0087, AC-21: the RFQ kinds are told the value too, each at its own population's rate. */
+    @Test
+    void shouldSubscribeRequestersAndDealersToTheValue() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", """
+                schema_version: 1
+                scenario: { id: rfq, seed: 3 }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3 }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 2 }
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000 }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 3 }
+                """);
+        final FundamentalEngine engine = engine(scenario);
+
+        assertThat(ScenarioFundamentals.subscribe(engine, scenario.population("clients"), 0, new AgentId("C")))
+                .isEqualTo(1);
+        assertThat(ScenarioFundamentals.subscribe(engine, scenario.population("dealers"), 0, new AgentId("D")))
+                .isEqualTo(1);
+        clock.advanceSeconds(1.0);
+
+        assertThat(delivered).as("two a second for the client, three for the dealer").hasSize(5);
+    }
+
     private static Scenario scenario(final String seedClause) {
         return ScenarioLoader.parse("test", String.format(SCENARIO, seedClause));
     }

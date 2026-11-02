@@ -12,10 +12,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteCancelEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteRequestRejectEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteResponseEncoder;
 import com.soliscode.simulator.connector.codec.builder.SecurityStatusRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
@@ -61,6 +67,12 @@ public final class ArtioSessionSender implements SessionSender {
             DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioSessionSender.class);
+    /** FIX {@code QuoteType} 1, Tradeable. */
+    private static final int QUOTE_TYPE_TRADEABLE = 1;
+    /** FIX {@code QuoteCancelType} 1, Cancel for Symbol: the quote named. */
+    private static final int QUOTE_CANCEL_FOR_SYMBOL = 1;
+    /** FIX {@code QuoteRequestRejectReason} 10, Pass. */
+    private static final int QUOTE_REQUEST_REJECT_PASS = 10;
     private static final PriceGrid.Tick CHECK_TICK =
             PriceGrid.Tick.of(ArtioMarketConnector.CHECK_SYMBOL, BigDecimal.ONE);
 
@@ -78,6 +90,11 @@ public final class ArtioSessionSender implements SessionSender {
     private final OrderCancelReplaceRequestEncoder replaceEncoder = new OrderCancelReplaceRequestEncoder();
     private final MarketDataRequestEncoder mdRequestEncoder = new MarketDataRequestEncoder();
     private final SecurityStatusRequestEncoder statusRequestEncoder = new SecurityStatusRequestEncoder();
+    private final QuoteRequestEncoder quoteRequestEncoder = new QuoteRequestEncoder();
+    private final QuoteResponseEncoder quoteResponseEncoder = new QuoteResponseEncoder();
+    private final QuoteEncoder quoteEncoder = new QuoteEncoder();
+    private final QuoteCancelEncoder quoteCancelEncoder = new QuoteCancelEncoder();
+    private final QuoteRequestRejectEncoder quoteRequestRejectEncoder = new QuoteRequestRejectEncoder();
 
     /**
      * @param sessionArg     the Artio session to send on
@@ -170,6 +187,26 @@ public final class ArtioSessionSender implements SessionSender {
             case FixOutboundMessage.SecurityStatusRequest s -> {
                 populateSecurityStatusRequest(statusRequestEncoder, s);
                 yield statusRequestEncoder;
+            }
+            case FixOutboundMessage.QuoteRequest q -> {
+                populateQuoteRequest(quoteRequestEncoder, q, nowFixTimestamp());
+                yield quoteRequestEncoder;
+            }
+            case FixOutboundMessage.QuoteResponse r -> {
+                populateQuoteResponse(quoteResponseEncoder, r, nowFixTimestamp());
+                yield quoteResponseEncoder;
+            }
+            case FixOutboundMessage.Quote q -> {
+                populateQuote(quoteEncoder, q, nowFixTimestamp(), prices);
+                yield quoteEncoder;
+            }
+            case FixOutboundMessage.QuoteCancel c -> {
+                populateQuoteCancel(quoteCancelEncoder, c);
+                yield quoteCancelEncoder;
+            }
+            case FixOutboundMessage.QuoteRequestReject r -> {
+                populateQuoteRequestReject(quoteRequestRejectEncoder, r, nowFixTimestamp());
+                yield quoteRequestRejectEncoder;
             }
         };
     }
@@ -314,6 +351,75 @@ public final class ArtioSessionSender implements SessionSender {
             final PriceGrid.Tick tick = tickOf(prices, r.instrument());
             encoder.price(tick.priceDigits(r.limitPriceTicks()), tick.scale());
         }
+    }
+
+    /** A request for quotes (T-0087): one {@code NoRelatedSym} entry, with the time, as FIX 4.4 places it. */
+    static void populateQuoteRequest(final QuoteRequestEncoder encoder, final FixOutboundMessage.QuoteRequest q,
+                                     final byte[] transactTime) {
+        encoder.reset();
+        encoder.quoteReqID(q.request().value());
+        final QuoteRequestEncoder.RelatedSymGroupEncoder entry = encoder.relatedSymGroup(1);
+        entry.instrument().symbol(q.instrument());
+        entry.side(q.side().wireValue());
+        entry.orderQtyData().orderQty(q.quantity(), 0);
+        entry.transactTime(transactTime);
+    }
+
+    /** An acceptance or a pass (T-0087), naming the market's quote; no {@code QuoteReqID}, as FIX 4.4 has none. */
+    static void populateQuoteResponse(final QuoteResponseEncoder encoder, final FixOutboundMessage.QuoteResponse r,
+                                      final byte[] transactTime) {
+        encoder.reset();
+        encoder.quoteRespID(r.quoteRespId())
+                .quoteID(r.quote().value())
+                .quoteRespType(r.responseType())
+                .transactTime(transactTime);
+        encoder.instrument().symbol(r.instrument());
+        final Side side = r.side();
+        if (side != null) {
+            encoder.side(side.wireValue());
+            encoder.orderQtyData().orderQty(r.quantity(), 0);
+        }
+    }
+
+    /** A dealer's firm quote on the requester's side (T-0087): an offer to a buyer, a bid to a seller. */
+    static void populateQuote(final QuoteEncoder encoder, final FixOutboundMessage.Quote q, final byte[] transactTime,
+                              final PriceGrid prices) {
+        final PriceGrid.Tick tick = prices.require(q.instrument());
+        encoder.reset();
+        encoder.quoteReqID(q.request().value())
+                .quoteID(q.quote().value())
+                .quoteType(QUOTE_TYPE_TRADEABLE)
+                .transactTime(transactTime);
+        encoder.instrument().symbol(q.instrument());
+        if (q.requesterSide() == Side.BUY) {
+            encoder.offerPx(tick.priceDigits(q.priceTicks()), tick.scale()).offerSize(q.quantity(), 0);
+        } else {
+            encoder.bidPx(tick.priceDigits(q.priceTicks()), tick.scale()).bidSize(q.quantity(), 0);
+        }
+    }
+
+    /**
+     * A dealer's withdrawal of one quote (T-0087): {@code QuoteCancelType}
+     * 1, Cancel for Symbol, naming the symbol in one {@code
+     * NoQuoteEntries} entry as FIX 4.4 has it, and the quote by its id.
+     */
+    static void populateQuoteCancel(final QuoteCancelEncoder encoder, final FixOutboundMessage.QuoteCancel c) {
+        encoder.reset();
+        encoder.quoteReqID(c.request().value())
+                .quoteID(c.quote().value())
+                .quoteCancelType(QUOTE_CANCEL_FOR_SYMBOL);
+        encoder.quoteEntriesGroup(1).instrument().symbol(c.instrument());
+    }
+
+    /** A dealer declining an invitation (T-0087): reason 10, Pass, and the instrument, which FIX 4.4 requires. */
+    static void populateQuoteRequestReject(final QuoteRequestRejectEncoder encoder,
+                                           final FixOutboundMessage.QuoteRequestReject r,
+                                           final byte[] transactTime) {
+        encoder.reset();
+        encoder.quoteReqID(r.request().value())
+                .quoteRequestRejectReason(QUOTE_REQUEST_REJECT_PASS)
+                .transactTime(transactTime);
+        encoder.relatedSymGroup(1).instrument().symbol(r.instrument());
     }
 
     /**

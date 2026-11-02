@@ -1,0 +1,259 @@
+package com.soliscode.simulator.connector;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.agrona.concurrent.UnsafeBuffer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
+import com.soliscode.simulator.agent.api.Event;
+import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.QuoteEvent;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteRequestEvent;
+import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteResponseEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.RfqEvent;
+import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.connector.codec.decoder.BusinessMessageRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteRequestDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteRequestRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteResponseDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteStatusReportDecoder;
+
+import uk.co.real_logic.artio.library.OnMessageInfo;
+import uk.co.real_logic.artio.session.Session;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * RFQ over FIX 4.4 on the way in (T-0087, F-003 R-23, AC-51): each RFQ
+ * message the market sends, and a business reject, delivered to the
+ * agent as its event; a status without a {@code QuoteID} read leniently;
+ * one without what the agent needs counted as undecodable; a resend
+ * taken once; and an execution report with {@code OrdType} {@code D}
+ * marked as an RFQ report.
+ */
+final class ArtioInboundSessionHandlerRfqTest {
+
+    private static final AgentId AGENT = new AgentId("AGENT01");
+    private static final long OE_SESSION_ID = 5L;
+    private static final PriceGrid BOND = PriceGrid.of(Map.of("UST10Y", new BigDecimal("0.00390625")));
+
+    private final AtomicInteger decodeFailures = new AtomicInteger();
+    private final AtomicInteger duplicates = new AtomicInteger();
+    private CapturingMailboxSink mailbox;
+    private ArtioInboundSessionHandler handler;
+    private Session session;
+    private int seq;
+
+    @BeforeEach
+    void setUp() {
+        mailbox = new CapturingMailboxSink();
+        final ArtioMarketConnector connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L),
+                mailbox, new StubSessionSender("AGENT01.OE"), new StubSessionSender("AGENT01.MD"));
+        handler = new ArtioInboundSessionHandler(
+                id -> id == OE_SESSION_ID ? connector : null,
+                id -> { },
+                decodeFailures::incrementAndGet,
+                new InboundSequence(),
+                duplicates::incrementAndGet,
+                BOND,
+                (symbol, field, price, ticks) -> { });
+        session = Mockito.mock(Session.class);
+        Mockito.when(session.id()).thenReturn(OE_SESSION_ID);
+    }
+
+    @Test
+    void anInvitationIsDeliveredWithTheMarketsIdAndTheRequest() {
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R",
+                "131=R17|146=1|55=UST10Y|54=1|38=5000000|537=1|126=20261102-15:00:30.000|60=20261102-15:00:00.000|");
+
+        final QuoteRequestEvent e = only(QuoteRequestEvent.class);
+        assertThat(e.request()).isEqualTo(new QuoteReqId("R17"));
+        assertThat(e.instrument()).isEqualTo("UST10Y");
+        assertThat(e.side()).isEqualTo(Side.BUY);
+        assertThat(e.quantity()).isEqualTo(5_000_000L);
+        assertThat(e.tradeable()).isTrue();
+        assertThat(e.expireTime()).isEqualTo(Instant.parse("2026-11-02T15:00:30Z"));
+        assertThat(e.isMustDeliver()).isTrue();
+    }
+
+    @Test
+    void aTwoWayIndicativeInvitationWithHiddenSizeHasNoSideNoQuantityAndIsNotTradeable() {
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R18|146=1|55=UST10Y|537=0|");
+
+        final QuoteRequestEvent e = only(QuoteRequestEvent.class);
+        assertThat(e.side()).isNull();
+        assertThat(e.quantity()).isZero();
+        assertThat(e.tradeable()).isFalse();
+        assertThat(e.expireTime()).isNull();
+    }
+
+    @Test
+    void aQuoteShownIsDeliveredInTicks() {
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S",
+                "131=123|117=Q4|55=UST10Y|537=1|133=99.515625|135=5000000|62=20261102-15:00:30.000|");
+
+        final QuoteEvent e = only(QuoteEvent.class);
+        assertThat(e.request()).isEqualTo(new QuoteReqId("123"));
+        assertThat(e.quote()).isEqualTo(new QuoteId("Q4"));
+        assertThat(e.offerPriceTicks()).isEqualTo(25_476L);
+        assertThat(e.offerSize()).isEqualTo(5_000_000L);
+        assertThat(e.bidPriceTicks()).isEqualTo(RfqEvent.NO_PRICE);
+        assertThat(e.priceFor(Side.BUY)).isEqualTo(25_476L);
+        assertThat(e.priceFor(Side.SELL)).isEqualTo(RfqEvent.NO_PRICE);
+        assertThat(e.validUntil()).isEqualTo(Instant.parse("2026-11-02T15:00:30Z"));
+    }
+
+    @Test
+    void aStatusOfAQuoteAndAStatusOfTheWholeRequestAreBothDelivered() {
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|117=Q4|55=UST10Y|297=6|");
+        // FIX 4.4 requires 117; the market project's venue leaves it off to speak of the whole request.
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|55=UST10Y|297=7|58=No quotes|");
+
+        final List<QuoteStatusEvent> statuses = all(QuoteStatusEvent.class);
+        assertThat(statuses).hasSize(2);
+        assertThat(statuses.get(0).quote()).isEqualTo(new QuoteId("Q4"));
+        assertThat(statuses.get(0).status()).isEqualTo(QuoteStatusEvent.Status.REMOVED_FROM_MARKET);
+        assertThat(statuses.get(1).quote()).isNull();
+        assertThat(statuses.get(1).request()).isEqualTo(new QuoteReqId("123"));
+        assertThat(statuses.get(1).status()).isEqualTo(QuoteStatusEvent.Status.EXPIRED);
+        assertThat(statuses.get(1).text()).isEqualTo("No quotes");
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void aStatusFixDoesNotEnumerateKeepsItsNumber() {
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|117=Q4|55=UST10Y|297=10|");
+
+        final QuoteStatusEvent e = only(QuoteStatusEvent.class);
+        assertThat(e.status()).isEqualTo(QuoteStatusEvent.Status.OTHER);
+        assertThat(e.statusCode()).isEqualTo(10);
+    }
+
+    @Test
+    void aRefusedRequestIsDeliveredWithItsReason() {
+        deliver(QuoteRequestRejectDecoder.MESSAGE_TYPE, "AG", "131=123|658=1|146=1|55=NOPE|58=Unknown symbol|");
+
+        final QuoteRequestRejectEvent e = only(QuoteRequestRejectEvent.class);
+        assertThat(e.request()).isEqualTo(new QuoteReqId("123"));
+        assertThat(e.reason()).isEqualTo(1);
+        assertThat(e.instrument()).isEqualTo("NOPE");
+        assertThat(e.text()).isEqualTo("Unknown symbol");
+    }
+
+    @Test
+    void aRefusalWithoutAReasonHasReasonZero() {
+        deliver(QuoteRequestRejectDecoder.MESSAGE_TYPE, "AG", "131=123|");
+
+        assertThat(only(QuoteRequestRejectEvent.class).reason()).isZero();
+    }
+
+    @Test
+    void aDealerIsToldTheOutcomeByItsQuoteAndQuoteReqIdIsNotRead() {
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=R1-N1|131=R17|117=789|694=5|55=UST10Y|44=99.5|");
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=R1-N2|694=3|55=UST10Y|");
+
+        final List<QuoteResponseEvent> outcomes = all(QuoteResponseEvent.class);
+        assertThat(outcomes).hasSize(2);
+        assertThat(outcomes.get(0).quote()).isEqualTo(new QuoteId("789"));
+        assertThat(outcomes.get(0).responseType()).isEqualTo(QuoteResponseEvent.ResponseType.DONE_AWAY);
+        assertThat(outcomes.get(0).priceTicks()).isEqualTo(25_472L);
+        assertThat(outcomes.get(1).quote()).isNull();
+        assertThat(outcomes.get(1).responseType()).isEqualTo(QuoteResponseEvent.ResponseType.EXPIRED);
+        assertThat(outcomes.get(1).priceTicks()).isEqualTo(RfqEvent.NO_PRICE);
+    }
+
+    @Test
+    void aBusinessRejectIsDelivered() {
+        deliver(BusinessMessageRejectDecoder.MESSAGE_TYPE, "j", "45=3|372=AJ|379=456|380=6|58=Not authorized|");
+
+        final BusinessRejectEvent e = only(BusinessRejectEvent.class);
+        assertThat(e.refMsgType()).isEqualTo("AJ");
+        assertThat(e.refId()).isEqualTo("456");
+        assertThat(e.reason()).isEqualTo(6);
+        assertThat(e.text()).isEqualTo("Not authorized");
+        assertThat(e.isMustDeliver()).isTrue();
+    }
+
+    @Test
+    void anRfqMessageWithoutWhatTheAgentNeedsIsCountedAndLaterOnesStillArrive() {
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "146=1|55=UST10Y|54=1|38=1|");
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q4|55=UST10Y|");
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "117=Q5|55=UST10Y|133=99.5|");
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|117=Q4|55=UST10Y|");
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=R1-N1|117=789|55=UST10Y|");
+        assertThat(decodeFailures.get()).isEqualTo(5);
+        assertThat(mailbox.entries()).isEmpty();
+
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q6|55=UST10Y|133=99.5|");
+        assertThat(only(QuoteEvent.class).quote()).isEqualTo(new QuoteId("Q6"));
+    }
+
+    @Test
+    void anRfqMessageResentAfterItWasTakenInIsNotDeliveredAgain() {
+        final String body = "131=123|117=Q4|55=UST10Y|133=99.5|";
+        deliverAt(QuoteDecoder.MESSAGE_TYPE, "S", body, 3, false);
+        deliverAt(QuoteDecoder.MESSAGE_TYPE, "S", body, 3, true);
+
+        assertThat(all(QuoteEvent.class)).hasSize(1);
+        assertThat(duplicates.get()).isEqualTo(1);
+    }
+
+    @Test
+    void anExecutionReportPreviouslyQuotedIsMarkedAndAnOrdersIsNot() {
+        deliver(ExecutionReportDecoder.MESSAGE_TYPE, "8",
+                "37=R1-1|11=456|17=R1-E1|150=F|39=2|40=D|55=UST10Y|54=1|38=5000000|151=0|14=5000000|32=5000000|"
+                        + "31=99.5|6=99.5|");
+        deliver(ExecutionReportDecoder.MESSAGE_TYPE, "8",
+                "37=O1|11=457|17=E2|150=0|39=0|40=2|55=UST10Y|54=1|38=1|151=1|14=0|6=0|");
+        deliver(ExecutionReportDecoder.MESSAGE_TYPE, "8",
+                "37=O2|11=458|17=E3|150=0|39=0|55=UST10Y|54=1|38=1|151=1|14=0|6=0|");
+
+        final List<ExecutionReportEvent> reports = all(ExecutionReportEvent.class);
+        assertThat(reports).extracting(ExecutionReportEvent::previouslyQuoted).containsExactly(true, false, false);
+        assertThat(reports.get(0).lastPriceTicks()).isEqualTo(25_472L);
+    }
+
+    private void deliver(final long messageType, final String msgType, final String body) {
+        deliverAt(messageType, msgType, body, ++seq, false);
+    }
+
+    private void deliverAt(final long messageType, final String msgType, final String body, final int msgSeqNum,
+                           final boolean possDup) {
+        seq = Math.max(seq, msgSeqNum);
+        final String message = "8=FIX.4.4|9=000|35=" + msgType + "|49=MARKET|56=AGENT01.OE|34=" + msgSeqNum + "|"
+                + (possDup ? "43=Y|" : "") + "52=20261102-15:00:00.000|" + body + "10=000|";
+        final byte[] bytes = message.replace('|', '\u0001').getBytes(StandardCharsets.US_ASCII);
+        handler.onMessage(new UnsafeBuffer(bytes), 0, bytes.length, 1, session, 0, messageType, 0L, 0L,
+                new OnMessageInfo().isValid(true));
+    }
+
+    private <T extends Event> List<T> all(final Class<T> type) {
+        return mailbox.entries().stream()
+                .map(CapturingMailboxSink.Enqueued::event)
+                .filter(type::isInstance)
+                .map(type::cast)
+                .toList();
+    }
+
+    private <T extends Event> T only(final Class<T> type) {
+        final List<T> events = all(type);
+        assertThat(events).hasSize(1);
+        assertThat(mailbox.entries()).hasSize(1);
+        return events.get(0);
+    }
+}

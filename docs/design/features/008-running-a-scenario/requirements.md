@@ -48,11 +48,11 @@ However it ends, a run that started:
 
 1. stops the fundamental engine's observations;
 2. asks every agent to stop, and waits for each to do so — an agent cancels its working orders as it stops;
-3. waits for the market's final report of each order the agents cancelled (T-0077);
+3. waits for the market's final report of each order the agents cancelled (T-0077), and for the answer to each RFQ message they are owed one for, an execution report, a status, a response or a business reject naming it: an acceptance sent, a quote withdrawn (T-0087, [F-005](../005-agent-behaviours/requirements.md) R-15);
 4. logs out every session, and waits until each has closed;
 5. releases the FIX runtime.
 
-It then prints its summary, taken once the sessions have closed (T-0077), and exits 0. After a signal the exit status is still the run's own, not the signal's. If an agent has not stopped within ten seconds, its sessions are logged out anyway; so they are if a cancelled order's final report has not come within 2 s, the patience an agent gives one before it counts the order as stranded.
+It then prints its summary, taken once the sessions have closed (T-0077), and exits 0. After a signal the exit status is still the run's own, not the signal's. If an agent has not stopped within ten seconds, its sessions are logged out anyway; so they are if a cancelled order's final report, or an RFQ answer, has not come within 2 s, the patience an agent gives one before it counts the order as stranded.
 
 ### R-08 — A run reports what it did
 

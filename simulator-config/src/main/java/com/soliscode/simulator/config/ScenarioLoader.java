@@ -54,6 +54,13 @@ public final class ScenarioLoader {
 
     private static final int DEFAULT_MARKET_DATA_DEPTH = 5;
     private static final String DEFAULT_REQUOTE_INTERVAL = "100ms";
+    /** RFQ defaults (T-0087, api-contracts 4.4). */
+    private static final String DEFAULT_QUOTE_WAIT = "3s";
+    private static final String DEFAULT_QUOTE_GATHER = "200ms";
+    private static final String DEFAULT_RFQ_TIMEOUT = "10m";
+    private static final String DEFAULT_RESPONSE_TIME = "500ms";
+    private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
+    private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double SECONDS_PER_HOUR = 3_600.0;
     private static final double PERCENT = 100.0;
@@ -694,8 +701,18 @@ public final class ScenarioLoader {
                 if (kind == null) {
                     continue;
                 }
-                if (kind != AgentKind.VALUE && !node.path("private_signal").isMissingNode()) {
-                    problem(at + ".private_signal", "only a ValueAgent population takes private_signal");
+                final boolean rfq = kind == AgentKind.RFQ_REQUESTER || kind == AgentKind.RFQ_DEALER;
+                if (kind != AgentKind.VALUE && !rfq && !node.path("private_signal").isMissingNode()) {
+                    problem(at + ".private_signal", "only a ValueAgent, RfqRequesterAgent or RfqDealerAgent "
+                            + "population takes private_signal");
+                }
+                if (rfq && !node.path("phases").isMissingNode()) {
+                    // The connector asks for an instrument's status with its market data, which these do not read.
+                    problem(at + ".phases", kind.scenarioName() + " acts on no trading phase: it reads no market "
+                            + "data, and the market refuses a request outside continuous trading (F-005 R-16)");
+                }
+                if (rfq && !node.path("market_data").isMissingNode()) {
+                    problem(at + ".market_data", kind.scenarioName() + " reads no market data");
                 }
                 final int count = Math.max(1, node.path("count").asInt(1));
                 final int perAgent = perAgent(node, kind, count, traded.size(), at);
@@ -710,6 +727,8 @@ public final class ScenarioLoader {
                     case MOMENTUM -> momentum(parameters, specs, in);
                     case NOISE -> noise(parameters, specs, in);
                     case VALUE -> value(parameters, node.path("private_signal"), specs, at);
+                    case RFQ_REQUESTER -> rfqRequester(parameters, node.path("private_signal"), specs, at);
+                    case RFQ_DEALER -> rfqDealer(parameters, node.path("private_signal"), specs, at);
                 };
                 final int depth = node.path("market_data").path("depth").asInt(DEFAULT_MARKET_DATA_DEPTH);
                 populations.add(new PopulationSpec(field.getKey(), kind, count, traded, perAgent, resolved,
@@ -985,6 +1004,141 @@ public final class ScenarioLoader {
             }
             return new KindParameters.Value(p.path("wakeup_rate_hz").asDouble(1.0),
                     signal.path("observation_rate_hz").asDouble(1.0), each);
+        }
+
+        /** {@code RfqRequesterAgent}'s settings (T-0087, F-005 R-16). */
+        private KindParameters rfqRequester(final JsonNode p, final JsonNode signal,
+                                            final List<InstrumentSpec> traded, final String at) {
+            requireFundamentals(traded, "an RfqRequesterAgent", at);
+            final String in = at + ".parameters";
+            final Map<String, Double> cost = forms.fractionalTicks(p, in, "max_cost_ticks", "max_cost_bps", traded,
+                    s -> 0.0);
+            if (!Forms.given(p, "max_cost_ticks") && !Forms.given(p, "max_cost_bps")) {
+                problem(in, "needs max_cost_ticks or max_cost_bps");
+            }
+            final Map<String, Double> noise = signalNoise(signal, traded, at);
+            final Map<String, KindParameters.Sizing> sizing = sizing(p, traded, in);
+            final long wait = duration(p, in, "quote_wait", DEFAULT_QUOTE_WAIT);
+            final long gather = duration(p, in, "quote_gather", DEFAULT_QUOTE_GATHER);
+            final long timeout = duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT);
+            if (timeout <= wait) {
+                problem(in + ".request_timeout", "must be longer than quote_wait");
+            }
+            final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                each.put(id, new KindParameters.RfqRequester.Requesting(sizing.get(id).orderSize(),
+                        sizing.get(id).maxPosition(), cost.get(id), noise.get(id)));
+            }
+            return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
+                    positive(signal.path("observation_rate_hz"), 1.0), each);
+        }
+
+        /** {@code RfqDealerAgent}'s settings (T-0087, F-005 R-17). */
+        private KindParameters rfqDealer(final JsonNode p, final JsonNode signal, final List<InstrumentSpec> traded,
+                                         final String at) {
+            requireFundamentals(traded, "an RfqDealerAgent", at);
+            final String in = at + ".parameters";
+            final Map<String, Double> halfSpread = forms.fractionalTicks(p, in, "half_spread_ticks",
+                    "half_spread_bps", traded, s -> 1.0);
+            if (!Forms.given(p, "half_spread_ticks") && !Forms.given(p, "half_spread_bps")) {
+                problem(in, "needs half_spread_ticks or half_spread_bps");
+            }
+            final List<String> notPositive = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (!(halfSpread.get(instrument.id()) > 0.0)) {
+                    notPositive.add(instrument.id());
+                }
+            }
+            if (!notPositive.isEmpty()) {
+                problem(in + ".half_spread_ticks", "the half spread must be positive; it is not for "
+                        + String.join(", ", notPositive));
+            }
+            final Map<String, Long> reference = forms.shares(p, in, "reference_size", "reference_notional", traded,
+                    null);
+            final Map<String, Long> inventory = forms.shares(p, in, "inventory_limit", "inventory_limit_notional",
+                    traded, null);
+            final List<String> shortOf = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (inventory.get(instrument.id()) < reference.get(instrument.id())) {
+                    shortOf.add(instrument.id());
+                }
+            }
+            if (!shortOf.isEmpty()) {
+                problem(in + ".inventory_limit", "inventory_limit must be at least reference_size; it is not for "
+                        + String.join(", ", shortOf));
+            }
+            final Map<String, Long> skewLot = forms.shares(p, in, "skew_lot_size", "skew_lot_notional", traded,
+                    reference::get);
+            final Map<String, Double> skewPerLot = forms.fractionalTicks(p, in, "skew_ticks_per_lot",
+                    "skew_bps_per_lot", traded, s -> 0.0);
+            final Map<String, Double> maxSkew = forms.fractionalTicks(p, in, "max_skew_ticks", "max_skew_bps",
+                    traded, halfSpread::get);
+            final Map<String, Double> threshold = forms.fractionalTicks(p, in, "requote_threshold_ticks",
+                    "requote_threshold_bps", traded, halfSpread::get);
+            final List<String> noThreshold = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (!(threshold.get(instrument.id()) > 0.0)) {
+                    noThreshold.add(instrument.id());
+                }
+            }
+            if (!noThreshold.isEmpty()) {
+                problem(in + ".requote_threshold_ticks", "the requote threshold must be positive; it is not for "
+                        + String.join(", ", noThreshold));
+            }
+            final Map<String, Double> noise = signalNoise(signal, traded, at);
+            final double min = p.path("spread_multiplier_min").asDouble(DEFAULT_SPREAD_MULTIPLIER_MIN);
+            final double max = p.path("spread_multiplier_max").asDouble(DEFAULT_SPREAD_MULTIPLIER_MAX);
+            if (!(min > 0.0 && min <= 1.0)) {
+                problem(in + ".spread_multiplier_min", "must be above 0 and at most 1, was " + min);
+            }
+            if (!(max >= 1.0)) {
+                problem(in + ".spread_multiplier_max", "must be at least 1, was " + max);
+            }
+            final Map<String, KindParameters.RfqDealer.Dealing> each = new LinkedHashMap<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                each.put(id, new KindParameters.RfqDealer.Dealing(halfSpread.get(id), reference.get(id),
+                        inventory.get(id), skewLot.get(id), skewPerLot.get(id), maxSkew.get(id),
+                        threshold.get(id) > 0.0 ? threshold.get(id) : 1.0, noise.get(id)));
+            }
+            return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0),
+                    p.path("pass_probability").asDouble(0.0), duration(p, in, "response_time", DEFAULT_RESPONSE_TIME),
+                    p.path("learning_rate").asDouble(0.0), min > 0.0 && min <= 1.0 ? min : 1.0,
+                    max >= 1.0 ? max : 1.0, duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT),
+                    positive(signal.path("observation_rate_hz"), 1.0), each);
+        }
+
+        private void requireFundamentals(final List<InstrumentSpec> traded, final String who, final String at) {
+            for (final InstrumentSpec instrument : traded) {
+                if (instrument.fundamental() == null) {
+                    problem(at + ".instruments", who + " acts on fundamental value, and instrument "
+                            + instrument.id() + " has no fundamental block");
+                }
+            }
+        }
+
+        /** {@code private_signal}'s noise, {@code sigma_n} or {@code sigma_n_bps}, by instrument. */
+        private Map<String, Double> signalNoise(final JsonNode signal, final List<InstrumentSpec> traded,
+                                                final String at) {
+            final String signalAt = at + ".private_signal";
+            final Map<String, Double> noise = forms.priceTicks(signal, signalAt, "sigma_n", "sigma_n_bps", traded,
+                    s -> 0.0, false);
+            if (signal.isObject() && !Forms.given(signal, "sigma_n") && !Forms.given(signal, "sigma_n_bps")) {
+                problem(signalAt, "needs sigma_n or sigma_n_bps");
+            }
+            return noise;
+        }
+
+        /** A duration parameter, its default when absent; one that is not a duration is a problem. */
+        private long duration(final JsonNode p, final String at, final String key, final String otherwise) {
+            final String text = p.path(key).asText(otherwise);
+            final long nanos = Durations.parseNanos(text);
+            if (nanos <= 0L) {
+                problem(at + "." + key, "'" + text + "' is not a duration; write e.g. 500ms or 3s");
+                return Durations.parseNanos(otherwise);
+            }
+            return nanos;
         }
 
         /** {@code order_size} and {@code max_position}, the second at least the first in every instrument. */

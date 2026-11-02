@@ -83,7 +83,7 @@ A fourth form, `{ per_instrument: { AAPL: 3, MSFT: 5 } }`, gives each instrument
 ```yaml
 market:
   launch:
-    release: 0.1.26          # or jar: <path to the market's executable jar>
+    release: 0.1.27          # or jar: <path to the market's executable jar>
     settings: market.yaml
     ready_timeout: 60s
 ```

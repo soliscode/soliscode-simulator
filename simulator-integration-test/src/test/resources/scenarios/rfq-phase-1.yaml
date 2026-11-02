@@ -1,0 +1,55 @@
+# RFQ Phase 1 (T-0087, F-005 AC-22): the scenario the market project asked the simulator to drive
+# (soliscode/soliscode-market#305), one requester and four dealers on one security, by RFQ alone.
+# The security is the fixture market's UST10Y (application-topology-a.yml), quoted in 1/256ths of a
+# point at about par. Sizes are face value in dollars; the market's lot is 1.
+schema_version: 1
+scenario:
+  id: rfq-phase-1
+  description: "One requester and four dealers on one Treasury, by RFQ"
+  seed: 20261102
+
+instruments:
+  - id: UST10Y
+    tick_size: 0.00390625
+    starting_price: 100
+    price_basis: PERCENT_OF_PAR
+    asset_class: GOVERNMENT_BOND
+    # A quiet value: about two ticks a second, so that quotes are revised now and then.
+    fundamental: { kappa: 0.0001, sigma_s: 0.008 }
+
+populations:
+  client:
+    kind: RfqRequesterAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      # A request every second and a half or so; each is chosen on a second after it is sent, well
+      # inside the market's window (the test sets it to 3 s).
+      request_rate_hz: 0.7
+      order_size: 5000000
+      max_position: 50000000
+      # About the dealers' half spread: some of their quotes are within it, some not, so it trades and passes.
+      max_cost_ticks: 2.5
+      quote_wait: 1s
+      quote_gather: 200ms
+      request_timeout: 1m
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  dealers:
+    kind: RfqDealerAgent
+    count: 4
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 2
+      reference_size: 5000000
+      inventory_limit: 30000000
+      size_premium: 0.5
+      skew_lot_size: 5000000
+      skew_ticks_per_lot: 0.5
+      max_skew_ticks: 2
+      requote_threshold_ticks: 2
+      pass_probability: 0.1
+      response_time: 200ms
+      learning_rate: 0.05
+      request_timeout: 1m
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }

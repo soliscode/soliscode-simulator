@@ -7,11 +7,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
 
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteResponseEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusEvent;
 
 /**
  * Notes, once armed, the orders of which the market has said all it
@@ -55,6 +58,13 @@ final class FinalReports implements MailboxSink {
                 note(report.clOrdId(), report.origClOrdId());
             } else if (event instanceof OrderCancelRejectEvent reject && reject.rejectReason() != TOO_LATE) {
                 note(reject.clOrdId(), reject.origClOrdId());
+            } else if (event instanceof QuoteStatusEvent status && status.quote() != null && ends(status)) {
+                // A withdrawn quote's confirmation, or its refusal, removal or expiry (T-0087); not an acknowledgement.
+                answered.add(new ClOrdId(status.quote().value()));
+            } else if (event instanceof QuoteResponseEvent response && response.quote() != null) {
+                answered.add(new ClOrdId(response.quote().value()));
+            } else if (event instanceof BusinessRejectEvent reject && reject.refId() != null) {
+                answered.add(new ClOrdId(reject.refId()));
             }
         }
         delegate.enqueue(target, event);
@@ -66,6 +76,14 @@ final class FinalReports implements MailboxSink {
         if (origId != null) {
             answered.add(origId);
         }
+    }
+
+    /** A quote's status after which nothing more of it is due: not 0, an acknowledgement. */
+    private static boolean ends(final QuoteStatusEvent status) {
+        return switch (status.status()) {
+            case CANCELED_FOR_SYMBOL, CANCELED_ALL, REJECTED, REMOVED_FROM_MARKET, EXPIRED, QUOTE_NOT_FOUND -> true;
+            default -> false;
+        };
     }
 
     private static boolean isFinal(final ExecutionReportEvent report) {

@@ -1,5 +1,5 @@
 # Settings for the market NASDAQ Full runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.26),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.27),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the
@@ -213,17 +213,24 @@ market:
   readiness-timeout-seconds: 60
   rfq:
     allow-dealer-quote-update: true
+    # The release's defaults, 0.1.27 (T-0087): RFQ is off, so none of these acts.
+    allow-negotiation: false
     anonymization:
       strategy: "ANONYMOUS"
     done-away-notification: false
     enabled: false
+    expiry-batch-size: 50
     max-concurrent-rfqs: 0
     max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
+    negotiation-timeout-seconds: 0
+    no-dealer-list: "EVERYONE"
+    quantity-matching: "EXACT"
     quote-presentation: "LIVE"
     quote-selection:
       strategy: "BEST_PRICE"
     quote-type:
+      require-dealer-specification: false
       default-value: "INDICATIVE"
     quote-window:
       default-type: "TIMER"
@@ -233,6 +240,7 @@ market:
     # Kept at 10, 0.1.24's default; 0.1.25 makes 0 (no limit) the default and arms this timer, which
     # matters only once RFQ is on (T-0087).
     selection-timeout-seconds: 10
+    timer-batch-size: 50
   # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
   # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)
   risk:
@@ -335,7 +343,6 @@ left-out:
   market.artio.session.admin-port: "A port; the release binds it but reads it nowhere."
   market.artio.session.drop-copy-port: "Read only when drop copy is on; it is off."
   market.artio.session.order-entry-port: "Read only when market.order-entry.port is absent; the simulator always writes that."
-  market.artio.session.rfq-port: "A port; the release binds it but reads it nowhere."
   market.clock.offset: "market.clock.start sets the venue time, and excludes it."
   market.cluster.*: "A matching cluster: Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
   market.codec.type: "Read only by the split processes of topologies B and C and by ROLE_DRIVEN; this market is SINGLE_PROCESS."
@@ -381,6 +388,8 @@ left-out:
   market.rate-limit.otr.max-ratio: "Unset, the order-to-trade ratio is not watched; rate limits are off."
   market.rate-limit.otr.window-seconds: "Required only with market.rate-limit.otr.max-ratio."
   market.rfq.execution-mode: "RFQ is off (market.rfq.enabled)."
+  market.rfq.quote-selection.weighted.price-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
+  market.rfq.quote-selection.weighted.size-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
   market.risk.persist.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.risk.persist.flush-interval-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.session.cold-spare.*: "Read only when market.session.mode is COLD_SPARE; this market is ACTIVE."

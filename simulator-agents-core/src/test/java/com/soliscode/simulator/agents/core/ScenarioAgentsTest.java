@@ -383,6 +383,41 @@ final class ScenarioAgentsTest {
     }
 
 
+    /** T-0087, AC-21: the RFQ kinds built from a scenario, with each instrument's settings and process. */
+    @Test
+    void shouldBuildRequestersAndDealersWithEachInstrumentsSettingsAndProcess() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", """
+                schema_version: 1
+                scenario: { id: rfq }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3 }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 2
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000 }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                """);
+
+        final List<Member> members = build(scenario);
+
+        assertThat(members).hasSize(3);
+        final RfqRequesterAgent client = (RfqRequesterAgent) members.get(0).agent();
+        final RfqDealerAgent dealer = (RfqDealerAgent) members.get(1).agent();
+        assertThat(members.get(2).agent()).isInstanceOf(RfqDealerAgent.class);
+        // Each starts from the instrument's process: its mean, the starting price, 25,600 ticks.
+        assertThat(client.estimate(0)).isEqualTo(25_600.0);
+        dealer.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, "UST10Y", 25_600.0));
+        assertThat(dealer.priceFor(0, Side.BUY, 1000L)).isEqualTo(25_602L);
+    }
+
     private static Scenario scenario(final String seedClause) {
         return ScenarioLoader.parse("test", String.format(SCENARIO, seedClause));
     }

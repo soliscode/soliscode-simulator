@@ -111,6 +111,48 @@ Built by T-0088 (R-14). `TradingAgent.onTradingStatus` is final, like the other 
 
 An auction order is a limit at the best opposite quote, or the last trade: in a call the book shows the orders gathered for the cross, which the order must meet to take part. The agent does not read the market's indicative price or imbalance (FIX 4.4 sends these as 326 values 5 to 16, which the agents take as news), and does not size the order to an imbalance.
 
+### RFQ
+
+Built by T-0087 (R-15 to R-17).
+
+**Class structure.**
+
+```
+TradingAgent                  RFQ sends, RFQ fills applied to the position (R-15)
+├── RfqRequesterAgent         requests, chooses, accepts or passes (R-16)
+└── RfqDealerAgent            prices, quotes, revises, withdraws, learns (R-17)
+ValueEstimate                 the Kalman filter, taken out of ValueAgent, one per instrument
+```
+
+Neither kind sits on `LiquidityTakerAgent` or `LiquidityProviderAgent`: those bases are about orders on a book (marketable orders, two-sided quotes), and neither RFQ kind sends an order. The requester draws its own Poisson arrivals from its random stream, as `LiquidityTakerAgent.scheduleNextArrival` does.
+
+**RFQ in `TradingAgent`.** Six protected send helpers wrap the connector's RFQ methods as the order helpers do: a `ConnectorNotReadyException` is caught and counted in `sendFailures()`, and the helper returns null (or false). Each registers the ids a fill may come under in `RfqFills`, a package-private part of `TradingAgent`: an Agrona `Object2LongHashMap` from id text to the `CumQty` applied so far (−1 for an id expected and not yet filled), with a ring of the latest 4,096 ids that evicts the oldest. Ids the kinds have finished with stay in it with their `CumQty`, so that a repeat of a fill, or a later part of one, arriving after a kind has ended its request is measured against what was applied and not added again (found in T-0087's code review: releasing them had a repeat applied twice); session numbering already drops a resend the session took in (F-003 R-20). `onExecutionReport` stays `final`. A report marked `previouslyQuoted`, or whose `ClOrdId` is in `RfqFills`, takes the RFQ branch before the order tracker: a fill (`TRADE`, `FILL`, `PARTIAL_FILL`) whose `CumQty` is above the one recorded applies the rise to `PositionBook` at `lastPriceTicks`, records the new `CumQty`, and calls `onRfqFill`; one at or below it is a repeat, counted. A `previouslyQuoted` fill under an id never registered (a market that fills under an id of its own) is applied by its `CumQty`, recorded, and counted as an RFQ fill all the same. Anything else is passed by. Both go on to `afterExecutionReport`. `onRfq` and `onBusinessReject` are not `final`: `TradingAgent` keeps no RFQ state they would update, so a kind that overrides them skips nothing of the base's. `rfqAnswersDue()`, empty in the base, is what the kinds override to say what they are owed at stop.
+
+**The value estimate.** `ValueAgent`'s filter (predict to the observation's time along the instrument's Ornstein-Uhlenbeck process, then take the observation in with its noise) moves into a package-private `ValueEstimate`, one per instrument, which `ValueAgent`, `RfqRequesterAgent` and `RfqDealerAgent` each hold. `ValueAgent` behaves exactly as before; `ValueAgentTest` is unchanged. `estimate(i)` is `NaN` until the first observation, and both RFQ kinds act on an instrument only once it has one.
+
+**Requester.** Per instrument it holds at most one `Request`: its `QuoteReqId`, side, size, when it was sent, the time it is to choose (`quote_wait` after sending, or `quote_gather` after the first quote if none had come by then), the acceptance's `ClOrdId` while one is unanswered, the quotes it has been shown (the market's `QuoteId`, price, live or not, in arrival order; a request draws at most a handful), and whether it has passed. Requests are found by instrument index and by `QuoteReqId`, and a quote by its `QuoteId` (`Object2IntHashMap`s to the instrument index). Wakeups: `"rfq-arrival"` for the arrival process, rescheduled in a `finally`, which also forgets requests past `request_timeout` and chooses again for a request whose acceptance or pass the connector refused; and `"rfq-choose"`, scheduled for each request's choosing time, which chooses for every open request whose time has come and that has no acceptance in flight (one tag serves all, and a wakeup for a request since ended finds nothing to do). Choosing sends `acceptQuote` for the best live quote within the cost, else `passQuote` naming the best live quote, or, with none live, the latest shown; with no quote ever shown it sends nothing. A refused send leaves the request as it was, to be chosen for again at the next arrival. Events, matched to the request by `QuoteReqId`, a quote by `QuoteId`, an acceptance by its `ClOrdId`:
+- `QuoteEvent`: a quote shown, kept if tradeable and priced on its side; if the request had no choosing time pending, `quote_gather` from now.
+- `QuoteStatusEvent` with a `QuoteId` it was shown: 6 or 7 marks that quote not live. Any other `QuoteStatusEvent` naming its request: 0 is the acknowledgement; 4, 6 or 7 ends the request; others are logged.
+- `onRfqFill` under the acceptance's id, or under the request's own `QuoteReqId`: traded, ended.
+- A `REJECTED` report under the acceptance's id, marked `previouslyQuoted` or not (FIX 4.4 makes `OrdType` optional): that quote marked not live, the acceptance cleared, and it chooses again at once.
+- `QuoteRequestRejectEvent`: refused, ended. `BusinessRejectEvent` whose `refId` is the request's `QuoteReqId` or the acceptance's id: ended.
+- After its pass, the request is ended on its side; what comes later finds nothing.
+
+`rfqAnswersDue()` lists each acceptance in flight.
+
+**Dealer.** Per invitation it holds a `Response`: the market's `QuoteReqId`, instrument, requester's side, size, when it was invited, and its quotes, in the order sent, the last being the one it means to be live, with a flag on each for withdrawn. `Response`s are found by `QuoteReqId`, and by every `QuoteId` of theirs until they end (an `Object2ObjectHashMap` each; RFQ rates are a few a second, so the boxing is no concern). A response waiting to be quoted has its own wakeup (`"rfq-quote:" + QuoteReqId`), at which it is priced and sent, or declined if the position has moved past the limit since. `"rfq-sweep"`, every 10 simulated seconds from the start and rescheduled in a `finally`, forgets responses past `request_timeout`. A new observation of an instrument's value reprices its live quotes (R-17), each revision adding a quote. Events, matched by `QuoteId` (`QuoteResponse` carries no `QuoteReqID` in FIX 4.4):
+- `QuoteStatusEvent` for a quote of its: 0 acknowledged; 5 refused: if it was the latest and an earlier one is live, that one is the live one again, and the response is revised no more (`revisionsRefused`), otherwise the response ends; 6 removed, for its latest live quote: ended without outcome (a 6 for a quote it has since revised is ignored); 1 or 9 for a withdrawn one: ended.
+- `QuoteResponseEvent` for a quote of its: 5 or 4 a loss if a quote was live, 3 or 6 no outcome; ended. One naming no quote of its is ignored.
+- `onRfqFill` under one of its `QuoteId`s: a win, ended.
+- `BusinessRejectEvent` naming one of its `QuoteId`s or `QuoteReqId`s: that message refused; a quote refused is handled as a 5.
+The spread multiplier is one `double` per instrument, starting at 1. `rfqAnswersDue()` lists each withdrawn quote not yet answered.
+
+**Reconnect.** Both kinds override `onReconnected` (after the base's), which runs at `READY` after `DEGRADED`, whichever session dropped: the requester passes on each open request with a quote shown, the dealer withdraws each live quote, and both then forget all they held. An answer that comes after finds nothing and is ignored; a fill that comes after is applied to the position by the base all the same.
+
+**At stop.** `ScenarioRunner.awaitFinalReports` waits, beside the orders' final reports, for each id in a stopped agent's `rfqAnswersDue()`, within the same patience. `FinalReports` notes an id as answered by an execution report under it (a fill or a refusal; `previouslyQuoted` ones included), a `QuoteStatusEvent` naming it as a `QuoteId` with a status that ends it (1, 4, 5, 6, 7 or 9; not 0, an acknowledgement, after which a withdrawal may still be due), a `QuoteResponseEvent` naming it, or a `BusinessRejectEvent` whose `refId` it is (F-008 R-07). What a stopped agent is owed is `ScenarioRunner.dueOf`.
+
+**Why the requester waits rather than taking the first quote.** With live presentation each quote can be taken as it comes, and a client on a dealer-to-client venue sees them arrive over a few seconds; taking the first would make the dealers' response times, not their prices, decide who wins. Waiting a fixed time and taking the best is what a client does, and it lets the hit ratio follow price.
+
 ### Reconnect
 
 `onSessionState` notes `DEGRADED` and, on the next `READY`, calls `onReconnected`. The default clears any request that was in flight — it will never be answered — and cancels every working order, marking each as being reconciled. For a reconciled order a "too late" reject means the order finished while the session was down, and closes it; outside reconciliation the same reject means a report is on its way.

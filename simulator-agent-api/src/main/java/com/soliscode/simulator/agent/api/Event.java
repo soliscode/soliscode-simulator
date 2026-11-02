@@ -13,7 +13,7 @@ public sealed interface Event
         permits WakeupEvent, MarketDataEvent, ExecutionReportEvent,
                 OrderCancelRejectEvent, MarketDataSubscriptionFailedEvent,
                 SessionStateEvent, MarketEvent, PrivateSignal, TradingStatusEvent,
-                ControlEvent, StopEvent {
+                RfqEvent, BusinessRejectEvent, ControlEvent, StopEvent {
 
     /** Simulated nanosecond timestamp at which this event was enqueued. */
     long deliveredAt();
@@ -21,7 +21,7 @@ public sealed interface Event
     /**
      * Whether this event is in the must-deliver lane of the mailbox. Per
      * ADR-004 R-04: ExecutionReport, OrderCancelReject,
-     * MarketDataSubscriptionFailed, SessionState, Control, MarketEvent,
+     * MarketDataSubscriptionFailed, SessionState, Control, MarketEvent, the RFQ events and BusinessReject (T-0087),
      * PrivateSignal, and Stop are must-deliver; MarketData and Wakeup
      * are best-effort.
      */

@@ -7,7 +7,7 @@
 ## Scope
 
 **In scope (this slice):**
-- The `scenario`, `instruments`, and `populations` blocks, for the four agent kinds that exist
+- The `scenario`, `instruments`, and `populations` blocks, for the agent kinds that exist (six since T-0087)
 - The JSON Schemas, the loader, and its error reporting
 - Starting prices, and seeded and unseeded random streams
 - Building the engine and agents from a loaded scenario in one process
@@ -19,7 +19,7 @@
 
 | Question | Decision | Why |
 |----------|----------|-----|
-| What validates shape? | A JSON Schema, Draft 2020-12, with the four kinds' parameter schemas in files of their own, pulled in by `$ref` under an `if` on `kind`. | ADR-009. The schema is also the documentation of the format, and a kind's parameters can later come from an agent SPI without changing the master schema's structure. |
+| What validates shape? | A JSON Schema, Draft 2020-12, with each kind's parameter schema in a file of its own, pulled in by `$ref` under an `if` on `kind`. | ADR-009. The schema is also the documentation of the format, and a kind's parameters can later come from an agent SPI without changing the master schema's structure. |
 | What does the schema not do? | Anything that needs two parts of the file: instrument references, duplicate ids, whole-tick prices, one setting against another. | JSON Schema cannot express them. A second pass in Java does. |
 | How are all problems found at once? | The second pass runs even when the schema has failed, reading the tree leniently: a node of the wrong type counts as absent. | A misspelt key should not hide an unknown instrument further down. The schema has already reported the wrong type, so the second pass need not. |
 | Unknown keys: ignore or refuse? | Refuse (`additionalProperties: false` throughout). | A misspelt setting silently falling back to its default is the worst failure a configuration format has. It also makes R-10 automatic: blocks not implemented are unknown keys. |
@@ -117,7 +117,7 @@ sequenceDiagram
 ## Open Questions
 
 - **Problems have a path but no line.** Jackson's tree model does not keep source positions. ADR-009 wants file, line, and column for editor integration; that needs a parse that records positions by path.
-- **Per-kind schemas belong with the kinds.** ADR-009 has each kind supply its schema through an `AgentFactory` SPI. Here `simulator-config` knows the four kinds, and so does the `switch` in `ScenarioAgents`. A fifth kind means touching three places.
+- **Per-kind schemas belong with the kinds.** ADR-009 has each kind supply its schema through an `AgentFactory` SPI. Here `simulator-config` knows the six kinds, and so does the `switch` in `ScenarioAgents`. A fifth kind means touching three places.
 - **A schema finding can appear more than once.** An `if`/`then` branch and a `oneOf` can each report the same fault in different words. The loader does not deduplicate.
 - **Scenario names against market sessions.** The fixture hands connectors out in order. A real mapping from population and index to a FIX session is deployment configuration.
 - **`count` above a handful is untested against a market.** The fixture market has three agents. Unit tests build larger populations; no smoke runs one.

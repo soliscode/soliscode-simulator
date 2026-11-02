@@ -333,7 +333,7 @@ Neither run had a price come back off its tick, an inbound message that failed t
 
 The third bundle, `scenarios/treasury-otr/`, asked for by the user on 2026-10-23: the on-the-run U.S. Treasuries on a general interdealer order book, not a particular venue. It needed three things of the simulator, each built here or just before: prices on FIX as the venues send them (T-0086), notional in face value (`price_basis`), and moves correlated along the curve (common factors, F-006 R-12). It needed of the market exact prices to 1/256, notional by price basis, and the Treasury week, which release 0.1.24 brought (the market's T-0288 to T-0291 and T-0294, asked for by the user from the simulator's survey of 2026-10-27).
 
-**What the Treasury market needs, against what the market and the agents can do** (release 0.1.24; unchanged in 0.1.25 but for RFQ, which T-0087 takes up):
+**What the Treasury market needs, against what the market and the agents can do** (release 0.1.24; unchanged in 0.1.25 but for RFQ, which T-0087 builds in the simulator and #116 puts in an off-the-run bundle):
 
 | Treasury market | The market | In Treasury OTR |
 |-----------------|------------|------------------|
@@ -347,7 +347,7 @@ The third bundle, `scenarios/treasury-otr/`, asked for by the user on 2026-10-23
 | Reference data: CUSIP, coupon, maturity, issue date | Its feature 041: a reference block, SecurityList and SecurityDefinition | **Modelled** without CUSIPs, which the table does not know; the agents do not ask for it |
 | Workup after a trade | None (its T-0293) | **Left out** |
 | Roll and switch (spread) trades | None (its T-0031) | **Left out** |
-| Dealer-to-client RFQ | Being redesigned (its T-0292, T-0300) | **Left out**; the simulator reviewed the contract on 2026-10-29 |
+| Dealer-to-client RFQ | Built in release 0.1.25 (its T-0300 to T-0305); two parts outside FIX 4.4 (soliscode/soliscode-market#351), and no dealer invited to an instrument without a dealer list (soliscode/soliscode-market#352), both fixed in 0.1.27 | **Left out** of this on-the-run bundle, whose venues are order books; the simulator's RFQ connector and agents are T-0087, an off-the-run bundle on them #116 |
 | A `PriceType` (423) of 1 on orders, as FIX's fixed-income practice sends | Not read; the price basis is the instrument's | **Left out**: the interdealer venues imply it by the instrument, as here |
 
 **The agents through the day.** They know nothing of the sessions. At the 17:30 close the market cancels every day order, moves each security to `CLOSED` and runs the end of day; the security stays `CLOSED` through the break (`break-state: CLOSED`), refusing every order, until it goes to `CONTINUOUS` at the 18:30 open. The dealers then quote again from the last trade, and the value traders pull the prices back to value.

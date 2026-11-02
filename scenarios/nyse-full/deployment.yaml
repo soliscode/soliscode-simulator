@@ -8,7 +8,7 @@ deployment:
   topology: A
   market:
     launch:
-      release: 0.1.26
+      release: 0.1.27
       ready_timeout: 300s
       # About half a megabyte an instrument for its book, at 2,214 instruments, with room.
       heap: 4g

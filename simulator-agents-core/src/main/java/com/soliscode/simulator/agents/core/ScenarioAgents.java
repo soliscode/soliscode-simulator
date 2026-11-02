@@ -97,6 +97,30 @@ public final class ScenarioAgents {
                 }
                 yield new ValueAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
             }
+            case KindParameters.RfqRequester p -> {
+                final Map<String, RfqRequesterAgent.Parameters> each = new LinkedHashMap<>();
+                for (final String instrument : instruments) {
+                    final KindParameters.RfqRequester.Requesting r = p.instrument(instrument);
+                    each.put(instrument, new RfqRequesterAgent.Parameters(
+                            valueModel(scenario, instrument, r.observationNoiseTicks()), r.orderSize(),
+                            r.maxPosition(), r.maxCostTicks()));
+                }
+                yield new RfqRequesterAgent(id, connector, instruments, rng, new RfqRequesterAgent.Timing(
+                        p.requestRateHz(), p.quoteWaitNanos(), p.quoteGatherNanos(), p.requestTimeoutNanos()), each);
+            }
+            case KindParameters.RfqDealer p -> {
+                final Map<String, RfqDealerAgent.Parameters> each = new LinkedHashMap<>();
+                for (final String instrument : instruments) {
+                    final KindParameters.RfqDealer.Dealing d = p.instrument(instrument);
+                    each.put(instrument, new RfqDealerAgent.Parameters(
+                            valueModel(scenario, instrument, d.observationNoiseTicks()), d.halfSpreadTicks(),
+                            d.referenceSize(), d.inventoryLimit(), d.skewLotSize(), d.skewTicksPerLot(),
+                            d.maxSkewTicks(), d.requoteThresholdTicks()));
+                }
+                yield new RfqDealerAgent(id, connector, instruments, rng, new RfqDealerAgent.Settings(
+                        p.sizePremium(), p.passProbability(), p.responseTimeNanos(), p.learningRate(),
+                        p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos()), each);
+            }
             case KindParameters.Noise p -> {
                 // A noise agent trades one instrument; a population's instruments are dealt out in turn.
                 final String instrument = instruments.get(index % instruments.size());
@@ -110,6 +134,14 @@ public final class ScenarioAgents {
                                 orders.orderSize(), orders.limitPriceTicks(), subscription);
             }
         };
+    }
+
+    /** The instrument's process as an agent of a value-reading kind knows it, with its own noise. */
+    private static ValueModel valueModel(final Scenario scenario, final String instrument, final double noiseTicks) {
+        final FundamentalSpec process = Objects.requireNonNull(scenario.instrument(instrument).fundamental(),
+                "fundamental");
+        return new ValueModel(process.meanTicks(), process.reversionPerSecond(), process.volatilityTicks(),
+                noiseTicks);
     }
 
     /** Supplies the connector for each agent a scenario asks for. */

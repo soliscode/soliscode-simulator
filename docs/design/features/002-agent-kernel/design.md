@@ -44,6 +44,8 @@ public abstract class Agent {
     public void onExecutionReport(ExecutionReportEvent e) { }
     public void onSessionState(SessionStateEvent e) { }
     public void onMarketEvent(MarketEvent e) { }
+    public void onRfq(RfqEvent e) { }                       // T-0087
+    public void onBusinessReject(BusinessRejectEvent e) { } // T-0087
     public void onPrivateSignal(PrivateSignal s) { }
     public void onControl(ControlEvent e) { }
     public void onStop(StopContext ctx) { }
@@ -61,7 +63,8 @@ Event hierarchy (sealed, in `simulator-agent-api`):
 public sealed interface Event
         permits WakeupEvent, MarketDataEvent, ExecutionReportEvent,
                 SessionStateEvent, MarketEvent, PrivateSignal,
-                ControlEvent, StopEvent, TradingStatusEvent {   // and the others listed in Event.java
+                ControlEvent, StopEvent, TradingStatusEvent,
+                RfqEvent, BusinessRejectEvent {   // and the others listed in Event.java; RfqEvent is sealed, five records (T-0087)
     long deliveredAt();   // simulated time of mailbox arrival
     boolean isMustDeliver();
 }
@@ -143,6 +146,8 @@ final void accept(Event e) {
         case SessionStateEvent s -> onSessionState(s);
         case TradingStatusEvent ts -> onTradingStatus(ts);   // T-0088
         case MarketEvent me -> onMarketEvent(me);
+        case RfqEvent q -> onRfq(q);                         // T-0087
+        case BusinessRejectEvent b -> onBusinessReject(b);   // T-0087
         case PrivateSignal ps -> onPrivateSignal(ps);
         case ControlEvent c -> onControl(c);
         case StopEvent st -> onStop(StopContext.from(st));

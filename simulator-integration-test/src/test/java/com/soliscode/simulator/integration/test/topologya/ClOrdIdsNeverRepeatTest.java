@@ -27,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
@@ -37,7 +38,11 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 import com.soliscode.simulator.app.ArtioMarketLink;
@@ -267,6 +272,36 @@ final class ClOrdIdsNeverRepeatTest {
         @Override
         public void subscribe(final MarketDataSubscriptionRequest request) {
             connector.subscribe(request);
+        }
+
+        @Override
+        public QuoteReqId requestQuote(final RfqRequest request) {
+            return connector.requestQuote(request);
+        }
+
+        @Override
+        public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
+            return connector.acceptQuote(acceptance);
+        }
+
+        @Override
+        public void passQuote(final QuoteId quote, final String instrument) {
+            connector.passQuote(quote, instrument);
+        }
+
+        @Override
+        public QuoteId sendQuote(final DealerQuote quote) {
+            return connector.sendQuote(quote);
+        }
+
+        @Override
+        public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
+            connector.withdrawQuote(request, quote, instrument);
+        }
+
+        @Override
+        public void declineRequest(final QuoteReqId request, final String instrument) {
+            connector.declineRequest(request, instrument);
         }
 
         @Override

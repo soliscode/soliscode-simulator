@@ -24,7 +24,7 @@ An agent can be announced before it is registered (`AgentKernel.expect`), as a r
 
 ### R-04 — A full best-effort lane drops its oldest event, a must-deliver event is never dropped
 
-The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `TradingStatusEvent` (T-0088), `ControlEvent`, `MarketEvent`, `PrivateSignal`, and `StopEvent`. The *best-effort* lane takes `MarketDataEvent` and `WakeupEvent`.
+The mailbox has two lanes. The *must-deliver* lane takes `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `TradingStatusEvent` (T-0088), the five `RfqEvent`s and `BusinessRejectEvent` (T-0087), `ControlEvent`, `MarketEvent`, `PrivateSignal`, and `StopEvent`. The *best-effort* lane takes `MarketDataEvent` and `WakeupEvent`.
 
 - **Best-effort.** The lane is bounded (default 1024). When it is full, the oldest unread event in it is discarded and a per-agent overflow counter increments.
 - **Must-deliver.** An event is never dropped to make room, and its producer is never made to wait. The lane has a nominal capacity (default 1024) and grows past it as it must. The first time an agent's backlog passes the nominal capacity a warning is logged, once per agent. The largest backlog an agent has had is kept.
@@ -48,7 +48,7 @@ A `TradingAgent` also refuses to send a new order or a replace once it is stoppi
 
 ### R-06 — Thirteen overridable handlers; default implementations are no-ops
 
-The `Agent` abstract class exposes thirteen `onX` handlers: the ten of ADR-004 and ADR-006 (`onInit`, `onStart`, `onWakeup`, `onMarketData`, `onExecutionReport`, `onSessionState`, `onMarketEvent`, `onPrivateSignal`, `onControl`, `onStop`), two added with the connector's cancel, replace, and subscription work, `onOrderCancelReject` (F-003 R-12) and `onMarketDataSubscriptionFailed` (F-003 R-14), and `onTradingStatus`, added with the market's trading status (F-003 R-22, T-0088). Each default implementation is empty (no-op) so a minimal agent overrides only what it needs.
+The `Agent` abstract class exposes fifteen `onX` handlers: the ten of ADR-004 and ADR-006 (`onInit`, `onStart`, `onWakeup`, `onMarketData`, `onExecutionReport`, `onSessionState`, `onMarketEvent`, `onPrivateSignal`, `onControl`, `onStop`), two added with the connector's cancel, replace, and subscription work, `onOrderCancelReject` (F-003 R-12) and `onMarketDataSubscriptionFailed` (F-003 R-14), `onTradingStatus`, added with the market's trading status (F-003 R-22, T-0088), and `onRfq` and `onBusinessReject`, added with RFQ (F-003 R-23, T-0087). Each default implementation is empty (no-op) so a minimal agent overrides only what it needs.
 
 ### R-07 — Must-deliver events are handled first; within a lane, in arrival order
 

@@ -29,7 +29,7 @@ flowchart LR
 | Market | The system under test. An external FIX 4.4 acceptor with an order-entry port and a market-data port. | Outside this repository |
 | Instrument | Something that trades, identified by a symbol. May have a fundamental value process. | `Scenario.InstrumentSpec` |
 | Agent | One simulated trader. Reacts to events through handlers and acts through its connector. | `Agent`, `TradingAgent` |
-| Agent kind | A class of agent with one strategy: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. | `simulator-agents-core` |
+| Agent kind | A class of agent with one strategy: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, `RfqRequesterAgent`, `RfqDealerAgent` (T-0087). | `simulator-agents-core` |
 | Population | A number of agents of one kind on the same settings, trading the same instruments. | `Scenario.PopulationSpec` |
 | Market connector | An agent's only route to the market. Sends orders and subscriptions, delivers what comes back. | `MarketConnector`, `ArtioMarketConnector` |
 | Session | One FIX session between an agent and the market. An agent has two (split mode) or one (shared mode). | `simulator-connector` |
@@ -88,6 +88,8 @@ Every delivery to an agent is an `Event`. The kernel routes each event type to o
 | `MarketDataSubscriptionFailedEvent` | `onMarketDataSubscriptionFailed` | must-deliver | Connector | A subscription is not in effect and the connector has stopped trying. Reason `REJECTED` or `NO_MARKET_DATA`. |
 | `SessionStateEvent` | `onSessionState` | must-deliver | Connector | The connector's aggregate state changed. Carries the new state's name as text. |
 | `TradingStatusEvent` | `onTradingStatus` | must-deliver | Connector, from FIX `SecurityStatus` (35=f), for a subscribed instrument, once a change (T-0088) | The market's trading status of an instrument: 326 and 625, read by FIX 4.4's meaning into a phase. |
+| `QuoteRequestEvent`, `QuoteEvent`, `QuoteStatusEvent`, `QuoteRequestRejectEvent`, `QuoteResponseEvent` (the sealed `RfqEvent`) | `onRfq` | must-deliver | Connector, from FIX 35=R, 35=S, 35=AI, 35=AG, 35=AJ (T-0087) | RFQ: an invitation to quote, a quote shown, a status of a quote or a request, a request refused, a dealer told an outcome. [F-003](../features/003-market-connector/requirements.md) R-23 |
+| `BusinessRejectEvent` | `onBusinessReject` | must-deliver | Connector, from FIX `BusinessMessageReject` (35=j) (T-0087) | The market refused a message of the agent's at the business level. |
 | `PrivateSignal` | `onPrivateSignal` | must-deliver | Fundamental engine | A private observation for this agent only. The one category in use is `FUNDAMENTAL_OBSERVATION`. |
 | `WakeupEvent` | `onWakeup` | best-effort | Kernel scheduler | A wakeup the agent asked for has come due. Carries the tag the agent supplied. |
 | `StopEvent` | `onStop` | must-deliver | Kernel | The agent is being stopped. Carries a reason: `scenario-end` from a run, `failed` when the kernel fails the agent. |

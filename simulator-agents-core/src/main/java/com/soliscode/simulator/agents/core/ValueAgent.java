@@ -39,14 +39,9 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  */
 public class ValueAgent extends LiquidityTakerAgent {
 
-    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
-
     private final Parameters[] parameters;
     private final int marketDataDepth;
-    private final double[] estimate;
-    private final double[] variance;
-    private final long[] observedAt;
-    private final long[] observations;
+    private final ValueEstimates values;
     private long ordersSent;
 
     /** A value trader in one instrument. */
@@ -84,33 +79,29 @@ public class ValueAgent extends LiquidityTakerAgent {
         this.parameters = perInstrument("ValueAgent", instrumentsArg, parametersByInstrument)
                 .toArray(Parameters[]::new);
         final int n = parameters.length;
-        this.estimate = new double[n];
-        this.variance = new double[n];
-        this.observedAt = new long[n];
-        this.observations = new long[n];
+        final ValueModel[] models = new ValueModel[n];
         int depth = 0;
         for (int i = 0; i < n; i++) {
-            // Before any observation the agent knows only the process: its mean, and its long-run spread.
-            estimate[i] = parameters[i].mean();
-            variance[i] = parameters[i].stationaryVariance();
+            models[i] = parameters[i].model();
             depth = Math.max(depth, parameters[i].marketDataDepth());
         }
+        this.values = new ValueEstimates(models);
         this.marketDataDepth = depth;
     }
 
     /** The agent's current estimate of the instrument's fundamental value, in ticks. */
     public final double estimate(final int instrument) {
-        return estimate[instrument];
+        return values.estimate(instrument);
     }
 
     /** Standard deviation of the agent's uncertainty about its estimate, in ticks. */
     public final double uncertainty(final int instrument) {
-        return Math.sqrt(variance[instrument]);
+        return values.uncertainty(instrument);
     }
 
     /** Number of observations of the instrument the agent has received. */
     public final long observations(final int instrument) {
-        return observations[instrument];
+        return values.observations(instrument);
     }
 
     /** Number of orders the agent has sent. */
@@ -131,7 +122,7 @@ public class ValueAgent extends LiquidityTakerAgent {
         }
         final int instrument = indexOf(signal.instrument());
         if (instrument >= 0) {
-            observe(instrument, signal.value(), signal.deliveredAt());
+            values.observe(instrument, signal.value(), signal.deliveredAt());
         }
     }
 
@@ -140,7 +131,7 @@ public class ValueAgent extends LiquidityTakerAgent {
         // The next arrival is scheduled whatever this one does; see MarketMakerAgent.onWakeup.
         try {
             for (int i = 0; i < instrumentCount(); i++) {
-                if (observations[i] > 0L) {
+                if (values.observations(i) > 0L) {
                     act(i);
                 }
             }
@@ -149,50 +140,12 @@ public class ValueAgent extends LiquidityTakerAgent {
         }
     }
 
-    /** One Kalman step: carry the belief forward to the observation's time, then take the observation in. */
-    private void observe(final int instrument, final double observed, final long atNanos) {
-        if (observations[instrument] > 0L) {
-            predict(instrument, (atNanos - observedAt[instrument]) / NANOS_PER_SECOND);
-        }
-        final double noise = parameters[instrument].observationNoise();
-        final double noiseVariance = noise * noise;
-        final double prior = variance[instrument];
-        if (prior + noiseVariance == 0.0) {
-            // Certain already and observing exactly: the two agree, or the observation wins.
-            estimate[instrument] = observed;
-        } else {
-            final double gain = prior / (prior + noiseVariance);
-            estimate[instrument] += gain * (observed - estimate[instrument]);
-            variance[instrument] = (1.0 - gain) * prior;
-        }
-        observedAt[instrument] = atNanos;
-        observations[instrument]++;
-    }
-
-    /** What the process does to a belief left alone for {@code seconds}: reversion to the mean, growing doubt. */
-    private void predict(final int instrument, final double seconds) {
-        if (seconds <= 0.0) {
-            return;
-        }
-        final Parameters p = parameters[instrument];
-        final double k = p.reversionPerSecond();
-        final double sigmaSquared = p.volatility() * p.volatility();
-        if (k == 0.0) {
-            variance[instrument] += sigmaSquared * seconds;
-            return;
-        }
-        final double decay = Math.exp(-k * seconds);
-        estimate[instrument] = p.mean() + (estimate[instrument] - p.mean()) * decay;
-        variance[instrument] = variance[instrument] * decay * decay
-                + sigmaSquared * (1.0 - decay * decay) / (2.0 * k);
-    }
-
     private void act(final int instrument) {
         if (connector().state() != MarketConnectorState.READY) {
             return;
         }
         final Parameters p = parameters[instrument];
-        final double value = estimate[instrument];
+        final double value = values.estimate(instrument);
         final long ask = bestAsk(instrument);
         final long bid = bestBid(instrument);
         final Side side;
@@ -239,9 +192,6 @@ public class ValueAgent extends LiquidityTakerAgent {
             long maxPosition,
             int marketDataDepth) {
 
-        /** Prior variance standing in for "no idea" when the process has no stationary spread. */
-        private static final double DIFFUSE_VARIANCE = 1.0e12;
-
         public Parameters {
             if (!(reversionPerSecond >= 0.0) || !(volatility >= 0.0) || !(observationNoise >= 0.0)
                     || !(thresholdTicks >= 0.0)) {
@@ -260,11 +210,9 @@ public class ValueAgent extends LiquidityTakerAgent {
             }
         }
 
-        /** Long-run variance of the process: what the agent assumes before it has observed anything. */
-        double stationaryVariance() {
-            return reversionPerSecond == 0.0
-                    ? DIFFUSE_VARIANCE
-                    : volatility * volatility / (2.0 * reversionPerSecond);
+        /** The process and noise the agent's filter assumes (T-0087: {@link ValueEstimates}). */
+        ValueModel model() {
+            return new ValueModel(mean, reversionPerSecond, volatility, observationNoise);
         }
     }
 }

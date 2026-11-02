@@ -9,8 +9,8 @@ The `MarketConnector` is a per-agent facade over an Artio `Session` (or pair of 
 **In scope:**
 - The `MarketConnector` interface and the `ArtioMarketConnector` implementation
 - The connector's aggregate state machine and `MarketConnectorState` enum
-- Outbound `NewOrderSingle`, `OrderCancelRequest`, `OrderCancelReplaceRequest`, `MarketDataRequest`, `SecurityStatusRequest` (T-0088) encoders
-- Inbound `ExecutionReport`, `OrderCancelReject`, `MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh`, `SecurityStatus` (T-0088) decoders → kernel enqueue
+- Outbound `NewOrderSingle`, `OrderCancelRequest`, `OrderCancelReplaceRequest`, `MarketDataRequest`, `SecurityStatusRequest` (T-0088) encoders, and RFQ's `QuoteRequest`, `Quote`, `QuoteCancel`, `QuoteRequestReject` and `QuoteResponse` (T-0087)
+- Inbound `ExecutionReport`, `OrderCancelReject`, `MarketDataIncrementalRefresh`, `MarketDataSnapshotFullRefresh`, `SecurityStatus` (T-0088) decoders, and RFQ's `QuoteRequest`, `Quote`, `QuoteStatusReport`, `QuoteRequestReject`, `QuoteResponse` and `BusinessMessageReject` (T-0087) → kernel enqueue
 - Session lifecycle (logon, logout, disconnect, reconnect-with-backoff)
 - Split-session mode (default) and shared-session mode
 
@@ -134,6 +134,44 @@ After a subscription is sent, `requestTradingStatus` sends one `SecurityStatusRe
 Why one source session: against the market project's venue, which sends each status on both sessions, the integration test saw `CALL, TRADING, CALL, TRADING` about one run in two: the market-data session's copies came after the order-entry session's newer status. Dropping a status equal to the last told cannot catch that; taking one session's sequence can.
 
 The phase an agent acts on is the event's (`TradingStatusEvent.phase()`), read by FIX 4.4's meaning of 326 in the agent API, so that it is the same for any market.
+
+#### RFQ
+
+Built by T-0087 (R-23). The connector carries RFQ in both directions and holds no RFQ state of its own: like orders, what has been asked and quoted is the agent's.
+
+**Outbound.** Six `MarketConnector` methods, each `ensureReady`, take an id from `ClOrdIdSource` where the message has one of its own, build a `FixOutboundMessage` and send it on the order-entry session through `sendOrderEntry`, so the lock rule (L-8), back-pressure and transport failure are handled exactly as for an order:
+
+| Method | Message | Returns |
+|--------|---------|---------|
+| `requestQuote(RfqRequest)` | 35=R: `QuoteReqID` new, `NoRelatedSym`=1 with `Symbol`, `Side`, `OrderQty` and `TransactTime` (FIX 4.4 puts the time in the entry) | the `QuoteReqId` |
+| `acceptQuote(QuoteAcceptance)` | 35=AJ: `QuoteRespID` new, the market's `QuoteID`, `QuoteRespType` 1, `Side`, `OrderQty`, `Symbol`; `TransactTime` | the `QuoteRespID` as a `ClOrdId`, the id the fill will carry as `ClOrdID` |
+| `passQuote(QuoteId, instrument)` | 35=AJ: `QuoteRespID` new, the market's `QuoteID` of a quote shown, `QuoteRespType` 6, `Symbol`; `TransactTime` | nothing |
+| `sendQuote(DealerQuote)` | 35=S: the market's `QuoteReqID`, `QuoteID` new, `Symbol`, `QuoteType` 1, and `OfferPx`/`OfferSize` when the requester buys or `BidPx`/`BidSize` when it sells; `TransactTime` | the `QuoteId`, which the fill will carry as `ClOrdID` |
+| `withdrawQuote(QuoteReqId, QuoteId, instrument)` | 35=Z: `QuoteReqID`, `QuoteID`, `QuoteCancelType` 1 (Cancel for Symbol), and one `NoQuoteEntries` entry with the `Symbol`, as FIX 4.4 has a cancel for a symbol; the market project's contract names the quote by `QuoteID` | nothing |
+| `declineRequest(QuoteReqId, instrument)` | 35=AG: `QuoteReqID`, `QuoteRequestRejectReason` 10, `NoRelatedSym`=1 with `Symbol` | nothing |
+
+No `QuoteResponse` carries a `QuoteReqID`: FIX 4.4's has none (R-23; the market project's venue required one through release 0.1.26, soliscode/soliscode-market#351).
+
+`FixOutboundMessage` gains `QuoteRequest`, `QuoteResponse`, `Quote`, `QuoteCancel` and `QuoteRequestReject`, and `ArtioSessionSender.encode` an encoder and a `populate` method for each, pre-allocated as the others are. Prices go through `PriceGrid`, so a quote for an instrument without a tick throws `UnpricedException` before anything is sent. `QuoteReqId` and `QuoteId` are records in `simulator-agent-api` holding the id as text, non-empty, as `ClOrdId` is. A dealer's revision is another `sendQuote` for the same `QuoteReqID`: it gets a new `QuoteID`, as the contract requires.
+
+Why one id source: the contract has one id space per session across ClOrdIDs, the dealer's QuoteIDs and the requester's QuoteRespIDs, and refuses an id that repeats any of them. `ClOrdIdSource` already guarantees ids that never repeat for the process and sort in order (R-19), so taking every RFQ id from it meets the rule without a second source to keep apart. `QuoteReqID`s are outside that space at the market but are taken from it too; it costs nothing and keeps the session's ids distinct in the logs.
+
+**Inbound.** `ArtioInboundSessionHandler.isApplicationMessage` adds 35=R, S, AI, AG, AJ and j, so each goes through the header check, `messageInfo.isValid()` and `InboundSequence.take` before it is decoded (R-20), as a fill does. Each is decoded with its generated decoder, reset first, into its event, and handed to the connector's matching `on…` method, which enqueues it for the agent; the connector filters nothing. A field the agent needs missing (those api-contracts 2.10b marks required, R-23), a 35=S with neither price, or a value the event cannot hold, throws inside the existing `catch`, which counts the failure and logs the raw message.
+
+| In | Event | Fields |
+|----|-------|--------|
+| 35=R | `QuoteRequestEvent` | the market's `QuoteReqId`; from the first `NoRelatedSym` entry, `instrument`, `side` (nullable: two-way), `quantity` (0 when hidden), `tradeable` (`QuoteType` absent or 1), `expireTime` (nullable, the market's `Instant`) |
+| 35=S | `QuoteEvent` | the agent's `QuoteReqId`, the market's `QuoteId`, `instrument`, `bidPriceTicks`, `bidSize`, `offerPriceTicks`, `offerSize` (`NO_PRICE` and 0 where absent), `tradeable`, `validUntil` (nullable) |
+| 35=AI | `QuoteStatusEvent` | `QuoteReqId` (nullable), `QuoteId` (nullable: FIX 4.4 requires it, the market project's venue leaves it off to speak of the whole request, read leniently, R-23), `instrument` (nullable), `status` (`QuoteStatus` 297, by name or `OTHER` with `statusCode()`), `text` (nullable) |
+| 35=AG | `QuoteRequestRejectEvent` | `QuoteReqId`, `instrument` (nullable), `reason` (658, 0 when absent), `text` |
+| 35=AJ | `QuoteResponseEvent` | the dealer's `QuoteId` (nullable: a dealer invited and not yet quoting is told too), `instrument` (nullable), `responseType` (694 by name, or `OTHER`), `priceTicks` (`NO_PRICE` where absent), `text`. 131, not FIX 4.4's here, is not read |
+| 35=j | `BusinessRejectEvent` | `refMsgType` (372), `refId` (379, nullable), `reason` (380), `text` |
+
+The five RFQ events implement a sealed `RfqEvent`, itself permitted by `Event`, and the agent receives them through one handler, `Agent.onRfq(RfqEvent)`, so an agent that does no RFQ has nothing to add; `BusinessRejectEvent` has its own handler, `onBusinessReject`, since a market may send it for any message. All are must-deliver (constitution Q-5).
+
+**Execution reports.** `toEvent` reads `OrdType` (40) when present, and sets `previouslyQuoted` when it is `D`; a market that leaves `OrdType` off is still followed, as the agents know their own RFQ ids (F-005 R-15). `ExecutionReportEvent` gains the field, last; its constructor without it, kept for the many places that make an order's report, sets it false. The fill tally, the market tape and the integration tests' ledger, which already see every execution report, therefore count RFQ trades with no change: a requester's fill is a buy or a sell like any other, and so is the dealer's.
+
+**Times.** The market's `ExpireTime` and `ValidUntilTime` are passed on as `Instant`s on the market's clock, for information: the agents decide by simulated time (their own waits, F-005 R-16, R-17), and nothing converts the market's clock back into simulated time. A market that a bundle launches runs its clock at the scenario's rate (F-010), so its windows and the agents' waits are in the same seconds; against a market on the wall clock, an accelerated run's waits are shorter in the market's time by the rate.
 
 Session-state callbacks (`onSessionConnected`, `onSessionDisconnected`, `onSessionLogon`, etc.) update the connector's aggregate `state` (an `AtomicReference<MarketConnectorState>`) and enqueue a `SessionStateEvent`.
 

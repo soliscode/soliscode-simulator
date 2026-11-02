@@ -9,6 +9,7 @@ import com.soliscode.simulator.agent.api.KernelHandle;
 final class FakeKernel implements KernelHandle {
 
     private final List<Long> wakeupDelays = new ArrayList<>();
+    private final List<String> wakeupTags = new ArrayList<>();
     private long now;
 
     @Override
@@ -19,6 +20,7 @@ final class FakeKernel implements KernelHandle {
     @Override
     public void scheduleWakeup(final long delayNanos, final String reasonTag) {
         wakeupDelays.add(delayNanos);
+        wakeupTags.add(reasonTag);
     }
 
     void advanceSeconds(final double seconds) {
@@ -27,5 +29,10 @@ final class FakeKernel implements KernelHandle {
 
     List<Long> wakeupDelays() {
         return List.copyOf(wakeupDelays);
+    }
+
+    /** The tags of the wakeups asked for, in order. */
+    List<String> wakeupTags() {
+        return List.copyOf(wakeupTags);
     }
 }

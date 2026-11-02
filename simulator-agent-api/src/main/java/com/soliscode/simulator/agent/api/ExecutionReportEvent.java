@@ -23,6 +23,8 @@ import org.jspecify.annotations.Nullable;
  * @param lastQty        last-fill quantity (FIX tag-32); 0 for non-fill reports
  * @param lastPriceTicks last-fill price in ticks (FIX tag-31); 0 for non-fill reports
  * @param text           optional FIX tag-58 free-form text
+ * @param previouslyQuoted whether {@code OrdType} (40) was {@code D}, Previously Quoted: an RFQ trade or a
+ *                       refused acceptance (T-0087, F-003 R-23)
  */
 public record ExecutionReportEvent(
         long deliveredAt,
@@ -35,8 +37,19 @@ public record ExecutionReportEvent(
         long cumQty,
         long lastQty,
         long lastPriceTicks,
-        @Nullable String text
+        @Nullable String text,
+        boolean previouslyQuoted
 ) implements Event {
+
+    /** An order's report: not {@link #previouslyQuoted()}. */
+    public ExecutionReportEvent(final long deliveredAtArg, final ClOrdId clOrdIdArg,
+                                final @Nullable ClOrdId origClOrdIdArg, final String instrumentArg,
+                                final Side sideArg, final ExecType execTypeArg, final long leavesQtyArg,
+                                final long cumQtyArg, final long lastQtyArg, final long lastPriceTicksArg,
+                                final @Nullable String textArg) {
+        this(deliveredAtArg, clOrdIdArg, origClOrdIdArg, instrumentArg, sideArg, execTypeArg, leavesQtyArg,
+                cumQtyArg, lastQtyArg, lastPriceTicksArg, textArg, false);
+    }
 
     @Override
     public boolean isMustDeliver() {

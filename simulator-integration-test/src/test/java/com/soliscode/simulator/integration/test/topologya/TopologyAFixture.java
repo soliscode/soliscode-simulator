@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
@@ -73,6 +74,8 @@ final class TopologyAFixture implements AutoCloseable {
     static final String NICKEL_INSTRUMENT = "NICKEL";
     /** The fixture YAML's instrument on a tick of 1/256. */
     static final String BOND_INSTRUMENT = "BOND";
+    /** The fixture YAML's security traded by RFQ alone, on a tick of 1/256 (T-0087). */
+    static final String RFQ_INSTRUMENT = "UST10Y";
     /**
      * Each instrument's tick, as the fixture YAML gives the market, by which the fixture's connectors
      * send and read prices as decimals (T-0086), unless a test's bootstrap configuration gives its own.
@@ -81,7 +84,8 @@ final class TopologyAFixture implements AutoCloseable {
             INSTRUMENT, new BigDecimal("0.01"),
             SECOND_INSTRUMENT, new BigDecimal("0.01"),
             NICKEL_INSTRUMENT, new BigDecimal("0.05"),
-            BOND_INSTRUMENT, new BigDecimal("0.00390625")));
+            BOND_INSTRUMENT, new BigDecimal("0.00390625"),
+            RFQ_INSTRUMENT, new BigDecimal("0.00390625")));
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
     /// What the embedded market's clock reads when the market starts: a Monday, mid-session
@@ -106,6 +110,8 @@ final class TopologyAFixture implements AutoCloseable {
     @Nullable private ArtioMarketConnector connector1;
     @Nullable private ArtioMarketConnector connector2;
     @Nullable private ArtioMarketConnector connector3;
+    /** Agents 4 and up, by number: the RFQ tests' sessions in application-topology-a.yml (T-0087). */
+    private final Map<Integer, ArtioMarketConnector> more = new TreeMap<>();
     private final FillLedger ledger;
     /** What connectors and observations deliver to: the ledger, or something a test put in front of it. */
     private volatile MailboxSink front;
@@ -290,12 +296,27 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
+     * Agent {@code n}'s connector, {@code SIM_AGENTn}, opened and brought to
+     * {@code READY} on first use. Agents 1 to 3 are the fixture YAML's;
+     * the three beyond are there for the RFQ tests (T-0087).
+     */
+    ArtioMarketConnector connector(final int n) {
+        return switch (n) {
+            case 1 -> connector1();
+            case 2 -> connector2();
+            case 3 -> connector3();
+            default -> more.computeIfAbsent(n, k -> openConnector("SIM_AGENT" + k));
+        };
+    }
+
+    /**
      * Load a scenario from this module's test resources and assemble it
      * on the fixture: its fundamental engine on the fixture's clock and
      * mailboxes, and its agents on the fixture's connectors. The first
      * agent in the file gets {@code SIM_AGENT1}'s connector, the second
-     * {@code SIM_AGENT2}'s, the third {@code SIM_AGENT3}'s; the fixture
-     * market knows no more than three. Nothing is registered or started.
+     * {@code SIM_AGENT2}'s, the third {@code SIM_AGENT3}'s, and so on; the
+     * fixture market knows six, three of them for the RFQ tests (T-0087).
+     * Nothing is registered or started.
      *
      * @param resource classpath name of the scenario file, e.g.
      *                 {@code scenarios/price-discovery.yaml}
@@ -312,13 +333,7 @@ final class TopologyAFixture implements AutoCloseable {
         }
         final int[] next = {0};
         return LocalScenario.assemble(ScenarioLoader.parse(resource, yaml), clock(), front,
-                (population, index) -> switch (next[0]++) {
-                    case 0 -> connector1();
-                    case 1 -> connector2();
-                    case 2 -> connector3();
-                    default -> throw new IllegalStateException(
-                            "the Topology A fixture has three agents; " + resource + " asks for more");
-                });
+                (population, index) -> connector(++next[0]));
     }
 
     /**
@@ -510,6 +525,9 @@ final class TopologyAFixture implements AutoCloseable {
         final ArtioMarketConnector c3 = connector3;
         if (c3 != null) {
             closeQuietly("connector3 disconnect", c3::disconnect);
+        }
+        for (final Map.Entry<Integer, ArtioMarketConnector> c : more.entrySet()) {
+            closeQuietly("connector" + c.getKey() + " disconnect", c.getValue()::disconnect);
         }
         // Each connector has sent its Logouts; let the market answer them before it is closed.
         closeQuietly("await logouts", () -> {

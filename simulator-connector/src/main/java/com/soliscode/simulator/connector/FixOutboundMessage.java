@@ -6,6 +6,8 @@ import org.jspecify.annotations.Nullable;
 
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 
@@ -24,7 +26,12 @@ public sealed interface FixOutboundMessage
                 FixOutboundMessage.OrderCancel,
                 FixOutboundMessage.OrderCancelReplaceRequest,
                 FixOutboundMessage.MarketDataRequest,
-                FixOutboundMessage.SecurityStatusRequest {
+                FixOutboundMessage.SecurityStatusRequest,
+                FixOutboundMessage.QuoteRequest,
+                FixOutboundMessage.QuoteResponse,
+                FixOutboundMessage.Quote,
+                FixOutboundMessage.QuoteCancel,
+                FixOutboundMessage.QuoteRequestReject {
 
     record NewOrder(
             ClOrdId clOrdId,
@@ -83,6 +90,35 @@ public sealed interface FixOutboundMessage
      */
     record SecurityStatusRequest(String securityStatusReqId, String instrument, SubscriptionType subscriptionType)
             implements FixOutboundMessage { }
+
+    /** A requester's request for quotes (35=R, T-0087): one instrument, one side, a whole quantity. */
+    record QuoteRequest(QuoteReqId request, String instrument, Side side, long quantity)
+            implements FixOutboundMessage { }
+
+    /**
+     * A requester's answer to a quote shown (35=AJ, T-0087), naming the
+     * market's quote: {@code QuoteRespType} 1 accepts it, with the side
+     * and quantity; 6 passes on it, with neither. FIX 4.4's {@code
+     * QuoteResponse} has no {@code QuoteReqID}, and none is written.
+     */
+    record QuoteResponse(String quoteRespId, QuoteId quote, int responseType, String instrument,
+                         @Nullable Side side, long quantity) implements FixOutboundMessage {
+
+        /** FIX {@code QuoteRespType} 1, Hit/Lift. */
+        static final int HIT_LIFT = 1;
+        /** FIX {@code QuoteRespType} 6, Pass. */
+        static final int PASS = 6;
+    }
+
+    /** A dealer's quote, or revision, on the side the requester can trade on (35=S, T-0087). */
+    record Quote(QuoteReqId request, QuoteId quote, String instrument, Side requesterSide, long priceTicks,
+                 long quantity) implements FixOutboundMessage { }
+
+    /** A dealer's withdrawal of one quote (35=Z, {@code QuoteCancelType} 1, Cancel for Symbol, T-0087). */
+    record QuoteCancel(QuoteReqId request, QuoteId quote, String instrument) implements FixOutboundMessage { }
+
+    /** A dealer declining an invitation (35=AG, {@code QuoteRequestRejectReason} 10, Pass, T-0087). */
+    record QuoteRequestReject(QuoteReqId request, String instrument) implements FixOutboundMessage { }
 
     enum SubscriptionType {
         /** FIX {@code SubscriptionRequestType=1} — subscribe. */

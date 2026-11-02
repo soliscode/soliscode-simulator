@@ -1,5 +1,6 @@
 package com.soliscode.simulator.connector;
 
+import java.time.Instant;
 import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 
@@ -8,24 +9,42 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteEvent;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteRequestEvent;
+import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteResponseEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TradingStatusEvent;
+import com.soliscode.simulator.connector.codec.OrdType;
+import com.soliscode.simulator.connector.codec.decoder.BusinessMessageRejectDecoder;
 import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
 import com.soliscode.simulator.connector.codec.decoder.HeaderDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteRequestDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteRequestRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteResponseDecoder;
+import com.soliscode.simulator.connector.codec.decoder.QuoteStatusReportDecoder;
 import com.soliscode.simulator.connector.codec.decoder.SecurityStatusDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
+import uk.co.real_logic.artio.dictionary.generation.CodecUtil;
 import uk.co.real_logic.artio.fields.DecimalFloat;
+import uk.co.real_logic.artio.fields.UtcTimestampDecoder;
 import uk.co.real_logic.artio.library.OnMessageInfo;
 import uk.co.real_logic.artio.library.SessionHandler;
 import uk.co.real_logic.artio.messages.DisconnectReason;
@@ -72,6 +91,13 @@ import uk.co.real_logic.artio.util.MutableAsciiBuffer;
 final class ArtioInboundSessionHandler implements SessionHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
+    /** FIX {@code QuoteType} 1, Tradeable. */
+    private static final int QUOTE_TYPE_TRADEABLE = 1;
+    /** FIX {@code OrdType} D, Previously Quoted: an RFQ report (T-0087). */
+    private static final char PREVIOUSLY_QUOTED = OrdType.PREVIOUSLY_QUOTED.representation();
+    private static final UtcTimestampDecoder TIMESTAMPS = new UtcTimestampDecoder(false);
+    /** What Artio's decoders hold for an int field the message did not carry. */
+    private static final int MISSING_INT = CodecUtil.MISSING_INT;
 
     private static final char SOH = '\u0001';
     private static final int BYTE_MASK = 0xFF;
@@ -92,6 +118,12 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final OrderCancelRejectDecoder cancelRejectDecoder = new OrderCancelRejectDecoder();
     private final MarketDataRequestRejectDecoder mdRejectDecoder = new MarketDataRequestRejectDecoder();
     private final SecurityStatusDecoder securityStatusDecoder = new SecurityStatusDecoder();
+    private final QuoteRequestDecoder quoteRequestDecoder = new QuoteRequestDecoder();
+    private final QuoteDecoder quoteDecoder = new QuoteDecoder();
+    private final QuoteStatusReportDecoder quoteStatusDecoder = new QuoteStatusReportDecoder();
+    private final QuoteRequestRejectDecoder quoteRequestRejectDecoder = new QuoteRequestRejectDecoder();
+    private final QuoteResponseDecoder quoteResponseDecoder = new QuoteResponseDecoder();
+    private final BusinessMessageRejectDecoder businessRejectDecoder = new BusinessMessageRejectDecoder();
     private final InboundMarketDataDecoder mdDecoder;
     private final PriceGrid prices;
     private final PriceGrid.OffTickListener offTick;
@@ -180,6 +212,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         } else if (messageType == SECURITY_STATUS_MSG_TYPE) {
             // Resent ones too, which the session missed: in order, the last is where the instrument stands.
             onSecurityStatus(buffer, offset, length, session);
+        } else {
+            // An RFQ message or a business reject (T-0087, R-23): isApplicationMessage admits nothing else.
+            onRfqMessage(messageType, buffer, offset, length, session);
         }
         return Action.CONTINUE;
     }
@@ -187,7 +222,186 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static boolean isApplicationMessage(final long messageType) {
         return messageType == EXECUTION_REPORT_MSG_TYPE || messageType == ORDER_CANCEL_REJECT_MSG_TYPE
                 || messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE
-                || messageType == MD_REQUEST_REJECT_MSG_TYPE || messageType == SECURITY_STATUS_MSG_TYPE;
+                || messageType == MD_REQUEST_REJECT_MSG_TYPE || messageType == SECURITY_STATUS_MSG_TYPE
+                || isRfqMessage(messageType);
+    }
+
+    private static boolean isRfqMessage(final long messageType) {
+        return messageType == QuoteRequestDecoder.MESSAGE_TYPE || messageType == QuoteDecoder.MESSAGE_TYPE
+                || messageType == QuoteStatusReportDecoder.MESSAGE_TYPE
+                || messageType == QuoteRequestRejectDecoder.MESSAGE_TYPE
+                || messageType == QuoteResponseDecoder.MESSAGE_TYPE
+                || messageType == BusinessMessageRejectDecoder.MESSAGE_TYPE;
+    }
+
+    /**
+     * An RFQ message (35=R, S, AI, AG, AJ) or a business reject (35=j),
+     * for the agent (T-0087, F-003 R-23). Each decoder is reset first, as
+     * Artio's keep their optional fields' flags across decodes. A message
+     * without what the agent needs to place it throws, and is counted and
+     * logged as the other inbound messages are.
+     */
+    private void onRfqMessage(final long messageType, final DirectBuffer buffer, final int offset, final int length,
+                              final Session session) {
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector == null) {
+            LOG.warn("Inbound RFQ message for unknown session.id={}; dropping", session.id());
+            return;
+        }
+        try {
+            asciiBuffer.wrap(buffer);
+            final long now = connector.kernelHandle().currentTime();
+            if (messageType == BusinessMessageRejectDecoder.MESSAGE_TYPE) {
+                businessRejectDecoder.reset();
+                businessRejectDecoder.decode(asciiBuffer, offset, length);
+                connector.onBusinessReject(toBusinessReject(businessRejectDecoder, now));
+                return;
+            }
+            final RfqEvent event;
+            if (messageType == QuoteRequestDecoder.MESSAGE_TYPE) {
+                quoteRequestDecoder.reset();
+                quoteRequestDecoder.decode(asciiBuffer, offset, length);
+                event = toQuoteRequest(quoteRequestDecoder, now);
+            } else if (messageType == QuoteDecoder.MESSAGE_TYPE) {
+                quoteDecoder.reset();
+                quoteDecoder.decode(asciiBuffer, offset, length);
+                event = toQuote(quoteDecoder, now);
+            } else if (messageType == QuoteStatusReportDecoder.MESSAGE_TYPE) {
+                quoteStatusDecoder.reset();
+                quoteStatusDecoder.decode(asciiBuffer, offset, length);
+                event = toQuoteStatus(quoteStatusDecoder, now);
+            } else if (messageType == QuoteRequestRejectDecoder.MESSAGE_TYPE) {
+                quoteRequestRejectDecoder.reset();
+                quoteRequestRejectDecoder.decode(asciiBuffer, offset, length);
+                event = toQuoteRequestReject(quoteRequestRejectDecoder, now);
+            } else {
+                quoteResponseDecoder.reset();
+                quoteResponseDecoder.decode(asciiBuffer, offset, length);
+                event = toQuoteResponse(quoteResponseDecoder, now);
+            }
+            connector.onRfq(event);
+        } catch (final RuntimeException e) {
+            onDecodeFailure.run();
+            LOG.error("Failed to decode/dispatch RFQ message on session.id={}: {} raw=[{}]",
+                    session.id(), e.toString(), rawMessage(buffer, offset, length), e);
+        }
+    }
+
+    private static QuoteRequestEvent toQuoteRequest(final QuoteRequestDecoder d, final long now) {
+        final QuoteReqId request = new QuoteReqId(required(d.quoteReqID(), d.quoteReqIDLength(), "QuoteReqID (131)"));
+        final QuoteRequestDecoder.RelatedSymGroupDecoder entry = d.relatedSymGroup();
+        if (entry == null) {
+            throw new IllegalArgumentException("no NoRelatedSym (146) entry");
+        }
+        final String instrument = required(entry.symbol(), entry.symbolLength(), "Symbol (55)");
+        final @Nullable Side side = entry.hasSide() ? Side.fromWire(entry.side()) : null;
+        final long quantity = entry.hasOrderQty() ? FixDecimals.wholeNumber(entry.orderQty(), "OrderQty (38)") : 0L;
+        final boolean tradeable = !entry.hasQuoteType() || entry.quoteType() == QUOTE_TYPE_TRADEABLE;
+        final @Nullable Instant expireTime = entry.hasExpireTime()
+                ? timestamp(entry.expireTime(), entry.expireTimeLength()) : null;
+        return new QuoteRequestEvent(now, request, instrument, side, quantity, tradeable, expireTime);
+    }
+
+    private QuoteEvent toQuote(final QuoteDecoder d, final long now) {
+        final QuoteId quote = new QuoteId(required(d.quoteID(), d.quoteIDLength(), "QuoteID (117)"));
+        if (!d.hasQuoteReqID()) {
+            throw new IllegalArgumentException("QuoteReqID (131) missing: nothing else names the request");
+        }
+        final QuoteReqId request = new QuoteReqId(required(d.quoteReqID(), d.quoteReqIDLength(), "QuoteReqID (131)"));
+        final String instrument = required(d.symbol(), d.symbolLength(), "Symbol (55)");
+        if (!d.hasBidPx() && !d.hasOfferPx()) {
+            throw new IllegalArgumentException("neither BidPx (132) nor OfferPx (133)");
+        }
+        final long bid = d.hasBidPx() ? priceTicks(d.bidPx(), instrument, "BidPx (132)") : RfqEvent.NO_PRICE;
+        final long offer = d.hasOfferPx() ? priceTicks(d.offerPx(), instrument, "OfferPx (133)") : RfqEvent.NO_PRICE;
+        final long bidSize = d.hasBidSize() ? FixDecimals.wholeNumber(d.bidSize(), "BidSize (134)") : 0L;
+        final long offerSize = d.hasOfferSize() ? FixDecimals.wholeNumber(d.offerSize(), "OfferSize (135)") : 0L;
+        final boolean tradeable = !d.hasQuoteType() || d.quoteType() == QUOTE_TYPE_TRADEABLE;
+        final @Nullable Instant validUntil = d.hasValidUntilTime()
+                ? timestamp(d.validUntilTime(), d.validUntilTimeLength()) : null;
+        return new QuoteEvent(now, request, quote, instrument, bid, bidSize, offer, offerSize, tradeable, validUntil);
+    }
+
+    private static QuoteStatusEvent toQuoteStatus(final QuoteStatusReportDecoder d, final long now) {
+        if (!d.hasQuoteStatus()) {
+            throw new IllegalArgumentException("QuoteStatus (297) missing");
+        }
+        // 117 is required by FIX 4.4; the market project's venue leaves it off for a whole request, read leniently.
+        final @Nullable QuoteId quote = d.quoteIDLength() > 0 ? new QuoteId(extractString(d.quoteID(),
+                d.quoteIDLength())) : null;
+        final @Nullable QuoteReqId request = d.hasQuoteReqID() && d.quoteReqIDLength() > 0
+                ? new QuoteReqId(extractString(d.quoteReqID(), d.quoteReqIDLength())) : null;
+        final @Nullable String instrument = d.symbolLength() > 0 ? extractString(d.symbol(), d.symbolLength()) : null;
+        final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+        final int code = d.quoteStatus();
+        return new QuoteStatusEvent(now, request, quote, instrument, QuoteStatusEvent.Status.fromWire(code), code,
+                text);
+    }
+
+    private static QuoteRequestRejectEvent toQuoteRequestReject(final QuoteRequestRejectDecoder d, final long now) {
+        final QuoteReqId request = new QuoteReqId(required(d.quoteReqID(), d.quoteReqIDLength(), "QuoteReqID (131)"));
+        final QuoteRequestRejectDecoder.@Nullable RelatedSymGroupDecoder entry =
+                d.hasNoRelatedSymGroupCounter() ? d.relatedSymGroup() : null;
+        final @Nullable String instrument = entry != null && entry.symbolLength() > 0
+                ? extractString(entry.symbol(), entry.symbolLength()) : null;
+        final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+        final int reason = d.quoteRequestRejectReason() == MISSING_INT ? 0 : d.quoteRequestRejectReason();
+        return new QuoteRequestRejectEvent(now, request, instrument, reason, text);
+    }
+
+    private QuoteResponseEvent toQuoteResponse(final QuoteResponseDecoder d, final long now) {
+        // 131, which the market project's venue also writes here, is not FIX 4.4's QuoteResponse field (R-23).
+        final @Nullable QuoteId quote = d.hasQuoteID() && d.quoteIDLength() > 0
+                ? new QuoteId(extractString(d.quoteID(), d.quoteIDLength())) : null;
+        final @Nullable String instrument = d.symbolLength() > 0 ? extractString(d.symbol(), d.symbolLength()) : null;
+        final long price = d.hasPrice() && instrument != null && prices.tick(instrument) != null
+                ? priceTicks(d.price(), instrument, "Price (44)") : RfqEvent.NO_PRICE;
+        final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+        final int code = d.quoteRespType();
+        if (code == MISSING_INT) {
+            throw new IllegalArgumentException("QuoteRespType (694) missing");
+        }
+        return new QuoteResponseEvent(now, quote, instrument, QuoteResponseEvent.ResponseType.fromWire(code), code,
+                price, text);
+    }
+
+    private static BusinessRejectEvent toBusinessReject(final BusinessMessageRejectDecoder d, final long now) {
+        final String refMsgType = required(d.refMsgType(), d.refMsgTypeLength(), "RefMsgType (372)");
+        final @Nullable String refId = d.hasBusinessRejectRefID() && d.businessRejectRefIDLength() > 0
+                ? extractString(d.businessRejectRefID(), d.businessRejectRefIDLength()) : null;
+        final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+        if (d.businessRejectReason() == MISSING_INT) {
+            throw new IllegalArgumentException("BusinessRejectReason (380) missing");
+        }
+        return new BusinessRejectEvent(now, refMsgType, refId, d.businessRejectReason(), text);
+    }
+
+    /** A price on the instrument's tick (R-21); an instrument without one cannot be read. */
+    private long priceTicks(final DecimalFloat price, final String instrument, final String field) {
+        final PriceGrid.@Nullable Tick tick = prices.tick(instrument);
+        if (tick == null) {
+            throw new IllegalArgumentException("no tick is known for " + instrument + ", so " + field
+                    + " cannot be read");
+        }
+        return tick.ticks(price, field, offTick);
+    }
+
+    private static String required(final char[] chars, final int length, final String field) {
+        if (length <= 0) {
+            throw new IllegalArgumentException(field + " missing");
+        }
+        return extractString(chars, length);
+    }
+
+    /** A UTCTimestamp, on the market's clock; one that cannot be read is passed on as none, as it is information. */
+    private static @Nullable Instant timestamp(final byte[] value, final int length) {
+        try {
+            final long nanos = TIMESTAMPS.decodeNanos(value, length);
+            return Instant.ofEpochSecond(0L, nanos);
+        } catch (final RuntimeException e) {
+            LOG.debug("Unreadable timestamp on an RFQ message: {}", e.toString());
+            return null;
+        }
     }
 
     private void onExecutionReport(final DirectBuffer buffer, final int offset,
@@ -385,6 +599,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final long lastQty = d.hasLastQty() ? FixDecimals.wholeNumber(d.lastQty(), "LastQty (32)") : 0L;
         final long lastPriceTicks = d.hasLastPx() ? lastPriceTicks(d.lastPx(), instrument, prices, offTick) : 0L;
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+        final boolean previouslyQuoted = d.hasOrdType() && d.ordType() == PREVIOUSLY_QUOTED;
 
         return new ExecutionReportEvent(
                 kernel.currentTime(),
@@ -397,7 +612,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 cumQty,
                 lastQty,
                 lastPriceTicks,
-                text);
+                text,
+                previouslyQuoted);
     }
 
     /**

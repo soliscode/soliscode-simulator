@@ -21,9 +21,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
+import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
@@ -35,7 +37,12 @@ import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteId;
+import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
+import com.soliscode.simulator.agent.api.RfqEvent;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
@@ -600,7 +607,81 @@ public final class ArtioMarketConnector implements MarketConnector {
                 FixOutboundMessage.SubscriptionType.SUBSCRIBE);
     }
 
+    @Override
+    public QuoteReqId requestQuote(final RfqRequest request) {
+        Objects.requireNonNull(request, "request");
+        ensureReady(null);
+        // Every RFQ id from the ClOrdID source, so none repeats another id the session sends (R-23).
+        final QuoteReqId id = new QuoteReqId(nextClOrdId().value());
+        sendOrderEntry(new FixOutboundMessage.QuoteRequest(id, request.instrument(), request.side(),
+                request.quantity()));
+        return id;
+    }
+
+    @Override
+    public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
+        Objects.requireNonNull(acceptance, "acceptance");
+        ensureReady(null);
+        final ClOrdId quoteRespId = nextClOrdId();
+        sendOrderEntry(new FixOutboundMessage.QuoteResponse(quoteRespId.value(), acceptance.quote(),
+                FixOutboundMessage.QuoteResponse.HIT_LIFT, acceptance.instrument(), acceptance.side(),
+                acceptance.quantity()));
+        return quoteRespId;
+    }
+
+    @Override
+    public void passQuote(final QuoteId quote, final String instrument) {
+        Objects.requireNonNull(quote, "quote");
+        Objects.requireNonNull(instrument, "instrument");
+        ensureReady(null);
+        sendOrderEntry(new FixOutboundMessage.QuoteResponse(nextClOrdId().value(), quote,
+                FixOutboundMessage.QuoteResponse.PASS, instrument, null, 0L));
+    }
+
+    @Override
+    public QuoteId sendQuote(final DealerQuote quote) {
+        Objects.requireNonNull(quote, "quote");
+        ensureReady(null);
+        final QuoteId id = new QuoteId(nextClOrdId().value());
+        sendOrderEntry(new FixOutboundMessage.Quote(quote.request(), id, quote.instrument(), quote.requesterSide(),
+                quote.priceTicks(), quote.quantity()));
+        return id;
+    }
+
+    @Override
+    public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(quote, "quote");
+        Objects.requireNonNull(instrument, "instrument");
+        ensureReady(null);
+        sendOrderEntry(new FixOutboundMessage.QuoteCancel(request, quote, instrument));
+    }
+
+    @Override
+    public void declineRequest(final QuoteReqId request, final String instrument) {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(instrument, "instrument");
+        ensureReady(null);
+        sendOrderEntry(new FixOutboundMessage.QuoteRequestReject(request, instrument));
+    }
+
     // ---- Inbound dispatch (called from transport I/O thread) ---------------
+
+    /**
+     * Deliver an RFQ message to the agent's mailbox (T-0087, R-23). The
+     * connector keeps no RFQ state, so it passes on every one.
+     */
+    public void onRfq(final RfqEvent event) {
+        Objects.requireNonNull(event, "event");
+        mailbox.enqueue(agentId, event);
+    }
+
+    /** Deliver a {@code BusinessMessageReject} (35=j) to the agent's mailbox (T-0087). */
+    public void onBusinessReject(final BusinessRejectEvent event) {
+        Objects.requireNonNull(event, "event");
+        mailbox.enqueue(agentId, event);
+    }
+
 
     /**
      * Deliver an inbound execution report to the agent's mailbox. Called

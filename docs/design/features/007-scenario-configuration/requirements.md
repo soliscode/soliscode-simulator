@@ -59,7 +59,7 @@ Each entry under `populations` has a name (its key) and declares:
 
 | Key | Meaning |
 |-----|---------|
-| `kind` | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, or `ValueAgent`. |
+| `kind` | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, `RfqRequesterAgent` or `RfqDealerAgent` (T-0087; api-contracts 4.4). |
 | `count` | How many agents, at least one. |
 | `instruments` | What they trade: `ALL`, `EXPLICIT([A, B])`, `WHERE(column=value)` (T-0088: the rows of the instrument table whose column holds the value, or one of several, `WHERE(tier=G\|S)`), or a YAML list of instrument ids. |
 | `instruments_per_agent` | Optional. How many of those each agent trades; see below. |
@@ -195,7 +195,7 @@ Each of these is part of ADR-009 and left for a later slice:
 - **Base and overlay files (`extends`)** — ADR-009 defers it itself.
 - **`observability`** — ADR-010.
 - **Line and column on validation problems** — problems carry a path. Only YAML syntax errors carry a line and column.
-- **Per-kind schemas supplied by an `AgentFactory` SPI** — the four kinds' parameter schemas are files in `simulator-config`, referenced from the master schema by `$ref`.
+- **Per-kind schemas supplied by an `AgentFactory` SPI** — the kinds' parameter schemas are files in `simulator-config`, referenced from the master schema by `$ref`.
 - **A value trader with wrong beliefs** — a `ValueAgent`'s view of the process is always the scenario's.
 - **Parameters in basis points** — built by F-010 as R-11 describes: the kinds still take ticks, and a scenario's basis points are converted on loading. ADR-009's own key names (`spread_bps`) differ from the ones built (`half_spread_bps`).
 

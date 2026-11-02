@@ -99,6 +99,7 @@ market:
     # TopologyAFixture puts this, the end-of-day output, the working files
     # (market.work-dir) and the readiness file in a directory of its own.
     store-path: ${java.io.tmpdir}/simulator-smoke-dc-store
+  # RFQ is off here; the RFQ tests turn it on with --market.rfq.enabled=true and the settings they test (T-0087).
   rfq:
     enabled: false
   eod:
@@ -168,6 +169,19 @@ market:
       max-qty: 10000000
       lot-size: 1
       shard: 0
+    # T-0087: a security traded by RFQ alone, for the RFQ tests, which turn RFQ on.
+    - id: 5
+      symbol: UST10Y
+      tick: "0.00390625"
+      lowest-price: "0.00390625"
+      highest-price: "1000"
+      min-qty: 1
+      max-qty: 100000000
+      lot-size: 1
+      shard: 0
+      trading-mode: RFQ
+      # No dealer list: every logged-on dealer is invited (market.rfq.no-dealer-list EVERYONE, release 0.1.27,
+      # soliscode/soliscode-market#352).
 
   # Firm-nested session model — the simulator agents' OE sessions live here.
   # Two firms so T-0019's smoke can cross orders between two agents
@@ -194,6 +208,28 @@ market:
           heartbeat-interval: 30
           cancel-on-disconnect: false
           allowed-instruments: "*"
+    # T-0087: three more firms, so that an RFQ test has a requester and four dealers (TopologyAFixture.connector).
+    - name: "Simulator Firm 4"
+      id: 13
+      sessions:
+        - target-comp-id: SIM_AGENT4.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    - name: "Simulator Firm 5"
+      id: 14
+      sessions:
+        - target-comp-id: SIM_AGENT5.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    - name: "Simulator Firm 6"
+      id: 15
+      sessions:
+        - target-comp-id: SIM_AGENT6.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
 
   # Infrastructure sessions (no firm affiliation) — MD sessions, drop-copy.
   sessions:
@@ -215,6 +251,18 @@ market:
         cancel-on-disconnect: false
         session-type: MARKET_DATA
       - target-comp-id: SIM_AGENT3.MD
+        heartbeat-interval: 30
+        cancel-on-disconnect: false
+        session-type: MARKET_DATA
+      - target-comp-id: SIM_AGENT4.MD
+        heartbeat-interval: 30
+        cancel-on-disconnect: false
+        session-type: MARKET_DATA
+      - target-comp-id: SIM_AGENT5.MD
+        heartbeat-interval: 30
+        cancel-on-disconnect: false
+        session-type: MARKET_DATA
+      - target-comp-id: SIM_AGENT6.MD
         heartbeat-interval: 30
         cancel-on-disconnect: false
         session-type: MARKET_DATA

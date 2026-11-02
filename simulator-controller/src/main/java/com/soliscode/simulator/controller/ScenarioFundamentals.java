@@ -2,6 +2,7 @@ package com.soliscode.simulator.controller;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.ToDoubleFunction;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MailboxSink;
@@ -84,13 +85,29 @@ public final class ScenarioFundamentals {
                                 final AgentId agent) {
         Objects.requireNonNull(engine, "engine");
         Objects.requireNonNull(agent, "agent");
-        if (!(population.parameters() instanceof KindParameters.Value value)) {
-            return 0;
-        }
         final List<String> instruments = population.instrumentsOf(index);
+        final double rateHz;
+        final ToDoubleFunction<String> noiseTicks;
+        switch (population.parameters()) {
+            case KindParameters.Value value -> {
+                rateHz = value.observationRateHz();
+                noiseTicks = symbol -> value.instrument(symbol).observationNoiseTicks();
+            }
+            case KindParameters.RfqRequester requester -> {
+                // The RFQ kinds price by the value too (T-0087, F-005 R-16, R-17).
+                rateHz = requester.observationRateHz();
+                noiseTicks = symbol -> requester.instrument(symbol).observationNoiseTicks();
+            }
+            case KindParameters.RfqDealer dealer -> {
+                rateHz = dealer.observationRateHz();
+                noiseTicks = symbol -> dealer.instrument(symbol).observationNoiseTicks();
+            }
+            default -> {
+                return 0;
+            }
+        }
         for (final String instrument : instruments) {
-            engine.subscribe(agent, instrument, value.instrument(instrument).observationNoiseTicks(),
-                    value.observationRateHz());
+            engine.subscribe(agent, instrument, noiseTicks.applyAsDouble(instrument), rateHz);
         }
         return instruments.size();
     }

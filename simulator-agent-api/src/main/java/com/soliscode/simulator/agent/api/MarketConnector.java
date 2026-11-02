@@ -89,6 +89,57 @@ public interface MarketConnector {
      */
     void subscribe(MarketDataSubscriptionRequest request);
 
+    /**
+     * Ask dealers for quotes (T-0087). Encodes a FIX {@code QuoteRequest}
+     * (35=R) and sends it on the agent's order-entry session.
+     *
+     * @return the request's id, which the market's messages about it carry
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    QuoteReqId requestQuote(RfqRequest request);
+
+    /**
+     * Accept a quote shown (T-0087): a FIX {@code QuoteResponse} (35=AJ),
+     * {@code QuoteRespType} 1, naming the market's quote.
+     *
+     * @return the acceptance's {@code QuoteRespID}, under which the fill comes as {@code ClOrdID}
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    ClOrdId acceptQuote(QuoteAcceptance acceptance);
+
+    /**
+     * Pass on a quote shown, ending its request (T-0087): a FIX {@code
+     * QuoteResponse} (35=AJ), {@code QuoteRespType} 6, naming the market's quote.
+     *
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    void passQuote(QuoteId quote, String instrument);
+
+    /**
+     * Quote, or revise a quote, in answer to an invitation (T-0087): a
+     * FIX {@code Quote} (35=S) under a new {@code QuoteID}.
+     *
+     * @return the quote's id, under which a fill of it comes as {@code ClOrdID}
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    QuoteId sendQuote(DealerQuote quote);
+
+    /**
+     * Withdraw a quote (T-0087): a FIX {@code QuoteCancel} (35=Z), {@code
+     * QuoteCancelType} 1, Cancel for Symbol, naming the instrument and the quote.
+     *
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    void withdrawQuote(QuoteReqId request, QuoteId quote, String instrument);
+
+    /**
+     * Decline an invitation (T-0087): a FIX {@code QuoteRequestReject}
+     * (35=AG), {@code QuoteRequestRejectReason} 10, Pass.
+     *
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    void declineRequest(QuoteReqId request, String instrument);
+
     /** Current aggregate state. */
     MarketConnectorState state();
 

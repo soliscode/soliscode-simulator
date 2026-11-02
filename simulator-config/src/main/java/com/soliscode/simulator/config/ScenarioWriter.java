@@ -133,7 +133,11 @@ public final class ScenarioWriter {
         if (population.instrumentsPerAgent() > 0) {
             node.put("instruments_per_agent", population.instrumentsPerAgent());
         }
-        node.putObject("market_data").put("depth", population.marketDataDepth());
+        final boolean rfq = population.kind() == AgentKind.RFQ_REQUESTER || population.kind() == AgentKind.RFQ_DEALER;
+        if (!rfq) {
+            // The RFQ kinds read no market data, and the loader refuses the block for them (T-0087).
+            node.putObject("market_data").put("depth", population.marketDataDepth());
+        }
         if (population.phases().aware()) {
             // Only the keys the kind acts on, as the loader takes only those (T-0088).
             final ObjectNode phases = node.putObject("phases");
@@ -200,8 +204,43 @@ public final class ScenarioWriter {
                         scenario.instrument(s).tickSize()));
                 signal.put("observation_rate_hz", v.observationRateHz());
             }
+            case KindParameters.RfqRequester r -> {
+                p.put("request_rate_hz", r.requestRateHz());
+                put(p, "order_size", symbols, s -> r.instrument(s).orderSize());
+                put(p, "max_position", symbols, s -> r.instrument(s).maxPosition());
+                put(p, "max_cost_ticks", symbols, s -> r.instrument(s).maxCostTicks());
+                p.put("quote_wait", Durations.format(r.quoteWaitNanos()));
+                p.put("quote_gather", Durations.format(r.quoteGatherNanos()));
+                p.put("request_timeout", Durations.format(r.requestTimeoutNanos()));
+                signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
+            }
+            case KindParameters.RfqDealer d -> {
+                put(p, "half_spread_ticks", symbols, s -> d.instrument(s).halfSpreadTicks());
+                put(p, "reference_size", symbols, s -> d.instrument(s).referenceSize());
+                put(p, "inventory_limit", symbols, s -> d.instrument(s).inventoryLimit());
+                put(p, "skew_lot_size", symbols, s -> d.instrument(s).skewLotSize());
+                put(p, "skew_ticks_per_lot", symbols, s -> d.instrument(s).skewTicksPerLot());
+                put(p, "max_skew_ticks", symbols, s -> d.instrument(s).maxSkewTicks());
+                put(p, "requote_threshold_ticks", symbols, s -> d.instrument(s).requoteThresholdTicks());
+                p.put("size_premium", d.sizePremium());
+                p.put("pass_probability", d.passProbability());
+                p.put("response_time", Durations.format(d.responseTimeNanos()));
+                p.put("learning_rate", d.learningRate());
+                p.put("spread_multiplier_min", d.spreadMultiplierMin());
+                p.put("spread_multiplier_max", d.spreadMultiplierMax());
+                p.put("request_timeout", Durations.format(d.requestTimeoutNanos()));
+                signal(node, scenario, symbols, s -> d.instrument(s).observationNoiseTicks(), d.observationRateHz());
+            }
         }
         return node;
+    }
+
+    /** A population's {@code private_signal}: its noise as a price, by instrument, and its rate. */
+    private static void signal(final ObjectNode node, final Scenario scenario, final List<String> symbols,
+                               final Function<String, Double> noiseTicks, final double rateHz) {
+        final ObjectNode signal = node.putObject("private_signal");
+        put(signal, "sigma_n", symbols, s -> Forms.toPrice(noiseTicks.apply(s), scenario.instrument(s).tickSize()));
+        signal.put("observation_rate_hz", rateHz);
     }
 
     /** One number if every instrument has the same value, else {@code per_instrument}. */

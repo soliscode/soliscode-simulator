@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RfqDealerAgent parameters",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "half_spread_ticks": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "half_spread_bps": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "reference_size": {
+      "$ref": "forms.schema.json#/$defs/shares"
+    },
+    "reference_notional": {
+      "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "inventory_limit": {
+      "$ref": "forms.schema.json#/$defs/shares"
+    },
+    "inventory_limit_notional": {
+      "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "size_premium": {
+      "type": "number",
+      "minimum": 0
+    },
+    "skew_lot_size": {
+      "$ref": "forms.schema.json#/$defs/shares"
+    },
+    "skew_lot_notional": {
+      "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "skew_ticks_per_lot": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "skew_bps_per_lot": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "max_skew_ticks": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "max_skew_bps": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "requote_threshold_ticks": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "requote_threshold_bps": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "pass_probability": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "response_time": {
+      "type": "string",
+      "minLength": 1
+    },
+    "learning_rate": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "spread_multiplier_min": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "spread_multiplier_max": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "request_timeout": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

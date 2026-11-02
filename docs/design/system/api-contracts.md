@@ -140,6 +140,7 @@ Read on the order-entry session and delivered as an `ExecutionReportEvent`.
 | 32 | `LastQty` | If present | `lastQty` | Absent maps to 0. |
 | 31 | `LastPx` | If present | `lastPriceTicks` | Absent maps to 0. A decimal price, divided by the instrument's tick. |
 | 58 | `Text` | If present | `text` | Absent maps to null. |
+| 40 | `OrdType` | If present | `previouslyQuoted` | `D` (Previously Quoted) marks an RFQ trade or a refused acceptance (T-0087, 2.10b); any other value, or none, leaves it false. |
 
 Fields the dictionary marks as required that the simulator does not read: `OrderID` (37), `ExecID` (17), `OrdStatus` (39), `AvgPx` (6). Every other field is ignored.
 
@@ -246,6 +247,41 @@ A reject of any one request fails the whole subscription it belongs to: the agen
 
 A resent status (`PossDupFlag=Y`) the session missed is taken, as any resent application message is; one it took in is dropped. The latest status of every instrument that says a phase is kept, and told the agent when it subscribes to the instrument. The agent is told, as a `TradingStatusEvent`, only of instruments it subscribes to (a failed subscription's included), and only when 326 or 625 changes. An instrument's statuses are taken from one of its sessions, the first to send an unasked status that says a phase (not news, 326 5 to 10, 12, 13, 15, 16, nor one of no known meaning) since either session last logged on or off. An answer to the simulator's request is taken from either session: the first status naming a request in 324 not yet answered, or, without 324, one with 325 `N`; it is not told if an unasked status saying a phase has been taken for the instrument since the request. A later status naming an answered request is a change sent on the subscription, and is taken as an unasked one.
 
+### 2.10b RFQ messages, Out and In
+
+Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23). FIX 4.4's RFQ messages, sent exactly as the standard dictionary has them, on the order-entry session; read as the market project's contract ("RFQ over FIX 4.4", its ADR 047) has them where it keeps to the standard. Through release 0.1.26 it did not on two points (soliscode/soliscode-market#351), and refused the simulator's acceptances and passes; 0.1.27 takes them. Every id the simulator writes (`QuoteReqID`, `QuoteID`, `QuoteRespID`) comes from the source of its ClOrdIDs, so none repeats another the session has sent. Prices are decimals on the instrument's tick, as in 2.2.
+
+**Out, a requester's.**
+
+| Message | Tags written | Notes |
+|---------|--------------|-------|
+| `QuoteRequest` (35=R) | 131 `QuoteReqID`; 146 `NoRelatedSym`=1, holding 55 `Symbol`, 54 `Side` (1 or 2), 38 `OrderQty` and 60 `TransactTime` | One-way only. No 537 `QuoteType` (the market's default, tradeable), 126 `ExpireTime` (the market's window) or 453 `Parties` (every dealer), each of which FIX 4.4 puts in the entry. |
+| `QuoteResponse` (35=AJ), accept | 693 `QuoteRespID`; 117 `QuoteID` (the market's); 694 `QuoteRespType`=1; 54 `Side`; 38 `OrderQty`; 55 `Symbol`; 60 `TransactTime` | The requester's fill carries the `QuoteRespID` as `ClOrdID`. No 131: FIX 4.4's `QuoteResponse` has none. |
+| `QuoteResponse` (35=AJ), pass | 693 `QuoteRespID`; 117 `QuoteID` (a quote shown); 694 `QuoteRespType`=6; 55 `Symbol`; 60 `TransactTime` | Ends the request. Sent only for a request that has been shown a quote. |
+
+**Out, a dealer's.**
+
+| Message | Tags written | Notes |
+|---------|--------------|-------|
+| `Quote` (35=S) | 131 `QuoteReqID` (the market's); 117 `QuoteID` (new for each revision); 55 `Symbol`; 537 `QuoteType`=1; 133 `OfferPx` and 135 `OfferSize` when the requester buys, or 132 `BidPx` and 134 `BidSize` when it sells; 60 `TransactTime` | No 62 `ValidUntilTime`: the quote lives until the request ends. |
+| `QuoteCancel` (35=Z) | 131 `QuoteReqID`; 117 `QuoteID`; 298 `QuoteCancelType`=1 (Cancel for Symbol); 295 `NoQuoteEntries`=1 holding 55 `Symbol` | Withdraws that quote. FIX 4.4 names the symbol in the entry; it has no QuoteCancelType for one quote by its id (5.0's 5), and the market project's contract takes the `QuoteID`. |
+| `QuoteRequestReject` (35=AG) | 131 `QuoteReqID`; 658 `QuoteRequestRejectReason`=10 (Pass); 146 `NoRelatedSym`=1 holding 55 `Symbol` | Declines the invitation. |
+
+**In.** Each is delivered as the event named (3.4); a message without a field marked required here is counted as an inbound decode failure, logged with the raw message, and not delivered.
+
+| Message | Event | Tags read |
+|---------|-------|-----------|
+| `QuoteRequest` (35=R), an invitation | `QuoteRequestEvent` | 131 required; from the first `NoRelatedSym` entry, 55 required, 54 (absent: two-way), 38 (absent: hidden, 0), 537 (absent or 1: tradeable), 126 |
+| `Quote` (35=S), a quote shown | `QuoteEvent` | 117 and 55 required; 131 (the agent's request; refused if absent, as nothing else names it); 132, 133, 134, 135, at least one of 132 and 133; 537; 62 |
+| `QuoteStatusReport` (35=AI) | `QuoteStatusEvent` | 297 required; 131, 117 (required by FIX 4.4, read leniently: a report not about a quote the agent was shown, by 117 absent or naming another, is about the request 131 names), 55, 58 |
+| `QuoteRequestReject` (35=AG) | `QuoteRequestRejectEvent` | 131 required; 658; the first `NoRelatedSym` entry's 55; 58 |
+| `QuoteResponse` (35=AJ), to a dealer | `QuoteResponseEvent` | 694 required; 117 (the dealer's quote), 55, 44, 58. 131, which FIX 4.4 does not give this message, is not read |
+| `BusinessMessageReject` (35=j) | `BusinessRejectEvent` | 372 and 380 required; 379, 58 |
+
+`QuoteStatus` (297) values named: 0 `ACCEPTED`, 1 `CANCELED_FOR_SYMBOL`, 4 `CANCELED_ALL`, 5 `REJECTED`, 6 `REMOVED_FROM_MARKET`, 7 `EXPIRED`, 9 `QUOTE_NOT_FOUND`; any other is `OTHER`, its number kept. `QuoteRespType` (694) values named: 1 `HIT_LIFT`, 2 `COUNTER`, 3 `EXPIRED`, 4 `COVER`, 5 `DONE_AWAY`, 6 `PASS`; any other `OTHER`.
+
+**Fills.** An `ExecutionReport` (35=8) with 40 `OrdType`=`D` is an RFQ trade or a refused acceptance (2.6, `previouslyQuoted`): `ClOrdID` is the requester's `QuoteRespID` or the dealer's `QuoteID`.
+
 ### 2.11 Interactions
 
 | Operation | Request | Success | Refusal | Notes |
@@ -254,6 +290,12 @@ A resent status (`PossDupFlag=Y`) the session missed is taken, as any resent app
 | Cancel | 35=F | 35=8 with `ExecType=4` | 35=9 with `CxlRejResponseTo=1` | |
 | Replace | 35=G | 35=8 with `ExecType=5`, `ClOrdID` the new id, `OrigClOrdID` the old | 35=9 with `CxlRejResponseTo=2` | Later reports for the order carry the new id. |
 | Subscribe | 35=V | 35=W, then 35=W or 35=X on each change | 35=Y, or silence | Silence is handled by re-sending. |
+| Request quotes (requester) | 35=R | 35=AI `QuoteStatus`=0, then 35=S for each quote, then 35=8 (`OrdType` `D`) on acceptance | 35=AG; 35=j | The request ends with a fill, or a 35=AI saying 4, 6 or 7 that is not about a quote it was shown (no `QuoteID`, or another) (T-0087). |
+| Accept a quote (requester) | 35=AJ type 1, naming the market's `QuoteID` | 35=8, `ExecType` F, `OrdType` `D` | 35=8 `ExecType` 8, `OrdType` `D`; 35=j | No `QuoteReqID`: FIX 4.4's `QuoteResponse` has none. The market project's venue refused this through release 0.1.26 (soliscode/soliscode-market#351). |
+| Pass (requester) | 35=AJ type 6, naming a quote shown | 35=AI `QuoteStatus`=4 | 35=AI 5; 35=j | Ends the request. With no quote shown, nothing is sent and the request expires. |
+| Quote (dealer) | 35=S | 35=AI `QuoteStatus`=0; on the requester's acceptance 35=8 `OrdType` `D` | 35=AI `QuoteStatus`=5; 35=j | A later 35=S is a revision. The request's end comes as 35=AJ (3, 5, 6) or 35=AI 6. |
+| Withdraw (dealer) | 35=Z | 35=AI `QuoteStatus`=1 | 35=AI `QuoteStatus`=9 | |
+| Decline (dealer) | 35=AG reason 10 | none | 35=j | |
 | Ask for trading status | 35=e, one per subscribed instrument, 263=1 (263=0 with `sessions.status_request_type: snapshot`) | 35=f, then 35=f on each change (for 263=1) | Silence, or a reject, ignored | Sent with each subscription and after a reconnect, on the session `sessions.status_requests` names, or not at all (T-0088); 35=f is also taken unasked. |
 
 **Ordering.** The market sends 35=8 and 35=9 from different components and their relative order is not guaranteed. A 35=9 saying an order is finished can arrive before the 35=8 that finished it, and a fill can be reported under the `ClOrdID` of a cancel or replace that is then rejected. `TradingAgent` is written for this ([domain-model.md, section 6.3](domain-model.md#63-an-order-as-an-agent-sees-it), [F-005](../features/005-agent-behaviours/requirements.md) R-06).
@@ -266,7 +308,7 @@ A resent status (`PossDupFlag=Y`) the session missed is taken, as any resent app
 
 ### 2.12 Messages the simulator does not use
 
-`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `BusinessMessageReject` handling, and every other application message.
+`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `QuoteStatusRequest` (35=a), `RFQRequest` (35=AH), `QuoteResponse` counters (`QuoteRespType`=2), two-way and indicative requests, and every other application message.
 
 ## 3. Agent-facing Java API
 
@@ -293,6 +335,8 @@ public abstract class Agent {
     public void onMarketDataSubscriptionFailed(MarketDataSubscriptionFailedEvent e);
     public void onSessionState(SessionStateEvent e);
     public void onTradingStatus(TradingStatusEvent e);
+    public void onRfq(RfqEvent e);                       // T-0087
+    public void onBusinessReject(BusinessRejectEvent e); // T-0087
     public void onPrivateSignal(PrivateSignal s);
     public void onMarketEvent(MarketEvent e);   // never called today
     public void onControl(ControlEvent e);      // never called today
@@ -345,6 +389,12 @@ public interface MarketConnector {
     ClOrdId cancel(CancelRequest request);
     ClOrdId replace(ReplaceRequest request);
     void subscribe(MarketDataSubscriptionRequest request);
+    QuoteReqId requestQuote(RfqRequest request);          // T-0087
+    ClOrdId acceptQuote(QuoteAcceptance acceptance);
+    void passQuote(QuoteId quote, String instrument);
+    QuoteId sendQuote(DealerQuote quote);
+    void withdrawQuote(QuoteReqId request, QuoteId quote, String instrument);
+    void declineRequest(QuoteReqId request, String instrument);
     MarketConnectorState state();
     AgentId agentId();
 }
@@ -356,10 +406,16 @@ public interface MarketConnector {
 | `cancel` | Sends a 35=F. Returns the `ClOrdId` of the cancel request. |
 | `replace` | Sends a 35=G. Returns the `ClOrdId` of the replacement, which identifies the order once accepted. |
 | `subscribe` | Sends the 35=V requests for the subscription. Returning means the requests were sent, not that the subscription is in effect. The connector then keeps the subscription alive: it re-sends on silence and restores after a reconnect. |
+| `requestQuote` | Sends a 35=R (2.10b). Returns the request's `QuoteReqId`, which every message about it carries back. |
+| `acceptQuote` | Sends a 35=AJ accepting a quote shown, named by the market's `QuoteId`. Returns its `QuoteRespID` as a `ClOrdId`, the id of the fill. |
+| `passQuote` | Sends a 35=AJ passing on a quote shown, named by the market's `QuoteId`, which ends its request. |
+| `sendQuote` | Sends a 35=S answering an invitation, named by the market's `QuoteReqId`; again for the same request, a revision. Returns the quote's `QuoteId`, the id of the fill. |
+| `withdrawQuote` | Sends a 35=Z withdrawing that quote. |
+| `declineRequest` | Sends a 35=AG passing on an invitation. |
 | `state` | The aggregate state: `NEW`, `CONNECTING`, `READY`, `DEGRADED`, `STOPPING`, `STOPPED`, `FAILED`. |
 | `connect`, `disconnect` | Called by whoever runs the agents, not by agent code. Both are idempotent. |
 
-The four sending methods return without waiting for the market. Each one either hands its message to the session or throws `ConnectorNotReadyException`. Nothing is queued for later and nothing is dropped silently. The connector's own `SecurityStatusRequest`s, sent with a subscription, are best-effort: one the session does not take is logged, not thrown (F-003 R-13, R-22).
+The sending methods (the four order and market-data ones and the six RFQ ones) return without waiting for the market. Each one either hands its message to the session or throws `ConnectorNotReadyException`. Nothing is queued for later and nothing is dropped silently. The connector's own `SecurityStatusRequest`s, sent with a subscription, are best-effort: one the session does not take is logged, not thrown (F-003 R-13, R-22).
 
 `ConnectorNotReadyException` (unchecked) is thrown when:
 
@@ -379,6 +435,11 @@ Request records:
 | `CancelRequest` | `origClOrdId`, `instrument`, `side`, `quantity` | `quantity > 0` |
 | `ReplaceRequest` | `origClOrdId`, `instrument`, `side`, `type`, `quantity`, `limitPriceTicks` | `quantity > 0`. `quantity` is the new total. |
 | `MarketDataSubscriptionRequest` | `instruments`, `depth`, `includeTrades`, `incremental` | At least one instrument, `depth >= 0` |
+| `RfqRequest` | `instrument`, `side` (`BUY` or `SELL`), `quantity` | `quantity > 0` |
+| `QuoteAcceptance` | `quote` (the market's `QuoteId`), `instrument`, `side`, `quantity` | `quantity > 0`; `side` `BUY` or `SELL` |
+| `DealerQuote` | `request` (the market's `QuoteReqId`), `instrument`, `requesterSide` (`BUY` or `SELL`), `priceTicks`, `quantity` | `priceTicks > 0`, `quantity > 0` |
+
+`QuoteReqId` and `QuoteId` hold an id as text, not empty, as `ClOrdId` does.
 
 Enumerations, each with `wireValue()` and `fromWire(char)`:
 
@@ -397,7 +458,13 @@ All implement the sealed interface `Event`, which has `long deliveredAt()` and `
 
 | Record | Fields after `deliveredAt` | Must-deliver |
 |--------|----------------------------|--------------|
-| `ExecutionReportEvent` | `ClOrdId clOrdId`, `ClOrdId origClOrdId` (nullable), `String instrument`, `Side side`, `ExecType execType`, `long leavesQty`, `long cumQty`, `long lastQty`, `long lastPriceTicks`, `String text` (nullable) | Yes |
+| `ExecutionReportEvent` | `ClOrdId clOrdId`, `ClOrdId origClOrdId` (nullable), `String instrument`, `Side side`, `ExecType execType`, `long leavesQty`, `long cumQty`, `long lastQty`, `long lastPriceTicks`, `String text` (nullable), `boolean previouslyQuoted` (an RFQ report, T-0087; a constructor without it sets it false) | Yes |
+| `QuoteRequestEvent` (an `RfqEvent`) | `QuoteReqId request` (the market's), `String instrument`, `Side side` (nullable: two-way), `long quantity` (0: hidden), `boolean tradeable`, `Instant expireTime` (nullable, the market's clock) | Yes |
+| `QuoteEvent` (an `RfqEvent`) | `QuoteReqId request` (the agent's), `QuoteId quote` (the market's), `String instrument`, `long bidPriceTicks`, `long bidSize`, `long offerPriceTicks`, `long offerSize` (`NO_PRICE` and 0 where absent), `boolean tradeable`, `Instant validUntil` (nullable) | Yes |
+| `QuoteStatusEvent` (an `RfqEvent`) | `QuoteReqId request` (nullable), `QuoteId quote` (nullable; FIX 4.4 requires it, read leniently, F-003 R-23), `String instrument` (nullable), `Status status`, `int statusCode`, `String text` (nullable) | Yes |
+| `QuoteRequestRejectEvent` (an `RfqEvent`) | `QuoteReqId request`, `String instrument` (nullable), `int reason` (0 if absent), `String text` (nullable) | Yes |
+| `QuoteResponseEvent` (an `RfqEvent`) | `QuoteId quote` (the dealer's, nullable), `String instrument` (nullable), `ResponseType responseType`, `int responseCode`, `long priceTicks` (`NO_PRICE` if absent), `String text` (nullable) | Yes |
+| `BusinessRejectEvent` | `String refMsgType`, `String refId` (nullable), `int reason`, `String text` (nullable) | Yes |
 | `OrderCancelRejectEvent` | `ClOrdId clOrdId`, `ClOrdId origClOrdId` (nullable), `ResponseTo responseTo` (`CANCEL` or `REPLACE`), `int rejectReason` (`NO_REASON = -1` if none), `String text` (nullable) | Yes |
 | `MarketDataEvent` | `String instrument`, `List<DepthLevel> bids`, `List<DepthLevel> asks`, `long lastTradePriceTicks`, `long lastTradeQty`. `DepthLevel(long priceTicks, long quantity)` | No |
 | `MarketDataSubscriptionFailedEvent` | `MarketDataSubscriptionRequest request`, `Reason reason` (`REJECTED` or `NO_MARKET_DATA`), `String text` (nullable) | Yes |
@@ -413,6 +480,7 @@ Notes on content:
 
 - `MarketDataEvent.bids` is ordered highest price first and `asks` lowest price first. An empty list means no levels on that side. The lists are immutable. `lastTradePriceTicks` and `lastTradeQty` are 0 until a trade has been seen on the session. The event carries every level the connector holds for the instrument.
 - `PrivateSignal.category` is `PrivateSignal.FUNDAMENTAL_OBSERVATION`, the only category produced. `value` is then a price in ticks, not rounded.
+- The five RFQ events implement the sealed `RfqEvent` and reach the agent through `Agent.onRfq`; `BusinessRejectEvent` through `Agent.onBusinessReject` (T-0087).
 - `SessionStateEvent.newState` is text. `TradingAgent` parses it back to a `MarketConnectorState`.
 
 `MailboxSink.enqueue(AgentId target, Event event)` is how a producer (the connector, the fundamental engine) hands an event to the kernel. Agent code does not use it.
@@ -425,12 +493,14 @@ Module `simulator-agents-core`. Every built-in kind extends it, and a new kind t
 |-------|---------|
 | Construction | `TradingAgent(AgentId id, MarketConnector connector, List<String> instruments)`. Instruments are fixed, at least one, no duplicates. `indexOf(String)` gives an instrument's index. |
 | Sending | `submit(instrument, side, type, timeInForce, quantity, priceTicks)` returns an `OpenOrder` or null. `cancel(OpenOrder)`, `replace(OpenOrder, newQuantity, newPriceTicks)`, `subscribe(request)`, `subscribeToInstruments(depth, includeTrades, incremental)` return whether the request was sent. `cancelAllOpenOrders()` returns the number sent. None of them throws `ConnectorNotReadyException`: a refused send returns null or false and is counted in `sendFailures()`. |
-| Hooks | `onFill`, `onOrderClosed`, `onReconnected`, `afterExecutionReport`, `afterOrderCancelReject`, `afterMarketData`, `afterSessionState`, `afterTradingPhase` (only for an agent aware of phases) |
+| Sending RFQ (T-0087) | `requestQuote(instrument, side, quantity)` returns a `QuoteReqId` or null; `acceptQuote(quote, instrument, side, quantity)` a `ClOrdId` or null; `sendQuote(request, instrument, requesterSide, priceTicks, quantity)` a `QuoteId` or null; `passQuote`, `withdrawQuote`, `declineRequest` whether sent. Refusals are counted in `sendFailures()`. Each remembers the ids a fill may come under, the latest 4,096. |
+| Hooks | `onFill`, `onRfqFill` (T-0087), `onOrderClosed`, `onReconnected`, `afterExecutionReport`, `afterOrderCancelReject`, `afterMarketData`, `afterSessionState`, `afterTradingPhase` (only for an agent aware of phases) |
 | Trading phases (T-0088) | `setPhaseBehaviour(PhaseBehaviour)` before it starts, `phaseBehaviour()`; `phase(i)`, continuous trading until the market says otherwise and always for an agent unaware of phases; `inClosingCall(i)`, `inReopeningCall(i)`; `phaseKnown(i)`, false for an aware agent until the market has said the phase or `PHASE_WAIT_NANOS` (two simulated seconds) has passed, before which it sends nothing for the instrument. `LiquidityTakerAgent.actsInContinuousTrading(i)`. [F-005](../features/005-agent-behaviours/requirements.md) R-14 |
 | Orders | `openOrderCount()`, `openOrder(int)`, `workingQuantity`, `workingQuantityAt`, `bestWorkingPrice`, `isStranded`, `strandedOrderCount()` |
 | Position and P&L | `position`, `realisedPnl`, `unrealisedPnl`, `boughtQuantity`, `soldQuantity` |
 | Market view | `bestBid`, `bestAsk`, `bidPrice`/`bidSize`/`askPrice`/`askSize` by level (at most 10 per side), `lastTradePrice`, `markTimesTwo`. `NO_PRICE` (`Long.MIN_VALUE`) means there is no such price. |
-| Diagnostics | `sendFailures()`, `duplicateFillReports()`, `untrackedReports()`, `untrackedFills()`, `ordersGoneAtMarket()` |
+| Diagnostics | `sendFailures()`, `duplicateFillReports()`, `untrackedReports()`, `untrackedFills()`, `ordersGoneAtMarket()`, `rfqFills()`, `businessRejects()` |
+| RFQ (T-0087) | An RFQ fill (`previouslyQuoted`, or under one of the agent's RFQ ids) is applied to the position by the rise in `CumQty` under its id and passed to `onRfqFill`; `onRfq` and `onBusinessReject` are the kind's; `rfqAnswersDue()` lists what a stopped agent is owed, which a run waits for. [F-005](../features/005-agent-behaviours/requirements.md) R-15 |
 
 `OpenOrder` is a live, read-only view: `clOrdId()`, `instrument()`, `side()`, `priceTicks()`, `quantity()`, `cumQty()`, `leavesQty()`, `hasPendingRequest()`, and `isFinalReportDue()`, which says a cancel is awaiting its answer or the market has said the order is finished and its final report is on its way (T-0077). It must not be kept after `onOrderClosed` has been called for it, because the object behind it is reused.
 
@@ -544,14 +614,14 @@ Each entry's key is the population's name.
 
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
-| `kind` * | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent` | | The agent kind. |
+| `kind` * | `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, `RfqRequesterAgent`, `RfqDealerAgent` | | The agent kind. |
 | `count` * | integer >= 1 | | Number of agents. |
 | `instruments` * | `ALL`, `EXPLICIT([A, B])`, `WHERE(column=value)`, or a list of ids | | What the population trades. Every id must be declared, and none twice. `ALL` is the catalogue in file order. `WHERE(tier=Q)`, or `WHERE(tier=G\|S)` for several values, takes the rows of the instrument table whose column holds one of the values, in table order (T-0088); it needs a table with that column, and is refused if it selects nothing. |
 | `instruments_per_agent` | integer >= 1 | all of them | Each agent trades this many of the population's instruments: agent `i` of `count` takes that many consecutive instruments from position `floor(i × n / count)` of the `n`, wrapping round. `count × instruments_per_agent` must cover the `n`, and it may not exceed `n`. Refused for `NoiseAgent`, whose agents are dealt one instrument each. |
 | `parameters` * | mapping | | The kind's settings, below. |
-| `private_signal` | mapping | | `ValueAgent` only, and required for it. |
+| `private_signal` | mapping | | `ValueAgent`, `RfqRequesterAgent` and `RfqDealerAgent` only, and required for each. |
 | `market_data` | mapping | | `depth`: integer 0 to 10, default 5. 0 is treated as 1. |
-| `phases` | mapping | unaware | How the agents act on the market's trading phases (T-0088, [F-005](../features/005-agent-behaviours/requirements.md) R-14). Without it they take every instrument to trade continuously. With it: `aware` (default `true`); `call_order_probability`, 0 to 1, default 0, a taker's chance, at an arrival in a call on which it would have traded, of an order for the auction; `call_order_type`, `LIMIT` (default) or `MARKET`; `extended_hours_activity`, 0 to 1, default 1, a taker's chance at an arrival in extended hours of acting at all. The last three are refused with `aware: false`, all three for a `MarketMakerAgent`, and the two call-order keys for a `NoiseAgent`, none of which acts on them. Written out by `--expand`. |
+| `phases` | mapping | unaware | How the agents act on the market's trading phases (T-0088, [F-005](../features/005-agent-behaviours/requirements.md) R-14). Without it they take every instrument to trade continuously. With it: `aware` (default `true`); `call_order_probability`, 0 to 1, default 0, a taker's chance, at an arrival in a call on which it would have traded, of an order for the auction; `call_order_type`, `LIMIT` (default) or `MARKET`; `extended_hours_activity`, 0 to 1, default 1, a taker's chance at an arrival in extended hours of acting at all. Refused, the whole block, for `RfqRequesterAgent` and `RfqDealerAgent`, which act on no phase. The last three are refused with `aware: false`, all three for a `MarketMakerAgent`, and the two call-order keys for a `NoiseAgent`, none of which acts on them. Written out by `--expand`. |
 
 A parameter with a second key in its row may be given by either key, not both; see [4.8](#48-parameter-forms) for what the relative keys mean and for the `per_instrument` and `column` forms every such key takes. A parameter with a single key in its row takes one number for the whole population.
 
@@ -600,6 +670,38 @@ A parameter with a second key in its row may be given by either key, not both; s
 | | `observation_rate_hz` * | | number > 0 | Observations per simulated second. |
 
 Every instrument a `ValueAgent` population trades must have a `fundamental` block.
+
+`RfqRequesterAgent` parameters (T-0087, [F-005](../features/005-agent-behaviours/requirements.md) R-16), with `private_signal` as for `ValueAgent`:
+
+| Key | Relative key | Type | Default | Meaning |
+|-----|--------------|------|---------|---------|
+| `request_rate_hz` * | | number > 0 | | Mean requests per simulated second, for the agent. |
+| `order_size` * | `order_notional` | integer >= 1 | | Size of each request. |
+| `max_position` * | `max_position_notional` | integer >= 1 | | Largest position to build. At least `order_size` in every instrument. |
+| `max_cost_ticks` * | `max_cost_bps` | number >= 0 | | How far past its estimate of the value it accepts a price: above it buying, below it selling. |
+| `quote_wait` | | duration | `3s` | Time after a request at which it chooses. |
+| `quote_gather` | | duration | `200ms` | With no quote by `quote_wait`, the time after the first quote at which it chooses. |
+| `request_timeout` | | duration | `10m` | Time after which a request the market has not ended is forgotten. Longer than `quote_wait`, and than the market's longest window. |
+
+`RfqDealerAgent` parameters (R-17), with `private_signal` as for `ValueAgent`:
+
+| Key | Relative key | Type | Default | Meaning |
+|-----|--------------|------|---------|---------|
+| `half_spread_ticks` * | `half_spread_bps` | number > 0 | | Distance from its estimate to its quote, for a request of `reference_size`. Need not be whole. |
+| `reference_size` * | `reference_notional` | integer >= 1 | | The size the half spread is for, and the size taken for a request whose size is hidden. |
+| `inventory_limit` * | `inventory_limit_notional` | integer >= 1 | | Position past which it does not trade. At least `reference_size`. |
+| `size_premium` | | number >= 0 | 0 | Share of the half spread added per `reference_size` beyond the first. |
+| `skew_lot_size` | `skew_lot_notional` | integer >= 1 | `reference_size` | Position that earns `skew_ticks_per_lot` of skew. |
+| `skew_ticks_per_lot` | `skew_bps_per_lot` | number >= 0 | 0 | Skew per lot, lowering its prices when long, raising them when short. |
+| `max_skew_ticks` | `max_skew_bps` | number >= 0 | `half_spread_ticks` | Cap on the skew. |
+| `requote_threshold_ticks` | `requote_threshold_bps` | number > 0 | `half_spread_ticks` | How far its price must move before it revises a live quote. |
+| `pass_probability` | | 0 to 1 | 0 | Chance it passes on an invitation it could answer. |
+| `response_time` | | duration | `500ms` | Mean of the exponential delay before it quotes. |
+| `learning_rate` | | 0 to 1 | 0 | Share by which a win widens, and a loss narrows, its spread multiplier. 0 is no learning. |
+| `spread_multiplier_min`, `spread_multiplier_max` | | number > 0 | 0.5, 2 | Bounds on the multiplier, which starts at 1. Min at most 1, max at least 1. |
+| `request_timeout` | | duration | `10m` | Time after which an invitation the market has not ended is forgotten. |
+
+Every instrument an RFQ population trades must have a `fundamental` block. An RFQ agent subscribes to no market data, so `market_data` is refused for it.
 
 ### 4.5 Durations
 
@@ -753,7 +855,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
 | `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
-| | `release` | three numbers, `0.1.26` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
+| | `release` | three numbers, `0.1.27` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
 | | `settings` | path | `market.yaml` | The market's own settings, passed through ([F-010](../features/010-scenario-bundles/requirements.md) R-06). In a bundle, only the bundle's `market.yaml`. |
 | | `ready_timeout` | duration | `60s` | How long the market has to write its readiness file. |
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
@@ -1050,7 +1152,7 @@ No migration or deprecation policy exists yet.
 | Latency on delivery, per-population `latency`, parity groups | [ADR-008](decisions/008-information-model.md) | Not built. The `latency` key is refused. |
 | Scenario `events`, `event_generators`, `controls` | [ADR-007](decisions/007-event-model.md), [ADR-009](decisions/009-scenario-configuration-model.md) | Accepted only when empty. |
 | Scenario `overrides`, `observability`, `extends`, `market_event_subscription`, the `MATCH(...)` selector, `market_data.trades` and `market_data.incremental` | [ADR-009](decisions/009-scenario-configuration-model.md) | Refused. |
-| Agent kinds beyond the four | [ADR-005](decisions/005-agent-taxonomy.md) | `kind` accepts only `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`. |
+| Agent kinds beyond the six | [ADR-005](decisions/005-agent-taxonomy.md) | `kind` accepts only `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, `RfqRequesterAgent`, `RfqDealerAgent`. |
 | User-supplied kinds through an `AgentFactory` service, with their own parameter schemas | [ADR-004](decisions/004-agent-architecture.md), [ADR-009](decisions/009-scenario-configuration-model.md) | No such interface. The four parameter schemas are files in `simulator-config`. |
 | `time_mode: ACCELERATED` as ADR-001 describes it, simulated time driven by a controller's broadcast as fast as events allow | [ADR-001](decisions/001-time-model.md) | Built as a fixed rate (T-0081): the wall clock paced at `time_rate`, with a launched market's clock at the same rate. No broadcast. |
 | Deployment `topology: B` / `C`, `controller`, `processes`, `market.launch`, TLS | [ADR-003](decisions/003-market-connectivity.md), [ADR-009](decisions/009-scenario-configuration-model.md) | Refused. |
