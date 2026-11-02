@@ -45,7 +45,7 @@
              build however the market's working copy moves (T-0056). The
              market's releases are listed in ../market/RELEASES.md; its
              spring.boot.version must equal the one above. -->
-        <market.version>0.1.25</market.version>
+        <market.version>0.1.26</market.version>
         <!-- The webui framework's release the admin interface builds and is tested against
              (T-0068). A release, not the snapshot a checkout installs, so that work in progress
              in the framework cannot break this build. Releases are listed in RELEASES.md in the

@@ -1,0 +1,165 @@
+# NYSE Full (T-0090): every stock listed on NYSE, 2,214 of them, through the full trading day of an NYSE-listed
+# stock, from 04:00 New York time to 20:00. NYSE itself takes orders for its listings from 06:30 and trades them
+# from its opening auction at 09:30 to its closing auction at 16:00; before and after, they trade on NYSE Arca,
+# 04:00 to 09:30 and 16:00 to 20:00. The symbols are real; their figures, and the size tiers they are drawn by,
+# are synthetic (instruments.csv, the same table as NYSE Regular's, says how). Nothing below names a symbol:
+# each population takes the stocks of a tier from the table.
+#
+# An approximation for now, as NASDAQ Full's (decided with the user on 2026-10-30): the market release has no
+# continuous trading before its opening auction or after its closing auction (the market's T-0336), so the day
+# is continuous trading from 04:00 to 20:00 with no auctions. When the market has extended hours, the bundle
+# gets the real day (T-0092).
+#
+# The agents know the trading phases, as NASDAQ Full's do (T-0088): they learn each stock's phase from the
+# market's SecurityStatus, take liquidity while it trades continuously, at a tenth of their arrivals in extended
+# hours (extended_hours_activity), and do nothing while it is halted or closed. The market says nothing of
+# extended hours yet, so they trade at their regular rate all day. NYSE gives each stock one designated market
+# maker; the market has no such role (its T-0330), so each stock has one maker that quotes it with twice the
+# depth of the others. The F-010 design, "NYSE Regular and Full", says what that models and what it leaves out.
+#
+# Sized as NASDAQ Full's tiers, not yet for a machine: how many of these agents a machine sustains is measured
+# with the full-day runs (T-0091).
+schema_version: 1
+scenario:
+  id: nyse-full
+  description: Every NYSE-listed stock through the full trading day, 04:00 to 20:00, approximated as continuous trading
+  # From about 03:55:30 New York time to just past the end of the late session at 20:00.
+  duration: 16h10m
+  seed: 20261101
+
+instruments:
+  table: instruments.csv
+  tick_size: 0.01
+  # One share: NYSE's round lot is 100, 40, 10 or 1 share by price (the table's round_lot), but it takes odd
+  # lots, and the market's lot size would refuse other quantities (its T-0329). Agents size orders in dollars.
+  lot_size: 1
+  asset_class: EQUITY
+  fundamental:
+    # As NYSE Regular's, but with the table's daily volatility spread over the 16-hour day, as NASDAQ Full's,
+    # so that the day moves as much as the table says: slow reversion, and fat tails and clustering from jumps
+    # and a varying volatility (T-0073).
+    daily_volatility_pct: { column: daily_volatility_pct }
+    kappa: 0.0001
+    jumps: { rate_per_hour: 2, variance_share: 0.25, distribution: LAPLACE }
+    stochastic_volatility: { half_life: 2h, volatility_of_volatility: 0.45 }
+    session_length: 16h
+
+populations:
+  # One designated maker on each stock: in each tier, count times instruments_per_agent is the tier's size,
+  # so the windows do not overlap and every stock has exactly one (F-010 R-04a). It quotes the table's spread
+  # at twice the size and inventory limit a maker of the tier would have (NASDAQ's tier makers'), standing
+  # for its duty to give depth.
+
+  # Large (L), 537 stocks, as NASDAQ's Global Select: about 2.3 makers (the designated one and 1.3 others),
+  # 3.8 value traders and 2.3 momentum traders on each. Fewer makers let prices run away in NASDAQ's trials.
+  designated_large:
+    kind: MarketMakerAgent
+    count: 3
+    instruments: WHERE(tier=L)
+    instruments_per_agent: 179
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 100000
+      inventory_limit_notional: 4000000
+      skew_lot_notional: 2000000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 1s
+  makers_large:
+    kind: MarketMakerAgent
+    count: 7
+    instruments: WHERE(tier=L)
+    instruments_per_agent: 100
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 50000
+      inventory_limit_notional: 2000000
+      skew_lot_notional: 2000000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 1s
+  value_large:
+    kind: ValueAgent
+    count: 20
+    instruments: WHERE(tier=L)
+    instruments_per_agent: 102
+    phases: { aware: true, call_order_probability: 0.2, call_order_type: LIMIT, extended_hours_activity: 0.1 }
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 20000
+      max_position_notional: 1000000
+      wakeup_rate_hz: 1
+    private_signal: { sigma_n_bps: 5, observation_rate_hz: 0.5 }
+  # Momentum traders on large stocks send orders of $10,000, half NASDAQ's: at $20,000 the large
+  # stocks ran away in the trials, most in Full, at up to 54 times the table's volatility (the
+  # user's choice, 2026-11-01; the F-010 design, "NYSE Regular and Full", has the runs).
+  momentum_large:
+    kind: MomentumAgent
+    count: 12
+    instruments: WHERE(tier=L)
+    instruments_per_agent: 103
+    phases: { aware: true, call_order_probability: 0.1, call_order_type: MARKET, extended_hours_activity: 0.1 }
+    parameters:
+      short_window: 5
+      long_window: 20
+      order_notional: 10000
+      max_position_notional: 200000
+      wakeup_rate_hz: 1
+
+  # Mid (M), 786 stocks, as NASDAQ's Global Market: the designated maker and one value trader on each.
+  designated_mid:
+    kind: MarketMakerAgent
+    count: 6
+    instruments: WHERE(tier=M)
+    instruments_per_agent: 131
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 40000
+      inventory_limit_notional: 1000000
+      skew_lot_notional: 500000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 2s
+  value_mid:
+    kind: ValueAgent
+    count: 6
+    instruments: WHERE(tier=M)
+    instruments_per_agent: 131
+    phases: { aware: true, call_order_probability: 0.2, call_order_type: LIMIT, extended_hours_activity: 0.1 }
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 10000
+      max_position_notional: 300000
+      wakeup_rate_hz: 0.5
+    private_signal: { sigma_n_bps: 10, observation_rate_hz: 0.25 }
+
+  # Small (S), 891 stocks, as NASDAQ's Capital Market: the designated maker and one value trader on each.
+  designated_small:
+    kind: MarketMakerAgent
+    count: 9
+    instruments: WHERE(tier=S)
+    instruments_per_agent: 99
+    phases: { aware: true }
+    parameters:
+      half_spread_bps: { column: spread_bps, times: 0.5 }
+      quote_notional: 20000
+      inventory_limit_notional: 400000
+      skew_lot_notional: 200000
+      skew_bps_per_lot: { column: daily_volatility_pct, times: 10 }
+      max_skew_bps: { column: daily_volatility_pct, times: 100 }
+      requote_interval: 2s
+  value_small:
+    kind: ValueAgent
+    count: 9
+    instruments: WHERE(tier=S)
+    instruments_per_agent: 99
+    phases: { aware: true, call_order_probability: 0.2, call_order_type: LIMIT, extended_hours_activity: 0.1 }
+    parameters:
+      threshold_bps: { column: spread_bps }
+      order_notional: 5000
+      max_position_notional: 100000
+      wakeup_rate_hz: 0.5
+    private_signal: { sigma_n_bps: 20, observation_rate_hz: 0.25 }

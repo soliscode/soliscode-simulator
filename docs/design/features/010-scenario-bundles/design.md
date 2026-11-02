@@ -484,6 +484,106 @@ The full bundle's rate and a whole day, measured on the new machine, are T-0089'
 - **Volatility in Full.** Full spreads the table's daily volatility over 16 hours, as `session_length: 16h` says, and the report scales the volatility it measures to the same day: the loaded scenario keeps its `session_length` (`Scenario.sessionNanos`), and `up` and `run` pass it to the report (`ReportSettings.sessionNanos`), which uses 6h30m only for a scenario that sets none. The figure measured before this, 1.4 for Full's Global Select against a 6h30m day, is about 2.2 against 16 hours (×√(16/6.5) ≈ 1.57), in line with Regular's 2.1 to 2.3.
 - **The phase wait in accelerated runs.** The agents' phase wait (F-005 R-14) is two simulated seconds, so only 2/*r* wall-clock seconds at a rate *r*, while the answers to the connectors' status requests come in wall-clock time. The summary `up` prints and writes says how many instruments the agents took to trade because the wait ran out (a sentence for the run, and `phases-assumed=` on each agent's line), and a run that shows any traded instruments that may have been closed or in a call at its start.
 
+### NYSE Regular and Full (T-0090)
+
+Two bundles of every stock NYSE lists, asked for by the user on 2026-10-30 with NASDAQ's (T-0088) and built the same way: `scenarios/nyse-regular/`, NYSE's core session, and `scenarios/nyse-full/`, the full day of an NYSE-listed stock, from one instrument table. They need nothing new of the simulator's code: T-0088's phase-aware agents, the connector's reading of `SecurityStatus`, the `WHERE(column=value)` selector and the table generator carry them. What is new is the generator's `nyse` mode, and eleven NYSE tickers that the code quotes as its own words (below).
+
+**The table.** `tools/instrument-tables/generate.py nyse <otherlisted.txt> <instruments.csv>` reads Nasdaq Trader's directory of stocks listed elsewhere than NASDAQ, takes the NYSE-listed issues (`Exchange` N), and keeps the stock-like ones by NASDAQ's rule (the user's decision of 2026-11-01): from the directory of 2026-10-30 08:31 New York time, 2,214 of 2,805 that are neither ETFs nor test issues. The directory has no " - " between issuer and kind, as `nasdaqlisted.txt` has, so NYSE's names are matched whole, with the symbols' suffixes first:
+- **Out by symbol:** `$` a preferred (`BAC$E`), `.U` a SPAC-style unit, `.W` a warrant, `.R` a right. A share class (`.A`, `.B`) is a stock: 24 kept stocks have a dot, `BRK.A`, `BRK.B`, `BF.B` and `PBR.A` among them. NYSE Mini left Berkshire out for its dot; neither the simulator's loader nor release 0.1.26's instrument settings check a symbol's characters, and the symbol goes out as written (`55=BRK.B`, with no `SymbolSfx` (65); a market that wants the suffix apart would need it split). The runs below say whether such a symbol trades.
+- **Out by name:** warrants, rights, SPAC-style units, preferreds, notes, debentures and mortgage bonds, depositary shares that are a fraction of a preferred, "Corporate Units" (mandatory convertibles), and debt that lists like a stock (structured products' trust certificates, STRATS, CorTS, PPlus; exchangeable ZONES; the Tennessee Valley Authority's power bonds).
+- **In by name, before those words are looked at:** ADRs, even of a foreign issuer's preferred shares, which are its equity (ITUB, PBR.A); funds that list as shares, even those investing in preferreds ("Preferred and Income Fund"), but not their notes or term preferreds; partnerships' and trusts' units (common units, "Limited Partnership Units", royalty trusts' "Units of Beneficial Interest"); and a name ending in "Common Stock", "Common Shares" or "Ordinary Shares", whatever words come before.
+
+The directory gives no tier, so each stock is given a size tier from a hash of its symbol, apart from the draws of its figures (the user's decision of 2026-11-01), and its figures by that tier, from the same log-normal model as NASDAQ's:
+
+| Tier | Share | Stocks | Price, median (σ of log) | Daily volatility | Spread |
+|------|-------|--------|--------------------------|------------------|--------|
+| Large (L) | 25% | 537 | $90 (0.8) | 1.6% (0.3) | 4 bp (0.5) |
+| Mid (M) | 35% | 786 | $35 (0.8) | 2.4% (0.35) | 15 bp (0.6) |
+| Small (S) | 40% | 891 | $12 (0.9) | 3.8% (0.4) | 50 bp (0.6) |
+
+The tiers are not NYSE's, nor the figures market data; the file says both. Prices are held between $1 and $2,000, a spread is at least a cent. Both bundles carry the same table from one run, copied. The directory copy used is kept, as NASDAQ's is, outside the repository at `~/.soliscode/instrument-tables/otherlisted-2026-10-30.txt` on the development machine (542,903 bytes, SHA-256 `0796a1a6…9b50ec82a`, as the table's header records); it is the copy downloaded with NASDAQ's on 2026-10-30, so no new download was asked for. The generator's `nasdaq` mode still makes NASDAQ's table byte for byte (checked 2026-11-01).
+
+**Tickers that are words of the code.** With every NYSE stock, the source scan of AC-11 found eleven tickers quoted in production code, in five files, for the code's own meaning: FIX's ExecType values `A` to `H` in `ExecType.java`, topology `A` in the deployment schema, the instruments selector `ALL` (a scenario writes it bare; a symbol list never does, `[ALL]` or `EXPLICIT([ALL])`), the protocol's name `FIX` in the market link's probe, and the market-data session's kind `MD`. The user chose on 2026-11-01 to keep the stocks and name these in the test (`BundlesNotNamedInCodeTest.CODE_WORDS`), each with the file that quotes it; the same word in any other file, or any other quoted symbol, still fails.
+
+**What NYSE needs, against what the market and the agents can do** (release 0.1.26, to which T-0090 moved the simulator, on the user's word, for its fix of T-0346; NYSE's hours from nyse.com, Trading Information, read 2026-11-01). NYSE Mini's table (T-0080) is the starting point; what the market has answered since is in its issues:
+
+| NYSE | The market | In the bundles |
+|------|------------|----------------|
+| Its own listings (Tape A): a pre-opening from 06:30, orders queued for the open; no early or late session on NYSE (the early session NYSE runs from 07:00 is for other exchanges' listings, Tapes B and C) | An instrument is in `PRE_OPEN`, taking limit and auction orders without matching, from the previous day's end of day; the market-wide state opens only at start-up, if told to (its T-0332) | **Approximated** in Regular: orders gather from 09:25, when the market's clock starts, not 06:30; the run would otherwise spend three hours gathering |
+| The opening auction at 09:30 (the designated maker opens each stock, at 09:30 or later) | An uncross at `opening-uncross-time`, only at or before `open-time` | **Modelled** in Regular at 09:30:00 for every stock, open 09:30:01; no stock opens late, as no maker opens it (its T-0330) |
+| Continuous trading to 16:00, closing orders gathering meanwhile | Continuous trading ends when the closing call starts (its T-0327) | **Approximated** in Regular: the closing call from 15:59 |
+| The closing auction at 16:00 | An uncross at `closing-uncross-time` | **Modelled** in Regular at 16:00:00; the stock is closed from it to the end of day at 16:30, past the scenario's end |
+| Market- and limit-on-open and -on-close orders; MOC and LOC entry until 15:50, and after it no cancel or reduction except to correct a legitimate error; Closing D orders until 15:59:50; closing offset orders | MOO, LOO, MOC, LOC (its feature 035), with close orders on 59=5, not FIX 4.4's 59=7 (its T-0337); no cutoff within the call, no D orders, no closing offset orders (asked as its [T-0350](https://gitlab.com/soliscode/soliscode-market/-/work_items/350), filed by T-0090) | **Partly**, as NASDAQ's: takers send limit or market orders At the Opening (59=2) and At the Close (59=7), which 0.1.26, as 0.1.25, refuses until T-0337, at any time in the call; no D or offset orders |
+| The imbalance and indicative price, published in the calls (from 15:50 for the close) | None (its T-0331) | **Left out.** The agents would read them as news and not act on them |
+| One designated market maker per stock: quoting obligations, parity, a part in the auctions | No roles (its T-0330) | **Approximated**, as NYSE Mini's: in each tier, one maker per stock (`count × instruments_per_agent` is the tier's size, so the windows do not overlap) quoting the table's spread at twice the size and inventory limit a maker of the tier would have (NASDAQ's tier makers') |
+| Limit-up/limit-down: bands around a 5-minute average, a limit state, a pause | A fixed band around the last trade that refuses orders outside it (its T-0328) | **Approximated.** A 5% band around the last trade; no halt is scheduled; agents withdraw if one comes |
+| Round lots of 100, 40, 10 or 1 share by price (the SEC's round lot since November 2025; the table's `round_lot`, from the directory: 2,077 stocks at 100, 125 at 40, 11 at 10, 1 at 1), odd lots accepted | A lot size that refuses other quantities (its T-0329) | **Approximated.** A lot of one share; agents size orders in dollars |
+| A cent tick, $0.0001 under $1; and a half-cent tick for stocks whose quoted spread is at most a cent (the SEC's amended Rule 612, due from 2026-11-02 under its relief of 2025-10-31; a later delay is reported but was not confirmed when this was written) | One tick per instrument (its T-0333 asks for one that depends on the price) | **Approximated**, as NASDAQ's: every stock on a cent; the table starts none under $1, and one that falls below trades on a cent. A half-cent stock could be given its own tick, which the market takes per instrument, but the table's spreads are synthetic and say nothing of which stocks the rule would pick |
+| Extended hours: NYSE-listed stocks trade on NYSE Arca, 04:00 to 09:30 and 16:00 to 20:00, around NYSE's auctions | No continuous trading before an opening auction or after a closing one (its T-0336) | **Approximated** in Full, as NASDAQ Full: continuous trading from 04:00 to 20:00 with no auctions (`auctions: NONE`), closed outside it (`break-state: CLOSED`); the real day is T-0092's. Takers act at a tenth of their arrivals in extended hours once the market says which session it is (`TradingSessionSubID` 625, asked on its T-0336); until then at their regular rate |
+| Trading status per stock | `SecurityStatus` as NASDAQ's table says (T-0088), with 326 values FIX 4.4 defines otherwise (its T-0340) and no answer marked from a change (its T-0345) | **Modelled**: the agents act on it (F-005 R-14), as in NASDAQ's bundles |
+| An order's `TransactTime` | Never read: the stale and future check compares the venue clock with itself (its T-0334) | **Not needed**: the simulator stamps its orders in the market's time (T-0080) |
+| About 2,200 listed stocks | One matching thread; about half a megabyte of heap a stock; each stock's status sent to every order-entry session at each change; order entry falling ever further behind matching on 0.1.25 (its [T-0346](https://gitlab.com/soliscode/soliscode-market/-/work_items/346)), fixed in 0.1.26 | NASDAQ's pools (order state and resting orders 300,000, 2,000 a session); the market given 4 GB. A change every stock makes at once is about 72 × 2,214 ≈ 159,400 status messages, a third of NASDAQ's. The rate a machine sustains through a whole day is T-0091's |
+
+**The agents.** As NASDAQ's tiers, every population phase-aware, 72 agents:
+- **Large,** as Global Select: a designated maker (3 agents of 179 stocks), 1.3 other makers (7 of 100), 3.8 value traders (20 of 102) and 2.3 momentum traders (12 of 103) on each stock: about 2.3 makers in all, the number at which NASDAQ's Global Select stopped running away. The momentum traders send $10,000 orders, half NASDAQ's, the user's choice after the trials below.
+- **Mid and small,** as Global Market and Capital Market: a designated maker (6 of 131; 9 of 99) and a value trader (6 of 131; 9 of 99) on each stock, one of each exactly.
+
+Each stock has exactly one designated maker by R-04a's arithmetic: agent *i* of a population's *count* takes *k* stocks from position floor(*i* × *n* / *count*), which is *i* × *k* when *count* × *k* = *n*, so the windows tile the tier without overlap: 3 × 179 = 537, 6 × 131 = 786, 9 × 99 = 891, the tiers' sizes in the table. `validate` checks only that no stock is left untraded.
+
+The designated makers quote twice the size a maker of the tier would have, NASDAQ's tier makers' ($100,000, $40,000, $20,000), with twice their inventory limit. Value traders send limit orders for the auctions at a fifth of the arrivals on which they would have traded, momentum traders market orders at a tenth; in Full, takers act at a tenth of their arrivals in extended hours (`extended_hours_activity: 0.1`). Full spreads the table's daily volatility over 16 hours (`session_length: 16h`), as NASDAQ Full does.
+
+**The day.** Regular: the market's clock starts at 09:25 New York time on 2026-10-29, a Thursday; the opening auction at 09:30:00, the closing call from 15:59, the closing auction at 16:00:00, and the end of day at 16:30 (as NYSE Mini's), after the scenario's 6h40m end at about 16:05:30, so every stock stays closed from the auction to the end of the run. Full: the clock starts at 03:55, continuous trading 04:00 to 20:00, and the end of day at 20:00; 16h10m.
+
+**The runs** (2026-11-01, this machine, `up`; scripts as T-0088's, `runs/t0090/`, `runs/t0090-0126/` and `runs/t0090-0126b/` in the task's worktree, git-ignored). Four trials, each a copy of a bundle made by T-0088's `trial.py`, accelerated at a time rate of 2, with the market's clock started just before one change of phase:
+- **Stocks:** every tenth stock of each tier, 223 in all: large 54, mid 79, small 90.
+- **Agents:** as many per stock as the bundle has, as near as whole agents allow, 14 in all. Each tier's designated makers come down to one agent covering the tier's stocks exactly, so every stock keeps one.
+- **Then NYSE Regular as checked in:** every stock and 72 agents, on the wall clock from 09:25, stopped by `SIGTERM` after about 11 minutes.
+
+The figures come from the reports every 30 simulated seconds. "Spread" and "volatility" are medians against the table's, by tier (large / mid / small). Volatility is over 30-second returns, scaled to the scenario's trading day (16 h for Full), and taken over the stocks that traded. Load averages were raised by other work on the machine throughout, as the table says.
+
+**What the first runs found, and the two changes they led to.**
+- **On release 0.1.25 the large tier ran away.** Its volatility was 22.9 times the table's at the open, 19.3 at the close, 9.1 in Full's pre-market and 54.5 after hours. A stock such as RACE swung from $38 to $29.61 and back to $45.59 within four minutes. Mid and small stocks held, at 0.36 to 0.67.
+- **The opening's runaway was the market's.** A control of the same trial on release 0.1.24, before the market's [T-0346](https://gitlab.com/soliscode/soliscode-market/-/work_items/346), gave 2.15. A trial with the designated makers at an ordinary maker's size still gave 18.4. 0.1.25's order entry fell up to 75 s behind matching in the trials, and 385 s in the run of NYSE Regular as checked in. The user chose to move to release 0.1.26, which fixes T-0346; the simulator's build and every bundle moved with it. On 0.1.26 Regular held: 3.99 at the open, 1.59 at the close, 1.71 for the whole bundle. Full did not: 25.5 in pre-market and 15.6 after hours.
+- **The late-day runaway was the momentum traders'.** It stayed on 0.1.24 too: 46 after hours. Variants of that trial, each changing one thing, gave these figures:
+
+  | After hours on 0.1.24, large tier | Volatility ÷ table |
+  |---|---|
+  | As sized | 46 |
+  | Designated makers at ordinary size | 13 |
+  | The tier given Global Select's figures (2.0%, 5 bp) | 27 |
+  | Half as many momentum traders | 7.7 |
+  | Momentum orders halved to $10,000 | 2.9 |
+  | No momentum traders | 2.2 |
+
+  The user chose $10,000 momentum orders on large stocks in both bundles. NASDAQ's busiest Global Select stocks run as hot (33 to 62 times the table in T-0088's after-hours trial), hidden in a median over many stocks that trade little; that is for T-0089, which sizes NASDAQ's populations.
+
+**As checked in** (release 0.1.26, $10,000 momentum orders):
+
+| Run | Simulated | Load | Phases, by the market's log and the reports | Trades | Stocks traded L / M / S | Spread L / M / S | Volatility L / M / S |
+|-----|-----------|------|---------------------------------------------|--------|-------------------------|------------------|----------------------|
+| Regular, the open | 660 s in 330 s | 2 to 27 | Nothing traded in the pre-open. Every stock's opening auction at 09:30; in the interval holding it, 49 / 42 / 13 stocks traded. Then continuous trading | 62,592 | 53 / 56 / 26 | 0.99 / 1.03 / 1.02 | 3.36 / 0.43 / 0.64 |
+| Regular, the close | 360 s in 180 s | 13 to 25 | Continuous trading to the 15:59 closing call. Nothing traded in the call. The closing auction at 16:00 traded 1 stock, as every close order was refused on 59=7 (the market's T-0337) and the makers' quotes did not cross. Then closed | 30,208 | 52 / 37 / 8 | 0.96 / 1.03 / 1.02 | 2.65 / 0.35 / 0.45 |
+| Full, pre-market | 660 s in 330 s | 10 to 38 | Closed, and nothing sent or refused, until 04:00. Then trading in every tier: 34 / 16 / 3 stocks in the first interval | 62,694 | 49 / 42 / 15 | 1.01 / 1.03 / 1.02 | 4.83 / 0.48 / 0.78 |
+| Full, after hours | 360 s in 180 s | 19 to 28 | Trading to 20:00. Every stock closed, and the end of day ran; after it nothing traded | 35,272 | 50 / 32 / 4 | 1.03 / 1.03 / 1.02 | 5.86 / 0.45 / 0.59 |
+| NYSE Regular as checked in, every stock | 666 s in 666 s; the simulator never behind | 12 to 36 | Nothing traded in the pre-open. The opening auction traded 426 / 164 / 57 stocks in its interval. Then continuous trading | 356,478 | 523 / 285 / 119 of 537 / 786 / 891 | 0.99 / 1.04 / 1.01 | 1.50 / 0.56 / 0.47 |
+
+- **The market's order entry kept up in the trials, and nearly so with every stock.** No trial logged it behind matching. The run of NYSE Regular as checked in logged it behind from 5 s after the opening auction, climbing to 25 s over the next 20 s (5, 10, 15, 20, 25 s), then 5 s twice later, at load averages of 12 to 18 then; 0.1.25 fell 385 s behind in the same run. So fills and statuses reached the agents up to 25 s late just after the open, which is likely why 13 auction orders reached a stock already uncrossed.
+- **Every run exited 0.** No summary has a `phases-assumed` count. Last prices ended a median 0.1% to 0.5% from the table's.
+- **What the market refused:**
+  - Close orders on 59=7 (its T-0337): 1,659 in the closing trial.
+  - Orders and cancels in flight at a change of phase: a few in each run, and 13 auction orders in the run of NYSE Regular as checked in, that reached a stock already uncrossed.
+  - Cancels of orders already finished: 517 to 1,954 a run.
+  - Nothing for the price band but 6 replaces after hours.
+  - One `SIM-ORDER-ENTRY-CHECK` per session, the connector's check of order entry, refused as an unknown symbol as designed. Since 0.1.26 (the market's T-0325) a client no longer needs that check.
+- **Dotted symbols trade.** Ten of the 24 traded in the run of NYSE Regular as checked in, `BRK.A`, `BF.A` and `PBR.A` among them, sent as `55=BRK.A`.
+- **The market's log** ends with an Aeron "unexpected interrupt" from its market-data library as it shuts down, after every session has logged out, as in T-0088's runs.
+
+**What falls short:**
+- **The large tier's volatility in the trials** is 2.7 to 5.9 times the table, above NASDAQ Mini's band of 0.75 to 1.5 (AC-10). The run of NYSE Regular as checked in gives 1.50 at the band's edge, but over 11 minutes with few returns a stock. Sizing the populations to bring it into band, through a whole day, is T-0091's.
+- **Mid and small stocks are thin,** as NASDAQ's Global Market and Capital Market are. With one designated maker and one value trader on each, a third to nearly three-quarters of the mid stocks, and under a third of the small, trade in ten minutes. Their volatility is half the table's, since the maker's price moves only when its one value trader trades.
+- **The closing auction crosses almost nothing** until the market takes 59=7 (its T-0337).
+- **Order entry on 0.1.26 falls up to 25 s behind matching at the opening auction** with every stock (above), the burst of 2,214 uncrosses and every stock's status to all 72 sessions. Whether it keeps up through a whole day, on the new machine, is T-0091's to measure.
+
 ### NASDAQ Mini, as first sketched
 
 To be settled by measurement (T-0054) and by the first reports. As a starting point:

@@ -1,5 +1,5 @@
 # Settings for the market Treasury OTR runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.25),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.26),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
@@ -418,7 +418,7 @@ left-out:
 # Settings for every instrument, in the market's own keys (market.instruments[] in its documentation), which
 # the simulator writes into each instrument (T-0080). The scenario gives the rest: symbol, tick, and lot.
 each-instrument:
-  # The session's times, which the market reads only for an instrument (0.1.25's settings list has no
+  # The session's times, which the market reads only for an instrument (0.1.26's settings list has no
   # venue-wide open or close).
   schedule:
     open-time: "18:30"

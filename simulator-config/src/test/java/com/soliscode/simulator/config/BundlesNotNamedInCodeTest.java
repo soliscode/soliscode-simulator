@@ -6,8 +6,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,6 +37,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * is not scanned for symbols: its enumeration values, such as {@code
  * "Z"}, are one or two letters in quotes, as some tickers are.
  *
+ * <p>A few words the code quotes for its own meaning are also NYSE
+ * tickers: {@code "A"} (FIX's ExecType values, A to H among them),
+ * {@code "ALL"}, {@code "FIX"} and {@code "MD"} (decided with the user
+ * on 2026-11-01, T-0090). {@link #CODE_WORDS} names each file and the
+ * words it quotes so, and what they mean there; any other word, or the
+ * same word in any other file, still fails.
+ *
  * <p>The bundles are found in the repository's {@code scenarios/}
  * directory, so this test names none of them itself.
  */
@@ -44,6 +53,21 @@ final class BundlesNotNamedInCodeTest {
             "txt", "md");
     /** Copies of a standard, not the project's own text: scanned for bundle names, not for symbols. */
     private static final Set<String> STANDARDS = Set.of("simulator-connector/src/main/resources/fix/FIX44.xml");
+    /**
+     * Words the code quotes for its own meaning that are also tickers, by the file that quotes them: FIX's
+     * ExecType values, A (Pending New) to H (Trade Cancel), as the FIX dictionary has them; the deployment's
+     * topology A; the instruments selector ALL, which a scenario writes bare and a symbol list never does
+     * ({@code [ALL]}, {@code EXPLICIT([ALL])}); the protocol's name in the market link's probe; and the
+     * market-data session's kind, beside {@code "OE"}.
+     */
+    private static final Map<String, Set<String>> CODE_WORDS = Map.of(
+            "simulator-agent-api/src/main/java/com/soliscode/simulator/agent/api/ExecType.java",
+            Set.of("A", "B", "C", "D", "E", "F", "G", "H"),
+            "simulator-config/src/main/resources/schemas/deployment.schema.json", Set.of("A"),
+            "simulator-config/src/main/java/com/soliscode/simulator/config/ScenarioLoader.java", Set.of("ALL"),
+            "simulator-app/src/main/java/com/soliscode/simulator/app/ArtioMarketLink.java", Set.of("FIX"),
+            "simulator-connector/src/main/java/com/soliscode/simulator/connector/ArtioMarketConnector.java",
+            Set.of("MD"));
 
     @Test
     void noSourceNamesABundleOrProductionCodeOneOfItsSymbols() throws IOException {
@@ -63,10 +87,11 @@ final class BundlesNotNamedInCodeTest {
             for (final Path file : sources(root, "main")) {
                 final String text = Files.readString(file, StandardCharsets.UTF_8);
                 report(found, root, file, name, bundleName, text);
-                if (symbol != null && !STANDARDS.contains(root.relativize(file).toString())) {
-                    final Matcher matcher = symbol.matcher(text);
-                    if (matcher.find()) {
-                        found.add(root.relativize(file) + " names " + matcher.group(2) + ", a symbol of " + name);
+                final String relative = root.relativize(file).toString();
+                if (symbol != null && !STANDARDS.contains(relative)) {
+                    final @Nullable String named = namedSymbol(relative, text, symbol);
+                    if (named != null) {
+                        found.add(relative + " names " + named + ", a symbol of " + name);
                     }
                 }
             }
@@ -99,6 +124,53 @@ final class BundlesNotNamedInCodeTest {
                 .noneMatch(text -> pattern.matcher(text).find());
     }
 
+    @Test
+    void aCodeWordPassesOnlyInTheFilesThatQuoteItForTheirOwnMeaning() {
+        final Pattern pattern = symbolPattern(List.of(Pattern.quote("ALL"), Pattern.quote("META")));
+        final String loader = "simulator-config/src/main/java/com/soliscode/simulator/config/ScenarioLoader.java";
+
+        assertThat(namedSymbol(loader, "if (\"ALL\".equals(text))", pattern)).isNull();
+        assertThat(namedSymbol(loader, "\"ALL\" or \"META\"", pattern)).isEqualTo("META");
+        assertThat(namedSymbol("simulator-app/src/main/java/Other.java", "\"ALL\"", pattern)).isEqualTo("ALL");
+    }
+
+    @Test
+    void everyCodeWordIsStillQuotedInItsFile() throws IOException {
+        final Path root = repositoryRoot();
+        final Set<String> tickers = new HashSet<>();
+        try (Stream<Path> entries = Files.list(root.resolve("scenarios"))) {
+            for (final Path bundle : entries.filter(BundleLoader::isBundle).toList()) {
+                tickers.addAll(rawSymbols(bundle.resolve(Bundle.INSTRUMENTS)));
+            }
+        }
+        final List<String> stale = new ArrayList<>();
+        for (final var entry : CODE_WORDS.entrySet()) {
+            final Path file = root.resolve(entry.getKey());
+            final String text = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
+            for (final String word : entry.getValue()) {
+                if (!symbolPattern(List.of(Pattern.quote(word))).matcher(text).find()) {
+                    stale.add(entry.getKey() + " no longer quotes " + word);
+                }
+                if (!tickers.contains(word)) {
+                    stale.add(word + " is no longer a symbol of any bundle");
+                }
+            }
+        }
+        assertThat(stale).as("CODE_WORDS entries to remove").isEmpty();
+    }
+
+    /** The first symbol the file names, past the words {@link #CODE_WORDS} gives it; null if none. */
+    private static @Nullable String namedSymbol(final String file, final String text, final Pattern symbol) {
+        final Matcher matcher = symbol.matcher(text);
+        while (matcher.find()) {
+            final String word = matcher.group(2);
+            if (!CODE_WORDS.getOrDefault(file, Set.of()).contains(word)) {
+                return word;
+            }
+        }
+        return null;
+    }
+
     /** The symbols, each in double or single quotes on its own, as code that names one writes it. */
     private static Pattern symbolPattern(final List<String> quotedSymbols) {
         return Pattern.compile("([\"'])(" + String.join("|", quotedSymbols) + ")\\1");
@@ -117,8 +189,13 @@ final class BundlesNotNamedInCodeTest {
         }
     }
 
-    /** The symbols of an instrument table: its first column, past comments and the header. */
+    /** The symbols of an instrument table, each quoted for a pattern. */
     private static List<String> symbols(final Path table) throws IOException {
+        return rawSymbols(table).stream().map(Pattern::quote).toList();
+    }
+
+    /** The symbols of an instrument table: its first column, past comments and the header. */
+    private static List<String> rawSymbols(final Path table) throws IOException {
         if (!Files.exists(table)) {
             return List.of();
         }
@@ -127,7 +204,6 @@ final class BundlesNotNamedInCodeTest {
                 .skip(1)
                 .map(line -> line.split(",", 2)[0].trim().replace("\"", ""))
                 .filter(symbol -> !symbol.isEmpty())
-                .map(Pattern::quote)
                 .toList();
     }
 

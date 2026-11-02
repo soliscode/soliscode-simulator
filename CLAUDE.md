@@ -63,7 +63,7 @@ mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=Class -Dsuref
 mvn -pl <module> checkstyle:check@validate
 ```
 
-- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.25 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
+- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.26 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
 - `simulator-admin-ui` builds against a release of the webui framework (`webui.version`, 0.1.1), never a checkout, from `~/.soliscode/maven-repo` through a `webui-release` profile in `~/.m2/settings.xml`. `AdminUiBrowserTest` drives it in headless Chrome and needs ports 8090 and 4174 free. build-and-test.md, "The webui framework", says how to move to a new release.
 - Measure performance with `-Djacoco.skip=true`: the coverage agent makes the simulator and the embedded market about three times slower.
 

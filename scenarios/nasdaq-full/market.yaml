@@ -1,5 +1,5 @@
 # Settings for the market NASDAQ Full runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.25),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.26),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the
@@ -288,7 +288,7 @@ market:
     trading-days: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
   # A trading day, in New York time: each instrument's times are under each-instrument: below.
   trading-schedule:
-    # NASDAQ's full day as release 0.1.25 can run it: continuous trading from the open to the close with no
+    # NASDAQ's full day as release 0.1.26 can run it: continuous trading from the open to the close with no
     # crosses (auctions NONE), as the market has no continuous trading before its opening cross or after its
     # closing cross (its T-0336). Closed outside it, refusing every order.
     auctions: "NONE"

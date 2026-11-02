@@ -1,0 +1,434 @@
+# Settings for the market NYSE Full runs on, in the market's own keys: every setting the release the
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.26),
+# set here or named under left-out: with the reason, so that a release that changes a default does not
+# change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
+# writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the
+# acceptor's CompID; the ports; the readiness file and working directory; and the clock's anchor and rate
+# (F-010 R-06). each-instrument: at the end goes into every instrument it writes.
+#
+# NYSE Mini's settings, which are the release's defaults written out or what T-0054 found the market needs,
+# with the pools raised for thousands of instruments, as NASDAQ Full's. What makes it NYSE's full day is the
+# clock, the trading schedule and each instrument's schedule; those say why.
+market:
+  admin:
+    broadcast:
+      mode: "DISABLED"
+      park-nanos-on-idle: 100000
+    command-rate-limit: 20
+    enabled: true
+    fix:
+      enabled: false
+    rest:
+      enabled: false
+      principal-name: "rest-admin"
+      roles: []
+    transport:
+      timeout-ms: 5000
+  artio:
+    aeron-directory: ""
+    client-liveness-timeout-seconds: 60
+    driver-timeout-seconds: 60
+    enabled: true
+    engine:
+      acceptor-bind-host: "0.0.0.0"
+      message-store: "in-memory"
+      # An agent that falls this far behind its reports is disconnected and reconnects (market release 0.1.23).
+      slow-consumer:
+        max-buffer-bytes: 4194304
+        timeout: "30s"
+    external-driver: false
+    market-data:
+      enabled: true
+      inbound-library-stream: 1
+      library-poll-idle-ms: 0
+      outbound-library-stream: 2
+      sole-library: true
+    media-driver-threading-mode: "DEDICATED"
+    session:
+      enabled: true
+      library-poll-idle-ms: 0
+    termination-shutdown-timeout-seconds: 20
+  # The market's day starts at 03:55 New York time when it starts, whatever the time on this machine:
+  # 2026-10-29 is a Thursday, in daylight saving time (UTC-4). The simulator writes market.clock.anchor, the
+  # moment the market's time counts from, as it starts the market, and stamps its orders in the market's
+  # time (T-0080). Its rate, how fast it runs, is the simulator's to write: 1, as the scenario runs on the
+  # wall clock (T-0081).
+  clock:
+    start: "2026-10-29T07:55:00Z"
+  config:
+    source: "YAML"
+  drop-copy:
+    enabled: false
+    queue-size: 4096
+  # The end of day runs at 20:00, as each instrument closes; the scenario ends just after it.
+  eod:
+    admin-cut-check-interval-ms: 60000
+    enabled: true
+    settlement-mode: "EOD_BATCH"
+    trigger: "SCHEDULE"
+  # Every feature the release implements: unset, a feature is off, and an order that needs it is
+  # rejected.
+  features:
+    auxiliary-channels: ["DROP_COPY", "ADMIN_FIX", "ADMIN_REST"]
+    cross-and-multileg: []
+    exec-inst: ["AON", "PDI", "DNI", "DNR", "SUSPEND", "CINB"]
+    market-data: ["SNAPSHOT", "INCREMENTAL", "SECURITY_STATUS", "TRADING_SESSION_STATUS", "LULD_STATUS"]
+    mass-operations: ["MASS_CANCEL", "MASS_STATUS", "MASS_ACTION"]
+    order-types: ["LIMIT", "MARKET", "STOP", "STOP_LIMIT", "ICEBERG", "PEGGED", "MOO", "LOO", "MOC", "LOC"]
+    peg-types: ["PRIMARY", "MIDPOINT", "MARKET", "LAST"]
+    post-trade: []
+    pre-trade: ["PRICE_BAND", "POSITION_LIMITS", "DAILY_VOLUME_LIMITS", "OPEN_EXPOSURE_LIMITS", "RATE_LIMITING", "DUPLICATE_CLORDID_CHECK"]
+    quote-management: ["RFQ"]
+    session-layer: ["RESEND_REQUEST", "CANCEL_ON_DISCONNECT", "MULTI_SESSION_PER_FIRM"]
+    sides: ["BUY", "SELL"]
+    time-in-force: ["DAY", "GTC", "IOC", "FOK", "GTD", "OPG", "CLO"]
+  market-data:
+    depth: 10
+    fields: ["DEPTH"]
+    # Incremental book deltas are off. The release requires max-delta-entries once any incremental
+    # setting is given, so it is set, though unused.
+    incremental:
+      enabled: false
+      max-delta-entries: 32
+    io-threads: 1
+    max-sessions: 0
+    max-subscriptions: 0
+    pool-size: 256
+    profile:
+      book-depth: 0
+      conflation-interval-millis: 0
+      delivery-model: "EVENTUALLY_CONSISTENT"
+      entry-types: "HONOUR_REQUEST"
+      latency-millis: 0
+      recovery-mode: "RESUBSCRIBE"
+      refresh-interval-millis: 500
+      replay-request-carrier: "AUTO"
+      replay-ring-slots: 0
+      slow-consumer: "RESYNC_AFTER_DROP"
+      subscribe-consistency: "CONSISTENT_CAPTURE"
+      update-type-mismatch: "REJECT"
+    queue-capacity: 0
+    rfq-fill-queue-capacity: 0
+  matching:
+    auction:
+      cancel-freeze-millis: 0
+      entry-policy: "STRICT"
+      new-order-freeze-millis: 0
+      pending-queue-capacity: 4096
+    book-changed-max-depth: 10
+    book-changed-pool-size: 256
+    cancel-replace-priority: "PRESERVE_ON_DECREASE_ONLY"
+    cancel-replace-state-gating: true
+    engine-result-pool-size: 1024
+    iceberg:
+      display-priority-rule: "SAME_PRIORITY"
+    market-order-collar:
+      reference: "LAST_TRADE"
+    market-order-no-liquidity: "CANCEL"
+    market-order-price-protection: "NONE"
+    max-orders-per-level: 100
+    max-price-levels-per-instrument: 500
+    # Also the venue's limit on resting orders (pre-trade.max-venue-resting-orders): raised for 2,214
+    # instruments, two quotes from each of their makers, and the orders the calls gather.
+    order-state-pool-size: 300000
+    peg:
+      enabled: false
+      non-continuous-phase-action: "HOLD_DORMANT"
+      offset-mode: "NO_OFFSET"
+      unavailable-reference-action: "ACCEPT_AND_HOLD"
+    pool-exhaustion-policy: "REJECT"
+    self-match-prevention: "NONE"
+    stop-cascade-depth-limit: 8
+    stop-max-levels: 200
+    stop-max-orders: 2000
+    stop-trigger-batch-size: 10
+    stop-trigger-fan-out-limit: 0
+    stop-trigger-mode: "DEFERRED"
+    thread-count: 1
+  md-fix:
+    admin-pipeline:
+      per-plugin-pool-capacity: 16
+      queue-capacity: 256
+    default-dialect: "fix.4.4.standard"
+    dialects: {}
+    enabled: true
+    frame-queue:
+      capacity: 1024
+    plugin-degraded:
+      consecutive-failures: 3
+      window-seconds: 1
+    plugins: {}
+  md-sbe:
+    enabled: false
+  metrics:
+    enabled: false
+    latency-sample-rate: 0
+    reporting-interval-seconds: 0
+  oe-fix:
+    default-dialect: "fix.4.4.oe.standard"
+    dialects: {}
+    enabled: true
+    plugins: {}
+  persistence:
+    enabled: false
+  # A designated maker rests two orders on each of its 99 to 179 symbols, and a value trader a resting order
+  # or two on each of its 99 to 131: 2000 per session leaves room. 0 is no limit, here per firm and on how far ahead a
+  # good-till-date order may expire.
+  pre-trade:
+    # A market order with no price to count it at against the notional limits is refused (release 0.1.25,
+    # its default). The momentum traders send market orders for the auctions; the limits are off, so none is
+    # refused for this.
+    market-order-notional:
+      no-reference: "REJECT"
+    max-firm-resting-orders: 0
+    max-gtd-days: 0
+    max-resting-orders: 2000
+    max-venue-resting-orders: 300000
+  # Bound, but read by nothing in this release (the market's T-0279).
+  quiescence:
+    matching-recovery-timeout-seconds: 0
+    min-quiet-seconds: 0
+    session-recovery-timeout-seconds: 0
+  rate-limit:
+    enabled: false
+    firm:
+      allow-lazy-buckets: false
+      capacity: 100
+      enabled: false
+      refill-per-second: 50
+    otr:
+      action: "MONITOR"
+    session:
+      capacity: 100
+      refill-per-second: 50
+    warning-threshold-pct: 0.0
+    weights:
+      cancel: 1.0
+      cancel-replace: 1.0
+      new-order: 1.0
+      quote: 1.0
+      quote-cancel: 1.0
+      quote-request: 1.0
+      quote-response: 1.0
+  readiness-timeout-seconds: 60
+  rfq:
+    allow-dealer-quote-update: true
+    anonymization:
+      strategy: "ANONYMOUS"
+    done-away-notification: false
+    enabled: false
+    max-concurrent-rfqs: 0
+    max-concurrent-rfqs-per-requester-instrument: 1
+    max-dealers: 64
+    quote-presentation: "LIVE"
+    quote-selection:
+      strategy: "BEST_PRICE"
+    quote-type:
+      default-value: "INDICATIVE"
+    quote-window:
+      default-type: "TIMER"
+      max-timer-seconds: 300
+      min-dealers: 1
+      timer-seconds: 15
+    # Kept at 10, 0.1.24's default; 0.1.25 makes 0 (no limit) the default and arms this timer, which
+    # matters only once RFQ is on (T-0087).
+    selection-timeout-seconds: 10
+  # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
+  # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)
+  risk:
+    max-daily-notional: 0
+    max-daily-qty: 0
+    max-firm-open-exposure: 0
+    max-gross-position: 0
+    max-net-long-position: 0
+    max-net-short-position: 0
+    max-open-exposure: 0
+    max-order-notional: 0
+  # Bound, but read by nothing in this release (the market's T-0279).
+  sequencer:
+    backoff-initial-ms: 0
+    backoff-max-ms: 0
+    connect-timeout-ms: 0
+    drain-timeout-ms: 0
+    startup-max-wait-seconds: 0
+  session:
+    closed-orders:
+      clordid-max: 1000000
+      clordid-retention: "10m"
+      context-max: 200000
+      context-retention: "60s"
+    exec-inst:
+      cancel-replace-policy: "REJECT_ON_CHANGE"
+    journal:
+      lag-alert: "5s"
+    mass-cancel:
+      confirmation-timeout-seconds: 5
+      total-affected-semantics: "DISPATCHED"
+    mode: "ACTIVE"
+    reference-price:
+      store-type: "NONE"
+    reject-codes:
+      preset: "FIX_SPEC"
+    replication:
+      enabled: false
+      journal-stream-id: 7401
+      local-control-stream-id: 7410
+      outbound-margin: 100000
+      replay-stream-id: 7402
+      sequence-interval-ms: 20
+  sessions:
+    auth-failure-window-seconds: 0
+    auth-lockout-seconds: 0
+    max-auth-failures: 5
+    min-heartbeat-interval: 0
+  testing:
+    reset-enabled: false
+  topology: "SINGLE_PROCESS"
+  trading-calendar:
+    trading-days: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
+  # A trading day, in New York time: each instrument's times are under each-instrument: below.
+  trading-schedule:
+    # The full day of an NYSE-listed stock as release 0.1.26 can run it, as NASDAQ Full's: continuous trading
+    # from the open to the close with no auctions (auctions NONE), as the market has no continuous trading
+    # before its opening auction or after its closing auction (its T-0336). Closed outside it, refusing every order.
+    auctions: "NONE"
+    break-state: "CLOSED"
+    mode: "DAILY"
+    opens-previous-day: false
+    timezone: "America/New_York"
+  # The market stays shut to every order until it is told it is open, which a daily schedule does only at
+  # the first instrument's open (04:00); opened as it starts, each instrument still refuses orders until its
+  # own open, as it is closed until then.
+  # The release calls this setting one for tests (the market's T-0332).
+  trading-scheduler:
+    publish-market-open-on-start: true
+    reconcile-on-start: true
+  transport:
+    event-journal-capacity: 65536
+    inbound-queue-capacity: 8192
+    outbound-queue-capacity: 8192
+    type: "IN_PROCESS"
+
+# Settings this market does not set, each with why. A name ending .* covers every setting under it.
+left-out:
+  market.admin.broadcast-channel.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.admin.broadcast.log-path: "Read only when the admin broadcast is on; it is DISABLED."
+  market.admin.fix.authorized-comp-ids: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.fix.port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.api-key: "Unset, with no credentials file: the admin REST API, which is off, would not authenticate."
+  market.admin.rest.auth-lockout-seconds: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.bind-address: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.credentials-path: "The admin REST API is off."
+  market.admin.rest.max-auth-failures: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.market-data-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.market-data-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.matching-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.matching-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.sequencer-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.sequencer-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.session-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.session-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.tls.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.artio.market-data.port: "A port, which is the deployment's to give; and the release reads it nowhere (market.market-data.port is the one read)."
+  market.artio.session.admin-port: "A port; the release binds it but reads it nowhere."
+  market.artio.session.drop-copy-port: "Read only when drop copy is on; it is off."
+  market.artio.session.order-entry-port: "Read only when market.order-entry.port is absent; the simulator always writes that."
+  market.artio.session.rfq-port: "A port; the release binds it but reads it nowhere."
+  market.clock.offset: "market.clock.start sets the venue time, and excludes it."
+  market.cluster.*: "A matching cluster: Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.codec.type: "Read only by the split processes of topologies B and C and by ROLE_DRIVEN; this market is SINGLE_PROCESS."
+  market.config.datasource.*: "Read only when market.config.source is JDBC; this market reads YAML."
+  market.drop-copy.store-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.eod.admin-cut-time: "Read only when market.eod.trigger is ADMIN_CUT."
+  market.eod.output-dir: "Unset, no settlement files are written; a run does not use them."
+  market.eod.state-dir: "Unset, the last business date is kept in memory: each run starts afresh."
+  market.eod.timezone: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.instrument-groups.default-group-id: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.instrument-groups.groups: "Unset, only the default group exists, and no instrument names another."
+  market.instrument-groups.propagation-timeout-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.lease.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.market-data.incremental.delta-buffer-size: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.incremental.relay-delta-queue-capacity: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.max-subscriptions-per-session: "Unset, no limit: no setting of it means no limit."
+  market.market-data.max-symbols-per-request: "Unset, no limit: no setting of it means no limit."
+  market.market-data.relay-channel.*: "A market-data relay process, which a SINGLE_PROCESS market does not have."
+  market.market-data.sink.batch-size: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.flush-interval-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.queue-capacity: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.slots.*: "Read only when market.market-data.slots.etcd-endpoints is set: a market-data layer scaled out across processes, which this market does not have."
+  market.matching.market-order-collar.width-bps: "Read only when market-order price protection is COLLAR; it is NONE."
+  market.matching.peg.default-tick-size: "Retired in release 0.1.24, which refuses it: a peg order uses its instrument's tick."
+  market.matching.peg.enabled-types: "Read only when market.matching.peg.enabled is true; it is false."
+  market.matching.peg.reprice-cascade-depth-limit: "Read only when market.matching.peg.enabled is true."
+  market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."
+  market.metrics.export.types: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.migration.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.persistence.command-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.persistence.event-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.persistence.session-path: "Unset, the order-entry sessions are kept in the working files and every session starts afresh when the market starts, as a run wants."
+  market.persistence.snapshot-interval-seconds: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.persistence.snapshot-path: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.pre-trade.price-band.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.price-band.reference: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.price-band.width-bps: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.trading-hours.close: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.trading-hours.open: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.trading-hours.timezone: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.rate-limit.otr.max-ratio: "Unset, the order-to-trade ratio is not watched; rate limits are off."
+  market.rate-limit.otr.window-seconds: "Required only with market.rate-limit.otr.max-ratio."
+  market.rfq.execution-mode: "RFQ is off (market.rfq.enabled)."
+  market.risk.persist.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.risk.persist.flush-interval-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.session.cold-spare.*: "Read only when market.session.mode is COLD_SPARE; this market is ACTIVE."
+  market.session.log-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.session.reference-price.file-path: "Read only when the reference-price store is FILE; it is NONE."
+  market.session.reject-codes.overrides: "Unset, no overrides: rejects carry FIX's codes."
+  market.session.replication.archive-control-endpoint: "Session replication is off."
+  market.session.replication.archive-dir: "Session replication is off."
+  market.session.replication.archive-id: "Session replication is off."
+  market.session.replication.peer-archive-control-endpoint: "Session replication is off."
+  market.session.replication.replay-endpoint: "Session replication is off."
+  market.session.store-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.session.store-type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.double-logon-policy: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.gtc-carry-over: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.heartbeat-policy: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.seq-num-reset-policy: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-calendar.closed-dates: "Unset, none: a run is one day, a weekday that is no holiday."
+  market.trading-calendar.special-sessions: "Unset, none."
+  market.trading-schedule.closing-auction-collecting: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.closing-auction-uncrossing: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.intraday-auctions: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.opening-auction-collecting: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.opening-auction-uncrossing: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.overrides: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.post-close: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.pre-open: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.transport.market-data-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.transport.market-data-port: "A port; the release binds it but reads it nowhere."
+  market.transport.matching-channel.*: "How the processes of a ROLE_DRIVEN market reach matching; this one is SINGLE_PROCESS, with matching in the same process."
+  market.transport.matching-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.transport.matching-port: "A port; the release binds it but reads it nowhere."
+
+# Settings for every instrument, in the market's own keys (market.instruments[] in its documentation), which
+# the simulator writes into each instrument (T-0080). The scenario gives the rest: symbol, tick, and lot.
+each-instrument:
+  # An NYSE-listed stock's day, from NYSE Arca's early session at 04:00, through NYSE's core session, to the
+  # end of NYSE Arca's late session at 20:00, as one continuous session: no opening or closing auction
+  # (auctions NONE, above), and closed before and after.
+  schedule:
+    open-time: "04:00"
+    post-close-end-time: "20:00"
+    auctions: "NONE"
+    break-state: "CLOSED"
+  # The limit-up/limit-down bands for large stocks are 5% either side of a 5-minute average price, with
+  # a pause when the price stays at a band; they apply in the regular session only. The market has a fixed
+  # band around the last trade all day, and refuses an order outside it rather than pausing (its T-0328).
+  price-band:
+    enabled: true
+    reference: "LAST_TRADE"
+    width-bps: 500
