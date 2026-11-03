@@ -44,7 +44,19 @@ public final class ReportWriter {
     /** The summary. */
     public static final String SUMMARY = "report.txt";
 
+    /** RFQ over the whole run, one row per instrument (#116); only for a scenario with RFQ. */
+    public static final String RFQ = "report-rfq.csv";
+    /** RFQ over each interval. */
+    public static final String RFQ_INTERVALS = "report-rfq-intervals.csv";
+
     private static final Logger LOG = LoggerFactory.getLogger(ReportWriter.class);
+    /** The table's typical RFQ bid-offer, in bp of the price; half of it is the target for a spread to value. */
+    private static final String RFQ_SPREAD_COLUMN = "rfq_spread_bps";
+    private static final String RFQ_COLUMNS = "symbol,sent,refused,traded,passed,expired,forgotten,open,quoted,"
+            + "quotes_shown,quotes_per_request,drew_0,drew_1,drew_2,drew_3,drew_4,drew_5_plus,hit_ratio,accepted,"
+            + "acceptances_refused,invitations,dealer_quoted,dealer_declined,revisions,withdrawals,"
+            + "quoted_to_value_bps,traded_to_value_bps,to_value_target_bps,quoted_vs_target,traded_vs_target,"
+            + "rfq_volume";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -92,6 +104,27 @@ public final class ReportWriter {
                 Files.write(intervals, rows, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
                         StandardOpenOption.APPEND);
             }
+            if (!report.rfqRun().isEmpty()) {
+                final List<String> rfqWhole = new ArrayList<>();
+                rfqWhole.add("from_s,to_s," + RFQ_COLUMNS);
+                for (final RfqLine line : report.rfqRun()) {
+                    rfqWhole.add(seconds(report.startNanos()) + "," + seconds(report.atNanos()) + "," + rfqRow(line));
+                }
+                replace(directory.resolve(RFQ), rfqWhole);
+                if (endsInterval) {
+                    final Path intervals = directory.resolve(RFQ_INTERVALS);
+                    final List<String> rows = new ArrayList<>();
+                    if (!Files.exists(intervals)) {
+                        rows.add("from_s,to_s," + RFQ_COLUMNS);
+                    }
+                    for (final RfqLine line : report.rfqInterval()) {
+                        rows.add(seconds(report.intervalStartNanos()) + "," + seconds(report.atNanos()) + ","
+                                + rfqRow(line));
+                    }
+                    Files.write(intervals, rows, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                            StandardOpenOption.APPEND);
+                }
+            }
             replace(directory.resolve(SUMMARY), summary(report));
             return true;
         } catch (final IOException | RuntimeException e) {
@@ -113,6 +146,73 @@ public final class ReportWriter {
                 number(line.volatilityDailyPct(), 3), number(volatility, 3),
                 number(volatility == null ? Double.NaN : line.volatilityDailyPct() / volatility, 3),
                 Long.toString(line.returns()));
+    }
+
+    private String rfqRow(final RfqLine line) {
+        final Double spread = InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN);
+        final double target = spread == null ? Double.NaN : spread / 2.0;
+        final List<String> cells = new ArrayList<>(List.of(line.symbol(), Long.toString(line.sent()),
+                Long.toString(line.refused()), Long.toString(line.traded()), Long.toString(line.passed()),
+                Long.toString(line.expired()), Long.toString(line.forgotten()), Long.toString(line.open()),
+                Long.toString(line.quoted()), Long.toString(line.quotesShown()), number(line.quotesPerRequest(), 3)));
+        for (final long count : line.drew()) {
+            cells.add(Long.toString(count));
+        }
+        cells.addAll(List.of(number(line.hitRatio(), 3), Long.toString(line.accepted()),
+                Long.toString(line.acceptancesRefused()), Long.toString(line.invitations()),
+                Long.toString(line.dealerQuoted()), Long.toString(line.dealerDeclined()),
+                Long.toString(line.revisions()), Long.toString(line.withdrawals()),
+                number(line.quotedToValueBps(), 3), number(line.tradedToValueBps(), 3), number(target, 3),
+                number(line.quotedToValueBps() / target, 3), number(line.tradedToValueBps() / target, 3),
+                Long.toString(line.rfqVolume())));
+        return String.join(",", cells);
+    }
+
+    private void rfqSummary(final Report report, final List<String> lines) {
+        if (report.rfqRun().isEmpty()) {
+            return;
+        }
+        long sent = 0L;
+        long refused = 0L;
+        long traded = 0L;
+        long passed = 0L;
+        long expired = 0L;
+        long forgotten = 0L;
+        long open = 0L;
+        long quoted = 0L;
+        long drawn = 0L;
+        long answered = 0L;
+        final List<Double> hits = new ArrayList<>();
+        final List<Double> quotedRatios = new ArrayList<>();
+        final List<Double> tradedRatios = new ArrayList<>();
+        for (final RfqLine line : report.rfqRun()) {
+            sent += line.sent();
+            refused += line.refused();
+            traded += line.traded();
+            passed += line.passed();
+            expired += line.expired();
+            forgotten += line.forgotten();
+            open += line.open();
+            quoted += line.quoted();
+            drawn += line.drawnQuotes();
+            answered += line.settledAnswered();
+            add(hits, line.hitRatio());
+            final Double spread = InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN);
+            if (spread != null) {
+                add(quotedRatios, line.quotedToValueBps() / (spread / 2.0));
+                add(tradedRatios, line.tradedToValueBps() / (spread / 2.0));
+            }
+        }
+        lines.add(String.format(Locale.ROOT, "RFQ: %d request(s) sent; %d refused, %d traded, %d passed, %d expired, "
+                        + "%d forgotten, %d open; %d quoted, %s quote(s) a request, hit ratio %s.", sent, refused,
+                traded, passed, expired, forgotten, open, quoted,
+                answered == 0L ? "no" : String.format(Locale.ROOT, "%.2f", (double) drawn / answered),
+                quoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) traded / quoted)));
+        lines.add("  hit ratio by instrument:          " + quantiles(hits));
+        lines.add("  quoted to value / half the table's RFQ spread: " + quantiles(quotedRatios));
+        lines.add("  traded to value / half the table's RFQ spread: " + quantiles(tradedRatios));
+        lines.add(String.format(Locale.ROOT, "  unmatched: %d request record(s), %d report(s) or reject(s)",
+                report.unmatchedRequests(), report.unmatchedFills()));
     }
 
     private List<String> summary(final Report report) {
@@ -153,6 +253,7 @@ public final class ReportWriter {
             lines.add("  spread / table spread:        " + quantiles(spreadRatios));
             lines.add("  volatility / table volatility: " + quantiles(volatilityRatios));
         }
+        rfqSummary(report, lines);
         return lines;
     }
 

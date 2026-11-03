@@ -70,6 +70,51 @@ final class MarketConfigurationTest {
     }
 
     @Test
+    void shouldGiveNoSessionAnRfqRoleWithoutAnRfqPopulation() throws Exception {
+        for (final JsonNode firm : write(null).path("market").path("firms")) {
+            assertThat(firm.path("sessions").get(0).has("rfq-role")).as("%s", firm.path("name")).isFalse();
+        }
+    }
+
+    @Test
+    void shouldInviteOnlyDealersToQuoteInAScenarioWithRfq() throws Exception {
+        final Scenario rfq = ScenarioLoader.parse("rfq.yaml", """
+                schema_version: 1
+                scenario: { id: rfq }
+                instruments:
+                  - { id: AAA, starting_price: 100, tick_size: 0.01, fundamental: { kappa: 0.0, sigma_s: 0.01 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 2
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 10, max_position: 100, max_cost_ticks: 2 }
+                    private_signal: { sigma_n: 0.01, observation_rate_hz: 1 }
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 10, inventory_limit: 100 }
+                    private_signal: { sigma_n: 0.01, observation_rate_hz: 1 }
+                  noise:
+                    kind: NoiseAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { wakeup_rate_hz: 1, order_size: 10 }
+                """);
+        final JsonNode firms = YAML.readTree(MarketConfiguration.write(rfq, List.of("C1", "C2", "D1", "N1"), "VENUE",
+                null, PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
+                .path("market").path("firms");
+
+        assertThat(firms).hasSize(4);
+        assertThat(firms.get(0).path("sessions").get(0).path("rfq-role").asText()).isEqualTo("REQUESTER");
+        assertThat(firms.get(1).path("sessions").get(0).path("rfq-role").asText()).isEqualTo("REQUESTER");
+        assertThat(firms.get(2).path("sessions").get(0).path("rfq-role").asText()).isEqualTo("DEALER");
+        assertThat(firms.get(3).path("sessions").get(0).path("rfq-role").asText())
+                .as("an agent that does not quote is not invited").isEqualTo("REQUESTER");
+    }
+
+    @Test
     void shouldAddNoSettingsOfItsOwnChoosing() throws Exception {
         final JsonNode root = write(null);
 

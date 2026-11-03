@@ -1,0 +1,1007 @@
+# Settings for the market Treasury Off-the-Run Mini runs on, in the market's own keys: every setting the release the
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.27),
+# set here or named under left-out: with the reason, so that a release that changes a default does not
+# change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
+# writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
+# instrument's tick, prices and price basis; the acceptor's CompID; the ports; the readiness file and
+# working directory; and the clock's anchor (F-010 R-06). each-instrument: goes into every instrument it
+# writes, and by-instrument: into the one it names.
+#
+# Treasury OTR's market but for RFQ, which is on, and the reference data, which is the off-the-run
+# securities' (#116). Most values are NYSE Mini's, the release's defaults written out or what T-0054 found
+# the market needs for about 85 agents on 100 instruments. What makes it a Treasury market is the clock, the
+# Treasury week (sessions from 18:30 New York time the evening before to 17:30, no auctions, the end of day
+# at the close), settlement a day after, and each security's reference data; what makes it a dealer-to-
+# client market is market.rfq. Those say why.
+market:
+  admin:
+    broadcast:
+      mode: "DISABLED"
+      park-nanos-on-idle: 100000
+    command-rate-limit: 20
+    enabled: true
+    fix:
+      enabled: false
+    rest:
+      enabled: false
+      principal-name: "rest-admin"
+      roles: []
+    transport:
+      timeout-ms: 5000
+  artio:
+    aeron-directory: ""
+    client-liveness-timeout-seconds: 60
+    driver-timeout-seconds: 60
+    enabled: true
+    engine:
+      acceptor-bind-host: "0.0.0.0"
+      message-store: "in-memory"
+      # An agent that falls this far behind its reports is disconnected and reconnects (market release 0.1.23).
+      slow-consumer:
+        max-buffer-bytes: 4194304
+        timeout: "30s"
+    external-driver: false
+    market-data:
+      enabled: true
+      inbound-library-stream: 1
+      library-poll-idle-ms: 0
+      outbound-library-stream: 2
+      sole-library: true
+    media-driver-threading-mode: "DEDICATED"
+    session:
+      enabled: true
+      library-poll-idle-ms: 0
+    termination-shutdown-timeout-seconds: 20
+  # The market's clock starts at 16:30 New York time on Wednesday 2026-10-28 (daylight saving time, UTC-4),
+  # an hour before the day's close, whatever the time on this machine. The simulator writes
+  # market.clock.anchor, the moment the market's time counts from, as it starts the market, and
+  # market.clock.rate, the scenario's time rate, and stamps its orders in the market's time (T-0080, T-0081).
+  clock:
+    start: "2026-10-28T20:30:00Z"
+  config:
+    source: "YAML"
+  drop-copy:
+    enabled: false
+    queue-size: 4096
+  # The end of day runs at the close, 17:30, once every instrument has closed (the market's feature 029):
+  # day orders are cancelled and order-entry sessions start their numbers again, with a Logon the
+  # simulator answers (F-003 R-20).
+  eod:
+    admin-cut-check-interval-ms: 60000
+    enabled: true
+    settlement-mode: "EOD_BATCH"
+    trigger: "SCHEDULE"
+  # Every feature the release implements: unset, a feature is off, and an order that needs it is
+  # rejected.
+  features:
+    auxiliary-channels: ["DROP_COPY", "ADMIN_FIX", "ADMIN_REST"]
+    # The instruments' reference data, CUSIP-less here, can be asked for (0.1.24's feature 041).
+    cross-and-multileg: ["SECURITY_LIST_REQUEST", "SECURITY_DEFINITION_REQUEST"]
+    exec-inst: ["AON", "PDI", "DNI", "DNR", "SUSPEND", "CINB"]
+    market-data: ["SNAPSHOT", "INCREMENTAL", "SECURITY_STATUS", "TRADING_SESSION_STATUS", "LULD_STATUS"]
+    mass-operations: ["MASS_CANCEL", "MASS_STATUS", "MASS_ACTION"]
+    order-types: ["LIMIT", "MARKET", "STOP", "STOP_LIMIT", "ICEBERG", "PEGGED", "MOO", "LOO", "MOC", "LOC"]
+    peg-types: ["PRIMARY", "MIDPOINT", "MARKET", "LAST"]
+    post-trade: []
+    pre-trade: ["PRICE_BAND", "POSITION_LIMITS", "DAILY_VOLUME_LIMITS", "OPEN_EXPOSURE_LIMITS", "RATE_LIMITING", "DUPLICATE_CLORDID_CHECK"]
+    quote-management: ["RFQ"]
+    session-layer: ["RESEND_REQUEST", "CANCEL_ON_DISCONNECT", "MULTI_SESSION_PER_FIRM"]
+    sides: ["BUY", "SELL"]
+    time-in-force: ["DAY", "GTC", "IOC", "FOK", "GTD", "OPG", "CLO"]
+  market-data:
+    depth: 10
+    fields: ["DEPTH"]
+    # Incremental book deltas are off. The release requires max-delta-entries once any incremental
+    # setting is given, so it is set, though unused.
+    incremental:
+      enabled: false
+      max-delta-entries: 32
+    io-threads: 1
+    max-sessions: 0
+    max-subscriptions: 0
+    pool-size: 256
+    profile:
+      book-depth: 0
+      conflation-interval-millis: 0
+      delivery-model: "EVENTUALLY_CONSISTENT"
+      entry-types: "HONOUR_REQUEST"
+      latency-millis: 0
+      recovery-mode: "RESUBSCRIBE"
+      refresh-interval-millis: 500
+      replay-request-carrier: "AUTO"
+      replay-ring-slots: 0
+      slow-consumer: "RESYNC_AFTER_DROP"
+      subscribe-consistency: "CONSISTENT_CAPTURE"
+      update-type-mismatch: "REJECT"
+    queue-capacity: 0
+    rfq-fill-queue-capacity: 0
+  matching:
+    auction:
+      cancel-freeze-millis: 0
+      entry-policy: "STRICT"
+      new-order-freeze-millis: 0
+      pending-queue-capacity: 4096
+    book-changed-max-depth: 10
+    book-changed-pool-size: 256
+    cancel-replace-priority: "PRESERVE_ON_DECREASE_ONLY"
+    cancel-replace-state-gating: true
+    engine-result-pool-size: 1024
+    iceberg:
+      display-priority-rule: "SAME_PRIORITY"
+    market-order-collar:
+      reference: "LAST_TRADE"
+    market-order-no-liquidity: "CANCEL"
+    market-order-price-protection: "NONE"
+    max-orders-per-level: 100
+    max-price-levels-per-instrument: 500
+    # Also the venue's limit on resting orders (pre-trade.max-venue-resting-orders).
+    order-state-pool-size: 100000
+    peg:
+      enabled: false
+      non-continuous-phase-action: "HOLD_DORMANT"
+      offset-mode: "NO_OFFSET"
+      unavailable-reference-action: "ACCEPT_AND_HOLD"
+    pool-exhaustion-policy: "REJECT"
+    self-match-prevention: "NONE"
+    stop-cascade-depth-limit: 8
+    stop-max-levels: 200
+    stop-max-orders: 2000
+    stop-trigger-batch-size: 10
+    stop-trigger-fan-out-limit: 0
+    stop-trigger-mode: "DEFERRED"
+    thread-count: 1
+  md-fix:
+    admin-pipeline:
+      per-plugin-pool-capacity: 16
+      queue-capacity: 256
+    default-dialect: "fix.4.4.standard"
+    dialects: {}
+    enabled: true
+    frame-queue:
+      capacity: 1024
+    plugin-degraded:
+      consecutive-failures: 3
+      window-seconds: 1
+    plugins: {}
+  md-sbe:
+    enabled: false
+  metrics:
+    enabled: false
+    latency-sample-rate: 0
+    reporting-interval-seconds: 0
+  oe-fix:
+    default-dialect: "fix.4.4.oe.standard"
+    dialects: {}
+    enabled: true
+    plugins: {}
+  persistence:
+    enabled: false
+  # A maker rests two orders on each of 100 symbols: 2000 per session. 0 is no limit, here per firm and
+  # on how far ahead a good-till-date order may expire.
+  pre-trade:
+    # A market order with no price to count it at against the notional limits is refused (release 0.1.25,
+    # its default). The agents send none, and the limits are off.
+    market-order-notional:
+      no-reference: "REJECT"
+    max-firm-resting-orders: 0
+    max-gtd-days: 0
+    max-resting-orders: 2000
+    max-venue-resting-orders: 100000
+  # Bound, but read by nothing in this release (the market's T-0279).
+  quiescence:
+    matching-recovery-timeout-seconds: 0
+    min-quiet-seconds: 0
+    session-recovery-timeout-seconds: 0
+  rate-limit:
+    enabled: false
+    firm:
+      allow-lazy-buckets: false
+      capacity: 100
+      enabled: false
+      refill-per-second: 50
+    otr:
+      action: "MONITOR"
+    session:
+      capacity: 100
+      refill-per-second: 50
+    warning-threshold-pct: 0.0
+    weights:
+      cancel: 1.0
+      cancel-replace: 1.0
+      new-order: 1.0
+      quote: 1.0
+      quote-cancel: 1.0
+      quote-request: 1.0
+      quote-response: 1.0
+  readiness-timeout-seconds: 60
+  # Dealer-to-client RFQ (release 0.1.25; standard FIX 4.4 from 0.1.27), as decided with the user on
+  # 2026-11-01 (#116). The simulator gives each order-entry session its RFQ role: the dealers DEALER, the
+  # clients REQUESTER, so that only the dealers are invited.
+  rfq:
+    enabled: true
+    # A dealer may revise its quote; the client is told the old one was removed.
+    allow-dealer-quote-update: true
+    allow-negotiation: false
+    # Who asks is not shown to the dealers: the only model the market builds (soliscode/soliscode-market#313).
+    anonymization:
+      strategy: "ANONYMOUS"
+    # The dealers that lose are told the request was done away; not the cover or the best price, which wait
+    # for soliscode/soliscode-market#314.
+    done-away-notification: true
+    # The client accepts a quote; the market does not choose for it.
+    execution-mode: "EXPLICIT"
+    expiry-batch-size: 50
+    # The release's default, 1024 (0 is read as it): about 30 requests are open at once here.
+    max-concurrent-rfqs: 0
+    max-concurrent-rfqs-per-requester-instrument: 1
+    max-dealers: 64
+    negotiation-timeout-seconds: 0
+    # Every logged-on dealer is invited to every request: no instrument has a dealer list, and the market
+    # cannot take one on a request (soliscode/soliscode-market#311).
+    no-dealer-list: "EVERYONE"
+    # A quote is for the size asked.
+    quantity-matching: "EXACT"
+    # Each quote is shown to the client as it comes, and can be accepted at once.
+    quote-presentation: "LIVE"
+    # Read only by AUTO_BEST; the release's default.
+    quote-selection:
+      strategy: "BEST_PRICE"
+    # Quotes are firm.
+    quote-type:
+      require-dealer-specification: false
+      default-value: "TRADEABLE"
+    # Quoting closes 5 s after a request; the clients choose at 3 s, or 200 ms after a later first quote.
+    quote-window:
+      default-type: "TIMER"
+      max-timer-seconds: 120
+      min-dealers: 2
+      timer-seconds: 5
+    # A request with quotes ends 5 s after quoting closes if the client has not chosen; the release's
+    # default, 0, leaves it open, and the client's next request in the security is refused (T-0087).
+    selection-timeout-seconds: 5
+    timer-batch-size: 50
+  # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
+  # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)
+  risk:
+    max-daily-notional: 0
+    max-daily-qty: 0
+    max-firm-open-exposure: 0
+    max-gross-position: 0
+    max-net-long-position: 0
+    max-net-short-position: 0
+    max-open-exposure: 0
+    max-order-notional: 0
+  # Bound, but read by nothing in this release (the market's T-0279).
+  sequencer:
+    backoff-initial-ms: 0
+    backoff-max-ms: 0
+    connect-timeout-ms: 0
+    drain-timeout-ms: 0
+    startup-max-wait-seconds: 0
+  session:
+    closed-orders:
+      clordid-max: 1000000
+      clordid-retention: "10m"
+      context-max: 200000
+      context-retention: "60s"
+    exec-inst:
+      cancel-replace-policy: "REJECT_ON_CHANGE"
+    journal:
+      lag-alert: "5s"
+    mass-cancel:
+      confirmation-timeout-seconds: 5
+      total-affected-semantics: "DISPATCHED"
+    mode: "ACTIVE"
+    reference-price:
+      store-type: "NONE"
+    reject-codes:
+      preset: "FIX_SPEC"
+    replication:
+      enabled: false
+      journal-stream-id: 7401
+      local-control-stream-id: 7410
+      outbound-margin: 100000
+      replay-stream-id: 7402
+      sequence-interval-ms: 20
+  sessions:
+    auth-failure-window-seconds: 0
+    auth-lockout-seconds: 0
+    max-auth-failures: 5
+    min-heartbeat-interval: 0
+  testing:
+    reset-enabled: false
+  topology: "SINGLE_PROCESS"
+  trading-calendar:
+    trading-days: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
+  # The Treasury week, in New York time (release 0.1.24's feature 016, Rule PH-16): each day's session
+  # opens at 18:30 the evening before and closes at 17:30, with no auctions, so Monday's opens on Sunday
+  # evening and none opens on Friday's. Between the close and the next open the market refuses orders
+  # (CLOSED). Taking them to rest (PRE_OPEN) let the dealers' quotes drift through the hour with no taker to
+  # hold them, by as much as 80 points (F-010 design, "Treasury OTR"). Each instrument's times are under
+  # each-instrument: below.
+  trading-schedule:
+    auctions: "NONE"
+    break-state: "CLOSED"
+    mode: "DAILY"
+    opens-previous-day: true
+    timezone: "America/New_York"
+  # The market stays shut to every order until it is told it is open, which a daily schedule does only when
+  # it starts within a session; opened as it starts, it trades from 16:30 (the market's T-0332).
+  trading-scheduler:
+    publish-market-open-on-start: true
+    reconcile-on-start: true
+  transport:
+    event-journal-capacity: 65536
+    inbound-queue-capacity: 8192
+    outbound-queue-capacity: 8192
+    type: "IN_PROCESS"
+
+# Settings this market does not set, each with why. A name ending .* covers every setting under it.
+left-out:
+  market.admin.broadcast-channel.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.admin.broadcast.log-path: "Read only when the admin broadcast is on; it is DISABLED."
+  market.admin.fix.authorized-comp-ids: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.fix.port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.api-key: "Unset, with no credentials file: the admin REST API, which is off, would not authenticate."
+  market.admin.rest.auth-lockout-seconds: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.bind-address: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.credentials-path: "The admin REST API is off."
+  market.admin.rest.max-auth-failures: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.rest.port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.market-data-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.market-data-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.matching-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.matching-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.sequencer-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.sequencer-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.session-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.session-port: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.tls.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.admin.transport.type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.artio.market-data.port: "A port, which is the deployment's to give; and the release reads it nowhere (market.market-data.port is the one read)."
+  market.artio.session.admin-port: "A port; the release binds it but reads it nowhere."
+  market.artio.session.drop-copy-port: "Read only when drop copy is on; it is off."
+  market.artio.session.order-entry-port: "Read only when market.order-entry.port is absent; the simulator always writes that."
+  market.clock.offset: "market.clock.start sets the venue time, and excludes it."
+  market.cluster.*: "A matching cluster: Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.codec.type: "Read only by the split processes of topologies B and C and by ROLE_DRIVEN; this market is SINGLE_PROCESS."
+  market.config.datasource.*: "Read only when market.config.source is JDBC; this market reads YAML."
+  market.drop-copy.store-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.eod.admin-cut-time: "Read only when market.eod.trigger is ADMIN_CUT."
+  market.eod.output-dir: "Unset, no settlement files are written; a run does not use them."
+  market.eod.state-dir: "Unset, the last business date is kept in memory: each run starts afresh."
+  market.eod.timezone: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.instrument-groups.default-group-id: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.instrument-groups.groups: "Unset, only the default group exists, and no instrument names another."
+  market.instrument-groups.propagation-timeout-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.lease.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.market-data.incremental.delta-buffer-size: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.incremental.relay-delta-queue-capacity: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.max-subscriptions-per-session: "Unset, no limit: no setting of it means no limit."
+  market.market-data.max-symbols-per-request: "Unset, no limit: no setting of it means no limit."
+  market.market-data.relay-channel.*: "A market-data relay process, which a SINGLE_PROCESS market does not have."
+  market.market-data.sink.batch-size: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.flush-interval-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.queue-capacity: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.sink.type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.market-data.slots.*: "Read only when market.market-data.slots.etcd-endpoints is set: a market-data layer scaled out across processes, which this market does not have."
+  market.matching.market-order-collar.width-bps: "Read only when market-order price protection is COLLAR; it is NONE."
+  market.matching.peg.default-tick-size: "Retired in release 0.1.24, which refuses it: a peg order uses its instrument's tick."
+  market.matching.peg.enabled-types: "Read only when market.matching.peg.enabled is true; it is false."
+  market.matching.peg.reprice-cascade-depth-limit: "Read only when market.matching.peg.enabled is true."
+  market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."
+  market.metrics.export.types: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.migration.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.persistence.command-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.persistence.event-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.persistence.session-path: "Unset, the order-entry sessions are kept in the working files and every session starts afresh when the market starts, as a run wants."
+  market.persistence.snapshot-interval-seconds: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.persistence.snapshot-path: "Read only by topologies B and C and ROLE_DRIVEN."
+  market.pre-trade.price-band.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.price-band.reference: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.price-band.width-bps: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.trading-hours.close: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.trading-hours.open: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.pre-trade.trading-hours.timezone: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.rate-limit.otr.max-ratio: "Unset, the order-to-trade ratio is not watched; rate limits are off."
+  market.rate-limit.otr.window-seconds: "Required only with market.rate-limit.otr.max-ratio."
+  market.rfq.quote-selection.weighted.price-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
+  market.rfq.quote-selection.weighted.size-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
+  market.risk.persist.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.risk.persist.flush-interval-ms: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.session.cold-spare.*: "Read only when market.session.mode is COLD_SPARE; this market is ACTIVE."
+  market.session.log-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.session.reference-price.file-path: "Read only when the reference-price store is FILE; it is NONE."
+  market.session.reject-codes.overrides: "Unset, no overrides: rejects carry FIX's codes."
+  market.session.replication.archive-control-endpoint: "Session replication is off."
+  market.session.replication.archive-dir: "Session replication is off."
+  market.session.replication.archive-id: "Session replication is off."
+  market.session.replication.peer-archive-control-endpoint: "Session replication is off."
+  market.session.replication.replay-endpoint: "Session replication is off."
+  market.session.store-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.session.store-type: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.double-logon-policy: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.gtc-carry-over: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.heartbeat-policy: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.sessions.seq-num-reset-policy: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-calendar.closed-dates: "Unset, none: a run is one day, a weekday that is no holiday."
+  market.trading-calendar.special-sessions: "Unset, none."
+  market.trading-schedule.closing-auction-collecting: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.closing-auction-uncrossing: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.intraday-auctions: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.opening-auction-collecting: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.opening-auction-uncrossing: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.overrides: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.post-close: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.trading-schedule.pre-open: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.transport.market-data-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.transport.market-data-port: "A port; the release binds it but reads it nowhere."
+  market.transport.matching-channel.*: "How the processes of a ROLE_DRIVEN market reach matching; this one is SINGLE_PROCESS, with matching in the same process."
+  market.transport.matching-host: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.transport.matching-port: "A port; the release binds it but reads it nowhere."
+
+# Settings for every instrument, in the market's own keys (market.instruments[] in its documentation), which
+# the simulator writes into each instrument (T-0080). The scenario gives the rest: symbol, tick, and lot.
+each-instrument:
+  # The session's times, which the market reads only for an instrument (0.1.26's settings list has no
+  # venue-wide open or close).
+  schedule:
+    open-time: "18:30"
+    post-close-end-time: "17:30"
+    opens-previous-day: true
+    auctions: "NONE"
+    break-state: "CLOSED"
+  # Treasuries settle the next business day.
+  eod:
+    settlement-lag-days: 1
+  # Traded by RFQ alone: the market refuses orders on it, and takes requests for quotes (the release's
+  # default, ORDER, refuses requests). Not in the release's settings list (soliscode/soliscode-market#354); read
+  # by its InstrumentConfiguration, and set the same way by T-0087's tests.
+  trading-mode: "RFQ"
+
+# Each security's reference data, for SecurityList and SecurityDefinition (0.1.24's feature 041): its type,
+# CUSIP, coupon, maturity and issue date, from TreasuryDirect's auction record. Made from instruments.csv by
+# tools/instrument-tables/generate.py treasury, as the table is (F-010 R-14), and pasted here; do not edit by
+# hand.
+by-instrument:
+  T4-2027-01-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CJT9"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.000"
+      maturity-date: "2027-01-15"
+      issue-date: "2024-01-16"
+      currency: "USD"
+  T1.5-2027-01-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "912828Z78"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.500"
+      maturity-date: "2027-01-31"
+      issue-date: "2020-01-31"
+      currency: "USD"
+  T4.125-2027-01-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CMH1"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.125"
+      maturity-date: "2027-01-31"
+      issue-date: "2025-01-31"
+      currency: "USD"
+  T6.625-2027-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810EZ7"
+      security-id-source: "CUSIP"
+      coupon-rate: "6.625"
+      maturity-date: "2027-02-15"
+      issue-date: "1997-02-18"
+      currency: "USD"
+  T2.25-2027-02-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "912828V98"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.250"
+      maturity-date: "2027-02-15"
+      issue-date: "2017-02-15"
+      currency: "USD"
+  T1.875-2027-02-28:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CEC1"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.875"
+      maturity-date: "2027-02-28"
+      issue-date: "2022-02-28"
+      currency: "USD"
+  T3.875-2027-05-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CNE7"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.875"
+      maturity-date: "2027-05-31"
+      issue-date: "2025-06-02"
+      currency: "USD"
+  T4.375-2027-07-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CKZ3"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.375"
+      maturity-date: "2027-07-15"
+      issue-date: "2024-07-15"
+      currency: "USD"
+  T3.625-2027-08-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CNV9"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.625"
+      maturity-date: "2027-08-31"
+      issue-date: "2025-09-02"
+      currency: "USD"
+  T4.125-2027-09-30:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CFM8"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.125"
+      maturity-date: "2027-09-30"
+      issue-date: "2022-09-30"
+      currency: "USD"
+  T0.625-2027-11-30:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CAY7"
+      security-id-source: "CUSIP"
+      coupon-rate: "0.625"
+      maturity-date: "2027-11-30"
+      issue-date: "2020-11-30"
+      currency: "USD"
+  T3.375-2027-12-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CPS4"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.375"
+      maturity-date: "2027-12-31"
+      issue-date: "2025-12-31"
+      currency: "USD"
+  T2.75-2028-02-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "9128283W8"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.750"
+      maturity-date: "2028-02-15"
+      issue-date: "2018-02-15"
+      currency: "USD"
+  T4.25-2028-02-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CMN8"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.250"
+      maturity-date: "2028-02-15"
+      issue-date: "2025-02-18"
+      currency: "USD"
+  T3.625-2028-03-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CGT2"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.625"
+      maturity-date: "2028-03-31"
+      issue-date: "2023-03-31"
+      currency: "USD"
+  T3.75-2028-04-30:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CQL8"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.750"
+      maturity-date: "2028-04-30"
+      issue-date: "2026-04-30"
+      currency: "USD"
+  T3.625-2028-08-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CNU1"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.625"
+      maturity-date: "2028-08-15"
+      issue-date: "2025-08-15"
+      currency: "USD"
+  T4.125-2028-08-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CRH6"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.125"
+      maturity-date: "2028-08-31"
+      issue-date: "2026-08-31"
+      currency: "USD"
+  T1.25-2028-09-30:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CCY5"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.250"
+      maturity-date: "2028-09-30"
+      issue-date: "2021-09-30"
+      currency: "USD"
+  T4.875-2028-10-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CJF9"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.875"
+      maturity-date: "2028-10-31"
+      issue-date: "2023-10-31"
+      currency: "USD"
+  T2.625-2029-02-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "9128286B1"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.625"
+      maturity-date: "2029-02-15"
+      issue-date: "2019-02-15"
+      currency: "USD"
+  T3.5-2029-03-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CQE4"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.500"
+      maturity-date: "2029-03-15"
+      issue-date: "2026-03-16"
+      currency: "USD"
+  T4.625-2029-04-30:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CKP5"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.625"
+      maturity-date: "2029-04-30"
+      issue-date: "2024-04-30"
+      currency: "USD"
+  T2.625-2029-07-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CFC0"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.625"
+      maturity-date: "2029-07-31"
+      issue-date: "2022-08-01"
+      currency: "USD"
+  T4.375-2029-09-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CRL7"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.375"
+      maturity-date: "2029-09-15"
+      issue-date: "2026-09-15"
+      currency: "USD"
+  T4.125-2029-11-30:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CMA6"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.125"
+      maturity-date: "2029-11-30"
+      issue-date: "2024-12-02"
+      currency: "USD"
+  T1.5-2030-02-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "912828Z94"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.500"
+      maturity-date: "2030-02-15"
+      issue-date: "2020-02-18"
+      currency: "USD"
+  T3.75-2030-05-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CHF1"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.750"
+      maturity-date: "2030-05-31"
+      issue-date: "2023-05-31"
+      currency: "USD"
+  T3.875-2030-07-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CNN7"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.875"
+      maturity-date: "2030-07-31"
+      issue-date: "2025-07-31"
+      currency: "USD"
+  T3.75-2031-01-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CPW5"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.750"
+      maturity-date: "2031-01-31"
+      issue-date: "2026-02-02"
+      currency: "USD"
+  T5.375-2031-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810FP8"
+      security-id-source: "CUSIP"
+      coupon-rate: "5.375"
+      maturity-date: "2031-02-15"
+      issue-date: "2001-02-15"
+      currency: "USD"
+  T1.125-2031-02-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CBL4"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.125"
+      maturity-date: "2031-02-15"
+      issue-date: "2021-02-16"
+      currency: "USD"
+  T4.25-2031-02-28:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CKC4"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.250"
+      maturity-date: "2031-02-28"
+      issue-date: "2024-02-29"
+      currency: "USD"
+  T4.375-2031-08-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CRK9"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.375"
+      maturity-date: "2031-08-31"
+      issue-date: "2026-08-31"
+      currency: "USD"
+  T4.5-2031-12-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CMC2"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.500"
+      maturity-date: "2031-12-31"
+      issue-date: "2024-12-31"
+      currency: "USD"
+  T2.875-2032-05-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CEP2"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.875"
+      maturity-date: "2032-05-15"
+      issue-date: "2022-05-16"
+      currency: "USD"
+  T3.75-2032-10-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CPF2"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.750"
+      maturity-date: "2032-10-31"
+      issue-date: "2025-10-31"
+      currency: "USD"
+  T3.375-2033-05-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CHC8"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.375"
+      maturity-date: "2033-05-15"
+      issue-date: "2023-05-15"
+      currency: "USD"
+  T4.5-2033-08-31:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CRJ2"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.500"
+      maturity-date: "2033-08-31"
+      issue-date: "2026-08-31"
+      currency: "USD"
+  T4.375-2034-05-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CKQ3"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.375"
+      maturity-date: "2034-05-15"
+      issue-date: "2024-05-15"
+      currency: "USD"
+  T4.25-2035-05-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CNC1"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.250"
+      maturity-date: "2035-05-15"
+      issue-date: "2025-05-15"
+      currency: "USD"
+  T4.375-2036-05-15:
+    reference:
+      security-type: "TNOTE"
+      security-id: "91282CQQ7"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.375"
+      maturity-date: "2036-05-15"
+      issue-date: "2026-05-15"
+      currency: "USD"
+  T4.375-2039-11-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810QD3"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.375"
+      maturity-date: "2039-11-15"
+      issue-date: "2009-11-16"
+      currency: "USD"
+  T1.125-2040-05-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810SR0"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.125"
+      maturity-date: "2040-05-15"
+      issue-date: "2020-06-01"
+      currency: "USD"
+  T1.875-2041-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810SW9"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.875"
+      maturity-date: "2041-02-15"
+      issue-date: "2021-03-01"
+      currency: "USD"
+  T3.75-2041-08-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810QS0"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.750"
+      maturity-date: "2041-08-15"
+      issue-date: "2011-08-15"
+      currency: "USD"
+  T2.375-2042-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810TF5"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.375"
+      maturity-date: "2042-02-15"
+      issue-date: "2022-02-28"
+      currency: "USD"
+  T4-2042-11-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810TM0"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.000"
+      maturity-date: "2042-11-15"
+      issue-date: "2022-11-30"
+      currency: "USD"
+  T2.875-2043-05-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810RB6"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.875"
+      maturity-date: "2043-05-15"
+      issue-date: "2013-05-15"
+      currency: "USD"
+  T4.75-2043-11-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810TW8"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.750"
+      maturity-date: "2043-11-15"
+      issue-date: "2023-11-30"
+      currency: "USD"
+  T4.125-2044-08-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810UD8"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.125"
+      maturity-date: "2044-08-15"
+      issue-date: "2024-09-03"
+      currency: "USD"
+  T2.5-2045-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810RK6"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.500"
+      maturity-date: "2045-02-15"
+      issue-date: "2015-02-17"
+      currency: "USD"
+  T4.875-2045-08-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810UN6"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.875"
+      maturity-date: "2045-08-15"
+      issue-date: "2025-09-02"
+      currency: "USD"
+  T5-2046-05-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810UV8"
+      security-id-source: "CUSIP"
+      coupon-rate: "5.000"
+      maturity-date: "2046-05-15"
+      issue-date: "2026-06-01"
+      currency: "USD"
+  T3-2047-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810RV2"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.000"
+      maturity-date: "2047-02-15"
+      issue-date: "2017-02-15"
+      currency: "USD"
+  T3.375-2048-11-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810SE9"
+      security-id-source: "CUSIP"
+      coupon-rate: "3.375"
+      maturity-date: "2048-11-15"
+      issue-date: "2018-11-15"
+      currency: "USD"
+  T1.375-2050-08-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810SP4"
+      security-id-source: "CUSIP"
+      coupon-rate: "1.375"
+      maturity-date: "2050-08-15"
+      issue-date: "2020-08-17"
+      currency: "USD"
+  T2.875-2052-05-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810TG3"
+      security-id-source: "CUSIP"
+      coupon-rate: "2.875"
+      maturity-date: "2052-05-15"
+      issue-date: "2022-05-16"
+      currency: "USD"
+  T4.25-2054-02-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810TX6"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.250"
+      maturity-date: "2054-02-15"
+      issue-date: "2024-02-15"
+      currency: "USD"
+  T4.625-2055-11-15:
+    reference:
+      security-type: "TBOND"
+      security-id: "912810UP1"
+      security-id-source: "CUSIP"
+      coupon-rate: "4.625"
+      maturity-date: "2055-11-15"
+      issue-date: "2025-11-17"
+      currency: "USD"

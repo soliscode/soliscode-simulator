@@ -23,6 +23,7 @@ import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agents.core.OpenOrder;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
+import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.controller.SimulationClock;
@@ -32,6 +33,7 @@ import com.soliscode.simulator.kernel.WallClockPacer;
 import com.soliscode.simulator.report.MarketTape;
 import com.soliscode.simulator.report.ReportSettings;
 import com.soliscode.simulator.report.ReportWriter;
+import com.soliscode.simulator.report.RfqTape;
 
 /**
  * Runs a loaded scenario in one process against a market that is
@@ -116,6 +118,8 @@ public final class ScenarioRunner {
             final FillTally tally = new FillTally(kernel);
             tape = reporting == null ? null : tape(scenario, tally, scheduler, reporting);
             final FinalReports finals = new FinalReports(tape == null ? tally : tape);
+            // A scenario with RFQ reports on it from what each agent's connector is asked as well (#116).
+            final RfqTape quotes = tape != null && hasRfq(scenario) ? tape.rfq() : null;
             final MailboxSink sink = finals;
             final List<String> names = options.sessionNames().apply(scenario);
             final int[] next = {0};
@@ -127,8 +131,14 @@ public final class ScenarioRunner {
                         kernel.expect(id);
                         final MarketConnector connector = link.open(id, kernel.handleFor(id), sink);
                         connectors.add(connector);
-                        return connector;
+                        final RfqTape.Role role = rfqRole(population.kind());
+                        return quotes == null || role == null ? connector
+                                : quotes.record(connector, role, scheduler::currentTime);
                     });
+            if (quotes != null) {
+                // The value as the engine last computed it: reading it draws nothing, so the run is the seed's.
+                quotes.valueFrom(local.fundamentals()::lastValue);
+            }
             LOG.info("Scenario {}: {} agents connected; starting", scenario.id(), local.members().size());
             observer.running(local.members().size());
             observer.started(() -> agentStatuses(scenario, local, tally));
@@ -180,6 +190,10 @@ public final class ScenarioRunner {
             // before the link closes, which a dead FIX runtime can keep from returning.
             final MarketTape ended = tape;
             if (started && ended != null && reporting != null) {
+                if (hasRfq(scenario)) {
+                    // Every request that has ended is settled for the last report; the sessions are logged out.
+                    ended.rfq().settleAll();
+                }
                 new ReportWriter(reporting.directory(), reporting.targets())
                         .write(ended.report(scheduler.currentTime(), true), true);
             }
@@ -308,6 +322,20 @@ public final class ScenarioRunner {
                 scheduler.scheduleAt(scheduler.currentTime() + REACH_CHECK_NANOS, this);
             }
         });
+    }
+
+    private static boolean hasRfq(final Scenario scenario) {
+        return scenario.populations().stream().anyMatch(p -> isRfq(p.kind()));
+    }
+
+    private static boolean isRfq(final AgentKind kind) {
+        return kind == AgentKind.RFQ_REQUESTER || kind == AgentKind.RFQ_DEALER;
+    }
+
+    /** An RFQ agent's role, by its population's kind; null for any other agent. */
+    private static RfqTape.@Nullable Role rfqRole(final AgentKind kind) {
+        return kind == AgentKind.RFQ_REQUESTER ? RfqTape.Role.CLIENT
+                : kind == AgentKind.RFQ_DEALER ? RfqTape.Role.DEALER : null;
     }
 
     /** The market tape for a run that reports, in front of the fill tally. */

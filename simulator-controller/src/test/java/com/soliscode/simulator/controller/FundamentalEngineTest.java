@@ -141,6 +141,31 @@ final class FundamentalEngineTest {
         assertThat(engine.value(AAPL)).isNotEqualTo(100.0);
     }
 
+    @Test
+    void theLastValueIsTheOneLastComputedAndAskingForItMovesNothing() {
+        // Two engines from one seed, one asked for its last value over and over between steps (#116).
+        final ManualClock otherClock = new ManualClock();
+        final FundamentalEngine other = new FundamentalEngine(otherClock, mailbox, new Random(20261008L));
+        engine.addInstrument("TEN", FundamentalParameters.price(100.0, 0.5, 2.0), Map.of("level", 1.0));
+        other.addInstrument("TEN", FundamentalParameters.price(100.0, 0.5, 2.0), Map.of("level", 1.0));
+
+        double last = other.value("TEN");
+        assertThat(engine.value("TEN")).isEqualTo(last);
+        for (int i = 0; i < 20; i++) {
+            clock.advanceSeconds(1.5);
+            otherClock.advanceSeconds(1.5);
+            final double before = other.lastValue("TEN");
+            assertThat(before).as("the value computed at the last step").isEqualTo(last);
+            for (int k = 0; k < 5; k++) {
+                assertThat(other.lastValue("TEN")).as("unmoved by the time passed").isEqualTo(before);
+            }
+            final double now = other.value("TEN");
+            assertThat(now).as("the same path as an engine never asked").isEqualTo(engine.value("TEN"));
+            assertThat(other.lastValue("TEN")).isEqualTo(now);
+            last = now;
+        }
+    }
+
     // ---- common factors (T-0081) ---------------------------------------------
 
     @Test

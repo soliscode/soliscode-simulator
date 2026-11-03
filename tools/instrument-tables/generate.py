@@ -10,6 +10,10 @@ tier, from a hash of its symbol, so that the same directory always gives the sam
 Usage:
     generate.py nasdaq <nasdaqlisted.txt> <instruments.csv>
     generate.py nyse <otherlisted.txt> <instruments.csv>
+    generate.py treasury <as-of YYYY-MM-DD> <notes.json> <bonds.json> <instruments.csv> <by-instrument.yaml>
+
+treasury (T-0116): off-the-run U.S. Treasuries from TreasuryDirect's auction record, with their figures
+approximated from it; treasury.py, beside this file, says how.
 
 The NASDAQ model, by NASDAQ market tier (median, and the standard deviation of its logarithm):
 
@@ -35,6 +39,7 @@ the medians and spreads of the logarithms are the simulator's, marked synthetic.
 import csv
 import hashlib
 import math
+import os
 import re
 import sys
 
@@ -283,6 +288,13 @@ def write_nasdaq(directory, out):
 
 
 def main(argv):
+    if len(argv) == 7 and argv[1] == "treasury":
+        # treasury.py sits beside this file; found so however Python is run, and leaving no __pycache__ behind.
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import treasury
+        treasury.write(*argv[2:])
+        return 0
     writers = {"nasdaq": write_nasdaq, "nyse": write_nyse}
     if len(argv) != 4 or argv[1] not in writers:
         print(__doc__, file=sys.stderr)

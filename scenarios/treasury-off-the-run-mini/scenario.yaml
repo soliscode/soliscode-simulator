@@ -1,0 +1,118 @@
+# Treasury Off-the-Run Mini (#116): 60 off-the-run U.S. Treasury notes and bonds traded dealer-to-client by
+# request for quote, as the client platforms run it, but no particular venue. 20 clients ask 5 dealers for a
+# price; every logged-on dealer is invited to every request (the market cannot name dealers yet,
+# soliscode/soliscode-market#311), and each passes on some by its own appetite, so a request draws 0 to 5
+# quotes. Quotes are shown as they come (LIVE), anonymously, and the client accepts the best within its
+# limit or passes; the dealers that lose are told it was done away. No dealer hedges: each skews its quotes
+# by its inventory. No agent sends an order, so the securities' order books stand empty.
+#
+# Prices are in percent of par to 1/256 of a point, sizes in face value, as Treasury OTR's. Every figure that
+# belongs to one security comes from instruments.csv, which is real securities with approximate figures;
+# nothing below names one. The week is Treasury OTR's (market.yaml): sessions from 18:30 New York time the
+# evening before to 17:30, the end of day at the close; through the break the market refuses requests. The
+# F-010 design, "Treasury Off-the-Run Mini", says what this models, what it approximates and leaves out, and
+# what a run showed.
+schema_version: 1
+scenario:
+  id: treasury-off-the-run-mini
+  description: Off-the-run U.S. Treasuries traded dealer-to-client by RFQ, 20 clients and 5 dealers on 60 notes and bonds, through a daily close and the next session's open
+  # From 16:30 New York time, through the close at 17:30, the end of day and the break, to 18:45, a quarter
+  # of an hour into the next session.
+  duration: 2h15m
+  time_mode: ACCELERATED
+  time_rate: 5
+  seed: 20261102
+
+instruments:
+  table: instruments.csv
+  # 1/256 of a point for every security, as Treasury OTR's.
+  tick_size: 0.00390625
+  # $1 million of face value: requests are in whole millions.
+  lot_size: 1000000
+  price_basis: PERCENT_OF_PAR
+  asset_class: GOVERNMENT_BOND
+  fundamental:
+    # Treasury OTR's: each security's daily volatility, most of it the curve's level and slope by its
+    # duration (F-006, common factors), the rest its own, over a 6h30m session.
+    daily_volatility_pct: { column: daily_volatility_pct }
+    session_length: 6h30m
+    kappa: 0.0001
+    factors:
+      level: { daily_volatility_pct: { column: level_pct } }
+      slope: { daily_volatility_pct: { column: slope_pct } }
+
+populations:
+  # Asset managers, insurers, banks and funds: each asks about a security at random, one it has no request
+  # open in, about every 7 simulated seconds, so a security is asked about every 20 s or so; for the
+  # table's typical size, buying or selling at even odds. It takes the best quote within 0.6 of the table's
+  # bid-offer of its own estimate of value, and passes on the rest.
+  clients:
+    kind: RfqRequesterAgent
+    count: 20
+    instruments: ALL
+    parameters:
+      request_rate_hz: 0.15
+      order_size: { column: rfq_size }
+      max_position: { column: rfq_size, times: 10 }
+      max_cost_bps: { column: rfq_spread_bps, times: 0.6 }
+      # It chooses 3 s after asking, or 200 ms after a first quote that came later; the market closes
+      # quoting at 5 s and gives it 5 s more (market.yaml).
+      quote_wait: 3s
+      quote_gather: 200ms
+      request_timeout: 2m
+    private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
+
+  # The dealers, by appetite: two keen, passing on a tenth of the requests they could answer; two that pass
+  # on three in ten; one that passes on half. On average 3.4 of the 5 quote. Each quotes half the table's
+  # bid-offer from its estimate for the request's size, skewed by its inventory, and passes outright once
+  # its position in the security passes twenty requests' size.
+  keen_dealers:
+    kind: RfqDealerAgent
+    count: 2
+    instruments: ALL
+    parameters:
+      half_spread_bps: { column: rfq_spread_bps, times: 0.5 }
+      reference_size: { column: rfq_size }
+      inventory_limit: { column: rfq_size, times: 20 }
+      skew_lot_size: { column: rfq_size }
+      skew_bps_per_lot: { column: rfq_spread_bps, times: 0.05 }
+      max_skew_bps: { column: rfq_spread_bps, times: 0.5 }
+      pass_probability: 0.1
+      response_time: 500ms
+      learning_rate: 0.02
+      request_timeout: 2m
+    private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
+
+  steady_dealers:
+    kind: RfqDealerAgent
+    count: 2
+    instruments: ALL
+    parameters:
+      half_spread_bps: { column: rfq_spread_bps, times: 0.5 }
+      reference_size: { column: rfq_size }
+      inventory_limit: { column: rfq_size, times: 20 }
+      skew_lot_size: { column: rfq_size }
+      skew_bps_per_lot: { column: rfq_spread_bps, times: 0.05 }
+      max_skew_bps: { column: rfq_spread_bps, times: 0.5 }
+      pass_probability: 0.3
+      response_time: 500ms
+      learning_rate: 0.02
+      request_timeout: 2m
+    private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
+
+  selective_dealers:
+    kind: RfqDealerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_bps: { column: rfq_spread_bps, times: 0.5 }
+      reference_size: { column: rfq_size }
+      inventory_limit: { column: rfq_size, times: 20 }
+      skew_lot_size: { column: rfq_size }
+      skew_bps_per_lot: { column: rfq_spread_bps, times: 0.05 }
+      max_skew_bps: { column: rfq_spread_bps, times: 0.5 }
+      pass_probability: 0.5
+      response_time: 500ms
+      learning_rate: 0.02
+      request_timeout: 2m
+    private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }

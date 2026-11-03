@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.connector.VenueClock;
@@ -293,12 +294,18 @@ public final class MarketConfiguration {
         market.set("instruments", instruments(scenario, each, by));
         final ArrayNode firms = market.putArray("firms");
         final ArrayNode marketData = NODES.arrayNode();
+        final List<@Nullable String> roles = rfqRoles(scenario, sessionNames.size());
         for (int i = 0; i < sessionNames.size(); i++) {
             final String name = sessionNames.get(i);
             final ObjectNode firm = firms.addObject();
             firm.put("name", name);
             firm.put("id", i + 1);
-            session(firm.putArray("sessions").addObject(), name + ".OE").put("allowed-instruments", "*");
+            final ObjectNode orderEntry = session(firm.putArray("sessions").addObject(), name + ".OE")
+                    .put("allowed-instruments", "*");
+            final String role = roles.get(i);
+            if (role != null) {
+                orderEntry.put("rfq-role", role);
+            }
             session(marketData.addObject(), name + ".MD").put("session-type", "MARKET_DATA");
         }
         final ObjectNode sessions = market.withObjectProperty("sessions");
@@ -404,6 +411,36 @@ public final class MarketConfiguration {
     private static BigDecimal tick(final Scenario.InstrumentSpec instrument) {
         final BigDecimal tick = BigDecimal.valueOf(instrument.tickSize()).stripTrailingZeros();
         return tick.scale() < 0 ? tick.setScale(0) : tick;
+    }
+
+    /**
+     * Each agent's RFQ role, in the scenario's order (#116): with an RFQ
+     * population, {@code DEALER} for a dealer and {@code REQUESTER} for
+     * every other agent, so that only dealers are invited to quote;
+     * without one, none, the market's {@code BOTH}.
+     */
+    private static List<@Nullable String> rfqRoles(final Scenario scenario, final int agents) {
+        final List<@Nullable String> roles = new ArrayList<>(agents);
+        boolean rfq = false;
+        for (final Scenario.PopulationSpec population : scenario.populations()) {
+            rfq |= population.kind() == AgentKind.RFQ_REQUESTER || population.kind() == AgentKind.RFQ_DEALER;
+        }
+        if (!rfq) {
+            for (int i = 0; i < agents; i++) {
+                roles.add(null);
+            }
+            return roles;
+        }
+        for (final Scenario.PopulationSpec population : scenario.populations()) {
+            for (int k = 0; k < population.count(); k++) {
+                roles.add(population.kind() == AgentKind.RFQ_DEALER ? "DEALER" : "REQUESTER");
+            }
+        }
+        if (roles.size() != agents) {
+            throw new IllegalArgumentException("the scenario has " + roles.size() + " agents and the deployment "
+                    + agents + " session names");
+        }
+        return roles;
     }
 
     private static ObjectNode session(final ObjectNode session, final String targetCompId) {

@@ -15,7 +15,7 @@ The ten ADRs describe a much larger system than has been built. What exists is o
 | `docs/design/features/NNN-*/` | Features 001–010, `requirements.md` and `design.md` each. **Read the feature's folder before designing or implementing it.** 010 says at its head which parts are built. |
 | `docs/design/reference/` | `java-conventions.md`, `build-and-test.md` (commands, the gates, the embedded market, the webui framework, pitfalls), `dependency-management.md`, `framework-patterns.md` |
 | `scenarios/<name>/` | Scenario bundles (F-010): `scenario.yaml`, `deployment.yaml`, `instruments.csv`, `market.yaml` |
-| `tools/instrument-tables/` | `generate.py`, which makes a bundle's instrument table from an exchange's dated public symbol directory (T-0088, F-010 R-01) |
+| `tools/instrument-tables/` | `generate.py`, which makes a bundle's instrument table from a dated public dataset: an exchange's symbol directory (T-0088), or TreasuryDirect's auction record (`treasury`, with `treasury.py`, #116) (F-010 R-01) |
 | `docs/archive/` | The retired `BOARD.md` and `BOARD-DONE.md`. Nothing there is current. |
 
 When the docs and the code disagree, the code and the feature docs say what exists; the ADRs say what was intended. The system documents mark each part "Built", "Partly built" or "Designed"; keep to that.

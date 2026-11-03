@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
@@ -38,8 +39,10 @@ import com.soliscode.market.session.MarketStateManager;
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MailboxSink;
+import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.app.LocalScenario;
+import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
@@ -322,6 +325,16 @@ final class TopologyAFixture implements AutoCloseable {
      *                 {@code scenarios/price-discovery.yaml}
      */
     LocalScenario assemble(final String resource) {
+        return assemble(resource, (population, connector) -> connector);
+    }
+
+    /**
+     * As {@link #assemble(String)}, with each agent's connector passed
+     * through {@code wrap} first, as a run wraps it to record what the
+     * agent sends (#116).
+     */
+    LocalScenario assemble(final String resource,
+                           final BiFunction<Scenario.PopulationSpec, MarketConnector, MarketConnector> wrap) {
         final String yaml;
         try (InputStream in = TopologyAFixture.class.getClassLoader().getResourceAsStream(resource)) {
             if (in == null) {
@@ -333,7 +346,7 @@ final class TopologyAFixture implements AutoCloseable {
         }
         final int[] next = {0};
         return LocalScenario.assemble(ScenarioLoader.parse(resource, yaml), clock(), front,
-                (population, index) -> connector(++next[0]));
+                (population, index) -> wrap.apply(population, connector(++next[0])));
     }
 
     /**

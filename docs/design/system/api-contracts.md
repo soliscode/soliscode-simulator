@@ -920,7 +920,7 @@ The value is the reason, as text, and may not be empty. Refused: a listed settin
 What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
 1. The bundle's `market.yaml`'s `market:` mapping (5.4).
-2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`; a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`, which, when the scenario has an `RfqRequesterAgent` or `RfqDealerAgent` population, has (#116) `rfq-role` `DEALER` for an `RfqDealerAgent` and `REQUESTER` for every other agent (#116; without one, no role, the market's `BOTH`); a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 
@@ -1096,6 +1096,25 @@ The market is ready when it says so, not when its ports open: it binds its accep
 | `returns` | How many returns that is from |
 
 A figure the period gave nothing to measure, and a target the table does not give, is empty. `report.txt` is a short summary: the period, trades and volume in all, the unobserved and untraded instruments, and, against the table, the spread of the price, spread, and volatility ratios across the instruments.
+
+**RFQ: built** (#116, [F-010](../features/010-scenario-bundles/requirements.md) R-08; how it is counted is in the F-010 design, "Treasury Off-the-Run Mini"). A scenario with an `RfqRequesterAgent` or `RfqDealerAgent` population also gets `report-rfq.csv`, rewritten each time, one row per instrument over the whole run, and `report-rfq-intervals.csv`, appended, the same columns for each interval; `report.txt` adds their totals, and the client events the tape could not match ("unmatched: N request record(s), M report(s) or reject(s)"). Outcomes are counted in the period the request is settled in, and `open` as of `to_s`:
+
+| Column | Meaning |
+|--------|---------|
+| `from_s`, `to_s`, `symbol` | As above |
+| `sent` | Requests the clients sent |
+| `refused`, `traded`, `passed`, `expired`, `forgotten` | Requests that ended so, each counted when it is settled (2 s of simulated time after its first end, or at the final report): refused by the market (`QuoteRequestReject`, or `BusinessMessageReject` naming it); traded on the client's acceptance; passed by the client; ended by the market without a trade; still open when the same client asked again in the instrument |
+| `open` | Requests sent and not yet settled |
+| `quoted` | Settled requests, other than refused, shown at least one quote |
+| `quotes_shown` | Quotes shown to the clients, revisions included: tradeable, with a price on the client's side |
+| `quotes_per_request` | The mean of the quotes each settled request, other than refused, drew: quotes shown, less those the market said, while it was open, were removed from it |
+| `drew_0` … `drew_4`, `drew_5_plus` | Those requests by how many quotes they drew |
+| `hit_ratio` | `traded` / `quoted` |
+| `accepted`, `acceptances_refused` | Acceptances the clients sent, and those the market refused (`ExecutionReport` `ExecType` 8 under the acceptance's id, or `BusinessMessageReject` naming it) |
+| `invitations`, `dealer_quoted`, `dealer_declined`, `revisions`, `withdrawals` | Invitations to dealers; those a dealer quoted, and declined; quotes sent for an invitation already quoted; quotes withdrawn |
+| `quoted_to_value_bps`, `traded_to_value_bps` | The mean distance of a quote shown, and of an RFQ fill to a client, from the fundamental value at that moment, on the dealer's side ((price − value) / value for a client buying, the reverse selling), in bp of the value |
+| `to_value_target_bps`, `quoted_vs_target`, `traded_vs_target` | Half the table's `rfq_spread_bps`, a bid-offer; the two means over it |
+| `rfq_volume` | Quantity traded by RFQ, from the clients' fills |
 
 ### 6.7 The orchestrator service's HTTP API
 

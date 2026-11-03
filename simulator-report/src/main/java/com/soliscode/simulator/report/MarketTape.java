@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
@@ -45,9 +47,11 @@ import com.soliscode.simulator.agent.api.Side;
  *
  * <p>Two sets of figures are kept: since the tape started, and since the
  * last {@link #report} that ended an interval. Times are the events'
- * delivery times, the kernel's simulated time. Each event costs a map
- * lookup and arithmetic on arrays, under one lock that only {@link
- * #report} contends; nothing is allocated per event.
+ * delivery times, the kernel's simulated time. Without RFQ, each event
+ * costs a map lookup and arithmetic on arrays, under one lock that only
+ * {@link #report} contends, and nothing is allocated per event; with it
+ * ({@link #rfq}), the RFQ tape shares the lock with the agents' threads
+ * and keeps a small record per request.
  */
 public final class MarketTape implements MailboxSink {
 
@@ -74,6 +78,7 @@ public final class MarketTape implements MailboxSink {
     private final Totals run;
     private final Totals interval;
     private long intervalStartNanos;
+    private volatile @Nullable RfqTape rfq;
 
     /**
      * @param delegateArg            where every event goes next
@@ -123,12 +128,31 @@ public final class MarketTape implements MailboxSink {
         }
     }
 
+    /**
+     * The tape's RFQ part (#116), made the first time it is asked for; a
+     * scenario with an RFQ population asks for it before any agent's
+     * connector opens, and wraps each agent's connector with {@link
+     * RfqTape#record}. Its figures then come with every {@link #report}.
+     */
+    public synchronized RfqTape rfq() {
+        RfqTape quotes = rfq;
+        if (quotes == null) {
+            quotes = new RfqTape(this, List.of(symbols));
+            rfq = quotes;
+        }
+        return quotes;
+    }
+
     @Override
     public void enqueue(final AgentId target, final Event event) {
         if (event instanceof MarketDataEvent book) {
             book(book);
         } else if (event instanceof ExecutionReportEvent report) {
             trade(report);
+        }
+        final RfqTape quotes = rfq;
+        if (quotes != null && RfqTape.concerns(event)) {
+            quotes.inbound(target, event);
         }
         delegate.enqueue(target, event);
     }
@@ -224,8 +248,12 @@ public final class MarketTape implements MailboxSink {
             whole.add(figures(i, run, nowNanos - startNanos));
             lately.add(figures(i, interval, nowNanos - intervalStartNanos));
         }
+        final RfqTape quotes = rfq;
+        final List<List<RfqLine>> rfqLines = quotes == null ? List.of(List.of(), List.of())
+                : quotes.report(nowNanos, endsInterval);
         final Report report = new Report(startNanos, intervalStartNanos, nowNanos, returnIntervalNanos, sessionNanos,
-                whole, lately);
+                whole, lately, rfqLines.get(0), rfqLines.get(1), quotes == null ? 0L : quotes.unmatched()[0],
+                quotes == null ? 0L : quotes.unmatched()[1]);
         if (endsInterval) {
             interval.clear();
             intervalStartNanos = nowNanos;

@@ -584,6 +584,117 @@ The figures come from the reports every 30 simulated seconds. "Spread" and "vola
 - **The closing auction crosses almost nothing** until the market takes 59=7 (its T-0337).
 - **Order entry on 0.1.26 falls up to 25 s behind matching at the opening auction** with every stock (above), the burst of 2,214 uncrosses and every stock's status to all 72 sessions. Whether it keeps up through a whole day, on the new machine, is T-0091's to measure.
 
+### Treasury Off-the-Run Mini (built, #116)
+
+`scenarios/treasury-off-the-run-mini/` (R-14): 60 off-the-run Treasuries traded by RFQ alone, 20 clients asking 5 dealers, on market release 0.1.27, through Treasury OTR's week. It needs of the simulator the RFQ connector and agents (T-0087), each session's RFQ role in the derived configuration, and the RFQ report; of the market, its RFQ (release 0.1.25, standard FIX 4.4 from 0.1.27, soliscode/soliscode-market#351 and #352).
+
+**The table** (`tools/instrument-tables/treasury.py`, run through `generate.py treasury <as-of> <notes.json> <bonds.json> <instruments.csv> <by-instrument.yaml>`). TreasuryDirect's `TA_WS/securities/search`, `securityType` Note and Bond by issue date, fetched 2026-11-02: 884 notes issued since 2016 and 377 bonds since 1995, kept outside the repository as R-14 says. Off the run on 2026-10-28 means not the latest issue of its original term issued on or before then, counting each issue by its first auction; a reopening adds to an issue and is not counted as one. Within each original term the issues maturing 2027 to 2055 are sorted by maturity and taken evenly, the first, the last, and evenly between: from 19 two-year to 80 seven-year issues a term, 60 in all, maturing from 2027-01-15 to 2055-11-15, and as old as 1997 (a 30-year with three months left). The figures are approximate, the table's header says how, and none is market data:
+
+| Figure | How |
+|--------|-----|
+| Yield | A curve through each term's latest auction high yield on or before 2026-10-28 (2-year 4.787% to 30-year 5.618%), linear in years to maturity, flat beyond its ends; plus the security's spread to the curve |
+| Spread to the curve | 0.5 bp, and 0.3 bp a year of age, at most 4 bp: old issues trade a little cheap |
+| Price | The clean price at that yield, settling 2026-10-28, semi-annual coupons, actual/actual accrual, to the nearest 1/256 |
+| Duration | Modified, at that yield |
+| RFQ spread | A typical bid-offer to a client: 0.6 bp of yield, and 0.05 bp a year of age, times the duration, in bp of the price; at least two ticks |
+| RFQ size | $10 million to 5 years to maturity, $5 million to 10, $2 million beyond |
+| Volatility, loadings | Treasury OTR's rule by the duration: level 6 bp a day, slope 2 bp weighted by maturity (+1 at 2 years to −0.8 at 30), own 0.5 bp |
+
+The same run writes the `by-instrument:` block, each security's type, CUSIP, coupon, maturity and issue date, which is pasted into `market.yaml`: written by hand it would be 60 copies of the table's columns. This widens R-01's exception, which has the bundle's other files written by hand; it is the designer's choice, put to the user with #116's report. That the block in `market.yaml` is the one the tool makes is checked by making it again and comparing (`cmp`).
+
+**The scenario.** Clients: one `RfqRequesterAgent` population of 20 on every security, each asking at random about a security it has no request open in, at a mean of 0.15 a simulated second, 3 a second in all, or one a security every 20 s; for the table's `rfq_size`, buying or selling at even odds, and accepting the best quote within 0.6 of the table's RFQ spread of its estimate of value. Dealers: three `RfqDealerAgent` populations of 2, 2 and 1, by appetite, passing on 10%, 30% and 50% of invitations: on average 3.4 of 5 dealers quote. Each quotes half the table's RFQ spread from its estimate, for the request's size, skewed by its inventory, after a delay drawn from an exponential of mean 500 ms (`response_time`), so that nearly every quote is in before the clients choose at 3 s; it revises a live quote when its estimate moves by its half spread, and passes outright beyond an inventory of 20 requests' size. Everyone sees value through a private signal with half a basis point of noise, once a simulated second. No agent sends an order.
+
+**The market** (`market.yaml`, Treasury OTR's but for RFQ and the reference data):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `rfq.enabled`, `features.quote-management` | `true`, `[RFQ]` | |
+| `each-instrument: trading-mode` | `RFQ` | every security by RFQ alone; the release's default, `ORDER`, refuses requests |
+| `rfq.allow-dealer-quote-update` | `true` | the dealers revise their quotes |
+| `rfq.execution-mode` | `EXPLICIT` | the requester accepts |
+| `rfq.quote-presentation` | `LIVE` | decided |
+| `rfq.anonymization.strategy` | `ANONYMOUS` | decided; the only model built (#313) |
+| `rfq.done-away-notification` | `true` | decided; cover and best price wait for #314 |
+| `rfq.no-dealer-list` | `EVERYONE` | every logged-on dealer (#311, #352) |
+| `rfq.quote-type.default-value` | `TRADEABLE` | firm quotes |
+| `rfq.quantity-matching` | `EXACT` | dealers quote the size asked |
+| `rfq.quote-window` | `TIMER`, 5 s | quoting closes 5 s after a request; the clients choose at 3 s (`quote_wait`) or 200 ms after a late first quote |
+| `rfq.selection-timeout-seconds` | 5 | a request with quotes ends 5 s after quoting closes, when the client has not chosen (T-0087's finding) |
+| `rfq.max-concurrent-rfqs-per-requester-instrument` | 1 | the release's default; a client has one request a security at a time |
+
+**RFQ roles** (`MarketConfiguration`). With the release's default, every firm session is `BOTH`, and every client is invited to every other's requests, which it declines: 19 needless invitations and declines a request. When the scenario has an RFQ population, the simulator writes each order-entry session's `rfq-role`: `DEALER` for an `RfqDealerAgent`, `REQUESTER` for every other agent, so only dealers are invited. A scenario with none writes no role, so the configurations of the other bundles do not change. This is derived from the scenario, as the firms are (R-06). The session's `rfq-cancel-on-disconnect` is left at the market's default, `true`: a dealer's quotes are withdrawn when it disconnects, as the dealer agent withdraws its own at a reconnect.
+
+**The RFQ report** (built, #116; `RfqTape`, in `simulator-report`). The market tape (above, "The tape and the report") sees what comes to the agents, and not what they send. So in a scenario with an RFQ population each agent's connector is wrapped in a recorder (`RecordingConnector`). It passes every call on unchanged and then tells the tape, with the agent and the simulated time, of each request, acceptance and pass a client sends, and each quote, withdrawal and decline a dealer sends; a call that throws is not recorded. A request is followed by the client and the client's id for it.
+
+*Two feeds, in no fixed order.* The market tape records an incoming event on the connector's poll thread, before the agent sees it; the recorder records a call on the agent's thread, after it returns. The market's answer can reach the tape first: the quotes for a request before the request, a fill before its acceptance, the end that answers a pass before the pass. So the tape does not depend on the order:
+- A request's record opens on the first sight of it, from either feed, but only for a client: the recorder is told at the start which agents are clients and which dealers, from their kinds, so a dealer's own quote acknowledgements, which carry a request id too, open nothing. Events about a request the recorder has not yet told of are kept on its record, each with the value read as it arrived, and applied when the recorder does, since the spread to value needs the client's side. A record the recorder never confirms is dropped after 60 s of simulated time and counted (`report.txt`'s "unmatched: N request record(s)").
+- An execution report or a business reject to a client (never a dealer) whose id is no acceptance or request the tape knows is kept, every one, by the client and that id until the call is recorded. Every report to a client counts, marked previously quoted or not: FIX 4.4 makes `OrdType` optional, and a client sends no orders. One still unmatched after 60 s of simulated time is dropped and counted (`report.txt`'s "unmatched: … M report(s) or reject(s)"), and the last settlement, at the run's end, counts everything still held, however young, the same way.
+- A request is settled 2 s of simulated time after its first end, or at the final report, whichever comes first; until then a later fact can change how it ended. A fill makes it traded whatever came before. A pass the client sent makes it passed rather than expired: a client that passed had not yet handled the market's end, and counts it passed itself. Otherwise the first end stands. Anything about a settled request is ignored.
+
+Outcomes:
+
+| Outcome | When |
+|---------|------|
+| refused | a `QuoteRequestReject`, or a `BusinessMessageReject` whose reference id is the request |
+| traded | a fill on the client's acceptance of one of its quotes |
+| passed | the client passes on one of its quotes |
+| expired | a status report about the request itself (expired, cancelled, removed) with no trade: by the requester agent's rule, a report naming a quote shown for the request is about that quote, and anything else is about the request |
+| forgotten | the client sends another request in the same security while this one is still open. This relies on one open request a client and security, the requester agent's rule and the market's `max-concurrent-rfqs-per-requester-instrument: 1`; it is not the agent's `request_timeout` |
+
+Each is counted in the period it is settled in; `open` is the requests not yet settled, as of the report. An acceptance is refused by an `ExecutionReport` with `ExecType` 8 under its `QuoteRespID`, and the request goes on; or by a `BusinessMessageReject` naming it, which ends the request as refused, as the requester agent ends it.
+
+*Quotes per request.* The quotes shown for a request (as the requester agent counts them: tradeable, with a price on the client's side), less those the market says, while the request is open, were removed (a status 6 naming a quote shown for it): a revision replaces a quote, and the client is told the old one was removed, so a revised quote counts once, and a dealer that withdraws its quote leaves the count. A quote that expires (7) still counts. The mean is over settled requests other than refused; `drew_0` to `drew_5_plus` count them. `quotes_shown` is the gross count, and `quoted` the requests shown at least one, as the agent's `requestsQuoted`. The dealers' side is counted apart, from the invitations they receive and the calls they make: invitations, those quoted (the first quote for an invitation), revisions, withdrawals and declines. The hit ratio is traded over settled requests shown at least one quote (`quoted`).
+
+*Spread to value.* On the dealer's side, in basis points of the value: (price − value) / value for a client buying, (value − price) / value for one selling; positive when the dealer earns. Quoted, for every quote shown to a client, revisions included, at the moment it is shown; traded, for every fill to a client on an acceptance, at the moment it comes. Averages are over quotes and over trades. The table's `rfq_spread_bps` is a bid-offer, so the target beside them is half of it.
+
+The value is the fundamental engine's (`FundamentalEngine.lastValue`): the security's value as the engine last computed it, which draws no random number and moves nothing. Asking for the value now (`value`) would advance the process and the factors at times set by the market's messages, and change the path the agents observe from run to run with the same seed (constitution, "a seed fixes the random numbers"). The engine computes a security's value at each observation of it, so here it is at most a second of simulated time old; the factors may be fresher than the security's own part. `simulator-app` gives it to the tape as a function of the security; `simulator-report` does not depend on `simulator-controller`, and no agent sees it.
+
+*Locks.* The RFQ tape has no lock of its own: it is kept under the market tape's lock, which `MarketTape.report` holds as it reports both. The recorder calls the tape after the connector call has returned, so no thread holds the tape's lock while it waits for an Artio library's lock; the poll thread takes the library's lock and then the tape's, and nothing takes them the other way. The engine's value is read before the tape's lock is taken: the engine delivers its observations through the market tape while holding its own lock.
+
+*Checked against the agents' own counts* (`RfqAgentsSmokeTest`, one client and four dealers, without a reconnect, a business reject or a request timeout, which the test checks did not happen): `sent` is the client's `requestsSent`; `refused` its `requestsRefused`; `traded` its `traded`; `passed` its `passed`; `expired` its `endedByMarket`; `forgotten` its `forgotten`, both 0; `quotes_shown` its `quotesShown`; `accepted` and `acceptances_refused` its `acceptancesSent` and `acceptancesRefused`; `invitations` the dealers' `invited` plus `declined`; `dealer_quoted` their `quoted`; `dealer_declined` their `passed` plus `declined`; `revisions` and `withdrawals` their `revised` and `withdrawn`. They differ by design where a run has what the test excludes: the tape counts a pass sent at a reconnect as passed, and a business reject as refused, which the agent does not; the agent's `forgotten` is its timeout, the tape's a request asked again; the dealer agent counts a decline before it sends it, so a call that throws is counted by the agent and not the tape; and a pass the client handles more than 2 s of simulated time after the market's end reached the tape is expired to the tape and passed to the agent, which a client that keeps up does not do. `RfqTapeTest` checks the order rules, quotes per request and the spreads to value against hand computations over recorded sequences.
+
+An RFQ trade is also a trade between two agents, counted in `report.csv` from the buyer's fill like any other.
+
+**What it models, approximates and leaves out:**
+
+| Dealer-to-client RFQ in off-the-run Treasuries | In the bundle |
+|------------------------------------------------|---------------|
+| Clients ask several dealers for a price in a size, and trade with the best | **Modelled**: one-way requests, each to every dealer, accepted explicitly |
+| A client chooses its dealers | **Approximated**: every dealer is invited (#311) |
+| Dealers decline by appetite and inventory | **Modelled**: by a probability each, and an inventory limit |
+| Losing dealers learn the cover | **Left out**: done-away only (#314) |
+| Dealers hedge in the on-the-run book or futures | **Left out**: they skew by inventory only |
+| Prices by yield, 32nds; sizes in face value | Prices in percent of par to 1/256, quantities in face value (Treasury OTR's conventions) |
+| Disclosure to the dealers of who asks | **Left out**: anonymous (#313) |
+| An instrument tradeable only by RFQ | **Modelled**: `trading-mode: RFQ` on every security (`each-instrument:`); the market refuses orders on it, and a request on one in its default mode, `ORDER`. The release's settings list does not name `trading-mode` ([soliscode/soliscode-market#354](https://gitlab.com/soliscode/soliscode-market/-/work_items/354)), so R-06a cannot check it |
+| Real prices and spreads | **Approximated** from the auction record, as above |
+| Streams, request-for-stream, portfolio and list trades, two-way requests | **Left out** |
+
+**Measured** (2026-11-02, release 0.1.27, `up` on `scenarios/treasury-off-the-run-mini` at a time rate of 5, `runs/t0116/`): 8,100 s of simulated time, 16:30 to 18:45 New York time, in 1,620 s, exit 0, at most 0.35 s of simulated time behind its pace, at a load average of 16 rising to 49 from other work on the machine. A first trial of 10 simulated minutes kept within 0.30 s at a load of 11 to 18. Nothing was logged at WARN or ERROR, and the report matched every client event (`unmatched: 0 request record(s), 0 fill(s)`).
+- **The day.** 24,236 requests, about 3 a simulated second throughout, as set: 12,264 traded, 1,238 passed, 26 expired, 10,708 refused, none forgotten or open at the end. $81.8 billion of face value traded, every security trading. Quotes per request 3.68 (3.4 expected from the dealers' appetites, more as the dealers' inventory limits rarely bind); hit ratio 0.907 (a median 0.97 by security, 0.65 at the least).
+- **The close and the open.** Every request from the 17:30 close to the 18:30 open was refused (`QuoteRequestReject`), about 900 each five minutes, and the end of day ran for every security ("closed for 2026-10-28; its Day orders are cancelled"). At the open the dealers quoted again at once: 862 trades in its first five minutes, as many as before the close. Both changes show in the report about a minute before 17:30 and 18:30: the market's clock starts at 16:30 when the market starts, and the run's own clock some seconds later, when its agents have connected.
+- **Against the table.** Quotes shown were a median 0.77 times half the table's RFQ spread from value (0.62 to 1.20 by security), trades 0.60 (0.53 to 0.84): a trade is the best of about 3.7 quotes, so below the average quote.
+
+| From | Sent | Refused | Traded | Passed | Expired | Quotes a request | Hit ratio | Quoted / target | Traded / target |
+|------|------|---------|--------|--------|---------|------------------|-----------|-----------------|-----------------|
+| 16:30 | 873 | 0 | 685 | 171 | 1 | 3.67 | 0.80 | 1.12 | 0.93 |
+| 16:45 | 846 | 0 | 735 | 109 | 0 | 3.71 | 0.87 | 0.88 | 0.71 |
+| 17:00 | 935 | 0 | 877 | 58 | 1 | 3.72 | 0.94 | 0.72 | 0.53 |
+| 17:20 | 934 | 0 | 877 | 52 | 1 | 3.69 | 0.94 | 0.68 | 0.50 |
+| 17:25 | 886 | 186 | 677 | 31 | 9 | 3.70 | 0.95 | 0.70 | 0.50 |
+| 17:30 to 18:25 | 10,723 | 10,722 | 0 | 0 | 0 | | | | |
+| 18:25 | 897 | 687 | 186 | 5 | 12 | 3.60 | 0.92 | 0.66 | 0.49 |
+| 18:30 | 904 | 0 | 862 | 41 | 1 | 3.67 | 0.96 | 0.68 | 0.50 |
+| 18:40 | 913 | 0 | 857 | 58 | 0 | 3.66 | 0.94 | 0.68 | 0.50 |
+
+Five-minute intervals from `report-rfq-intervals.csv`, totals over the securities and medians of their ratios; the break's rows are summed.
+
+**What falls short, and why:**
+- **The dealers' spreads narrow to two-thirds of the table's within the first 40 minutes,** and stay there. Each dealer learns (`learning_rate: 0.02`): a loss narrows its spread and a win widens it, and with 3.7 quotes a request each dealer loses about three requests in four. The spreads settle where wins and losses balance, at about 0.68 of the target quoted and 0.50 traded, and the clients, who take a quote within 1.2 half-spreads of their estimate, then pass on fewer requests (hit ratio 0.80 rising to 0.94). The table's spread is the start, not where competition leaves it; a dealer that keeps to it needs `learning_rate: 0`, or limits on the multiplier (`spread_multiplier_min`).
+- **Nothing happens in the break but refusals,** as decided: the clients, like Treasury OTR's agents, know nothing of the sessions and keep asking, about 10,700 requests refused. Clients that stop asking when the market closes need phase-aware RFQ agents, which T-0087 left out (F-005).
+- **The short end's hit ratio is the lowest,** 0.65 to 0.74 for the notes maturing within about 15 months, against 0.97 by median, and their quotes stay 1.15 to 1.2 times the target from value while the rest narrow: their RFQ spread is the floor of two ticks, a quote is at least a whole tick from the dealer's estimate, so learning cannot narrow it, and the clients' limit, 1.2 half-spreads of their own estimate, leaves little room for the dealers' and their own noise.
+- **The order book is empty by design** (`trading-mode: RFQ`), so `report.csv`'s spread and volatility columns are empty and its prices are the RFQ trades'.
+
 ### NASDAQ Mini, as first sketched
 
 To be settled by measurement (T-0054) and by the first reports. As a starting point:

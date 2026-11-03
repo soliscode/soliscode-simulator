@@ -114,6 +114,20 @@ public final class FundamentalEngine {
     }
 
     /**
+     * The instrument's fundamental value as the engine last computed it,
+     * at an observation or a call of {@link #value} (#116). It draws no
+     * random number and moves nothing, so asking for it, however often and
+     * whenever, leaves every path as the seed makes it; {@link #value}
+     * would advance the process to the moment asked. As old as the last
+     * computation: here, the instrument's last observation. For the
+     * report only: agents are not given this.
+     */
+    public synchronized double lastValue(final String instrument) {
+        // Neither the process nor a factor moves for a time not after the one it has reached.
+        return valueAt(instrument, Long.MIN_VALUE);
+    }
+
+    /**
      * Move the instrument's value by {@code amount} at the current
      * simulated time, as a news event with a fundamental impact does.
      * The process continues from the new value.
