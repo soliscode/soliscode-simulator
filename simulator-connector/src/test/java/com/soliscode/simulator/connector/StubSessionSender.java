@@ -82,7 +82,11 @@ final class StubSessionSender implements SessionSender {
         this.sendFailure = failure;
     }
 
-    /** Make {@link #requestDisconnect} count the request and leave the session up, as one not written would. */
+    /**
+     * Make {@link #requestDisconnect} count the request and leave the session logged on, as a transport that drops
+     * a refused disconnect would. Not Artio, whose refused disconnect leaves the session not logged on and is
+     * written again on each poll (F-003 design, "Restoring subscriptions").
+     */
     void setIgnoresDisconnect(final boolean ignoresDisconnectArg) {
         this.ignoresDisconnect = ignoresDisconnectArg;
     }

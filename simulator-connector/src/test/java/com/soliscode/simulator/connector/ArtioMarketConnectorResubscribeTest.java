@@ -31,6 +31,8 @@ final class ArtioMarketConnectorResubscribeTest {
     private static final AgentId AGENT = new AgentId("AGENT01");
     private static final MarketDataSubscriptionRequest AAPL =
             new MarketDataSubscriptionRequest(List.of("AAPL"), 5, true, false);
+    private static final MarketDataSubscriptionRequest IBM =
+            new MarketDataSubscriptionRequest(List.of("IBM"), 5, false, false);
     private static final long CONFIRM_TIMEOUT_NANOS = 1_000L;
     private static final int MAX_SENDS = 3;
     private static final MarketDataSubscriptionRequest MSFT =
@@ -751,6 +753,185 @@ final class ArtioMarketConnectorResubscribeTest {
 
         assertThat(md.disconnectRequests()).isEqualTo(1);
         assertThat(failures()).as("the reconnect cycle retries; nothing has failed for good").isEmpty();
+    }
+
+    @Test
+    void shouldRestoreEverySubscriptionAfterARefusedOneWhenItsDisconnectIsNotTaken() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+        connector.subscribe(IBM);
+        drop(md, SessionRole.MARKET_DATA);
+        final int sentBefore = marketDataRequests(md).size();
+
+        // The first restore is refused, and so is the disconnect that follows: the session stays up, no drop comes.
+        md.setAccepts(false);
+        md.setIgnoresDisconnect(true);
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(md.disconnectRequests()).isEqualTo(1);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+
+        // The session takes requests again; the checks armed at the restore send each subscription.
+        md.setAccepts(true);
+        fireOutstandingChecks();
+
+        assertThat(marketDataRequests(md).subList(sentBefore, marketDataRequests(md).size()))
+                .extracting(r -> r.instruments().get(0))
+                .as("every subscription asked for once, the refused one and those after it")
+                .containsExactlyInAnyOrder("AAPL", "MSFT", "IBM");
+        marketData("AAPL");
+        marketData("MSFT");
+        marketData("IBM");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        assertThat(failures()).isEmpty();
+    }
+
+    @Test
+    void shouldReportEverySubscriptionAfterARefusedOneAsFailedWhenNoneIsEverConfirmed() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+        connector.subscribe(IBM);
+        drop(md, SessionRole.MARKET_DATA);
+
+        md.setAccepts(false);
+        md.setIgnoresDisconnect(true);
+        recover(md, SessionRole.MARKET_DATA);
+        md.setAccepts(true);
+        timer.fireAll();
+
+        assertThat(failures()).extracting(f -> f.request().instruments().get(0))
+                .as("none is left without a request, a check or a failure")
+                .containsExactlyInAnyOrder("AAPL", "MSFT", "IBM");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldNotRestoreAgainOnALaterLogonWhenTheRefusedRestoresDisconnectWasNotTaken() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+        drop(md, SessionRole.MARKET_DATA);
+        md.setAccepts(false);
+        md.setIgnoresDisconnect(true);
+        recover(md, SessionRole.MARKET_DATA);
+        md.setAccepts(true);
+        fireOutstandingChecks();
+        marketData("AAPL");
+        marketData("MSFT");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        final int sent = marketDataRequests(md).size();
+
+        // Market data never went down: order entry's reconnect must not ask for every subscription again.
+        drop(oe, SessionRole.ORDER_ENTRY);
+        recover(oe, SessionRole.ORDER_ENTRY);
+
+        assertThat(marketDataRequests(md)).hasSize(sent);
+    }
+
+    @Test
+    void shouldKeepTheRestoreADropOwesWhenARefusedRestoresDisconnectIsNotTaken() {
+        final ArtioMarketConnector[] holder = new ArtioMarketConnector[1];
+        final int[] sends = {0};
+        final int[] dropAtSend = {-1};
+        // The market-data session: at the chosen send, it drops and is reported down (as on the poll thread while
+        // the restore runs on the timer thread), is logged on again before its logon is reported, and refuses.
+        final SessionSender droppingMd = new SessionSender() {
+            @Override
+            public boolean send(final FixOutboundMessage message) {
+                if (++sends[0] == dropAtSend[0]) {
+                    md.setLoggedOn(false);
+                    holder[0].onSessionStateChange(SessionRole.MARKET_DATA, false);
+                    md.setLoggedOn(true);
+                    return false;
+                }
+                return md.send(message);
+            }
+
+            @Override
+            public boolean isLoggedOn() {
+                return md.isLoggedOn();
+            }
+
+            @Override
+            public boolean isConnected() {
+                return md.isConnected();
+            }
+
+            @Override
+            public void logout() {
+                md.logout();
+            }
+
+            @Override
+            public void requestDisconnect() {
+                md.requestDisconnect();
+            }
+
+            @Override
+            public String compId() {
+                return md.compId();
+            }
+        };
+        final ArtioMarketConnector c = new ArtioMarketConnector(
+                AGENT, new FakeKernelHandle(1_000L), mailbox, oe, droppingMd);
+        holder[0] = c;
+        c.setSubscriptionConfirmation(timer, new SubscriptionConfirmPolicy(CONFIRM_TIMEOUT_NANOS, MAX_SENDS));
+        c.connect();
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        c.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        c.subscribe(AAPL);
+        c.subscribe(MSFT);
+        c.subscribe(IBM);
+        md.setLoggedOn(false);
+        c.onSessionStateChange(SessionRole.MARKET_DATA, false);
+
+        // The restore's second send (MSFT): the drop, the session back, the refusal, and a disconnect not taken.
+        md.setIgnoresDisconnect(true);
+        dropAtSend[0] = sends[0] + 2;
+        md.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        assertThat(md.disconnectRequests()).isEqualTo(1);
+
+        // The drop's own logon report: the restore the drop owed is still owed, and every subscription is sent.
+        final int sentBefore = marketDataRequests(md).size();
+        c.onSessionStateChange(SessionRole.MARKET_DATA, true);
+
+        assertThat(marketDataRequests(md).subList(sentBefore, marketDataRequests(md).size()))
+                .extracting(r -> r.instruments().get(0))
+                .containsExactly("AAPL", "MSFT", "IBM");
+        c.onMarketData(event("AAPL"));
+        c.onMarketData(event("MSFT"));
+        c.onMarketData(event("IBM"));
+        assertThat(c.state()).isEqualTo(MarketConnectorState.READY);
+    }
+
+    @Test
+    void shouldRestoreEachSubscriptionOnceOnTheNextLogonWhenTheRefusedRestoresDisconnectIsTaken() {
+        connector.subscribe(AAPL);
+        connector.subscribe(MSFT);
+        connector.subscribe(IBM);
+        drop(md, SessionRole.MARKET_DATA);
+
+        md.setAccepts(false);
+        recover(md, SessionRole.MARKET_DATA);
+        assertThat(md.disconnectRequests()).isEqualTo(1);
+        // The disconnect is taken: the drop is reported, and the session comes back taking requests.
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        md.setAccepts(true);
+        final int sentBefore = marketDataRequests(md).size();
+        final int firstRestoresChecks = timer.pendingCount();
+        recover(md, SessionRole.MARKET_DATA);
+        // The checks armed in the first restore, fired with the session back, find their subscriptions gone.
+        for (int i = 0; i < firstRestoresChecks; i++) {
+            timer.fireNext();
+        }
+
+        assertThat(marketDataRequests(md).subList(sentBefore, marketDataRequests(md).size()))
+                .extracting(r -> r.instruments().get(0))
+                .containsExactly("AAPL", "MSFT", "IBM");
+        marketData("AAPL");
+        marketData("MSFT");
+        marketData("IBM");
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        assertThat(failures()).isEmpty();
     }
 
     // ---- helpers -----------------------------------------------------------

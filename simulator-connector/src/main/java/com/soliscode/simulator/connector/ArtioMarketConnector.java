@@ -241,8 +241,13 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final List<MarketDataSubscriptionRequest> failedSubscriptions = new CopyOnWriteArrayList<>();
     /** Subscriptions that have been sent but not yet confirmed by market data. */
     private final List<PendingSubscription> pendingSubscriptions = new CopyOnWriteArrayList<>();
-    /** Set when the session carrying market data drops; cleared once subscriptions have been re-sent. */
-    private volatile boolean marketDataSessionDropped;
+    /**
+     * Nonzero while a restore of the subscriptions is owed: set when the session carrying market data drops, or
+     * is asked to after a refused re-send, and cleared once the subscriptions have been re-sent. Each setting is a
+     * token of its own, so that a disconnect found not taken withdraws only its own (T-0133).
+     */
+    private final AtomicLong restoreOwed = new AtomicLong();
+    private final AtomicLong restoreTokens = new AtomicLong();
     private final AtomicLong subscriptionResends = new AtomicLong();
 
     /** Runs confirmation checks; without one, pending subscriptions are never re-sent on a timer. */
@@ -1010,7 +1015,7 @@ public final class ArtioMarketConnector implements MarketConnector {
             if (carriesMarketData(role)) {
                 // Whatever was pending went down with the session; the
                 // restore after re-logon starts every subscription afresh.
-                marketDataSessionDropped = true;
+                restoreOwed.set(restoreTokens.incrementAndGet());
                 pendingSubscriptions.clear();
             }
         } else {
@@ -1024,8 +1029,7 @@ public final class ArtioMarketConnector implements MarketConnector {
             } else {
                 statusSnapshotsOwed.set(true);
             }
-            if (marketDataSessionDropped && marketDataSession.isLoggedOn()) {
-                marketDataSessionDropped = false;
+            if (restoreOwed.get() != 0L && marketDataSession.isLoggedOn() && restoreOwed.getAndSet(0L) != 0L) {
                 restoreSubscriptions();
             }
             // Last, once the check is started and the subscriptions restored: only now may a decision count it up.
@@ -1058,15 +1062,31 @@ public final class ArtioMarketConnector implements MarketConnector {
         };
     }
 
-    /** Send every remembered subscription on the re-established market-data session. */
+    /**
+     * Send every remembered subscription on the re-established market-data session. Every one is pending before
+     * the first is sent, so that a drop's report clears them all together. If one is refused, the session is asked
+     * to disconnect, and those after it are not sent now: each is given a check instead, which sends it once the
+     * wait passes, so that none is lost if the disconnect is never taken (T-0133).
+     */
     private void restoreSubscriptions() {
+        final List<PendingSubscription> restores = new ArrayList<>(activeSubscriptions.size());
         for (final MarketDataSubscriptionRequest request : activeSubscriptions) {
-            final PendingSubscription pending = new PendingSubscription(request, true);
-            pendingSubscriptions.add(pending);
+            restores.add(new PendingSubscription(request, true));
+        }
+        pendingSubscriptions.addAll(restores);
+        for (int i = 0; i < restores.size(); i++) {
             try {
-                sendPending(pending);
+                sendPending(restores.get(i));
             } catch (final ConnectorNotReadyException e) {
-                dropMarketDataSessionAfterFailedResend(pending);
+                dropMarketDataSessionAfterFailedResend(restores.get(i));
+                for (final PendingSubscription unsent : restores.subList(i + 1, restores.size())) {
+                    // Does nothing if the drop's report has cleared it, or clears it when it comes.
+                    armConfirmation(unsent, Math.min(confirmPolicy.waitAfterSend(1), confirmPolicy.deadlineNanos()));
+                }
+                if (i + 1 < restores.size()) {
+                    LOG.warn("Connector for agent {}: {} market-data subscription(s) after the refused one left to "
+                            + "their checks", agentId, restores.size() - i - 1);
+                }
                 return;
             }
         }
@@ -1148,6 +1168,15 @@ public final class ArtioMarketConnector implements MarketConnector {
             return;
         }
         final int sendNumber = pending.sends.get();
+        if (sendNumber == 0) {
+            // Left unsent by a restore that was refused (T-0133): its first request, counted from here.
+            try {
+                sendPending(pending);
+            } catch (final ConnectorNotReadyException e) {
+                dropMarketDataSessionAfterFailedResend(pending);
+            }
+            return;
+        }
         // Saturating: with very many requests allowed, the waits and the deadline reach Long.MAX_VALUE.
         final long waited = pending.waitedNanos.accumulateAndGet(waitNanos,
                 (sum, wait) -> sum > Long.MAX_VALUE - wait ? Long.MAX_VALUE : sum + wait);
@@ -1183,14 +1212,28 @@ public final class ArtioMarketConnector implements MarketConnector {
      * A subscription could not be sent again at all. Disconnect the
      * market-data session: the reconnect cycle re-establishes it and
      * restores every subscription, and the connector is not {@code
-     * READY} in the meantime.
+     * READY} in the meantime. If the session is still logged on after
+     * the request, the disconnect was not taken: the restore it owed is
+     * withdrawn, and the pending subscriptions are left to their checks
+     * (T-0133).
      */
     private void dropMarketDataSessionAfterFailedResend(final PendingSubscription pending) {
         LOG.error("Connector for agent {}: could not re-send the subscription to {}; "
                 + "dropping the market-data session so reconnect retries", agentId, pending.request.instruments());
-        marketDataSessionDropped = true;
+        final long token = restoreTokens.incrementAndGet();
+        final long owedBefore = restoreOwed.getAndSet(token);
         final boolean wasConnected = marketDataSession.isConnected();
         marketDataSession.requestDisconnect();
+        if (marketDataSession.isLoggedOn()) {
+            // Not taken, so no drop will be reported and no logon will restore: withdraw the restore this asked
+            // for, so that a later logon of order entry does not send every subscription again. Only its own:
+            // what a drop owed before it is put back, and a drop since has replaced it. The checks carry the
+            // subscriptions still pending (T-0133).
+            if (restoreOwed.compareAndSet(token, owedBefore)) {
+                LOG.warn("Connector for agent {}: the market-data session did not take the disconnect; "
+                        + "its pending subscriptions are left to their checks", agentId);
+            }
+        }
         // Left pending until the drop's report clears them, so that no decision reads the session still up with
         // nothing pending and reports READY first (T-0132). A session already closed reports nothing: clear now.
         if (!wasConnected) {
