@@ -639,6 +639,17 @@ final class SimulatorCliTest {
         }
 
         @Override
+        public boolean drop(final AgentId agent) {
+            // Opens no connector, so has none to drop.
+            return false;
+        }
+
+        @Override
+        public boolean reconnects() {
+            return true;
+        }
+
+        @Override
         public void close() {
             closed = true;
         }

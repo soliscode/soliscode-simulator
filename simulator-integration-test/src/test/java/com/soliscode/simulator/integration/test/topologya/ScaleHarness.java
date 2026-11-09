@@ -46,6 +46,7 @@ import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
@@ -582,6 +583,11 @@ final class ScaleHarness {
         @Override
         public void declineRequest(final QuoteReqId request, final String instrument) {
             delegate.declineRequest(request, instrument);
+        }
+
+        @Override
+        public QuoteStatusReqId requestQuoteStatus(final String instrument) {
+            return delegate.requestQuoteStatus(instrument);
         }
 
         @Override

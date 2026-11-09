@@ -23,6 +23,7 @@ import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TradingStatusEvent;
@@ -322,7 +323,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         return new QuoteEvent(now, request, quote, instrument, bid, bidSize, offer, offerSize, tradeable, validUntil);
     }
 
-    private static QuoteStatusEvent toQuoteStatus(final QuoteStatusReportDecoder d, final long now) {
+    private QuoteStatusEvent toQuoteStatus(final QuoteStatusReportDecoder d, final long now) {
         if (!d.hasQuoteStatus()) {
             throw new IllegalArgumentException("QuoteStatus (297) missing");
         }
@@ -334,8 +335,28 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final @Nullable String instrument = d.symbolLength() > 0 ? extractString(d.symbol(), d.symbolLength()) : null;
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
         final int code = d.quoteStatus();
+        // T-0131 (F-003 R-24): an answer to the agent's QuoteStatusRequest carries 649, and may show a quote,
+        // with its prices, type and life, as a 35=S would. Prices need the instrument to be put on its tick.
+        final @Nullable QuoteStatusReqId statusRequest = d.hasQuoteStatusReqID() && d.quoteStatusReqIDLength() > 0
+                ? new QuoteStatusReqId(extractString(d.quoteStatusReqID(), d.quoteStatusReqIDLength())) : null;
+        // They are read leniently (R-24, "Malformed"): one that cannot be read is taken as absent and logged, and
+        // the report is still delivered, so a venue that adds them to a report the agent relies on is still heard.
+        final long bid = instrument != null && d.hasBidPx()
+                ? lenientPrice(d.bidPx(), instrument, "BidPx (132)") : RfqEvent.NO_PRICE;
+        final long offer = instrument != null && d.hasOfferPx()
+                ? lenientPrice(d.offerPx(), instrument, "OfferPx (133)") : RfqEvent.NO_PRICE;
+        final long bidSize = d.hasBidSize() ? lenientSize(d.bidSize(), "BidSize (134)") : 0L;
+        final long offerSize = d.hasOfferSize() ? lenientSize(d.offerSize(), "OfferSize (135)") : 0L;
+        final boolean tradeable = !d.hasQuoteType() || d.quoteType() == QUOTE_TYPE_TRADEABLE;
+        @Nullable Instant validUntil = null;
+        if (d.hasValidUntilTime()) {
+            validUntil = timestamp(d.validUntilTime(), d.validUntilTimeLength());
+            if (validUntil == null) {
+                LOG.warn("QuoteStatusReport: ValidUntilTime (62) cannot be read; taken as absent");
+            }
+        }
         return new QuoteStatusEvent(now, request, quote, instrument, QuoteStatusEvent.Status.fromWire(code), code,
-                text);
+                text, statusRequest, bid, bidSize, offer, offerSize, tradeable, validUntil);
     }
 
     private static QuoteRequestRejectEvent toQuoteRequestReject(final QuoteRequestRejectDecoder d, final long now) {
@@ -384,6 +405,26 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                     + " cannot be read");
         }
         return tick.ticks(price, field, offTick);
+    }
+
+    /** A price on a QuoteStatusReport (T-0131): one that cannot be read is absent, and logged. */
+    private long lenientPrice(final DecimalFloat price, final String instrument, final String field) {
+        try {
+            return priceTicks(price, instrument, field);
+        } catch (final RuntimeException e) {
+            LOG.warn("QuoteStatusReport: {} cannot be read ({}); taken as absent", field, e.getMessage());
+            return RfqEvent.NO_PRICE;
+        }
+    }
+
+    /** A size on a QuoteStatusReport (T-0131): one that cannot be read is absent (0), and logged. */
+    private static long lenientSize(final DecimalFloat size, final String field) {
+        try {
+            return FixDecimals.wholeNumber(size, field);
+        } catch (final RuntimeException e) {
+            LOG.warn("QuoteStatusReport: {} cannot be read ({}); taken as absent", field, e.getMessage());
+            return 0L;
+        }
     }
 
     private static String required(final char[] chars, final int length, final String field) {

@@ -1,5 +1,7 @@
 package com.soliscode.simulator.agent.api;
 
+import java.time.Instant;
+
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -17,6 +19,14 @@ import org.jspecify.annotations.Nullable;
  * @param status      {@code QuoteStatus} (297) by name
  * @param statusCode  {@code QuoteStatus} as sent
  * @param text        tag 58, if sent
+ * @param statusRequest   tag 649, when the report answers the agent's {@code QuoteStatusRequest}
+ *                        (T-0131, F-003 R-24); null on a report sent unasked
+ * @param bidPriceTicks   tag 132 in ticks, or {@link RfqEvent#NO_PRICE}
+ * @param bidSize         tag 134, or 0
+ * @param offerPriceTicks tag 133 in ticks, or {@link RfqEvent#NO_PRICE}
+ * @param offerSize       tag 135, or 0
+ * @param tradeable       tag 537 absent or 1
+ * @param validUntil      tag 62 on the market's clock, or null
  */
 public record QuoteStatusEvent(
         long deliveredAt,
@@ -25,8 +35,28 @@ public record QuoteStatusEvent(
         @Nullable String instrument,
         Status status,
         int statusCode,
-        @Nullable String text
+        @Nullable String text,
+        @Nullable QuoteStatusReqId statusRequest,
+        long bidPriceTicks,
+        long bidSize,
+        long offerPriceTicks,
+        long offerSize,
+        boolean tradeable,
+        @Nullable Instant validUntil
 ) implements RfqEvent {
+
+    /** A report sent unasked, with no prices (T-0087's fields). */
+    public QuoteStatusEvent(final long deliveredAtArg, final @Nullable QuoteReqId requestArg,
+                            final @Nullable QuoteId quoteArg, final @Nullable String instrumentArg,
+                            final Status statusArg, final int statusCodeArg, final @Nullable String textArg) {
+        this(deliveredAtArg, requestArg, quoteArg, instrumentArg, statusArg, statusCodeArg, textArg, null,
+                NO_PRICE, 0, NO_PRICE, 0, true, null);
+    }
+
+    /** Whether the report carries a price on either side. */
+    public boolean hasPrice() {
+        return bidPriceTicks != NO_PRICE || offerPriceTicks != NO_PRICE;
+    }
 
     /** FIX 4.4's {@code QuoteStatus} values the simulator acts on; any other is {@link #OTHER}. */
     public enum Status {
@@ -37,6 +67,7 @@ public record QuoteStatusEvent(
         REMOVED_FROM_MARKET(6),
         EXPIRED(7),
         QUOTE_NOT_FOUND(9),
+        PASS(11),
         OTHER(-1);
 
         private final int code;

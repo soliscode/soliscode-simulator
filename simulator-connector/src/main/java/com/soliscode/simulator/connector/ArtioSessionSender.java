@@ -22,6 +22,7 @@ import com.soliscode.simulator.connector.codec.builder.QuoteEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteRequestRejectEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteResponseEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteStatusRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.SecurityStatusRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
@@ -73,6 +74,8 @@ public final class ArtioSessionSender implements SessionSender {
     private static final int QUOTE_CANCEL_FOR_SYMBOL = 1;
     /** FIX {@code QuoteRequestRejectReason} 10, Pass. */
     private static final int QUOTE_REQUEST_REJECT_PASS = 10;
+    /** FIX {@code SubscriptionRequestType} 0, Snapshot. */
+    private static final char SNAPSHOT_REQUEST = '0';
     private static final PriceGrid.Tick CHECK_TICK =
             PriceGrid.Tick.of(ArtioMarketConnector.CHECK_SYMBOL, BigDecimal.ONE);
 
@@ -95,6 +98,7 @@ public final class ArtioSessionSender implements SessionSender {
     private final QuoteEncoder quoteEncoder = new QuoteEncoder();
     private final QuoteCancelEncoder quoteCancelEncoder = new QuoteCancelEncoder();
     private final QuoteRequestRejectEncoder quoteRequestRejectEncoder = new QuoteRequestRejectEncoder();
+    private final QuoteStatusRequestEncoder quoteStatusRequestEncoder = new QuoteStatusRequestEncoder();
 
     /**
      * @param sessionArg     the Artio session to send on
@@ -207,6 +211,10 @@ public final class ArtioSessionSender implements SessionSender {
             case FixOutboundMessage.QuoteRequestReject r -> {
                 populateQuoteRequestReject(quoteRequestRejectEncoder, r, nowFixTimestamp());
                 yield quoteRequestRejectEncoder;
+            }
+            case FixOutboundMessage.QuoteStatusRequest s -> {
+                populateQuoteStatusRequest(quoteStatusRequestEncoder, s);
+                yield quoteStatusRequestEncoder;
             }
         };
     }
@@ -420,6 +428,21 @@ public final class ArtioSessionSender implements SessionSender {
                 .quoteRequestRejectReason(QUOTE_REQUEST_REJECT_PASS)
                 .transactTime(transactTime);
         encoder.relatedSymGroup(1).instrument().symbol(r.instrument());
+    }
+
+    /**
+     * A request for where everything of the session's in one instrument
+     * stands (T-0131, F-003 R-24): {@code QuoteStatusReqID}, the
+     * instrument, which FIX 4.4 requires, and {@code
+     * SubscriptionRequestType} 0, Snapshot. No {@code QuoteID}: it asks
+     * about every request and quote of the session's there.
+     */
+    static void populateQuoteStatusRequest(final QuoteStatusRequestEncoder encoder,
+                                           final FixOutboundMessage.QuoteStatusRequest s) {
+        encoder.reset();
+        encoder.quoteStatusReqID(s.statusRequest().value())
+                .subscriptionRequestType(SNAPSHOT_REQUEST);
+        encoder.instrument().symbol(s.instrument());
     }
 
     /**

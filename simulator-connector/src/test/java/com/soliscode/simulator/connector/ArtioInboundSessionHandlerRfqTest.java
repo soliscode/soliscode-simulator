@@ -23,6 +23,7 @@ import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.decoder.BusinessMessageRejectDecoder;
@@ -133,6 +134,66 @@ final class ArtioInboundSessionHandlerRfqTest {
         assertThat(statuses.get(1).status()).isEqualTo(QuoteStatusEvent.Status.EXPIRED);
         assertThat(statuses.get(1).text()).isEqualTo("No quotes");
         assertThat(decodeFailures.get()).isZero();
+    }
+
+    // ---- AC-53 (T-0131): an answer to a QuoteStatusRequest ----------------
+
+    @Test
+    void anAnswerCarriesItsStatusRequestIdItsPricesInTicksItsTypeAndItsLife() {
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "649=S9|131=123|117=Q4|55=UST10Y|537=1|"
+                + "133=99.5|135=5000000|62=20261102-15:00:30.000|297=0|");
+
+        final QuoteStatusEvent e = only(QuoteStatusEvent.class);
+        assertThat(e.statusRequest()).isEqualTo(new QuoteStatusReqId("S9"));
+        assertThat(e.status()).isEqualTo(QuoteStatusEvent.Status.ACCEPTED);
+        assertThat(e.offerPriceTicks()).isEqualTo(25_472L);
+        assertThat(e.offerSize()).isEqualTo(5_000_000L);
+        assertThat(e.bidPriceTicks()).isEqualTo(RfqEvent.NO_PRICE);
+        assertThat(e.bidSize()).isZero();
+        assertThat(e.hasPrice()).isTrue();
+        assertThat(e.tradeable()).isTrue();
+        assertThat(e.validUntil()).isEqualTo(Instant.parse("2026-11-02T15:00:30Z"));
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void aSizeOrPriceThatCannotBeReadIsTakenAsAbsentAndTheReportStillDelivered() {
+        // A fractional size, and a price for an instrument with no tick: neither readable (R-24, "Malformed").
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI",
+                "131=123|117=Q4|55=NOTICK|132=99|134=5000000.5|297=1|");
+
+        final QuoteStatusEvent e = only(QuoteStatusEvent.class);
+        assertThat(e.status()).isEqualTo(QuoteStatusEvent.Status.CANCELED_FOR_SYMBOL);
+        assertThat(e.quote()).isEqualTo(new QuoteId("Q4"));
+        assertThat(e.instrument()).isEqualTo("NOTICK");
+        assertThat(e.bidPriceTicks()).isEqualTo(RfqEvent.NO_PRICE);
+        assertThat(e.bidSize()).isZero();
+        assertThat(e.hasPrice()).isFalse();
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void aReportSentUnaskedHasNoStatusRequestIdNoPricesAndIsTradeable() {
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|117=Q4|55=UST10Y|297=6|");
+
+        final QuoteStatusEvent e = only(QuoteStatusEvent.class);
+        assertThat(e.statusRequest()).isNull();
+        assertThat(e.hasPrice()).isFalse();
+        assertThat(e.tradeable()).isTrue();
+        assertThat(e.validUntil()).isNull();
+    }
+
+    @Test
+    void anIndicativeQuoteInAnAnswerIsNotTradeableAndAPassReadsAsPass() {
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "649=S9|131=123|117=Q5|55=UST10Y|537=0|132=99|"
+                + "134=1000000|297=0|");
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "649=S9|131=R7|117=R7|55=UST10Y|297=11|");
+
+        final List<QuoteStatusEvent> statuses = all(QuoteStatusEvent.class);
+        assertThat(statuses.get(0).tradeable()).isFalse();
+        assertThat(statuses.get(0).bidPriceTicks()).isEqualTo(25_344L);
+        assertThat(statuses.get(1).status()).isEqualTo(QuoteStatusEvent.Status.PASS);
+        assertThat(statuses.get(1).statusCode()).isEqualTo(11);
     }
 
     @Test

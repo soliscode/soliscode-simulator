@@ -11,11 +11,13 @@ import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.RfqEvent;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
 
 /**
  * An agent that records the RFQ events, business rejects and execution
- * reports the market sends it, for tests that drive a connector's RFQ
- * methods themselves (T-0087). It sends nothing.
+ * reports the market sends it, and its connector's state changes, for
+ * tests that drive a connector's RFQ methods themselves (T-0087, T-0131).
+ * It sends nothing.
  */
 final class RfqProbeAgent extends Agent {
 
@@ -32,6 +34,11 @@ final class RfqProbeAgent extends Agent {
 
     @Override
     public void onBusinessReject(final BusinessRejectEvent e) {
+        events.add(e);
+    }
+
+    @Override
+    public void onSessionState(final SessionStateEvent e) {
         events.add(e);
     }
 

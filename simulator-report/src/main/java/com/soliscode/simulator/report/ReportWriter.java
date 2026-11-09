@@ -56,7 +56,7 @@ public final class ReportWriter {
             + "quotes_shown,quotes_per_request,drew_0,drew_1,drew_2,drew_3,drew_4,drew_5_plus,hit_ratio,accepted,"
             + "acceptances_refused,invitations,dealer_quoted,dealer_declined,revisions,withdrawals,"
             + "quoted_to_value_bps,traded_to_value_bps,to_value_target_bps,quoted_vs_target,traded_vs_target,"
-            + "rfq_volume";
+            + "rfq_volume,requests_recovered,requests_lost,quotes_recovered,quotes_lost";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -164,7 +164,9 @@ public final class ReportWriter {
                 Long.toString(line.revisions()), Long.toString(line.withdrawals()),
                 number(line.quotedToValueBps(), 3), number(line.tradedToValueBps(), 3), number(target, 3),
                 number(line.quotedToValueBps() / target, 3), number(line.tradedToValueBps() / target, 3),
-                Long.toString(line.rfqVolume())));
+                Long.toString(line.rfqVolume()), Long.toString(line.requestsRecovered()),
+                Long.toString(line.requestsLost()), Long.toString(line.quotesRecovered()),
+                Long.toString(line.quotesLost())));
         return String.join(",", cells);
     }
 
@@ -182,6 +184,10 @@ public final class ReportWriter {
         long quoted = 0L;
         long drawn = 0L;
         long answered = 0L;
+        long requestsRecovered = 0L;
+        long requestsLost = 0L;
+        long quotesRecovered = 0L;
+        long quotesLost = 0L;
         final List<Double> hits = new ArrayList<>();
         final List<Double> quotedRatios = new ArrayList<>();
         final List<Double> tradedRatios = new ArrayList<>();
@@ -196,6 +202,10 @@ public final class ReportWriter {
             quoted += line.quoted();
             drawn += line.drawnQuotes();
             answered += line.settledAnswered();
+            requestsRecovered += line.requestsRecovered();
+            requestsLost += line.requestsLost();
+            quotesRecovered += line.quotesRecovered();
+            quotesLost += line.quotesLost();
             add(hits, line.hitRatio());
             final Double spread = InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN);
             if (spread != null) {
@@ -204,10 +214,12 @@ public final class ReportWriter {
             }
         }
         lines.add(String.format(Locale.ROOT, "RFQ: %d request(s) sent; %d refused, %d traded, %d passed, %d expired, "
-                        + "%d forgotten, %d open; %d quoted, %s quote(s) a request, hit ratio %s.", sent, refused,
+                        + "%d forgotten, %d open; %d quoted, %s quote(s) a request, hit ratio %s. At reconnects: "
+                        + "%d request(s) recovered, %d lost; %d dealer quote(s) recovered, %d lost.", sent, refused,
                 traded, passed, expired, forgotten, open, quoted,
                 answered == 0L ? "no" : String.format(Locale.ROOT, "%.2f", (double) drawn / answered),
-                quoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) traded / quoted)));
+                quoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) traded / quoted),
+                requestsRecovered, requestsLost, quotesRecovered, quotesLost));
         lines.add("  hit ratio by instrument:          " + quantiles(hits));
         lines.add("  quoted to value / half the table's RFQ spread: " + quantiles(quotedRatios));
         lines.add("  traded to value / half the table's RFQ spread: " + quantiles(tradedRatios));

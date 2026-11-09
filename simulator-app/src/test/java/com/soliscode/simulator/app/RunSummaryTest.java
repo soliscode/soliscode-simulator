@@ -35,6 +35,25 @@ final class RunSummaryTest {
         assertThat(summary.describe()).doesNotContain("phase");
     }
 
+    @Test
+    void theSummaryGivesTheDropsMadeAndSkippedByPopulationBeforeTheAgentsLines() {
+        final RunSummary summary = new RunSummary("drops", SECOND, SECOND, 0L, false,
+                List.of(line("SIM_AGENT1", 0)), List.of(new RunSummary.DropLine("dealers", 3L, 1L),
+                        new RunSummary.DropLine("clients", 0L, 0L)));
+
+        final List<String> lines = summary.describe().lines().toList();
+        assertThat(lines).hasSize(3);
+        assertThat(lines.get(1))
+                .isEqualTo("  Sessions dropped on purpose: dealers 3 (skipped 1), clients 0 (skipped 0)");
+        assertThat(lines.get(2)).contains("SIM_AGENT1");
+    }
+
+    @Test
+    void aRunThatDroppedNothingOnPurposeSaysNothingOfIt() {
+        assertThat(new RunSummary("quiet", SECOND, SECOND, 0L, false, List.of(line("SIM_AGENT1", 0))).describe())
+                .doesNotContain("dropped");
+    }
+
     private static RunSummary.AgentLine line(final String id, final int phasesAssumed) {
         return new RunSummary.AgentLine(id, "makers", 0, "MarketMakerAgent", 4L, 400L, Map.of("AAPL", 0L), false,
                 phasesAssumed);

@@ -15,6 +15,7 @@ import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 
@@ -115,6 +116,13 @@ final class FakeConnector implements MarketConnector {
     @Override
     public void declineRequest(final QuoteReqId request, final String instrument) {
         rfq.add(new RfqSent(nextId().value(), "AG", request));
+    }
+
+    @Override
+    public QuoteStatusReqId requestQuoteStatus(final String instrument) {
+        final QuoteStatusReqId id = new QuoteStatusReqId(nextId().value());
+        rfq.add(new RfqSent(id.value(), "a", instrument));
+        return id;
     }
 
     /** The RFQ messages sent, in order. */

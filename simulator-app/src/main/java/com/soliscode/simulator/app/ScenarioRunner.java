@@ -44,7 +44,8 @@ import com.soliscode.simulator.report.RfqTape;
  *       if any fails, close what was opened and stop, with no agent
  *       started;</li>
  *   <li>register the agents with the kernel, which starts them, and
- *       start the value traders' observations;</li>
+ *       start the value traders' observations and the drops of
+ *       connections the scenario asks for (T-0131);</li>
  *   <li>advance simulated time in step with the wall clock until the
  *       scenario's duration is reached or a stop is requested;</li>
  *   <li>shut down in order: observations, then agents (which cancel
@@ -114,6 +115,7 @@ public final class ScenarioRunner {
                         + "which needs a market whose clock runs at its time_rate: one that up launches, and sets "
                         + "the clock of; this market's is its own");
             }
+            refuseDropsWithoutReconnect(scenario, link);
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final FillTally tally = new FillTally(kernel);
             tape = reporting == null ? null : tape(scenario, tally, scheduler, reporting);
@@ -146,6 +148,7 @@ public final class ScenarioRunner {
                 kernel.register(member.agent());
             }
             local.startObservations();
+            final SessionDrops drops = SessionDrops.start(scenario, targets(local.members()), scheduler, link::drop);
             started = true;
             watchReach(scheduler, new MarketReachWatch(() -> connectors, options.unreachableLimitNanos(),
                     wallClock), lost, scenario, stop);
@@ -183,7 +186,7 @@ public final class ScenarioRunner {
                 LOG.warn("Scenario {}: a session was still open after its logout timeout; the summary may not "
                         + "count every fill", scenario.id());
             }
-            return summarise(scenario, local, tally, pacing, stopped);
+            return summarise(scenario, local, tally, pacing, stopped, drops);
         } finally {
             disconnect(connectors);
             // Once the sessions are logged out, so that it counts every fill the summary does, and
@@ -324,6 +327,34 @@ public final class ScenarioRunner {
         });
     }
 
+    /**
+     * Refuse, before any session is opened, a scenario that drops
+     * connections when the link's connectors do not reconnect: such an
+     * agent would never come back (T-0131, F-008 R-15).
+     */
+    private static void refuseDropsWithoutReconnect(final Scenario scenario, final MarketLink link) {
+        if (link.reconnects()) {
+            return;
+        }
+        for (final Scenario.PopulationSpec population : scenario.populations()) {
+            if (population.sessionDropsPerHour() > 0.0) {
+                throw new ScenarioRunException("scenario " + scenario.id() + " drops the connections of population "
+                        + population.name() + " (session_drops_per_hour " + population.sessionDropsPerHour()
+                        + "), but the connector does not reconnect (simulator.connector.reconnect.enabled is "
+                        + "false): its agents would never come back");
+            }
+        }
+    }
+
+    /** Every agent, as the drops of connections know it. */
+    private static List<SessionDrops.Target> targets(final List<Member> members) {
+        final List<SessionDrops.Target> targets = new ArrayList<>();
+        for (final Member member : members) {
+            targets.add(new SessionDrops.Target(member.population(), member.index(), member.agent().id()));
+        }
+        return targets;
+    }
+
     private static boolean hasRfq(final Scenario scenario) {
         return scenario.populations().stream().anyMatch(p -> isRfq(p.kind()));
     }
@@ -406,7 +437,8 @@ public final class ScenarioRunner {
     }
 
     private static RunSummary summarise(final Scenario scenario, final LocalScenario local, final FillTally tally,
-                                        final WallClockPacer.Pacing pacing, final boolean stopped) {
+                                        final WallClockPacer.Pacing pacing, final boolean stopped,
+                                        final SessionDrops drops) {
         final List<RunSummary.AgentLine> lines = new ArrayList<>();
         for (final Member member : local.members()) {
             final TradingAgent agent = member.agent();
@@ -420,7 +452,7 @@ public final class ScenarioRunner {
                     agent.phasesAssumed()));
         }
         return new RunSummary(scenario.id(), pacing.simulatedNanos(), pacing.wallNanos(), pacing.mostBehindNanos(),
-                stopped, lines);
+                stopped, lines, drops.lines());
     }
 
     /** The controller's clock in a single process: the kernel's scheduler. */

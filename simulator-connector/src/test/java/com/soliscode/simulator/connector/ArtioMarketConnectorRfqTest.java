@@ -6,8 +6,13 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -15,13 +20,16 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ConnectorNotReadyException;
 import com.soliscode.simulator.agent.api.DealerQuote;
+import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqRequest;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 import com.soliscode.simulator.connector.codec.builder.QuoteCancelEncoder;
@@ -29,6 +37,7 @@ import com.soliscode.simulator.connector.codec.builder.QuoteEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteRequestRejectEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteResponseEncoder;
+import com.soliscode.simulator.connector.codec.builder.QuoteStatusRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
@@ -51,13 +60,14 @@ final class ArtioMarketConnectorRfqTest {
     private StubSessionSender orderEntry;
     private StubSessionSender marketData;
     private ArtioMarketConnector connector;
+    private CapturingMailboxSink mailbox;
 
     @BeforeEach
     void setUp() {
         orderEntry = new StubSessionSender("AGENT01.OE");
         marketData = new StubSessionSender("AGENT01.MD");
-        connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), new CapturingMailboxSink(),
-                orderEntry, marketData);
+        mailbox = new CapturingMailboxSink();
+        connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), mailbox, orderEntry, marketData);
         connector.connect();
         orderEntry.setLoggedOn(true);
         connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
@@ -143,6 +153,158 @@ final class ArtioMarketConnectorRfqTest {
                 .isInstanceOf(ConnectorNotReadyException.class);
         assertThatThrownBy(() -> connector.declineRequest(new QuoteReqId("R"), "UST10Y"))
                 .isInstanceOf(ConnectorNotReadyException.class);
+        assertThatThrownBy(() -> connector.requestQuoteStatus("UST10Y"))
+                .isInstanceOf(ConnectorNotReadyException.class);
+    }
+
+    // ---- AC-53 (T-0131): the status request -------------------------------
+
+    @Test
+    void aStatusRequestGoesOnOrderEntryUnderAnIdThatRepeatsNoOtherAndNamesTheInstrumentOnly() {
+        final QuoteReqId request = connector.requestQuote(new RfqRequest("UST10Y", Side.BUY, 1L));
+        final QuoteStatusReqId status = connector.requestQuoteStatus("UST10Y");
+
+        assertThat(status.value()).hasSize(18).containsOnlyDigits().isNotEqualTo(request.value());
+        assertThat(marketData.sent()).isEmpty();
+        assertThat(orderEntry.sent()).last()
+                .isEqualTo(new FixOutboundMessage.QuoteStatusRequest(status, "UST10Y"));
+    }
+
+    @Test
+    void aStatusRequestOnTheWireIsASnapshotForTheSymbolWithNoQuoteId() {
+        final QuoteStatusRequestEncoder encoder = new QuoteStatusRequestEncoder();
+        ArtioSessionSender.populateQuoteStatusRequest(encoder, new FixOutboundMessage.QuoteStatusRequest(
+                new QuoteStatusReqId("S1"), "UST10Y"));
+
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|35=a|", "|649=S1|", "|55=UST10Y|", "|263=0|");
+        assertThat(wire).doesNotContain("|117=");
+    }
+
+    // ---- AC-54 (T-0131): which session came back, and a drop on purpose --
+
+    @Test
+    void theReadyAfterADropOfOrderEntrySaysSoAndTheFirstReadyDoesNot() {
+        assertThat(lastState().orderEntryReconnected()).isFalse();
+
+        orderEntry.setLoggedOn(false);
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        orderEntry.setLoggedOn(true);
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.READY);
+        assertThat(lastState().newState()).isEqualTo("READY");
+        assertThat(lastState().orderEntryReconnected()).isTrue();
+    }
+
+    @Test
+    void theReadyAfterADropOfMarketDataAloneDoesNotSayOrderEntryCameBack() {
+        marketData.setLoggedOn(false);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        marketData.setLoggedOn(true);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+
+        assertThat(lastState().newState()).isEqualTo("READY");
+        assertThat(lastState().orderEntryReconnected()).isFalse();
+    }
+
+    @Test
+    void inSharedModeTheOneSessionComingBackSaysOrderEntryCameBack() {
+        final StubSessionSender shared = new StubSessionSender("AGENT02");
+        final CapturingMailboxSink sharedMailbox = new CapturingMailboxSink();
+        final ArtioMarketConnector c = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), sharedMailbox,
+                shared);
+        c.connect();
+        shared.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        assertThat(c.state()).isEqualTo(MarketConnectorState.READY);
+
+        shared.setLoggedOn(false);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        shared.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+
+        assertThat(lastState(sharedMailbox).orderEntryReconnected()).isTrue();
+    }
+
+    @Test
+    void aDropOnPurposeDisconnectsEachSessionWithoutALogoutOnlyWhenReady() {
+        assertThat(connector.dropConnection()).isTrue();
+
+        assertThat(orderEntry.disconnectRequests()).isEqualTo(1);
+        assertThat(marketData.disconnectRequests()).isEqualTo(1);
+        assertThat(orderEntry.logoutRequests()).isZero();
+        assertThat(marketData.logoutRequests()).isZero();
+
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        connector.onSessionStateChange(SessionRole.MARKET_DATA, false);
+        assertThat(connector.state()).isEqualTo(MarketConnectorState.DEGRADED);
+        assertThat(connector.dropConnection()).isFalse();
+        assertThat(orderEntry.disconnectRequests()).isEqualTo(1);
+    }
+
+    @Test
+    void aChangeOfStateOnAnotherThreadWaitsForTheReadyToBeToldWithItsFlag() throws InterruptedException {
+        final StubSessionSender oe = new StubSessionSender("AGENT03.OE");
+        final StubSessionSender md = new StubSessionSender("AGENT03.MD");
+        final List<SessionStateEvent> told = new CopyOnWriteArrayList<>();
+        final AtomicBoolean blockedWhileTelling = new AtomicBoolean();
+        final AtomicReference<@Nullable Thread> other = new AtomicReference<>();
+        final AtomicReference<@Nullable ArtioMarketConnector> self = new AtomicReference<>();
+        final MailboxSink sink = (target, event) -> {
+            if (!(event instanceof SessionStateEvent e)) {
+                return;
+            }
+            told.add(e);
+            final ArtioMarketConnector c = self.get();
+            if (c != null && e.orderEntryReconnected() && other.get() == null) {
+                // While the READY is being told, market data drops on another thread (another library's poll).
+                final Thread t = new Thread(() -> {
+                    md.setLoggedOn(false);
+                    c.onSessionStateChange(SessionRole.MARKET_DATA, false);
+                });
+                other.set(t);
+                t.start();
+                try {
+                    t.join(200L);
+                } catch (final InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                blockedWhileTelling.set(t.isAlive());
+            }
+        };
+        final ArtioMarketConnector c = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L), sink, oe, md);
+        self.set(c);
+        c.connect();
+        oe.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        md.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.MARKET_DATA, true);
+        oe.setLoggedOn(false);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+        oe.setLoggedOn(true);
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+        final Thread t = Objects.requireNonNull(other.get(), "the READY after the drop was told");
+        t.join(10_000L);
+
+        assertThat(blockedWhileTelling).as("the other change waits for the READY to be told").isTrue();
+        assertThat(told).extracting(SessionStateEvent::newState)
+                .containsExactly("CONNECTING", "READY", "DEGRADED", "READY", "DEGRADED");
+        assertThat(told.get(3).orderEntryReconnected()).as("the flag goes with its READY").isTrue();
+        assertThat(c.state()).isEqualTo(MarketConnectorState.DEGRADED);
+    }
+
+    private SessionStateEvent lastState() {
+        return lastState(mailbox);
+    }
+
+    private static SessionStateEvent lastState(final CapturingMailboxSink sink) {
+        return sink.entries().stream()
+                .map(CapturingMailboxSink.Enqueued::event)
+                .filter(SessionStateEvent.class::isInstance)
+                .map(SessionStateEvent.class::cast)
+                .reduce((first, second) -> second)
+                .orElseThrow();
     }
 
     // ---- AC-50: on the wire -----------------------------------------------

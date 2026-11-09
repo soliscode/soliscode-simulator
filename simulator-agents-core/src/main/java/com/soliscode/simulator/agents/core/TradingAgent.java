@@ -32,6 +32,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
@@ -143,6 +144,8 @@ public abstract class TradingAgent extends Agent {
     private PhaseBehaviour phaseBehaviour = PhaseBehaviour.UNAWARE;
 
     private boolean degradedSinceReady;
+    /** The {@code orderEntryReconnected} of the {@code READY} that ended the latest drop (T-0131, F-003 R-25). */
+    private boolean orderEntryReconnected;
     private long sendFailures;
     private long sendsRefusedWhileStopping;
     private long duplicateFillReports;
@@ -790,6 +793,36 @@ public abstract class TradingAgent extends Agent {
         }
     }
 
+    /**
+     * Ask where everything of the session's in an instrument stands
+     * (T-0131, F-005 R-18): a {@code QuoteStatusRequest}. Refused while
+     * stopping, as a new request is: the stop abandons a recovery.
+     *
+     * @return the status request's id, which each report of the answer carries, or {@code null} if it was not sent
+     */
+    protected final @Nullable QuoteStatusReqId requestQuoteStatus(final int instrument) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        try {
+            return connector.requestQuoteStatus(instruments[instrument]);
+        } catch (final ConnectorNotReadyException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /**
+     * Whether the {@code READY} that ended the latest drop came after the
+     * order-entry session (in shared mode the one session) logged on
+     * again (T-0131, F-003 R-25). Read it in {@link #onReconnected}: false
+     * there means only the market-data session dropped.
+     */
+    protected final boolean orderEntryReconnected() {
+        return orderEntryReconnected;
+    }
+
     /** Withdraw a quote. Allowed while stopping. Returns whether it was sent. */
     protected final boolean withdrawQuote(final QuoteReqId request, final QuoteId quote, final int instrument) {
         try {
@@ -1043,6 +1076,7 @@ public abstract class TradingAgent extends Agent {
             degradedSinceReady = true;
         } else if (state == MarketConnectorState.READY && degradedSinceReady) {
             degradedSinceReady = false;
+            orderEntryReconnected = e.orderEntryReconnected();
             onReconnected();
         }
         afterSessionState(state);
@@ -1065,7 +1099,7 @@ public abstract class TradingAgent extends Agent {
     // ---- internals ---------------------------------------------------------
 
     /** Whether the kernel is stopping this agent, or has stopped or failed it. Cancels are still allowed then. */
-    private boolean isWindingDown() {
+    protected final boolean isWindingDown() {
         final LifecycleState state = state();
         return state == LifecycleState.STOPPING || state == LifecycleState.STOPPED
                 || state == LifecycleState.FAILED;

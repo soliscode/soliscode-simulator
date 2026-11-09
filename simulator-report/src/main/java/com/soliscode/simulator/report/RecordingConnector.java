@@ -14,6 +14,7 @@ import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 
@@ -21,7 +22,9 @@ import com.soliscode.simulator.agent.api.RfqRequest;
  * An agent's connector that tells the {@link RfqTape} of each RFQ call
  * the agent makes (#116): every call goes to the connector unchanged,
  * and once it has returned the tape is told, with the agent and the
- * simulated time. A call that throws is not told of. The tape is told
+ * simulated time; and of each status request it sends (T-0131), so that
+ * a business reject of one is not taken for a request's. A call that
+ * throws is not told of. The tape is told
  * after the call so that this thread never waits for an Artio library's
  * lock while holding the tape's.
  */
@@ -92,20 +95,27 @@ final class RecordingConnector implements MarketConnector {
     @Override
     public QuoteId sendQuote(final DealerQuote quote) {
         final QuoteId id = delegate.sendQuote(quote);
-        tape.quoted(agent, quote, clock.getAsLong());
+        tape.quoted(agent, quote, id, clock.getAsLong());
         return id;
     }
 
     @Override
     public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
         delegate.withdrawQuote(request, quote, instrument);
-        tape.dealt(agent, instrument, false, clock.getAsLong());
+        tape.dealt(agent, instrument, quote, false, clock.getAsLong());
     }
 
     @Override
     public void declineRequest(final QuoteReqId request, final String instrument) {
         delegate.declineRequest(request, instrument);
-        tape.dealt(agent, instrument, true, clock.getAsLong());
+        tape.dealt(agent, instrument, null, true, clock.getAsLong());
+    }
+
+    @Override
+    public QuoteStatusReqId requestQuoteStatus(final String instrument) {
+        final QuoteStatusReqId id = delegate.requestQuoteStatus(instrument);
+        tape.statusAsked(agent, id, clock.getAsLong());
+        return id;
     }
 
     @Override

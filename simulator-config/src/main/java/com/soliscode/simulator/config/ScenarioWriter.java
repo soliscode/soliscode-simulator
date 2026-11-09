@@ -151,6 +151,10 @@ public final class ScenarioWriter {
                 phases.put("extended_hours_activity", population.phases().extendedHoursActivity());
             }
         }
+        if (population.sessionDropsPerHour() > 0.0) {
+            // Left out at 0, the default (T-0131).
+            node.put("session_drops_per_hour", population.sessionDropsPerHour());
+        }
         final ObjectNode p = node.putObject("parameters");
         final List<String> symbols = population.instruments();
         switch (population.parameters()) {
@@ -212,6 +216,7 @@ public final class ScenarioWriter {
                 p.put("quote_wait", Durations.format(r.quoteWaitNanos()));
                 p.put("quote_gather", Durations.format(r.quoteGatherNanos()));
                 p.put("request_timeout", Durations.format(r.requestTimeoutNanos()));
+                p.put("status_wait", Durations.format(r.statusWaitNanos()));
                 signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
             }
             case KindParameters.RfqDealer d -> {
@@ -229,6 +234,7 @@ public final class ScenarioWriter {
                 p.put("spread_multiplier_min", d.spreadMultiplierMin());
                 p.put("spread_multiplier_max", d.spreadMultiplierMax());
                 p.put("request_timeout", Durations.format(d.requestTimeoutNanos()));
+                p.put("status_wait", Durations.format(d.statusWaitNanos()));
                 signal(node, scenario, symbols, s -> d.instrument(s).observationNoiseTicks(), d.observationRateHz());
             }
         }

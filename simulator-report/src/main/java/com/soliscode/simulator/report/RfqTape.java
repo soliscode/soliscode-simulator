@@ -3,6 +3,7 @@ package com.soliscode.simulator.report;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -23,14 +24,18 @@ import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.QuoteEvent;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 
 /**
@@ -51,6 +56,13 @@ import com.soliscode.simulator.agent.api.Side;
  * the client sent, can still say how it ended; the first end stands
  * otherwise.
  *
+ * <p>At a reconnect of an RFQ agent's order entry (T-0131) it notes the
+ * client's requests not yet ended, or the dealer's quotes live, and for
+ * {@link #RECOVERY_NANOS} takes every status report to the agent that
+ * answers a status request as an answer: each noted item is recovered or
+ * lost as the F-010 design, "Reconnects", has it. So it follows each
+ * dealer's quotes from the recorder's report of them to their end.
+ *
  * <p>Guarded by the market tape's lock, which it shares. The value is
  * read before that lock is taken: the fundamental engine delivers
  * through the market tape while holding its own.
@@ -69,6 +81,8 @@ public final class RfqTape {
     public static final long SETTLE_NANOS = 2_000_000_000L;
     /** A record its client's call never confirms, or a fill no acceptance claims, is dropped after this. */
     public static final long UNMATCHED_NANOS = 60_000_000_000L;
+    /** How long after a reconnect status reports answering a status request are taken as answers. */
+    public static final long RECOVERY_NANOS = 30_000_000_000L;
     /** How long a dealer's invitation, and a settled request's id, are remembered. */
     static final long REMEMBER_NANOS = 600_000_000_000L;
 
@@ -95,6 +109,16 @@ public final class RfqTape {
     private final LinkedHashMap<String, List<Held>> heldById = new LinkedHashMap<>();
     private final LinkedHashMap<String, Invitation> invitations = new LinkedHashMap<>();
     private final LinkedHashMap<String, Long> settled = new LinkedHashMap<>();
+    /** Every dealer's quotes live, as the recorder reported them sent, by dealer and quote id. */
+    private final LinkedHashMap<String, Live> live = new LinkedHashMap<>();
+    /** The same, by dealer and invitation, in the order sent. */
+    private final Map<String, List<Live>> liveOn = new HashMap<>();
+    /** Reports unasked to a dealer naming a quote the recorder has not yet reported, by dealer and quote id. */
+    private final LinkedHashMap<String, Early> early = new LinkedHashMap<>();
+    /** The status requests the agents sent, by agent and id, with when. */
+    private final LinkedHashMap<String, Long> statusAsks = new LinkedHashMap<>();
+    /** Each agent's recovery after a reconnect of its order entry, while it lasts. */
+    private final LinkedHashMap<AgentId, Window> windows = new LinkedHashMap<>();
     private final Totals run;
     private final Totals interval;
     private long now = Long.MIN_VALUE;
@@ -156,6 +180,17 @@ public final class RfqTape {
                 unmatchedFills += held.size();
             }
             heldById.clear();
+            // The end of the run: no quote is live, and nothing noted is decided now.
+            for (final Window w : windows.values()) {
+                w.forget();
+            }
+            windows.clear();
+            for (final Live l : live.values()) {
+                l.undecided = false;
+            }
+            live.clear();
+            liveOn.clear();
+            early.clear();
         }
     }
 
@@ -173,27 +208,28 @@ public final class RfqTape {
      * execution reports, and business rejects. Every execution report,
      * marked previously quoted or not: FIX 4.4 makes {@code OrdType}
      * optional, and a client sends no orders, so every report to it is
-     * about RFQ.
+     * about RFQ. And session states, for the reconnects (T-0131).
      */
     static boolean concerns(final Event event) {
         return event instanceof RfqEvent || event instanceof BusinessRejectEvent
-                || event instanceof ExecutionReportEvent;
+                || event instanceof ExecutionReportEvent || event instanceof SessionStateEvent;
     }
 
     /** An event on its way to an agent. */
     void inbound(final AgentId target, final Event event) {
         final Role role = roles.get(target);
-        if (role == null || (role == Role.DEALER && !(event instanceof QuoteRequestEvent))) {
+        if (role == null) {
             return;
         }
         // Read before the lock: the engine delivers through the market tape while holding its own.
         final double value = role == Role.CLIENT ? value(event) : Double.NaN;
         synchronized (lock) {
             advance(event.deliveredAt());
-            if (role == Role.DEALER) {
-                if (event instanceof QuoteRequestEvent invitation) {
-                    invited(target, invitation);
-                }
+            closeWindows();
+            if (event instanceof SessionStateEvent state) {
+                session(target, role, state);
+            } else if (role == Role.DEALER) {
+                dealer(target, event);
             } else {
                 client(target, event, value);
             }
@@ -209,7 +245,14 @@ public final class RfqTape {
                     shown(r, q, value);
                 }
             }
-            case QuoteStatusEvent s -> status(target, s, value);
+            case QuoteStatusEvent s -> {
+                if (s.statusRequest() == null) {
+                    status(target, s, value);
+                } else {
+                    // An answer to a status request: taken only as one, never as a report unasked.
+                    clientAnswer(target, s);
+                }
+            }
             case QuoteRequestRejectEvent rejected -> {
                 final Request r = open(target, rejected.request().value(), rejected.instrument(),
                         rejected.deliveredAt());
@@ -262,7 +305,8 @@ public final class RfqTape {
 
     private void businessReject(final AgentId target, final BusinessRejectEvent b, final double value) {
         final String ref = b.refId();
-        if (ref == null) {
+        if (ref == null || statusAsks.containsKey(key(target, ref))) {
+            // A status request refused: its items are lost at the end of the recovery, or recovered by an answer.
             return;
         }
         final Request r = requests.get(key(target, ref));
@@ -364,7 +408,15 @@ public final class RfqTape {
             count(Count.SENT, instrument, 1L);
             final Request before = openIn.put(key(client, Integer.toString(instrument)), r);
             if (before != null && before != r && before.end == null) {
-                end(before, Outcome.FORGOTTEN, at);
+                if (before.undecided) {
+                    // Noted at a reconnect and not taken up: the client asks again only once its wait has lost
+                    // it (F-005 R-18), so it is lost, as the agent counts it, and not forgotten (T-0131).
+                    before.undecided = false;
+                    count(Count.REQUESTS_LOST, before.instrument, 1L);
+                    end(before, Outcome.EXPIRED, at);
+                } else {
+                    end(before, Outcome.FORGOTTEN, at);
+                }
             }
             final List<Held> held = r.held;
             r.held = null;
@@ -407,14 +459,15 @@ public final class RfqTape {
         }
     }
 
-    /** A dealer quoted, or revised its quote. */
-    void quoted(final AgentId dealer, final DealerQuote quote, final long at) {
+    /** A dealer quoted, or revised its quote, under this id. */
+    void quoted(final AgentId dealer, final DealerQuote quote, final QuoteId id, final long at) {
         synchronized (lock) {
             final Integer i = index.get(quote.instrument());
             if (roles.get(dealer) != Role.DEALER || i == null) {
                 return;
             }
             advance(at);
+            closeWindows();
             final String key = key(dealer, quote.request().value());
             Invitation invitation = invitations.get(key);
             if (invitation == null) {
@@ -427,18 +480,307 @@ public final class RfqTape {
                 invitation.quoted = true;
                 count(Count.DEALER_QUOTED, i, 1L);
             }
+            final String quoteKey = key(dealer, id.value());
+            final Early before = early.remove(quoteKey);
+            if (before != null && before.status != QuoteStatusEvent.Status.ACCEPTED) {
+                // The market ended it before the call was told of: it was never live.
+                sweep();
+                return;
+            }
+            final Live l = new Live(dealer, quoteKey, key, i);
+            live.put(quoteKey, l);
+            liveOn.computeIfAbsent(key, k -> new ArrayList<>(2)).add(l);
+            if (before != null) {
+                acknowledged(l);
+            }
+            sweep();
         }
     }
 
-    /** A dealer withdrew a quote, or declined an invitation. */
-    void dealt(final AgentId dealer, final String instrument, final boolean declined, final long at) {
+    /** A dealer withdrew a quote ({@code quote} non-null), or declined an invitation. */
+    void dealt(final AgentId dealer, final String instrument, final @Nullable QuoteId quote, final boolean declined,
+               final long at) {
         synchronized (lock) {
             final Integer i = index.get(instrument);
             if (roles.get(dealer) != Role.DEALER || i == null) {
                 return;
             }
             advance(at);
+            closeWindows();
             count(declined ? Count.DEALER_DECLINED : Count.WITHDRAWALS, i, 1L);
+            if (!declined && quote != null) {
+                final Live l = live.get(key(dealer, quote.value()));
+                if (l != null) {
+                    if (l.undecided) {
+                        // Withdrawn while noted at a reconnect: lost.
+                        l.undecided = false;
+                        count(Count.QUOTES_LOST, l.instrument, 1L);
+                    }
+                    endQuote(l);
+                }
+            }
+            sweep();
+        }
+    }
+
+    /** An agent asked where its requests or quotes stand, under this id. */
+    void statusAsked(final AgentId agent, final QuoteStatusReqId id, final long at) {
+        synchronized (lock) {
+            if (!roles.containsKey(agent)) {
+                return;
+            }
+            advance(at);
+            final String key = key(agent, id.value());
+            statusAsks.put(key, at);
+            // A business reject of the ask, come before the call was told of, is not a request's.
+            heldById.remove(key);
+            sweep();
+        }
+    }
+
+    // ---- reconnects (T-0131) ----------------------------------------------
+
+    /** At a {@code READY} after order entry logged on again: note what the agent had open. */
+    private void session(final AgentId agent, final Role role, final SessionStateEvent e) {
+        if (!e.orderEntryReconnected() || !MarketConnectorState.READY.name().equals(e.newState())) {
+            return;
+        }
+        final Window w = new Window(e.deliveredAt() + RECOVERY_NANOS);
+        final Window before = windows.remove(agent);
+        if (before != null) {
+            // A drop during the wait: what the last one left undecided is noted again, with the new wait.
+            for (final Request r : before.requests) {
+                if (r.undecided) {
+                    w.requests.add(r);
+                }
+            }
+            for (final Live l : before.quotes) {
+                if (l.undecided) {
+                    w.quotes.add(l);
+                }
+            }
+        }
+        if (role == Role.CLIENT) {
+            for (final Request r : requests.values()) {
+                if (r.agent.equals(agent) && r.known && r.end == null && !r.undecided) {
+                    w.requests.add(r);
+                }
+            }
+            for (final Request r : w.requests) {
+                r.undecided = true;
+                r.recovered = false;
+            }
+        } else {
+            for (final Live l : live.values()) {
+                if (l.agent.equals(agent) && !l.undecided) {
+                    l.undecided = true;
+                    w.quotes.add(l);
+                }
+            }
+        }
+        if (!w.requests.isEmpty() || !w.quotes.isEmpty()) {
+            windows.put(agent, w);
+        }
+    }
+
+    /** An answer to a client: about a quote shown, a priced quote not shown, or the request (F-005 R-18). */
+    private void clientAnswer(final AgentId target, final QuoteStatusEvent s) {
+        if (!windows.containsKey(target)) {
+            // No recovery running: an answer to one over, which the agent ignores too.
+            return;
+        }
+        final QuoteId quote = s.quote();
+        Request r = quote == null ? null : byQuote.get(key(target, quote.value()));
+        final boolean aboutShown = r != null;
+        if (r == null) {
+            final QuoteReqId request = s.request();
+            r = request == null ? null : requests.get(key(target, request.value()));
+        }
+        if (r == null || !r.known || !(r.undecided || r.recovered)) {
+            // About nothing noted at the reconnect: not an item.
+            return;
+        }
+        final Side side = r.side;
+        final boolean aboutUnshown = !aboutShown && quote != null && side != null
+                && priceOn(s, side) != RfqEvent.NO_PRICE;
+        final boolean accepted = s.status() == QuoteStatusEvent.Status.ACCEPTED;
+        if (r.undecided && accepted) {
+            r.undecided = false;
+            if (!endedOtherwise(r)) {
+                r.recovered = true;
+                count(Count.REQUESTS_RECOVERED, r.instrument, 1L);
+            }
+        }
+        if (!r.recovered || r.end != null) {
+            return;
+        }
+        if (aboutUnshown && accepted && s.tradeable() && quote != null) {
+            // What the market shows again: the client may take it, but it is not a quote shown.
+            final String key = key(target, quote.value());
+            byQuote.put(key, r);
+            r.keys.add(key);
+        } else if (!aboutShown && !aboutUnshown) {
+            switch (s.status()) {
+                // Taken up, then ended by the market: as the agent takes it, once.
+                case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> end(r, Outcome.EXPIRED, s.deliveredAt());
+                default -> {
+                    // 0 confirms the request; anything else changes nothing.
+                }
+            }
+        }
+    }
+
+    /** Whether a noted request ended, before it was decided, other than by the client's own pass. */
+    private static boolean endedOtherwise(final Request r) {
+        return r.traded || (r.end != null && r.end != Outcome.PASSED);
+    }
+
+    private static long priceOn(final QuoteStatusEvent s, final Side requesterSide) {
+        return requesterSide == Side.BUY ? s.offerPriceTicks() : s.bidPriceTicks();
+    }
+
+    /** What a dealer is told: invitations, and what ends or answers about its quotes. */
+    private void dealer(final AgentId target, final Event event) {
+        switch (event) {
+            case QuoteRequestEvent invitation -> invited(target, invitation);
+            case QuoteStatusEvent s -> {
+                if (s.statusRequest() == null) {
+                    dealerStatus(target, s);
+                } else {
+                    dealerAnswer(target, s);
+                }
+            }
+            case QuoteResponseEvent outcome -> {
+                final QuoteId quote = outcome.quote();
+                final Live l = quote == null ? null : live.get(key(target, quote.value()));
+                if (l != null) {
+                    endQuote(l);
+                }
+            }
+            case ExecutionReportEvent e -> {
+                final Live l = live.get(key(target, e.clOrdId().value()));
+                if (l != null) {
+                    endQuote(l);
+                }
+            }
+            default -> {
+                // Nothing of a dealer's quotes.
+            }
+        }
+    }
+
+    /** A report unasked about a dealer's quote: a 0 acknowledges it, and 1, 4, 5, 6, 7 and 9 end it. */
+    private void dealerStatus(final AgentId target, final QuoteStatusEvent s) {
+        final QuoteId quote = s.quote();
+        if (quote == null || !(s.status() == QuoteStatusEvent.Status.ACCEPTED || ends(s.status()))) {
+            return;
+        }
+        final String key = key(target, quote.value());
+        final Live l = live.get(key);
+        if (l == null) {
+            if (!early.containsKey(key) || ends(s.status())) {
+                // Perhaps a quote the recorder has not yet told of: kept for it a while.
+                early.put(key, new Early(s.status(), s.deliveredAt()));
+            }
+            return;
+        }
+        if (ends(s.status())) {
+            endQuote(l);
+        } else {
+            acknowledged(l);
+        }
+    }
+
+    private static boolean ends(final QuoteStatusEvent.Status status) {
+        return switch (status) {
+            case CANCELED_FOR_SYMBOL, CANCELED_ALL, REJECTED, REMOVED_FROM_MARKET, EXPIRED, QUOTE_NOT_FOUND -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * A quote acknowledged: the dealer's earlier quotes on the invitation are
+     * no longer live. One noted at a reconnect and not yet decided is lost: a
+     * dealer quotes again on an invitation only once it has taken its quote
+     * to be gone (F-010 design, "Reconnects").
+     */
+    private void acknowledged(final Live l) {
+        final List<Live> on = liveOn.get(l.invitation);
+        if (on == null) {
+            return;
+        }
+        for (final Live earlier : new ArrayList<>(on)) {
+            if (earlier == l) {
+                break;
+            }
+            if (earlier.undecided) {
+                earlier.undecided = false;
+                count(Count.QUOTES_LOST, earlier.instrument, 1L);
+            }
+            endQuote(earlier);
+        }
+    }
+
+    /** An answer to a dealer: about its quote when it names one noted, recovered at 0 and lost otherwise. */
+    private void dealerAnswer(final AgentId target, final QuoteStatusEvent s) {
+        final QuoteId quote = s.quote();
+        if (quote == null || !windows.containsKey(target)) {
+            return;
+        }
+        final Live l = live.get(key(target, quote.value()));
+        if (l == null || !l.undecided) {
+            return;
+        }
+        l.undecided = false;
+        if (s.status() == QuoteStatusEvent.Status.ACCEPTED) {
+            count(Count.QUOTES_RECOVERED, l.instrument, 1L);
+        } else {
+            count(Count.QUOTES_LOST, l.instrument, 1L);
+            endQuote(l);
+        }
+    }
+
+    /** A quote no longer live; noted and undecided, it is counted neither way. */
+    private void endQuote(final Live l) {
+        l.undecided = false;
+        live.remove(l.key, l);
+        final List<Live> on = liveOn.get(l.invitation);
+        if (on != null) {
+            on.remove(l);
+            if (on.isEmpty()) {
+                liveOn.remove(l.invitation);
+            }
+        }
+    }
+
+    /** Decide what each recovery whose wait is over left undecided: lost. */
+    private void closeWindows() {
+        final Iterator<Window> open = windows.values().iterator();
+        while (open.hasNext()) {
+            final Window w = open.next();
+            if (w.endsAt > now) {
+                continue;
+            }
+            open.remove();
+            for (final Request r : w.requests) {
+                if (!r.undecided) {
+                    continue;
+                }
+                r.undecided = false;
+                if (endedOtherwise(r)) {
+                    continue;
+                }
+                count(Count.REQUESTS_LOST, r.instrument, 1L);
+                // As the market ended it, at the moment of its loss; a request the client passed stays passed.
+                end(r, Outcome.EXPIRED, w.endsAt);
+            }
+            for (final Live l : w.quotes) {
+                if (l.undecided) {
+                    l.undecided = false;
+                    count(Count.QUOTES_LOST, l.instrument, 1L);
+                    endQuote(l);
+                }
+            }
         }
     }
 
@@ -452,6 +794,7 @@ public final class RfqTape {
     List<List<RfqLine>> report(final long nowNanos, final boolean endsInterval) {
         synchronized (lock) {
             advance(nowNanos);
+            closeWindows();
             sweep();
             final long[] open = new long[symbols.length];
             for (final Request r : requests.values()) {
@@ -582,13 +925,32 @@ public final class RfqTape {
             held.remove();
             unmatchedFills += h.size();
         }
-        final Iterator<Invitation> old = invitations.values().iterator();
-        while (old.hasNext() && old.next().at <= now - REMEMBER_NANOS) {
+        final Iterator<Map.Entry<String, Invitation>> old = invitations.entrySet().iterator();
+        while (old.hasNext()) {
+            final Map.Entry<String, Invitation> invitation = old.next();
+            if (invitation.getValue().at > now - REMEMBER_NANOS) {
+                break;
+            }
             old.remove();
+            // For a market that never tells a dealer it lost: its quotes on the invitation are live no longer.
+            final List<Live> on = liveOn.get(invitation.getKey());
+            if (on != null) {
+                for (final Live l : new ArrayList<>(on)) {
+                    endQuote(l);
+                }
+            }
         }
         final Iterator<Long> gone = settled.values().iterator();
         while (gone.hasNext() && gone.next() <= now - REMEMBER_NANOS) {
             gone.remove();
+        }
+        final Iterator<Early> unclaimed = early.values().iterator();
+        while (unclaimed.hasNext() && unclaimed.next().at <= now - UNMATCHED_NANOS) {
+            unclaimed.remove();
+        }
+        final Iterator<Long> asked = statusAsks.values().iterator();
+        while (asked.hasNext() && asked.next() <= now - REMEMBER_NANOS) {
+            asked.remove();
         }
     }
 
@@ -602,8 +964,8 @@ public final class RfqTape {
         if (i < 0) {
             return;
         }
-        run.counts[count.ordinal()][i] += by;
-        interval.counts[count.ordinal()][i] += by;
+        run.countRow(count)[i] += by;
+        interval.countRow(count)[i] += by;
     }
 
     /** Add the dealer's side of a price against value, in bp of the value; nothing if the value is not known. */
@@ -612,10 +974,10 @@ public final class RfqTape {
             return;
         }
         final double bps = (side == Side.BUY ? priceTicks - value : value - priceTicks) / value * BASIS_POINTS;
-        run.sums[sum.ordinal()][i] += bps;
-        run.sumCounts[sum.ordinal()][i]++;
-        interval.sums[sum.ordinal()][i] += bps;
-        interval.sumCounts[sum.ordinal()][i]++;
+        run.sumRow(sum)[i] += bps;
+        run.sumCountRow(sum)[i]++;
+        interval.sumRow(sum)[i] += bps;
+        interval.sumCountRow(sum)[i]++;
     }
 
     private static String key(final AgentId agent, final String id) {
@@ -639,7 +1001,8 @@ public final class RfqTape {
 
     private enum Count {
         SENT, REFUSED, TRADED, PASSED, EXPIRED, FORGOTTEN, QUOTED, QUOTES_SHOWN, DRAWN_QUOTES, ACCEPTED,
-        ACCEPTANCES_REFUSED, INVITATIONS, DEALER_QUOTED, DEALER_DECLINED, REVISIONS, WITHDRAWALS, RFQ_VOLUME
+        ACCEPTANCES_REFUSED, INVITATIONS, DEALER_QUOTED, DEALER_DECLINED, REVISIONS, WITHDRAWALS, RFQ_VOLUME,
+        REQUESTS_RECOVERED, REQUESTS_LOST, QUOTES_RECOVERED, QUOTES_LOST
     }
 
     private enum Sum {
@@ -663,6 +1026,10 @@ public final class RfqTape {
         private boolean traded;
         private boolean passed;
         private @Nullable List<Held> held;
+        /** Noted at a reconnect, and not yet recovered or lost. */
+        private boolean undecided;
+        /** Recovered at the latest reconnect. */
+        private boolean recovered;
 
         Request(final AgentId agentArg, final String keyArg, final long seenAtArg) {
             this.agent = agentArg;
@@ -673,6 +1040,49 @@ public final class RfqTape {
 
     /** An event kept until its request, or its acceptance, is told of, with the value as it came. */
     private record Held(Event event, double value, long at) { }
+
+    /** A report unasked about a dealer's quote the recorder has not yet told of. */
+    private record Early(QuoteStatusEvent.Status status, long at) { }
+
+    /** A dealer's quote, live from the recorder's report of it until its end. */
+    private static final class Live {
+
+        private final AgentId agent;
+        private final String key;
+        private final String invitation;
+        private final int instrument;
+        /** Noted at a reconnect, and not yet recovered or lost. */
+        private boolean undecided;
+
+        Live(final AgentId agentArg, final String keyArg, final String invitationArg, final int instrumentArg) {
+            this.agent = agentArg;
+            this.key = keyArg;
+            this.invitation = invitationArg;
+            this.instrument = instrumentArg;
+        }
+    }
+
+    /** One agent's recovery: what it had open at the reconnect, and when the wait for answers ends. */
+    private static final class Window {
+
+        private final long endsAt;
+        private final List<Request> requests = new ArrayList<>();
+        private final List<Live> quotes = new ArrayList<>();
+
+        Window(final long endsAtArg) {
+            this.endsAt = endsAtArg;
+        }
+
+        /** The run is over: nothing it noted is decided. */
+        void forget() {
+            for (final Request r : requests) {
+                r.undecided = false;
+            }
+            for (final Live l : quotes) {
+                l.undecided = false;
+            }
+        }
+    }
 
     /** A dealer's invitation, and whether it has quoted it. */
     private static final class Invitation {
@@ -688,16 +1098,20 @@ public final class RfqTape {
     /** Running counts for every instrument over one period; guarded by the lock. */
     private static final class Totals {
 
-        private final long[][] counts;
+        private final EnumMap<Count, long[]> counts = new EnumMap<>(Count.class);
         private final long[][] drew;
-        private final double[][] sums;
-        private final long[][] sumCounts;
+        private final EnumMap<Sum, double[]> sums = new EnumMap<>(Sum.class);
+        private final EnumMap<Sum, long[]> sumCounts = new EnumMap<>(Sum.class);
 
         Totals(final int n) {
-            counts = new long[Count.values().length][n];
+            for (final Count count : Count.values()) {
+                counts.put(count, new long[n]);
+            }
             drew = new long[RfqLine.DREW_BUCKETS][n];
-            sums = new double[Sum.values().length][n];
-            sumCounts = new long[Sum.values().length][n];
+            for (final Sum sum : Sum.values()) {
+                sums.put(sum, new double[n]);
+                sumCounts.put(sum, new long[n]);
+            }
         }
 
         RfqLine line(final String symbol, final int i, final long open) {
@@ -710,29 +1124,46 @@ public final class RfqTape {
                     c(Count.QUOTES_SHOWN, i), byDrawn, c(Count.DRAWN_QUOTES, i), c(Count.ACCEPTED, i),
                     c(Count.ACCEPTANCES_REFUSED, i), c(Count.INVITATIONS, i), c(Count.DEALER_QUOTED, i),
                     c(Count.DEALER_DECLINED, i), c(Count.REVISIONS, i), c(Count.WITHDRAWALS, i),
-                    mean(Sum.QUOTED_EDGE, i), mean(Sum.TRADED_EDGE, i), c(Count.RFQ_VOLUME, i));
+                    mean(Sum.QUOTED_EDGE, i), mean(Sum.TRADED_EDGE, i), c(Count.RFQ_VOLUME, i),
+                    c(Count.REQUESTS_RECOVERED, i), c(Count.REQUESTS_LOST, i), c(Count.QUOTES_RECOVERED, i),
+                    c(Count.QUOTES_LOST, i));
+        }
+
+        /** The count's figures, by instrument; every count has them from the start. */
+        long[] countRow(final Count count) {
+            return Objects.requireNonNull(counts.get(count));
+        }
+
+        /** The sum's total, by instrument. */
+        double[] sumRow(final Sum sum) {
+            return Objects.requireNonNull(sums.get(sum));
+        }
+
+        /** How many the sum adds up, by instrument. */
+        long[] sumCountRow(final Sum sum) {
+            return Objects.requireNonNull(sumCounts.get(sum));
         }
 
         private long c(final Count count, final int i) {
-            return counts[count.ordinal()][i];
+            return countRow(count)[i];
         }
 
         private double mean(final Sum sum, final int i) {
-            final long n = sumCounts[sum.ordinal()][i];
-            return n == 0L ? Double.NaN : sums[sum.ordinal()][i] / n;
+            final long n = sumCountRow(sum)[i];
+            return n == 0L ? Double.NaN : sumRow(sum)[i] / n;
         }
 
         void clear() {
-            for (final long[] row : counts) {
+            for (final long[] row : counts.values()) {
                 Arrays.fill(row, 0L);
             }
             for (final long[] row : drew) {
                 Arrays.fill(row, 0L);
             }
-            for (final double[] row : sums) {
+            for (final double[] row : sums.values()) {
                 Arrays.fill(row, 0.0);
             }
-            for (final long[] row : sumCounts) {
+            for (final long[] row : sumCounts.values()) {
                 Arrays.fill(row, 0L);
             }
         }

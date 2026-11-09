@@ -42,12 +42,17 @@ instruments:
       slope: { daily_volatility_pct: { column: slope_pct } }
 
 populations:
+  # Every agent's connection drops now and then, as a participant's does: about once in 20 trading days of
+  # 23 hours, 0.002 an hour (F-008 R-15, an estimate), so the run's 25 agents expect about 0.11 drops in its
+  # 2h15m. After one, each asks the market where its requests and quotes stand, takes up what is still open
+  # and ends the rest (F-005 R-18), listening 5 s, the default status_wait.
   # Asset managers, insurers, banks and funds: each asks about a security at random, one it has no request
   # open in, about every 7 simulated seconds, so a security is asked about every 20 s or so; for the
   # table's typical size, buying or selling at even odds. It takes the best quote within 0.6 of the table's
   # bid-offer of its own estimate of value, and passes on the rest.
   clients:
     kind: RfqRequesterAgent
+    session_drops_per_hour: 0.002
     count: 20
     instruments: ALL
     parameters:
@@ -68,6 +73,7 @@ populations:
   # its position in the security passes twenty requests' size.
   keen_dealers:
     kind: RfqDealerAgent
+    session_drops_per_hour: 0.002
     count: 2
     instruments: ALL
     parameters:
@@ -85,6 +91,7 @@ populations:
 
   steady_dealers:
     kind: RfqDealerAgent
+    session_drops_per_hour: 0.002
     count: 2
     instruments: ALL
     parameters:
@@ -102,6 +109,7 @@ populations:
 
   selective_dealers:
     kind: RfqDealerAgent
+    session_drops_per_hour: 0.002
     count: 1
     instruments: ALL
     parameters:

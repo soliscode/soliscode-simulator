@@ -18,6 +18,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
@@ -371,7 +372,15 @@ final class TopologyAFixture implements AutoCloseable {
      * @param stepNanos     simulated time per step
      */
     void runPaced(final long durationNanos, final long stepNanos) {
-        new WallClockPacer(scheduler, stepNanos).run(durationNanos, () -> false);
+        runPaced(durationNanos, stepNanos, () -> false);
+    }
+
+    /**
+     * As {@link #runPaced(long, long)}, ending early once {@code stop} says so,
+     * as a test that drives the run from another thread does (T-0131).
+     */
+    void runPaced(final long durationNanos, final long stepNanos, final BooleanSupplier stop) {
+        new WallClockPacer(scheduler, stepNanos).run(durationNanos, stop);
     }
 
     /** The port the market accepts order-entry sessions on. */

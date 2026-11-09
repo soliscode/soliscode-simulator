@@ -1,0 +1,73 @@
+# RFQ after a reconnect (T-0131, F-005 AC-25): one requester and two dealers on one Treasury, for
+# RfqReconnectSmokeTest, which drops their sessions mid-request. The security is the fixture market's
+# UST10Y (application-topology-a.yml), quoted in 1/256ths of a point at about par.
+#
+# The timing is the test's: the requester chooses six seconds after each request, longer than a
+# reconnect (the connector's back-off of 1 s and a logon) plus status_wait plus a response time, so
+# a dealer dropped just after it quoted is back, told its quote is gone, and quotes again before
+# the requester chooses. The market's window (the test sets 30 s) is longer still. The tight dealer
+# always quotes better than the wide one, by five ticks, and within the requester's cost; the wide
+# one's quote is never within it. So the requester trades with the tight dealer whenever its quote
+# is live at the choice, and the wide dealer's quote keeps the request open while the tight one is
+# away.
+schema_version: 1
+scenario:
+  id: rfq-reconnect
+  description: "One requester and two dealers on one Treasury, their sessions dropped mid-request"
+  seed: 20261103
+
+instruments:
+  - id: UST10Y
+    tick_size: 0.00390625
+    starting_price: 100
+    price_basis: PERCENT_OF_PAR
+    asset_class: GOVERNMENT_BOND
+    fundamental: { kappa: 0.0001, sigma_s: 0.004 }
+
+populations:
+  client:
+    kind: RfqRequesterAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      # The next request soon after one ends: at most one is open at a time.
+      request_rate_hz: 2
+      order_size: 5000000
+      max_position: 1000000000
+      max_cost_ticks: 3
+      quote_wait: 6s
+      quote_gather: 200ms
+      request_timeout: 1m
+      status_wait: 500ms
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  tight:
+    kind: RfqDealerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 1
+      reference_size: 5000000
+      inventory_limit: 1000000000
+      # Never revised on a move of the value: a revision in the test is the answer again after a drop.
+      requote_threshold_ticks: 1000
+      pass_probability: 0
+      response_time: 100ms
+      request_timeout: 1m
+      status_wait: 500ms
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  wide:
+    kind: RfqDealerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 6
+      reference_size: 5000000
+      inventory_limit: 1000000000
+      requote_threshold_ticks: 1000
+      pass_probability: 0
+      response_time: 100ms
+      request_timeout: 1m
+      status_wait: 500ms
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }

@@ -309,6 +309,10 @@ public record Scenario(
      * @param marketDataDepth     book depth each agent subscribes to
      * @param phases              how its agents act on the market's
      *                            trading phases (T-0088)
+     * @param sessionDropsPerHour mean drops of each agent's connection
+     *                            per hour of simulated time, at the
+     *                            arrivals of a Poisson process; {@code 0}
+     *                            for none (T-0131, F-008 R-15)
      */
     public record PopulationSpec(
             String name,
@@ -318,7 +322,8 @@ public record Scenario(
             int instrumentsPerAgent,
             KindParameters parameters,
             int marketDataDepth,
-            PhaseSpec phases) {
+            PhaseSpec phases,
+            double sessionDropsPerHour) {
 
         public PopulationSpec {
             Objects.requireNonNull(name, "name");
@@ -330,6 +335,19 @@ public record Scenario(
                 throw new IllegalArgumentException("instrumentsPerAgent must be from 0 to " + instruments.size()
                         + ", was: " + instrumentsPerAgent);
             }
+            if (!Double.isFinite(sessionDropsPerHour) || sessionDropsPerHour < 0.0) {
+                throw new IllegalArgumentException("sessionDropsPerHour must be a finite number of at least 0, was: "
+                        + sessionDropsPerHour);
+            }
+        }
+
+        /** A population whose sessions are never dropped on purpose. */
+        public PopulationSpec(final String nameArg, final AgentKind kindArg, final int countArg,
+                              final List<String> instrumentsArg, final int instrumentsPerAgentArg,
+                              final KindParameters parametersArg, final int marketDataDepthArg,
+                              final PhaseSpec phasesArg) {
+            this(nameArg, kindArg, countArg, instrumentsArg, instrumentsPerAgentArg, parametersArg,
+                    marketDataDepthArg, phasesArg, 0.0);
         }
 
         /** A population unaware of the trading phases. */

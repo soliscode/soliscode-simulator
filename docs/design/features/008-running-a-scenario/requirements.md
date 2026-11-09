@@ -96,6 +96,21 @@ Added by T-0071. While a run goes on, once a second of simulated time, it looks 
 
 The limit runs from the last moment any connector was seen `READY`, so the time to notice a market that has stopped answering is how long the sessions take to find the silence, about two heartbeat intervals (F-003 R-06), plus the limit. In T-0059 a market out of heap stayed alive but answered nothing for an hour, while every agent retried its logon, before the run was stopped by hand.
 
+### R-15 — Sessions drop at a rate the scenario gives (Built, T-0131)
+
+Added by T-0131 (2026-11-03), decided with the user that day: drops come at a real-world rate, not more often to show recovery off. A FIX session spans connections, and a participant's connection drops now and then (a network fault, a gateway restart), after which its system reconnects and resynchronises (the FIX Trading Community's session layer standard; F-005 R-18 for RFQ).
+
+- **The rate.** A population's `session_drops_per_hour` (a number of at least 0; default 0, none) is the mean number of drops per agent per hour of simulated time. A rate per hour of connection reads the same for a bundle whose sessions last 6h30m as for one whose sessions last 23 hours, where a rate per day would not.
+- **The times.** Each agent's drops come at the arrivals of a Poisson process of that rate. They are drawn from a random stream of its own, from `SeedSource` under a stream name of the drops' own and the agent's index, as the agents' streams are. So a run with the same seed drops at the same times, and a scenario with no seed drops at different times on each run. Any kind may have it.
+- **A drop.** At each arrival the run drops the agent's connection (F-003 R-25): every session, without a `Logout`, as a network fault at the participant's side would. The connector reconnects under its policy (F-003 R-10). An arrival that comes while the agent's connector is not `READY` passes and is counted as skipped.
+- **Told.** The run's summary gives the drops made and skipped, by population (api-contracts 6.4). The log has a line at INFO for each drop.
+- **Refused.** A negative or non-numeric rate is refused when the scenario is loaded. A rate above 0 with reconnect off (`simulator.connector.reconnect.enabled=false`) is refused when the run starts, before any session is opened: such an agent would never come back.
+
+**The figure, and where it comes from.** No published figure for how often a participant's FIX session drops unplanned was found: venues publish their availability, not their clients' disconnects, and the FIX standards say only that a session may span several connections.
+- **The estimate.** About once in 20 trading days for a session connected through a trading day of about 23 hours, as Treasury's is: 1 / (20 × 23) ≈ 0.002 an hour. It is approximate.
+- **Why that order.** A firm's session that dropped every day would be a fault its operators would fix. One that never dropped would need no recovery in the systems that connect to venues, and they all have it.
+- A bundle that sets the rate says so (F-010).
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -123,6 +138,7 @@ The limit runs from the last moment any connector was seen `READY`, so the time 
 | AC-20 | A run whose steps overran by more than a second warns once as it falls behind and logs when it catches up; its summary gives the wall-clock time it took and how far behind it fell at most. A run that keeps pace says nothing of falling behind. | Unit (`WallClockPacerTest`, `ScenarioRunnerTest`) |
 | AC-21 | A run with which no agent has held its sessions for longer than the limit fails, saying so, and logs out in order; a run in which some agents are reconnecting and one holds its sessions goes on. Through `up`, a launched market sent `SIGSTOP` fails the run with the end of its log and is stopped; through `run`, a session the market drops does not fail the run, and the agent reconnects. The limit is read from the deployment, with its default. | Unit (`MarketReachWatchTest`, `ScenarioRunnerTest`, `DeploymentLoaderTest`); integration (`UpCommandTest`, `ScenarioRunSmokeTest`) |
 | AC-22 | The summary is taken once the sessions have closed, so it counts a report that arrives as they log out; the sessions are logged out only once the final reports of the orders cancelled as the agents stopped have come, or 2 s have passed; under load, the maker's traded quantity in the bounded smoke equals the takers' (T-0077). | Unit (`ScenarioRunnerTest`, `TradingAgentTest`); integration (`ScenarioRunSmokeTest`) |
+| AC-23 | Met (T-0131). A population with `session_drops_per_hour` has each agent's connection dropped at the arrivals of a Poisson process of that rate in simulated time, the same times for the same seed, and the agents reconnect; an arrival while the agent is not `READY` is skipped; the summary gives drops made and skipped by population; a negative or non-numeric rate is refused at load, and a rate above 0 with reconnect off at the start of the run. | Unit (`SessionDropsTest`, `ScenarioRunnerTest`, `ScenarioLoaderTest`) |
 
 ## Configuration
 

@@ -8,6 +8,7 @@ import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 
@@ -31,7 +32,8 @@ public sealed interface FixOutboundMessage
                 FixOutboundMessage.QuoteResponse,
                 FixOutboundMessage.Quote,
                 FixOutboundMessage.QuoteCancel,
-                FixOutboundMessage.QuoteRequestReject {
+                FixOutboundMessage.QuoteRequestReject,
+                FixOutboundMessage.QuoteStatusRequest {
 
     record NewOrder(
             ClOrdId clOrdId,
@@ -119,6 +121,13 @@ public sealed interface FixOutboundMessage
 
     /** A dealer declining an invitation (35=AG, {@code QuoteRequestRejectReason} 10, Pass, T-0087). */
     record QuoteRequestReject(QuoteReqId request, String instrument) implements FixOutboundMessage { }
+
+    /**
+     * A request for where everything of the session's in one instrument
+     * stands (35=a, T-0131, F-003 R-24): no {@code QuoteID}, and {@code
+     * SubscriptionRequestType} 0, Snapshot.
+     */
+    record QuoteStatusRequest(QuoteStatusReqId statusRequest, String instrument) implements FixOutboundMessage { }
 
     enum SubscriptionType {
         /** FIX {@code SubscriptionRequestType=1} — subscribe. */

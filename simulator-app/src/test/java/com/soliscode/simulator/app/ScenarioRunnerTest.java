@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
@@ -30,6 +31,7 @@ import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
@@ -365,6 +367,71 @@ final class ScenarioRunnerTest {
 
     // ---- helpers -----------------------------------------------------------
 
+    // ---- session drops (T-0131, F-008 R-15) --------------------------------
+
+    @Test
+    void aPopulationWithASessionDropRateShouldHaveItsConnectionsDroppedAndCounted() {
+        final RunSummary summary = runner().run(dropping(3600.0), link, stop);
+
+        assertThat(link.drops).as("one an agent a second on average, for ten seconds, noise only")
+                .isNotEmpty().allMatch(d -> d.startsWith("TEST8@") || d.startsWith("TEST9@"));
+        assertThat(link.drops).anyMatch(d -> d.startsWith("TEST8@")).anyMatch(d -> d.startsWith("TEST9@"));
+        assertThat(summary.sessionDrops())
+                .containsExactly(new RunSummary.DropLine("noise", link.drops.size(), 0L));
+        assertThat(summary.describe()).contains("  Sessions dropped on purpose: noise " + link.drops.size()
+                + " (skipped 0)" + System.lineSeparator());
+
+        final FakeLink again = new FakeLink();
+        runner().run(dropping(3600.0), again, new StopSignal());
+        assertThat(again.drops).as("the same seed drops the same agents at the same simulated times")
+                .isEqualTo(link.drops);
+    }
+
+    @Test
+    void aDropWhileTheConnectorIsNotReadyShouldBeSkippedAndCountedSo() {
+        link.ready = false;
+
+        final RunSummary summary = runner().run(dropping(3600.0), link, stop);
+
+        assertThat(link.drops).isNotEmpty();
+        assertThat(summary.sessionDrops())
+                .containsExactly(new RunSummary.DropLine("noise", 0L, link.drops.size()));
+        assertThat(summary.describe()).contains("Sessions dropped on purpose: noise 0 (skipped "
+                + link.drops.size() + ")");
+    }
+
+    @Test
+    void aRunWithNoSessionDropRateShouldDropNothingAndNotSaySo() {
+        final RunSummary summary = runner().run(scenario(", duration: 2s, seed: 7"), link, stop);
+
+        assertThat(link.drops).isEmpty();
+        assertThat(summary.sessionDrops()).isEmpty();
+        assertThat(summary.describe()).doesNotContain("Sessions dropped");
+    }
+
+    @Test
+    void aSessionDropRateShouldBeRefusedBeforeAnySessionOpensWhenTheConnectorDoesNotReconnect() {
+        link.reconnect = false;
+
+        assertThatThrownBy(() -> runner().run(dropping(0.002), link, stop))
+                .isInstanceOf(ScenarioRunException.class)
+                .hasMessageContaining("population noise")
+                .hasMessageContaining("simulator.connector.reconnect.enabled");
+        assertThat(log).as("no session opened").noneMatch(line -> line.startsWith("open "));
+        assertThat(log).contains("close link");
+
+        final FakeLink noDrops = new FakeLink();
+        noDrops.reconnect = false;
+        runner().run(scenario(", duration: 1s"), noDrops, new StopSignal());
+        assertThat(log).as("a scenario that drops nothing runs without reconnect").contains("open TEST7");
+    }
+
+    /** The scenario, seeded and ten seconds long, with its noise population's connections dropped at a rate. */
+    private static Scenario dropping(final double perHour) {
+        return ScenarioLoader.parse("test", String.format(SCENARIO, ", duration: 10s, seed: 7")
+                .replace("count: 2", "count: 2\n    session_drops_per_hour: " + perHour));
+    }
+
     private ScenarioRunner runner() {
         return new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7), wall);
     }
@@ -446,6 +513,12 @@ final class ScenarioRunnerTest {
         /** A fill for the first agent, delivered while the sessions log out; none if zero. */
         private long fillOnLogout;
         private final List<MailboxSink> mailboxes = new CopyOnWriteArrayList<>();
+        /** Each drop asked for, as {@code <agent>@<simulated nanos>}, in the order asked (T-0131). */
+        private final List<String> drops = new CopyOnWriteArrayList<>();
+        private final Map<AgentId, KernelHandle> kernels = new ConcurrentHashMap<>();
+        /** Whether the connectors reconnect, and whether a drop finds them READY. */
+        private volatile boolean reconnect = true;
+        private volatile boolean ready = true;
 
         @Override
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
@@ -453,6 +526,7 @@ final class ScenarioRunnerTest {
                 throw new ScenarioRunException("could not log on the sessions of " + agent.value());
             }
             log.add("open " + agent.value());
+            kernels.put(agent, kernel);
             mailboxes.add(mailbox);
             if (fillOnOpen > 0L) {
                 mailbox.enqueue(agent, new ExecutionReportEvent(0L, new ClOrdId("BEFORE-START"), null, "AAPL",
@@ -463,6 +537,18 @@ final class ScenarioRunnerTest {
 
         void lose(final String why) {
             lostListeners.forEach(listener -> listener.accept(why));
+        }
+
+        @Override
+        public boolean drop(final AgentId agent) {
+            final KernelHandle kernel = kernels.get(agent);
+            drops.add(agent.value() + "@" + (kernel == null ? "never opened" : kernel.currentTime()));
+            return ready;
+        }
+
+        @Override
+        public boolean reconnects() {
+            return reconnect;
         }
 
         @Override
@@ -602,6 +688,11 @@ final class ScenarioRunnerTest {
 
         @Override
         public void declineRequest(final QuoteReqId request, final String instrument) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public QuoteStatusReqId requestQuoteStatus(final String instrument) {
             throw new UnsupportedOperationException();
         }
 

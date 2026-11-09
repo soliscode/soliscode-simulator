@@ -25,6 +25,7 @@ import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
@@ -45,6 +46,10 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  * a quote, and the market ends the request. Its estimate comes from its
  * private observations of the fundamental value ({@link ValueEstimates}).
  * It reads no market data and acts on no trading phase.
+ *
+ * <p>After its order-entry session comes back it asks the market where
+ * its open requests stand, takes up those the market reports open, and
+ * ends the rest ({@link RfqRecovery}, T-0131, F-005 R-18).
  */
 public class RfqRequesterAgent extends TradingAgent {
 
@@ -85,6 +90,13 @@ public class RfqRequesterAgent extends TradingAgent {
     private long endedByMarket;
     private long forgotten;
     private long invitationsDeclined;
+    private long statusRequests;
+    private long statusRefused;
+    private long requestsRecovered;
+    private long requestsLost;
+
+    /** The recovery after a reconnect of order entry, while one runs. */
+    private @Nullable RfqRecovery recovery;
 
     /**
      * A requester in several instruments, each with its own settings.
@@ -180,6 +192,26 @@ public class RfqRequesterAgent extends TradingAgent {
         return invitationsDeclined;
     }
 
+    /** Status requests sent after a reconnect of order entry (T-0131, F-005 R-18). */
+    public final long statusRequests() {
+        return statusRequests;
+    }
+
+    /** Status requests refused: by the market (5, a business reject), or not sent by the connector. */
+    public final long statusRefused() {
+        return statusRefused;
+    }
+
+    /** Requests the market reported open after a reconnect, and that it took up. */
+    public final long requestsRecovered() {
+        return requestsRecovered;
+    }
+
+    /** Requests ended after a reconnect because the market did not report them open, or would not say. */
+    public final long requestsLost() {
+        return requestsLost;
+    }
+
     /** Whether a request of its own is open in the instrument. */
     public final boolean hasOpenRequest(final int instrument) {
         return request[instrument] != null;
@@ -226,6 +258,10 @@ public class RfqRequesterAgent extends TradingAgent {
             chooseDue(now);
             return;
         }
+        if (RfqRecovery.STATUS_TAG.equals(ctx.reasonTag())) {
+            endRecovery(now);
+            return;
+        }
         // The next arrival is scheduled whatever this one does; see MarketMakerAgent.onWakeup.
         try {
             forgetStale(now);
@@ -240,7 +276,15 @@ public class RfqRequesterAgent extends TradingAgent {
     public void onRfq(final RfqEvent e) {
         switch (e) {
             case QuoteEvent q -> onQuote(q);
-            case QuoteStatusEvent s -> onQuoteStatus(s);
+            case QuoteStatusEvent s -> {
+                final QuoteStatusReqId asked = s.statusRequest();
+                if (asked != null) {
+                    // An answer to a status request goes to the recovery, and to nothing else.
+                    onAnswer(s, asked);
+                } else {
+                    onQuoteStatus(s);
+                }
+            }
             case QuoteRequestRejectEvent r -> {
                 final int i = byRequest.getValue(r.request().value());
                 if (i != MISSING) {
@@ -300,6 +344,14 @@ public class RfqRequesterAgent extends TradingAgent {
         if (ref == null) {
             return;
         }
+        final RfqRecovery r = recovery;
+        if (r != null && r.instrumentAskedUnder(ref) >= 0) {
+            statusRefused++;
+            LOG.debug("Agent {}: status request {} refused by the market ({}): {}", id(), ref, e.reason(),
+                    e.text());
+            refusedAsk(r, r.instrumentAskedUnder(ref));
+            return;
+        }
         int i = byRequest.getValue(ref);
         if (i == MISSING) {
             i = byAcceptance.getValue(ref);
@@ -311,26 +363,54 @@ public class RfqRequesterAgent extends TradingAgent {
     }
 
     /**
-     * After a drop of either session it cannot know which requests the
-     * market ended while it was away: it passes on each one it has a
-     * quote for, takes whatever answer comes, and forgets them all.
+     * After its order-entry session comes back it asks where each open
+     * request stands, one status request per instrument, and holds them
+     * until the answers settle them (F-005 R-18). A drop of market data
+     * alone loses nothing of RFQ's: it does nothing then, and a recovery
+     * running goes on. A drop of order entry during the wait replaces the
+     * running recovery with a new one, which asks about every request open
+     * then; the old one's late answers are ignored.
      */
     @Override
     protected void onReconnected() {
         super.onReconnected();
+        if (!orderEntryReconnected() || isWindingDown()) {
+            return;
+        }
+        final RfqRecovery r = new RfqRecovery();
         for (int i = 0; i < instrumentCount(); i++) {
-            if (request[i] != null) {
-                final QuoteId quote = quoteToPass(i);
-                if (quote != null) {
-                    passQuote(quote, i);
-                }
-                end(i);
+            final QuoteReqId id = request[i];
+            if (id != null) {
+                r.hold(id.value(), i);
             }
         }
+        recovery = null;
+        if (r.isEmpty()) {
+            return;
+        }
+        recovery = r;
+        for (final int instrument : r.instruments()) {
+            final QuoteStatusReqId id = requestQuoteStatus(instrument);
+            if (id == null) {
+                statusRefused++;
+                refusedAsk(r, instrument);
+            } else {
+                statusRequests++;
+                r.asked(id, instrument);
+            }
+        }
+        if (!r.askedAny()) {
+            recovery = null;
+            return;
+        }
+        r.endsAt(kernel().currentTime() + timing.statusWaitNanos());
+        kernel().scheduleWakeup(timing.statusWaitNanos(), RfqRecovery.STATUS_TAG);
     }
 
     @Override
     public void onStop(final StopContext ctx) {
+        // The stop wins: the recovery is abandoned, and every request is passed on as at any stop.
+        recovery = null;
         super.onStop(ctx);
         for (int i = 0; i < instrumentCount(); i++) {
             // An acceptance in flight is left to its answer, which the run waits for.
@@ -460,6 +540,13 @@ public class RfqRequesterAgent extends TradingAgent {
 
     /** Accept the best live quote within the cost, or pass on it; with none shown, wait for the first. */
     private void choose(final int i) {
+        if (isHeld(i)) {
+            // Nothing is sent about a request the recovery has not settled; it chooses once settled.
+            if (chooseAt[i] == NONE) {
+                chooseAt[i] = kernel().currentTime();
+            }
+            return;
+        }
         final List<Shown> quotes = shown.get(i);
         if (quotes.isEmpty()) {
             chooseAt[i] = NONE;
@@ -518,13 +605,191 @@ public class RfqRequesterAgent extends TradingAgent {
 
     private void forgetStale(final long now) {
         for (int i = 0; i < instrumentCount(); i++) {
-            if (request[i] != null && now - sentAt[i] > timing.requestTimeoutNanos()) {
+            if (request[i] != null && !isHeld(i) && now - sentAt[i] > timing.requestTimeoutNanos()) {
                 forgotten++;
                 LOG.warn("Agent {}: request {} not ended by the market after {} ms; forgetting it", id(),
                         request[i], timing.requestTimeoutNanos() / 1_000_000L);
                 end(i);
             }
         }
+    }
+
+    // ---- recovery after a reconnect (T-0131, F-005 R-18) ---------------------
+
+    /** Whether the instrument's request is one the recovery holds unsettled. */
+    private boolean isHeld(final int i) {
+        final RfqRecovery r = recovery;
+        final QuoteReqId id = request[i];
+        return r != null && id != null && r.isHeld(id.value());
+    }
+
+    /** An answer to a status request: settles what it decides, if it is the current recovery's. */
+    private void onAnswer(final QuoteStatusEvent s, final QuoteStatusReqId asked) {
+        final RfqRecovery r = recovery;
+        if (r == null) {
+            return;
+        }
+        final int askedIn = r.instrumentAskedUnder(asked.value());
+        if (askedIn < 0) {
+            // An answer to a recovery abandoned.
+            return;
+        }
+        if (s.status() == QuoteStatusEvent.Status.REJECTED) {
+            statusRefused++;
+            LOG.debug("Agent {}: status request {} refused: {}", id(), asked, s.text());
+            refusedAsk(r, askedIn);
+            return;
+        }
+        final QuoteId quote = s.quote();
+        final int byItsQuote = quote == null ? MISSING : byQuote.getValue(quote.value());
+        final int i;
+        final boolean aboutQuote;
+        final boolean notShown;
+        if (byItsQuote != MISSING) {
+            i = byItsQuote;
+            aboutQuote = true;
+            notShown = false;
+        } else {
+            final QuoteReqId req = s.request();
+            i = req == null ? MISSING : byRequest.getValue(req.value());
+            if (i == MISSING) {
+                if (s.status() == QuoteStatusEvent.Status.QUOTE_NOT_FOUND) {
+                    // Nothing of its is open in the instrument.
+                    for (final String key : r.unsettledIn(askedIn)) {
+                        notReported(byRequest.getValue(key));
+                    }
+                }
+                return;
+            }
+            aboutQuote = quote != null && priceOn(s, side[i]) != RfqEvent.NO_PRICE;
+            notShown = aboutQuote;
+        }
+        final QuoteReqId held = request[i];
+        if (held == null || !r.holds(held.value())) {
+            // About a request made since the reconnect: not an item.
+            return;
+        }
+        final String key = held.value();
+        if (r.isHeld(key)) {
+            if (s.status() == QuoteStatusEvent.Status.QUOTE_NOT_FOUND && !aboutQuote) {
+                notReported(i);
+                return;
+            }
+            if (s.status() != QuoteStatusEvent.Status.ACCEPTED) {
+                // A 4, 6 or 7 does not end it yet: a later 0 may still take it up.
+                return;
+            }
+            r.settle(key);
+            requestsRecovered++;
+            LOG.debug("Agent {}: request {} reported open after the reconnect; taken up", id(), held);
+            // From take-up its live quotes are exactly those answered 0.
+            for (final Shown x : shown.get(i)) {
+                x.live = false;
+            }
+        }
+        if (aboutQuote && quote != null) {
+            if (s.status() != QuoteStatusEvent.Status.ACCEPTED) {
+                markNotLive(i, quote);
+            } else if (notShown) {
+                if (s.tradeable()) {
+                    // What the market shows again, not a new quote: not counted as shown.
+                    shown.get(i).add(new Shown(quote, priceOn(s, side[i])));
+                    byQuote.put(quote.value(), i);
+                }
+            } else {
+                markLive(i, quote);
+            }
+        } else {
+            switch (s.status()) {
+                case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> {
+                    // Taken up, then ended by the market: as the same report unasked, and no loss.
+                    endedByMarket++;
+                    end(i);
+                    return;
+                }
+                default -> {
+                    // 0 confirms the request; anything else changes nothing.
+                }
+            }
+        }
+        chooseIfDue(i);
+    }
+
+    /** Once a request is taken up: choose at once if its time has passed and a quote is live, else at its time. */
+    private void chooseIfDue(final int i) {
+        if (request[i] == null || acceptance[i] != null || isHeld(i)) {
+            return;
+        }
+        final long now = kernel().currentTime();
+        final boolean live = best(i) != null;
+        if (chooseAt[i] != NONE) {
+            if (chooseAt[i] <= now) {
+                if (live) {
+                    choose(i);
+                } else {
+                    // Nothing live to choose from: wait for the first quote, as after a wait with none.
+                    chooseAt[i] = NONE;
+                }
+            }
+        } else if (live) {
+            // Its wait had passed with nothing to choose from: gather from this one, then choose.
+            chooseAt[i] = now + timing.quoteGatherNanos();
+            kernel().scheduleWakeup(timing.quoteGatherNanos(), CHOOSE_TAG);
+        }
+    }
+
+    /** The wait is over: what no answer took up is ended, and the recovery with it. */
+    private void endRecovery(final long now) {
+        final RfqRecovery r = recovery;
+        if (r == null || now < r.endsAt()) {
+            // An earlier recovery's wakeup, or none running.
+            return;
+        }
+        for (final String key : r.unsettled()) {
+            notReported(byRequest.getValue(key));
+        }
+        recovery = null;
+    }
+
+    /** Not reported open: ended, counted lost and ended by the market; its acceptance is no longer owed. */
+    private void notReported(final int i) {
+        if (i == MISSING || request[i] == null) {
+            return;
+        }
+        requestsLost++;
+        endedByMarket++;
+        LOG.debug("Agent {}: request {} not reported open after the reconnect; ending it", id(), request[i]);
+        end(i);
+    }
+
+    /** The market will not say: as before T-0131, pass on a quote it holds, and end the request, lost. */
+    private void refusedAsk(final RfqRecovery r, final int instrument) {
+        for (final String key : r.unsettledIn(instrument)) {
+            final int i = byRequest.getValue(key);
+            if (i == MISSING) {
+                continue;
+            }
+            r.forget(key);
+            final QuoteId quote = quoteToPass(i);
+            if (quote != null && passQuote(quote, i)) {
+                passed++;
+            }
+            requestsLost++;
+            end(i);
+        }
+    }
+
+    private void markLive(final int i, final QuoteId quote) {
+        for (final Shown s : shown.get(i)) {
+            if (s.quote.equals(quote)) {
+                s.live = true;
+            }
+        }
+    }
+
+    /** The answer's price on the requester's side: a buyer takes the offer, a seller the bid. */
+    private static long priceOn(final QuoteStatusEvent s, final Side requesterSide) {
+        return requesterSide == Side.BUY ? s.offerPriceTicks() : s.bidPriceTicks();
     }
 
     private void clearAcceptance(final int i) {
@@ -549,6 +814,10 @@ public class RfqRequesterAgent extends TradingAgent {
         clearAcceptance(i);
         request[i] = null;
         chooseAt[i] = NONE;
+        final RfqRecovery r = recovery;
+        if (r != null && id != null) {
+            r.forget(id.value());
+        }
     }
 
     /** A quote shown for a request. */
@@ -570,9 +839,11 @@ public class RfqRequesterAgent extends TradingAgent {
      * @param quoteWaitNanos      how long after a request it chooses
      * @param quoteGatherNanos    with no quote by then, how long after the first it chooses
      * @param requestTimeoutNanos after how long a request the market has not ended is forgotten
+     * @param statusWaitNanos     after a reconnect of order entry, how long it listens to the answers to its
+     *                            status requests before ending what was not reported open (F-005 R-18)
      */
     public record Timing(double requestRateHz, long quoteWaitNanos, long quoteGatherNanos,
-                         long requestTimeoutNanos) {
+                         long requestTimeoutNanos, long statusWaitNanos) {
 
         public Timing {
             if (!(requestRateHz > 0.0) || Double.isInfinite(requestRateHz)) {
@@ -583,6 +854,9 @@ public class RfqRequesterAgent extends TradingAgent {
             }
             if (requestTimeoutNanos <= quoteWaitNanos) {
                 throw new IllegalArgumentException("requestTimeout must be longer than quoteWait");
+            }
+            if (statusWaitNanos <= 0L || statusWaitNanos >= requestTimeoutNanos) {
+                throw new IllegalArgumentException("statusWait must be positive and shorter than requestTimeout");
             }
         }
     }

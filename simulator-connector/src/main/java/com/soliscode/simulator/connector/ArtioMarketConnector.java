@@ -40,6 +40,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
@@ -67,8 +68,9 @@ import com.soliscode.simulator.agent.api.TradingStatusEvent;
  * #onSessionStateChange} are called from the underlying transport's
  * I/O thread. The two paths share the atomic state reference and the
  * record of active market-data subscriptions, and the trading-status
- * state, which is guarded by its own lock (T-0088); no other mutable
- * state is touched concurrently.
+ * state, which is guarded by its own lock (T-0088); a change of state
+ * and the event telling the agent of it are made under another, a leaf
+ * lock (T-0131); no other mutable state is touched concurrently.
  *
  * <p>Market-data subscriptions (F-003 R-10, R-14). A subscription that
  * has been sent is not yet one that is in effect: a request the market
@@ -124,6 +126,14 @@ public final class ArtioMarketConnector implements MarketConnector {
     private final ClOrdIdSource clOrdIds = new ClOrdIdSource();
     private final AtomicLong mdReqSequence = new AtomicLong();
     private final AtomicLong statusReqSequence = new AtomicLong();
+    /**
+     * Set when a session carrying order entry goes down after the first
+     * {@code READY}, cleared by the next {@code READY}, which reports it as
+     * {@code orderEntryReconnected} (T-0131, F-003 R-25).
+     */
+    private final AtomicBoolean orderEntryDownSinceReady = new AtomicBoolean();
+    /** Whether the connector has been {@code READY} at least once. */
+    private volatile boolean everReady;
     /** Which session carries the status requests, or none (R-22). */
     private volatile TradingStatusRequests statusRequests = TradingStatusRequests.ORDER_ENTRY;
     /** Whether the status requests subscribe to changes or ask only where each instrument stands (R-22). */
@@ -150,6 +160,19 @@ public final class ArtioMarketConnector implements MarketConnector {
             }));
     private final AtomicReference<MarketConnectorState> state =
             new AtomicReference<>(MarketConnectorState.NEW);
+    /**
+     * Makes a change of state, the {@code orderEntryReconnected} it takes,
+     * and the enqueue of its {@link SessionStateEvent} one step (T-0131):
+     * the poll threads of two libraries, and the timers, can change the
+     * state at once, and without it the agent could be told the changes out
+     * of order, or a {@code READY} could carry another's flag. A leaf lock:
+     * while it is held nothing is sent and no other lock of the connector or
+     * a library is taken, only the mailbox's own, whose sinks never call a
+     * connector. So it may be taken under a library's lock (the poll thread
+     * reporting a session's change) and never the other way round, and adds
+     * no cycle. Reads of the state stay lock-free, through the atomic.
+     */
+    private final Object stateLock = new Object();
 
     /** Every subscription in effect or being established; re-sent if the market-data session is re-established. */
     private final List<MarketDataSubscriptionRequest> activeSubscriptions = new CopyOnWriteArrayList<>();
@@ -402,6 +425,28 @@ public final class ArtioMarketConnector implements MarketConnector {
         // session-state transitions via onSessionStateChange().
         // Here we just record the intent.
         transitionTo(MarketConnectorState.CONNECTING);
+    }
+
+    /**
+     * Drop the connection as a network fault would (T-0131, F-003 R-25):
+     * disconnect each session at the transport, with no {@code Logout}, so
+     * that the market sees a disconnect, and the connector goes {@code
+     * DEGRADED} and reconnects under its policy as after any drop. Not on
+     * {@link MarketConnector}: an agent never drops its own connection; the
+     * run calls it for the drops a scenario asks for (F-008 R-15).
+     *
+     * @return whether it dropped: false unless the connector is {@code READY}
+     */
+    public boolean dropConnection() {
+        if (currentState() != MarketConnectorState.READY) {
+            return false;
+        }
+        LOG.info("Connector for agent {}: dropping its connection on purpose", agentId);
+        orderEntrySession.requestDisconnect();
+        if (marketDataSession != orderEntrySession) {
+            marketDataSession.requestDisconnect();
+        }
+        return true;
     }
 
     @Override
@@ -665,6 +710,15 @@ public final class ArtioMarketConnector implements MarketConnector {
         sendOrderEntry(new FixOutboundMessage.QuoteRequestReject(request, instrument));
     }
 
+    @Override
+    public QuoteStatusReqId requestQuoteStatus(final String instrument) {
+        Objects.requireNonNull(instrument, "instrument");
+        ensureReady(null);
+        final QuoteStatusReqId id = new QuoteStatusReqId(nextClOrdId().value());
+        sendOrderEntry(new FixOutboundMessage.QuoteStatusRequest(id, instrument));
+        return id;
+    }
+
     // ---- Inbound dispatch (called from transport I/O thread) ---------------
 
     /**
@@ -897,6 +951,12 @@ public final class ArtioMarketConnector implements MarketConnector {
             if (carriesOrderEntry(role)) {
                 // An unanswered check went down with the session; the next logon sends its own.
                 orderEntryCheck.set(null);
+                synchronized (stateLock) {
+                    // With the READY that takes it, so a drop is never reported by a READY before it.
+                    if (everReady) {
+                        orderEntryDownSinceReady.set(true);
+                    }
+                }
             }
             if (carriesMarketData(role)) {
                 // Whatever was pending went down with the session; the
@@ -1328,11 +1388,13 @@ public final class ArtioMarketConnector implements MarketConnector {
      * are exhausted.
      */
     public void onFailure(final @Nullable String reason) {
-        final MarketConnectorState prev = state.getAndSet(MarketConnectorState.FAILED);
-        if (prev != MarketConnectorState.FAILED) {
-            LOG.warn("Connector for agent {} → FAILED ({})", agentId, reason);
-            mailbox.enqueue(agentId,
-                    new SessionStateEvent(kernel.currentTime(), MarketConnectorState.FAILED.name()));
+        synchronized (stateLock) {
+            final MarketConnectorState prev = state.getAndSet(MarketConnectorState.FAILED);
+            if (prev != MarketConnectorState.FAILED) {
+                LOG.warn("Connector for agent {} → FAILED ({})", agentId, reason);
+                mailbox.enqueue(agentId,
+                        new SessionStateEvent(kernel.currentTime(), MarketConnectorState.FAILED.name()));
+            }
         }
     }
 
@@ -1344,18 +1406,34 @@ public final class ArtioMarketConnector implements MarketConnector {
      * caller.
      */
     void abandon() {
-        state.set(MarketConnectorState.FAILED);
+        synchronized (stateLock) {
+            state.set(MarketConnectorState.FAILED);
+        }
         orderEntryCheck.set(null);
     }
 
+    /**
+     * Change the state and tell the agent, in one step under {@link
+     * #stateLock}; the reconnector is told after, outside it, as it may start
+     * a reconnect, which reaches a library.
+     */
     private void transitionTo(final MarketConnectorState target) {
-        final MarketConnectorState previous = state.getAndSet(target);
-        if (previous != target) {
+        final MarketConnectorState previous;
+        synchronized (stateLock) {
+            previous = state.getAndSet(target);
+            if (previous == target) {
+                return;
+            }
             LOG.debug("Connector for agent {}: {} → {}", agentId, previous, target);
+            final boolean orderEntryReconnected = target == MarketConnectorState.READY
+                    && orderEntryDownSinceReady.getAndSet(false);
+            if (target == MarketConnectorState.READY) {
+                everReady = true;
+            }
             mailbox.enqueue(agentId,
-                    new SessionStateEvent(kernel.currentTime(), target.name()));
-            notifyReconnector(previous, target);
+                    new SessionStateEvent(kernel.currentTime(), target.name(), orderEntryReconnected));
         }
+        notifyReconnector(previous, target);
     }
 
     private void notifyReconnector(final MarketConnectorState previous,

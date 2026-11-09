@@ -1,5 +1,6 @@
 package com.soliscode.simulator.app;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -19,9 +20,13 @@ import com.soliscode.simulator.agents.core.TradingAgent;
  * @param stoppedOnSignal whether the run ended because it was asked to,
  *                        as opposed to reaching its duration
  * @param agents          one line per agent, in the scenario's order
+ * @param sessionDrops    the drops of connections the scenario asked for
+ *                        (T-0131, F-008 R-15): one line for each
+ *                        population with {@code session_drops_per_hour},
+ *                        in the scenario's order; none for the others
  */
 public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos, long mostBehindNanos,
-                         boolean stoppedOnSignal, List<AgentLine> agents) {
+                         boolean stoppedOnSignal, List<AgentLine> agents, List<DropLine> sessionDrops) {
 
     /**
      * How far a run may fall behind the wall clock before it is reported
@@ -34,6 +39,15 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
 
     public RunSummary {
         agents = List.copyOf(agents);
+        sessionDrops = List.copyOf(sessionDrops);
+    }
+
+    /** A summary of a run whose scenario asked for no connection to be dropped. */
+    public RunSummary(final String scenarioIdArg, final long simulatedNanosArg, final long wallNanosArg,
+                      final long mostBehindNanosArg, final boolean stoppedOnSignalArg,
+                      final List<AgentLine> agentsArg) {
+        this(scenarioIdArg, simulatedNanosArg, wallNanosArg, mostBehindNanosArg, stoppedOnSignalArg, agentsArg,
+                List.of());
     }
 
     /** Fill reports across all agents; each trade produces one for each side. */
@@ -73,7 +87,9 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
      * The summary as text: one line for the run, one saying how far it
      * fell behind the wall clock if it fell further than the margin, one
      * saying how many instruments were taken to trade without the market
-     * saying their phase if any were, and one per agent; a failed agent's
+     * saying their phase if any were, one giving the connections dropped
+     * on purpose by population if the scenario asked for any (T-0131),
+     * and one per agent; a failed agent's
      * line says so, and so does the line of an agent that took any
      * instrument's phase to be trading for want of the market's word.
      */
@@ -93,6 +109,13 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
                     + "the market had not said their phase within %.3f s of simulated time; they may have been "
                     + "closed or in a call (phases-assumed= below).%n",
                     assumed, TradingAgent.PHASE_WAIT_NANOS / NANOS_PER_SECOND));
+        }
+        if (!sessionDrops.isEmpty()) {
+            final List<String> parts = new ArrayList<>();
+            for (final DropLine line : sessionDrops) {
+                parts.add(line.population() + " " + line.made() + " (skipped " + line.skipped() + ")");
+            }
+            text.append(String.format(Locale.ROOT, "  Sessions dropped on purpose: %s%n", String.join(", ", parts)));
         }
         for (final AgentLine agent : agents) {
             text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%s%n",
@@ -126,4 +149,14 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
     public record AgentLine(String agentId, String population, int index, String kind, long fills,
                             long tradedQuantity, Map<String, Long> positions, boolean failed,
                             int phasesAssumed) { }
+
+    /**
+     * The drops of one population's connections (T-0131, F-008 R-15).
+     *
+     * @param population the population's name
+     * @param made       connections dropped
+     * @param skipped    drops not made because the agent's connector was
+     *                   not {@code READY}, as while it reconnects
+     */
+    public record DropLine(String population, long made, long skipped) { }
 }

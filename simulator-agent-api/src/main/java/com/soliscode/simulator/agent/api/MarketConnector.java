@@ -140,6 +140,16 @@ public interface MarketConnector {
      */
     void declineRequest(QuoteReqId request, String instrument);
 
+    /**
+     * Ask where everything of the session's in an instrument stands
+     * (T-0131, F-003 R-24): a FIX {@code QuoteStatusRequest} (35=a) naming
+     * the instrument and no quote, {@code SubscriptionRequestType} 0.
+     *
+     * @return the request's id, which each report of the answer carries back
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    QuoteStatusReqId requestQuoteStatus(String instrument);
+
     /** Current aggregate state. */
     MarketConnectorState state();
 

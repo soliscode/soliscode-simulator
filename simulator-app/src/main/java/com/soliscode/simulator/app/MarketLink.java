@@ -25,6 +25,26 @@ public interface MarketLink extends AutoCloseable {
     MarketConnector open(AgentId agent, KernelHandle kernel, MailboxSink mailbox);
 
     /**
+     * Drop an agent's connection as a network fault would, for the drops
+     * a scenario asks for (T-0131, F-008 R-15): every session of its
+     * connector, with no {@code Logout}; the connector reconnects under
+     * its policy. Called on the scheduler's thread.
+     *
+     * @param agent an agent whose connector this link opened
+     * @return whether it dropped: false if the agent's connector was not
+     *         {@code READY}, as while it reconnects, or this link opened
+     *         none for it
+     */
+    boolean drop(AgentId agent);
+
+    /**
+     * Whether the connectors this link opens reconnect after a drop
+     * ({@code simulator.connector.reconnect.enabled}, F-003 R-10). A run
+     * whose scenario drops connections needs them to (T-0131).
+     */
+    boolean reconnects();
+
+    /**
      * Be told, once, if the link stops working under every agent at once,
      * such as when its FIX runtime loses its media driver (T-0066). A run
      * that is told so ends, and fails with the reason. Links that cannot

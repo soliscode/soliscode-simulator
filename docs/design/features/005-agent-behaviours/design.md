@@ -147,7 +147,40 @@ Neither kind sits on `LiquidityTakerAgent` or `LiquidityProviderAgent`: those ba
 - `BusinessRejectEvent` naming one of its `QuoteId`s or `QuoteReqId`s: that message refused; a quote refused is handled as a 5.
 The spread multiplier is one `double` per instrument, starting at 1. `rfqAnswersDue()` lists each withdrawn quote not yet answered.
 
-**Reconnect.** Both kinds override `onReconnected` (after the base's), which runs at `READY` after `DEGRADED`, whichever session dropped: the requester passes on each open request with a quote shown, the dealer withdraws each live quote, and both then forget all they held. An answer that comes after finds nothing and is ignored; a fill that comes after is applied to the position by the base all the same.
+**Reconnect** (Built, T-0131; R-18). `TradingAgent.onSessionState` keeps the `orderEntryReconnected` of the `READY` that ends a drop (F-003 R-25), and `onReconnected` reads it through `orderEntryReconnected()`. Both kinds override `onReconnected` (after the base's) and do nothing of RFQ's when it is false. When it is true:
+- **`RfqRecovery`**, package-private, one per agent while a recovery runs:
+  - It is made with the items the kind holds at that moment: the requester's open requests, the dealer's `Response`s.
+  - It sends `requestQuoteStatus` for each of their instruments through a new `TradingAgent` helper. The helper returns the `QuoteStatusReqId` or null, and counts a refusal in `sendFailures()`.
+  - It keeps the ids it asked under, the instrument of each, and each item's state: unsettled, or settled with its outcome.
+  - The wakeup `"rfq-status"` is scheduled `status_wait` after the asks. At it, each item still unsettled is settled as not reported, and the recovery ends.
+- **Routing.** `onRfq` gives a `QuoteStatusEvent` whose `statusRequest` is non-null to the recovery, and to nothing else.
+  - If the id is one of the recovery's, it settles what the answer decides (R-18's rules, below). Otherwise it is ignored: an answer to an abandoned recovery, or one with no recovery running.
+  - A 5 Rejected answer, a refused send, or a `BusinessRejectEvent` whose `refId` is one of its ids marks that instrument refused, and its items are settled as T-0087 did.
+  - Every other event goes to the kind's handlers as now, recovery or not.
+- **Held items.** While an item is unsettled, each place that would send about it skips it, and does it once the item is settled:
+  - the requester's choosing;
+  - the dealer's quoting, repricing and withdrawal of a quote made too large;
+  - the sweep's timeout.
+
+  A wakeup that finds its item unsettled does nothing, and settling schedules what is due (a `"rfq-choose"` at once if the choosing time has passed; a `"rfq-quote:"` for a dealer's re-answer). An event that ends an item while it is unsettled ends it as usual, counted neither recovered nor lost, and the recovery then settles it no further.
+- **The requester's answers.**
+  - **Classifying an answer:** a `QuoteId` it was shown means that quote; a price on the request's side means a quote not yet shown; anything else means the request its `QuoteReqID` names.
+  - **Taken up:** the first 0 about the request or any of its quotes takes the request up, counted `requestsRecovered`. At take-up every quote in `shown` is made not live, and then each quote answered 0, at take-up or later, is made live, or, if tradeable, added to `shown`, not counted in `quotesShown` or `requestsQuoted`. A quote answered otherwise is made not live.
+  - **Ended:** an answer 4, 6 or 7 about a request not yet taken up is noted, and nothing more. A 4, 6 or 7 about a request already taken up is handled as R-16 handles one, unasked: it ends the request as ended by the market, and counts no loss.
+  - **At the end of the wait:** a request not taken up ends, counted `requestsLost` and `endedByMarket`, and its acceptance is dropped from `rfqAnswersDue()`.
+- **The dealer's answers**, in R-18's order:
+  - A 0 naming one of its `QuoteId`s settles at once: kept, counted `quotesRecovered` and `invitationsRecovered`.
+  - An 11 about the invitation settles at once: ended, counted `quotesLost` if it had a live quote.
+  - A 4, 6 or 7 about the invitation settles at once: ended, counted `invitationsLost`, and `quotesLost` if it had a live quote.
+  - At the end of the wait, an invitation answered 0 with no quote answered 0 is taken up (`invitationsRecovered`). Its live quote is marked gone (`quotesLost`; neither live nor owed at stop), and the response is due again: a `"rfq-quote:"` wakeup is drawn as for a new invitation, the quote it sends counted `revised`, or `quoted` if it had never quoted. A response waiting for its first quote at the drop is quoted at its time, or at once.
+  - Everything else ends, counted `invitationsLost`. A live quote not reported live is first withdrawn through `withdrawQuote` (`withdrawn`, `quotesLost`), and the response is forgotten at once, owing nothing at stop. If `withdrawQuote` returns false, the response is kept, with its quote still taken as live, for the next recovery.
+- **A drop during the wait:** the recovery goes on. At a `READY` with `orderEntryReconnected`, a new recovery replaces it and asks about every item open then. The old one's ids are dropped, so its late answers are ignored. A `READY` without it leaves the running recovery as it is.
+- **A stop during the wait:** `onStop` drops the recovery and passes and withdraws as now, over every item.
+- **What the base still does.** `TradingAgent.onReconnected` still cancels working orders after any reconnect. The RFQ kinds send none. A fill is applied by the base whenever it comes.
+
+The counts are fields with getters on each kind: `statusRequests` and `statusRefused` on both; `requestsRecovered` and `requestsLost` on the requester; `invitationsRecovered`, `invitationsLost`, `quotesRecovered` and `quotesLost` on the dealer. They feed the report's agreement test (`RfqReconnectSmokeTest`) and the unit tests; the run's summary does not print them.
+
+Until T-0131 (Built, T-0087): at `READY` after `DEGRADED`, whichever session dropped, the requester passed on each open request with a quote shown, the dealer withdrew each live quote, and both forgot all they held.
 
 **At stop.** `ScenarioRunner.awaitFinalReports` waits, beside the orders' final reports, for each id in a stopped agent's `rfqAnswersDue()`, within the same patience. `FinalReports` notes an id as answered by an execution report under it (a fill or a refusal; `previouslyQuoted` ones included), a `QuoteStatusEvent` naming it as a `QuoteId` with a status that ends it (1, 4, 5, 6, 7 or 9; not 0, an acknowledgement, after which a withdrawal may still be due), a `QuoteResponseEvent` naming it, or a `BusinessRejectEvent` whose `refId` it is (F-008 R-07). What a stopped agent is owed is `ScenarioRunner.dueOf`.
 

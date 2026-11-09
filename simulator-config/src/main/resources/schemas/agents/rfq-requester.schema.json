@@ -40,6 +40,10 @@
     "request_timeout": {
       "type": "string",
       "minLength": 1
+    },
+    "status_wait": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }

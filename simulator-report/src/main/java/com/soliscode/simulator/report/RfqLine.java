@@ -34,12 +34,22 @@ import java.util.Objects;
  *                           on the dealer's side, in bp of the value
  * @param tradedToValueBps   the same for an RFQ fill to a client
  * @param rfqVolume          quantity traded by RFQ, from the clients' fills
+ * @param requestsRecovered  clients' requests open at a reconnect that an
+ *                           answer said were still open (T-0131)
+ * @param requestsLost       clients' requests open at a reconnect that no
+ *                           answer said were, within its wait
+ * @param quotesRecovered    dealers' quotes live at a reconnect that an
+ *                           answer said were still live
+ * @param quotesLost         dealers' quotes live at a reconnect that an
+ *                           answer said were not, the dealer withdrew, or
+ *                           no answer named within its wait
  */
 public record RfqLine(String symbol, long sent, long refused, long traded, long passed, long expired,
                       long forgotten, long open, long quoted, long quotesShown, List<Long> drew, long drawnQuotes,
                       long accepted, long acceptancesRefused, long invitations, long dealerQuoted,
                       long dealerDeclined, long revisions, long withdrawals, double quotedToValueBps,
-                      double tradedToValueBps, long rfqVolume) {
+                      double tradedToValueBps, long rfqVolume, long requestsRecovered, long requestsLost,
+                      long quotesRecovered, long quotesLost) {
 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;

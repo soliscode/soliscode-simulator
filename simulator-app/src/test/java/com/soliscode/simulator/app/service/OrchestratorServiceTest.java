@@ -213,6 +213,17 @@ final class OrchestratorServiceTest {
         }
 
         @Override
+        public boolean drop(final AgentId agent) {
+            // Opens no connector, so has none to drop.
+            return false;
+        }
+
+        @Override
+        public boolean reconnects() {
+            return true;
+        }
+
+        @Override
         public void close() {
             // Nothing held.
         }
@@ -224,6 +235,17 @@ final class OrchestratorServiceTest {
         @Override
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
             throw new ScenarioRunException("the logon of " + agent.value() + " was refused by the test");
+        }
+
+        @Override
+        public boolean drop(final AgentId agent) {
+            // Opens no connector, so has none to drop.
+            return false;
+        }
+
+        @Override
+        public boolean reconnects() {
+            return true;
         }
 
         @Override

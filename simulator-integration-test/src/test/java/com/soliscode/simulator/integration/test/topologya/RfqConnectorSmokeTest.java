@@ -8,7 +8,6 @@ import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionFactory;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.agent.api.AgentId;
@@ -17,6 +16,7 @@ import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteEvent;
 import com.soliscode.simulator.agent.api.QuoteId;
@@ -25,7 +25,9 @@ import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqRequest;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 
@@ -38,6 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * declines, a request no dealer answers expires, an unknown symbol is
  * refused, an acceptance sent as FIX 4.4 has it trades, and a pass ends
  * the request (release 0.1.27, soliscode/soliscode-market#351, #352).
+ * A status request is answered with what is open, and after a drop of a
+ * dealer's sessions with its withdrawn quote (T-0131, F-003 AC-55,
+ * release 0.1.28).
  */
 final class RfqConnectorSmokeTest {
 
@@ -47,6 +52,8 @@ final class RfqConnectorSmokeTest {
     private static final long OFFER = 25_472L;
     /** The market's window, long enough to quote and answer in, short enough for an expiry to come soon. */
     private static final String WINDOW_SECONDS = "4";
+    /** A window far longer than a reconnect's back-off and an answer (T-0131). */
+    private static final String LONG_WINDOW_SECONDS = "30";
 
     private @Nullable TopologyAFixture fixture;
     private RfqProbeAgent requester;
@@ -56,11 +63,11 @@ final class RfqConnectorSmokeTest {
     private ArtioMarketConnector dealerAConnector;
     private ArtioMarketConnector dealerBConnector;
 
-    @BeforeEach
-    void setUp() {
+    /** Start the market with a quote window of the given length, and the three probes on it. */
+    private void start(final String windowSeconds) {
         fixture = TopologyAFixture.start(
                 "--market.rfq.enabled=true",
-                "--market.rfq.quote-window.timer-seconds=" + WINDOW_SECONDS,
+                "--market.rfq.quote-window.timer-seconds=" + windowSeconds,
                 "--market.rfq.execution-mode=EXPLICIT",
                 "--market.rfq.anonymization.strategy=ANONYMOUS",
                 "--market.rfq.quote-type.default-value=TRADEABLE",
@@ -90,6 +97,7 @@ final class RfqConnectorSmokeTest {
 
     @Test
     void aRequestReachesTheDealersAndTheirQuotesAreShownRevisedAndWithdrawn() {
+        start(WINDOW_SECONDS);
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE));
 
         await("the request acknowledged").until(() -> requester.first(QuoteStatusEvent.class,
@@ -140,6 +148,7 @@ final class RfqConnectorSmokeTest {
 
     @Test
     void aRequestNoDealerAnswersExpiresAndOneEveryDealerDeclinesEnds() {
+        start(WINDOW_SECONDS);
         final QuoteReqId unanswered = requesterConnector.requestQuote(new RfqRequest(BOND, Side.SELL, SIZE));
         await("the unanswered request ended").atMost(Duration.ofSeconds(20)).until(() -> requester.first(
                 QuoteStatusEvent.class, s -> unanswered.equals(s.request())
@@ -166,6 +175,7 @@ final class RfqConnectorSmokeTest {
 
     @Test
     void aRequestForAnUnknownSymbolIsRefused() {
+        start(WINDOW_SECONDS);
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest("NOSUCH", Side.BUY, SIZE));
 
         final QuoteRequestRejectEvent refused = await("the refusal").until(() -> requester.first(
@@ -176,6 +186,7 @@ final class RfqConnectorSmokeTest {
     /** An acceptance sent as FIX 4.4 has it, naming the market's quote and no QuoteReqID (release 0.1.27). */
     @Test
     void anAcceptanceTradesBothSidesAtTheQuotedPriceAndTheOtherDealerIsToldDoneAway() {
+        start(WINDOW_SECONDS);
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE));
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
                 QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
@@ -214,6 +225,7 @@ final class RfqConnectorSmokeTest {
     /** A pass sent as FIX 4.4 has it, naming a quote shown (release 0.1.27). */
     @Test
     void aPassEndsTheRequestAndTheDealerIsToldSo() {
+        start(WINDOW_SECONDS);
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.SELL, SIZE));
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
                 QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
@@ -232,12 +244,110 @@ final class RfqConnectorSmokeTest {
         assertThat(businessRejects()).isEmpty();
     }
 
+    /**
+     * F-003 AC-55 (T-0131, release 0.1.28): a requester asking where its
+     * request stands is told of the request (0, no price) and of each live
+     * quote with its price, under its own QuoteStatusReqID; an instrument
+     * with nothing of the session's open answers 9.
+     */
+    @Test
+    void aStatusRequestReportsTheOpenRequestAndEachLiveQuoteAndNothingOpenIsNotFound() {
+        start(LONG_WINDOW_SECONDS);
+        final QuoteStatusReqId nothing = requesterConnector.requestQuoteStatus(BOND);
+        final QuoteStatusEvent notFound = await("the answer about nothing open").until(() -> requester.first(
+                QuoteStatusEvent.class, s -> nothing.equals(s.statusRequest())).orElse(null), Objects::nonNull);
+        assertThat(notFound.status()).as("%s", notFound).isEqualTo(QuoteStatusEvent.Status.QUOTE_NOT_FOUND);
+        assertThat(notFound.hasPrice()).isFalse();
+
+        final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE));
+        final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
+                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+        await("the invitation to B").until(() -> dealerB.first(QuoteRequestEvent.class, q -> true).isPresent());
+        final QuoteId quoteA = dealerAConnector.sendQuote(new DealerQuote(toA.request(), BOND, Side.BUY, OFFER,
+                SIZE));
+        final QuoteEvent shown = await("dealer A's quote shown").until(() -> requester.first(QuoteEvent.class,
+                q -> request.equals(q.request())).orElse(null), Objects::nonNull);
+
+        final QuoteStatusReqId asked = requesterConnector.requestQuoteStatus(BOND);
+        final QuoteStatusEvent aboutRequest = await("the answer about the request").until(() -> requester.first(
+                QuoteStatusEvent.class, s -> asked.equals(s.statusRequest())
+                        && !shown.quote().equals(s.quote())).orElse(null), Objects::nonNull);
+        final QuoteStatusEvent aboutQuote = await("the answer about the quote").until(() -> requester.first(
+                QuoteStatusEvent.class, s -> asked.equals(s.statusRequest())
+                        && shown.quote().equals(s.quote())).orElse(null), Objects::nonNull);
+        assertThat(aboutRequest.request()).as("%s", aboutRequest).isEqualTo(request);
+        assertThat(aboutRequest.status()).isEqualTo(QuoteStatusEvent.Status.ACCEPTED);
+        assertThat(aboutRequest.hasPrice()).as("the request has no price").isFalse();
+        assertThat(aboutQuote.request()).as("%s", aboutQuote).isEqualTo(request);
+        assertThat(aboutQuote.status()).isEqualTo(QuoteStatusEvent.Status.ACCEPTED);
+        assertThat(aboutQuote.offerPriceTicks()).isEqualTo(OFFER);
+        assertThat(aboutQuote.offerSize()).isEqualTo(SIZE);
+        assertThat(answersTo(requester, asked)).as("one report each, the request and the quote").hasSize(2);
+        assertThat(shown.quote()).as("the market's id, not the dealer's").isNotEqualTo(quoteA);
+        assertThat(businessRejects()).isEmpty();
+    }
+
+    /**
+     * F-003 AC-55 (T-0131, release 0.1.28): {@code dropConnection()} drops
+     * a dealer's sessions with its quote live and dealer B still in the
+     * request; the connector reconnects to READY with {@code
+     * orderEntryReconnected}, and the dealer asking is told of the
+     * invitation (0) and of its withdrawn quote (6).
+     */
+    @Test
+    void afterADropTheDealerIsToldItsInvitationIsOpenAndItsQuoteWithdrawn() {
+        start(LONG_WINDOW_SECONDS);
+        final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE));
+        final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
+                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+        await("the invitation to B").until(() -> dealerB.first(QuoteRequestEvent.class, q -> true).isPresent());
+        final QuoteId quoteA = dealerAConnector.sendQuote(new DealerQuote(toA.request(), BOND, Side.BUY, OFFER,
+                SIZE));
+        final QuoteEvent shown = await("dealer A's quote shown").until(() -> requester.first(QuoteEvent.class,
+                q -> request.equals(q.request())).orElse(null), Objects::nonNull);
+        assertThat(dealerA.all(SessionStateEvent.class)).as("no reconnect before the drop")
+                .noneMatch(SessionStateEvent::orderEntryReconnected);
+
+        assertThat(dealerAConnector.dropConnection()).as("dropped while READY").isTrue();
+
+        await("the requester told the quote is withdrawn").until(() -> requester.first(QuoteStatusEvent.class,
+                s -> shown.quote().equals(s.quote())
+                        && s.status() == QuoteStatusEvent.Status.REMOVED_FROM_MARKET).isPresent());
+        final SessionStateEvent back = Awaitility.await("dealer A READY again, order entry reconnected")
+                .atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(50))
+                .until(() -> dealerA.first(SessionStateEvent.class, SessionStateEvent::orderEntryReconnected)
+                        .orElse(null), Objects::nonNull);
+        assertThat(back.newState()).isEqualTo(MarketConnectorState.READY.name());
+        assertThat(dealerA.all(SessionStateEvent.class)).extracting(SessionStateEvent::newState)
+                .as("the states dealer A was told").contains(MarketConnectorState.DEGRADED.name());
+        assertThat(dealerAConnector.state()).isEqualTo(MarketConnectorState.READY);
+
+        final QuoteStatusReqId asked = dealerAConnector.requestQuoteStatus(BOND);
+        final QuoteStatusEvent aboutInvitation = await("the answer about the invitation").until(() -> dealerA
+                .first(QuoteStatusEvent.class, s -> asked.equals(s.statusRequest())
+                        && !quoteA.equals(s.quote())).orElse(null), Objects::nonNull);
+        final QuoteStatusEvent aboutQuote = await("the answer about its quote").until(() -> dealerA.first(
+                QuoteStatusEvent.class, s -> asked.equals(s.statusRequest()) && quoteA.equals(s.quote()))
+                .orElse(null), Objects::nonNull);
+        assertThat(aboutInvitation.request()).as("%s", aboutInvitation).isEqualTo(toA.request());
+        assertThat(aboutInvitation.status()).isEqualTo(QuoteStatusEvent.Status.ACCEPTED);
+        assertThat(aboutQuote.request()).as("%s", aboutQuote).isEqualTo(toA.request());
+        assertThat(aboutQuote.status()).isEqualTo(QuoteStatusEvent.Status.REMOVED_FROM_MARKET);
+        assertThat(aboutQuote.offerPriceTicks()).as("the withdrawn quote's price").isEqualTo(OFFER);
+        assertThat(answersTo(dealerA, asked)).as("one report each, the invitation and the quote").hasSize(2);
+        assertThat(businessRejects()).isEmpty();
+    }
+
     // ---- helpers ------------------------------------------------------------
 
     private RfqProbeAgent probe(final int n) {
         final RfqProbeAgent agent = new RfqProbeAgent(new AgentId("SIM_AGENT" + n));
         fixture().register(agent);
         return agent;
+    }
+
+    private static List<QuoteStatusEvent> answersTo(final RfqProbeAgent agent, final QuoteStatusReqId asked) {
+        return agent.all(QuoteStatusEvent.class).stream().filter(s -> asked.equals(s.statusRequest())).toList();
     }
 
     private static QuoteReqId firstInvitation(final RfqProbeAgent dealer) {

@@ -24,10 +24,13 @@ import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,7 +39,8 @@ import static org.assertj.core.api.Assertions.within;
 /**
  * The RFQ part of the report (#116, F-010 AC-17): its counts, quotes per
  * request and spreads to value against hand computations over recorded
- * sequences, with the two feeds in either order.
+ * sequences, with the two feeds in either order; and the requests and
+ * dealers' quotes recovered and lost at reconnects (T-0131, AC-18).
  */
 final class RfqTapeTest {
 
@@ -361,6 +365,382 @@ final class RfqTapeTest {
         assertThat(plain.report(SECOND, false).rfqRun()).isEmpty();
     }
 
+    // ---- reconnects (T-0131, F-010 AC-18) -------------------------------------
+
+    @Test
+    void aRequestOpenAtAReconnectIsRecoveredByAnAnswer0AboutItAndGoesOn() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_010L, SECOND / 10);
+        reconnect(CLIENT, SECOND);
+        answer(CLIENT, id, null, QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, RfqEvent.NO_PRICE);
+        clock = 3 * SECOND;
+        fill(accept("Q1"), 1_010L, 3 * SECOND);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsRecovered()).isEqualTo(1L);
+        assertThat(line.requestsLost()).isZero();
+        assertThat(line.traded()).isEqualTo(1L);
+        assertThat(line.expired()).isZero();
+    }
+
+    @Test
+    void aRequestIsRecoveredByAnAnswer0AboutAQuoteShownForIt() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_010L, SECOND / 10);
+        reconnect(CLIENT, SECOND);
+        answer(CLIENT, id, "Q1", QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsRecovered()).isEqualTo(1L);
+        assertThat(line.requestsLost()).isZero();
+        assertThat(line.quotesShown()).as("a quote in an answer is not shown again").isEqualTo(1L);
+        assertThat(line.open()).isEqualTo(1L);
+    }
+
+    @Test
+    void aRequestWithoutAnAnswer0Within30sIsLostAndExpiredOnceThoughAnAnswerSaid6() {
+        final QuoteReqId id = request(Side.BUY);
+        reconnect(CLIENT, SECOND);
+        // A 6 in an answer does not end it: a later 0 could still take it up.
+        answer(CLIENT, id, null, QuoteStatusEvent.Status.REMOVED_FROM_MARKET, 2 * SECOND, RfqEvent.NO_PRICE);
+
+        final RfqLine before = line(SECOND + RfqTape.RECOVERY_NANOS - 1);
+        assertThat(before.requestsLost()).isZero();
+        assertThat(before.expired()).isZero();
+        assertThat(before.open()).isEqualTo(1L);
+        assertThat(line(SECOND + RfqTape.RECOVERY_NANOS).requestsLost()).isEqualTo(1L);
+        // Ended as expired at the moment of its loss, and settled 2 s later.
+        assertThat(line(SECOND + RfqTape.RECOVERY_NANOS + RfqTape.SETTLE_NANOS - 1).expired()).isZero();
+        final RfqLine after = line(SECOND + RfqTape.RECOVERY_NANOS + RfqTape.SETTLE_NANOS);
+        assertThat(after.expired()).isEqualTo(1L);
+        assertThat(after.open()).isZero();
+        assertThat(after.requestsLost()).isEqualTo(1L);
+        assertThat(after.requestsRecovered()).isZero();
+    }
+
+    /**
+     * The client's wait (status_wait) ends long before the tape's 30 s, and
+     * it asks again in the same security: the request it lost is lost and
+     * expired on the tape too, not forgotten (T-0131, RfqReconnectSmokeTest).
+     */
+    @Test
+    void aRequestNotTakenUpIsLostWhenTheClientAsksAgainBeforeThe30sEnd() {
+        request(Side.BUY);
+        reconnect(CLIENT, SECOND);
+        clock = 2 * SECOND;
+        request(Side.SELL);
+
+        final RfqLine line = line(2 * SECOND + RfqTape.SETTLE_NANOS);
+        assertThat(line.requestsLost()).isEqualTo(1L);
+        assertThat(line.expired()).isEqualTo(1L);
+        assertThat(line.forgotten()).isZero();
+        assertThat(line.open()).as("the second").isEqualTo(1L);
+        assertThat(line(SECOND + RfqTape.RECOVERY_NANOS + RfqTape.SETTLE_NANOS).requestsLost())
+                .as("once").isEqualTo(1L);
+    }
+
+    @Test
+    void anAnswer0JustInsideThe30sRecoversAndOneAtItsEndDoesNot() {
+        final QuoteReqId first = request(Side.BUY);
+        reconnect(CLIENT, SECOND);
+        answer(CLIENT, first, null, QuoteStatusEvent.Status.ACCEPTED, SECOND + RfqTape.RECOVERY_NANOS - 1,
+                RfqEvent.NO_PRICE);
+        assertThat(line(SECOND + RfqTape.RECOVERY_NANOS).requestsRecovered()).isEqualTo(1L);
+
+        clock = 100 * SECOND;
+        final QuoteReqId second = request(Side.SELL);
+        reconnect(CLIENT, 101 * SECOND);
+        answer(CLIENT, second, null, QuoteStatusEvent.Status.ACCEPTED, 101 * SECOND + RfqTape.RECOVERY_NANOS,
+                RfqEvent.NO_PRICE);
+
+        final RfqLine line = line(200 * SECOND);
+        assertThat(line.requestsRecovered()).isEqualTo(1L);
+        assertThat(line.requestsLost()).isEqualTo(1L);
+        assertThat(line.forgotten()).as("the first, still open, when the client asked again").isEqualTo(1L);
+    }
+
+    @Test
+    void aNotedRequestThatEndsOtherwiseBeforeItIsDecidedCountsNeitherWay() {
+        final QuoteReqId traded = request(Side.BUY);
+        quote(traded, "Q1", 1_010L, SECOND / 10);
+        final ClOrdId acceptance = accept("Q1");
+        reconnect(CLIENT, SECOND);
+        // The acceptance in flight at the drop is filled before any answer.
+        fill(acceptance, 1_010L, 2 * SECOND);
+        answer(CLIENT, traded, "Q1", QuoteStatusEvent.Status.ACCEPTED, 3 * SECOND, 1_010L);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.traded()).isEqualTo(1L);
+        assertThat(line.requestsRecovered()).isZero();
+        assertThat(line.requestsLost()).isZero();
+    }
+
+    @Test
+    void aReportUnaskedThatEndsANotedRequestEndsItOnceAndCountsNeitherWay() {
+        final QuoteReqId id = request(Side.BUY);
+        reconnect(CLIENT, SECOND);
+        requestStatus(id, QuoteStatusEvent.Status.EXPIRED, 2 * SECOND);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.expired()).isEqualTo(1L);
+        assertThat(line.requestsRecovered()).isZero();
+        assertThat(line.requestsLost()).isZero();
+    }
+
+    @Test
+    void aRequestEndedAndStillSettlingAtTheReconnectIsNotNoted() {
+        final QuoteReqId id = request(Side.BUY);
+        requestStatus(id, QuoteStatusEvent.Status.EXPIRED, SECOND / 2);
+        reconnect(CLIENT, SECOND);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.expired()).isEqualTo(1L);
+        assertThat(line.requestsLost()).isZero();
+    }
+
+    @Test
+    void aReadyWithoutAReconnectOfOrderEntryNotesNothing() {
+        request(Side.BUY);
+        inbound(CLIENT, new SessionStateEvent(SECOND, MarketConnectorState.READY.name(), false));
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsLost()).isZero();
+        assertThat(line.open()).isEqualTo(1L);
+        assertThat(delivered).as("passed on").anyMatch(e -> e instanceof SessionStateEvent);
+    }
+
+    @Test
+    void anAnswerIsNotAlsoTakenAsAReportUnasked() {
+        final QuoteReqId noted = request(Side.BUY);
+        quote(noted, "Q1", 1_010L, SECOND / 10);
+        reconnect(CLIENT, SECOND);
+        // Recovered by its quote; then a 6 about the request, in an answer, ends it once, as the agent ends it.
+        answer(CLIENT, noted, "Q1", QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+        answer(CLIENT, noted, "Q1", QuoteStatusEvent.Status.REMOVED_FROM_MARKET, 2 * SECOND, RfqEvent.NO_PRICE);
+        answer(CLIENT, noted, null, QuoteStatusEvent.Status.REMOVED_FROM_MARKET, 3 * SECOND, RfqEvent.NO_PRICE);
+        answer(CLIENT, noted, null, QuoteStatusEvent.Status.EXPIRED, 3 * SECOND, RfqEvent.NO_PRICE);
+        // A request made since the reconnect is not an item: an answer about it changes nothing.
+        clock = 4 * SECOND;
+        final QuoteReqId later = request(Side.SELL);
+        answer(CLIENT, later, null, QuoteStatusEvent.Status.EXPIRED, 5 * SECOND, RfqEvent.NO_PRICE);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsRecovered()).isEqualTo(1L);
+        assertThat(line.expired()).isEqualTo(1L);
+        assertThat(line.drew()).as("a 6 in an answer removes no quote").containsExactly(0L, 1L, 0L, 0L, 0L, 0L);
+        assertThat(line.open()).isEqualTo(1L);
+        assertThat(line.requestsLost()).as("the later one was not noted").isZero();
+    }
+
+    @Test
+    void aQuoteAnAnswerShowsAgainCanBeTakenWithoutCountingAsShown() {
+        final QuoteReqId id = request(Side.BUY);
+        reconnect(CLIENT, SECOND);
+        answer(CLIENT, id, "Q9", QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_020L);
+        clock = 3 * SECOND;
+        fill(accept("Q9"), 1_020L, 3 * SECOND);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsRecovered()).isEqualTo(1L);
+        assertThat(line.quotesShown()).isZero();
+        assertThat(line.accepted()).isEqualTo(1L);
+        assertThat(line.traded()).isEqualTo(1L);
+    }
+
+    @Test
+    void aRefusedAsksFallbackPassCountsAsPassedAndTheRequestAsLost() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_010L, SECOND / 10);
+        reconnect(CLIENT, SECOND);
+        clock = SECOND;
+        final QuoteStatusReqId ask = client.requestQuoteStatus(SYMBOL);
+        inbound(CLIENT, new BusinessRejectEvent(SECOND + 1, "a", ask.value(), 3, "no"));
+        clock = 2 * SECOND;
+        client.passQuote(new QuoteId("Q1"), SYMBOL);
+
+        final Report report = tape.report(60 * SECOND, false);
+        final RfqLine line = report.rfqRun().get(0);
+        assertThat(line.passed()).isEqualTo(1L);
+        assertThat(line.expired()).isZero();
+        assertThat(line.requestsLost()).isEqualTo(1L);
+        assertThat(line.refused()).as("the reject was the ask's, not a request's").isZero();
+        rfq.settleAll();
+        assertThat(tape.report(60 * SECOND, false).unmatchedFills()).isZero();
+    }
+
+    @Test
+    void aDealersQuoteLiveAtAReconnectIsRecoveredByAnAnswer0NamingIt() {
+        final QuoteId q = dealerQuote("M1", 0L);
+        reconnect(DEALER, SECOND);
+        answer(DEALER, new QuoteReqId("M1"), q.value(), QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.quotesRecovered()).isEqualTo(1L);
+        assertThat(line.quotesLost()).isZero();
+    }
+
+    @Test
+    void aDealersQuoteIsLostAtAnyOtherAnswerNamingIt() {
+        final QuoteId q = dealerQuote("M1", 0L);
+        reconnect(DEALER, SECOND);
+        answer(DEALER, new QuoteReqId("M1"), q.value(), QuoteStatusEvent.Status.REMOVED_FROM_MARKET, 2 * SECOND,
+                RfqEvent.NO_PRICE);
+        answer(DEALER, new QuoteReqId("M1"), q.value(), QuoteStatusEvent.Status.ACCEPTED, 3 * SECOND, 1_010L);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.quotesLost()).isEqualTo(1L);
+        assertThat(line.quotesRecovered()).as("decided by the first").isZero();
+    }
+
+    @Test
+    void aDealersQuoteIsLostAtItsWithdrawalOrAtTheEndOf30s() {
+        final QuoteId withdrawn = dealerQuote("M1", 0L);
+        dealerQuote("M2", 0L);
+        reconnect(DEALER, SECOND);
+        clock = 2 * SECOND;
+        dealer.withdrawQuote(new QuoteReqId("M1"), withdrawn, SYMBOL);
+        assertThat(line(2 * SECOND).quotesLost()).isEqualTo(1L);
+        assertThat(line(SECOND + RfqTape.RECOVERY_NANOS - 1).quotesLost()).isEqualTo(1L);
+
+        final RfqLine line = line(SECOND + RfqTape.RECOVERY_NANOS);
+        assertThat(line.quotesLost()).isEqualTo(2L);
+        assertThat(line.withdrawals()).isEqualTo(1L);
+        assertThat(line.quotesRecovered()).isZero();
+    }
+
+    @Test
+    void aDealersNotedQuoteEndedByAnOutcomeOrAFillCountsNeitherWay() {
+        final QuoteId done = dealerQuote("M1", 0L);
+        final QuoteId filled = dealerQuote("M2", 0L);
+        reconnect(DEALER, SECOND);
+        inbound(DEALER, new QuoteResponseEvent(2 * SECOND, done, SYMBOL, QuoteResponseEvent.ResponseType.DONE_AWAY,
+                5, RfqEvent.NO_PRICE, null));
+        inbound(DEALER, new ExecutionReportEvent(2 * SECOND, new ClOrdId(filled.value()), null, SYMBOL, Side.SELL,
+                ExecType.TRADE, 0L, 5L, 5L, 1_010L, null, true));
+        answer(DEALER, new QuoteReqId("M1"), done.value(), QuoteStatusEvent.Status.ACCEPTED, 3 * SECOND, 1_010L);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.quotesRecovered()).isZero();
+        assertThat(line.quotesLost()).isZero();
+    }
+
+    @Test
+    void anAcknowledgedRevisionEndsTheEarlierQuoteAndARefusedOneLeavesItLive() {
+        // M1: revised, the revision acknowledged: only the revision is live at the reconnect.
+        final QuoteId replaced = dealerQuote("M1", 0L);
+        final QuoteId revision = dealerQuote("M1", 0L);
+        dealerStatus(revision, QuoteStatusEvent.Status.ACCEPTED, SECOND / 10);
+        // M2: revised, the revision refused: the earlier quote stays live, as R-17 has it.
+        final QuoteId kept = dealerQuote("M2", 0L);
+        final QuoteId refused = dealerQuote("M2", 0L);
+        dealerStatus(refused, QuoteStatusEvent.Status.REJECTED, SECOND / 10);
+        // M3: ended by a report unasked: not live.
+        final QuoteId expired = dealerQuote("M3", 0L);
+        dealerStatus(expired, QuoteStatusEvent.Status.EXPIRED, SECOND / 10);
+        reconnect(DEALER, SECOND);
+        for (final QuoteId q : List.of(replaced, revision, kept, refused, expired)) {
+            answer(DEALER, null, q.value(), QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+        }
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.quotesRecovered()).as("the revision on M1 and the earlier quote on M2").isEqualTo(2L);
+        assertThat(line.quotesLost()).isZero();
+        assertThat(line.revisions()).isEqualTo(2L);
+    }
+
+    @Test
+    void anAcknowledgementBeforeTheRecorderToldOfTheRevisionStillEndsTheEarlierQuote() {
+        final QuoteId first = dealerQuote("M1", 0L);
+        // The stub numbers the dealer's quotes D1-Q1, D1-Q2: the market's 0 for the second comes first.
+        dealerStatus(new QuoteId("D1-Q2"), QuoteStatusEvent.Status.ACCEPTED, SECOND / 10);
+        final QuoteId second = dealerQuote("M1", SECOND / 5);
+        assertThat(second.value()).isEqualTo("D1-Q2");
+        reconnect(DEALER, SECOND);
+        answer(DEALER, null, first.value(), QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.quotesRecovered()).as("the first was no longer live").isZero();
+        assertThat(line.quotesLost()).as("the second, never answered").isEqualTo(1L);
+    }
+
+    @Test
+    void aDealersAnswerAgainToAnInvitationTakenUpCountsAsARevision() {
+        final QuoteId gone = dealerQuote("M1", 0L);
+        reconnect(DEALER, SECOND);
+        answer(DEALER, new QuoteReqId("M1"), null, QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, RfqEvent.NO_PRICE);
+        answer(DEALER, new QuoteReqId("M1"), gone.value(), QuoteStatusEvent.Status.REMOVED_FROM_MARKET, 2 * SECOND,
+                RfqEvent.NO_PRICE);
+        dealerQuote("M1", 7 * SECOND);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.dealerQuoted()).isEqualTo(1L);
+        assertThat(line.revisions()).isEqualTo(1L);
+        assertThat(line.quotesLost()).isEqualTo(1L);
+        assertThat(line.quotesRecovered()).as("the new quote was not noted").isZero();
+    }
+
+    @Test
+    void aNotedQuoteIsLostWhenTheDealersReAnswerOnItsInvitationIsAcknowledged() {
+        // The venue answers the invitation 0 and never names the quote; the dealer, its wait over, answers again.
+        final QuoteId gone = dealerQuote("M1", 0L);
+        reconnect(DEALER, SECOND);
+        answer(DEALER, new QuoteReqId("M1"), null, QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, RfqEvent.NO_PRICE);
+        final QuoteId again = dealerQuote("M1", 7 * SECOND);
+        assertThat(again).isNotEqualTo(gone);
+        dealerStatus(again, QuoteStatusEvent.Status.ACCEPTED, 8 * SECOND);
+
+        assertThat(line(9 * SECOND).quotesLost()).as("lost at the acknowledgement, before the 30 s end")
+                .isEqualTo(1L);
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.quotesLost()).as("once").isEqualTo(1L);
+        assertThat(line.quotesRecovered()).isZero();
+        assertThat(line.revisions()).isEqualTo(1L);
+    }
+
+    @Test
+    void aQuoteWhoseInvitationIsForgottenIsNotNotedAtALaterReconnect() {
+        final QuoteId q = dealerQuote("M1", 0L);
+        // The invitation ages out: a market that never tells a dealer it lost.
+        line(RfqTape.REMEMBER_NANOS + SECOND);
+        final long later = RfqTape.REMEMBER_NANOS + 2 * SECOND;
+        reconnect(DEALER, later);
+        answer(DEALER, new QuoteReqId("M1"), q.value(), QuoteStatusEvent.Status.ACCEPTED, later + SECOND, 1_010L);
+
+        final RfqLine line = line(later + 2 * RfqTape.RECOVERY_NANOS);
+        assertThat(line.quotesRecovered()).as("no longer live, so not noted").isZero();
+        assertThat(line.quotesLost()).isZero();
+    }
+
+    @Test
+    void recoveriesAreCountedInTheIntervalTheyAreDecidedIn() {
+        final QuoteReqId id = request(Side.BUY);
+        dealerQuote("M1", 0L);
+        reconnect(CLIENT, 5 * SECOND);
+        reconnect(DEALER, 5 * SECOND);
+        tape.report(10 * SECOND, true);
+        answer(CLIENT, id, null, QuoteStatusEvent.Status.ACCEPTED, 11 * SECOND, RfqEvent.NO_PRICE);
+
+        final Report report = tape.report(40 * SECOND, true);
+        final RfqLine interval = report.rfqInterval().get(0);
+        assertThat(interval.requestsRecovered()).isEqualTo(1L);
+        assertThat(interval.quotesLost()).as("lost at 35 s").isEqualTo(1L);
+        assertThat(report.rfqRun().get(0).quotesLost()).isEqualTo(1L);
+        assertThat(tape.report(50 * SECOND, true).rfqInterval().get(0).quotesLost()).isZero();
+    }
+
+    @Test
+    void theRunsEndDecidesNothingNoted() {
+        request(Side.BUY);
+        dealerQuote("M1", 0L);
+        reconnect(CLIENT, SECOND);
+        reconnect(DEALER, SECOND);
+        rfq.settleAll();
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsLost()).isZero();
+        assertThat(line.quotesLost()).isZero();
+    }
+
     // ---- helpers ------------------------------------------------------------
 
     private QuoteReqId request(final Side side) {
@@ -393,6 +773,30 @@ final class RfqTapeTest {
     private void quoteStatus(final QuoteReqId request, final String quote, final QuoteStatusEvent.Status status,
                              final long at) {
         inbound(CLIENT, new QuoteStatusEvent(at, request, new QuoteId(quote), SYMBOL, status, status.code(), null));
+    }
+
+    private void reconnect(final AgentId agent, final long at) {
+        inbound(agent, new SessionStateEvent(at, MarketConnectorState.READY.name(), true));
+    }
+
+    /** A status report answering a status request, with the price on the side a client buying sees. */
+    private void answer(final AgentId agent, final @Nullable QuoteReqId request, final @Nullable String quote,
+                        final QuoteStatusEvent.Status status, final long at, final long offer) {
+        inbound(agent, new QuoteStatusEvent(at, request, quote == null ? null : new QuoteId(quote), SYMBOL, status,
+                status.code(), null, new QuoteStatusReqId("S-" + agent.value()), RfqEvent.NO_PRICE, 0L, offer,
+                offer == RfqEvent.NO_PRICE ? 0L : 5L, true, null));
+    }
+
+    /** The dealer invited to {@code invitation}, if not yet, and quoting it at {@code at}. */
+    private QuoteId dealerQuote(final String invitation, final long at) {
+        final QuoteReqId id = new QuoteReqId(invitation);
+        inbound(DEALER, new QuoteRequestEvent(at, id, SYMBOL, Side.BUY, 5L, true, null));
+        clock = at;
+        return dealer.sendQuote(new DealerQuote(id, SYMBOL, Side.BUY, 1_010L, 5L));
+    }
+
+    private void dealerStatus(final QuoteId quote, final QuoteStatusEvent.Status status, final long at) {
+        inbound(DEALER, new QuoteStatusEvent(at, null, quote, SYMBOL, status, status.code(), null));
     }
 
     private void inbound(final AgentId target, final Event event) {
@@ -476,6 +880,11 @@ final class RfqTapeTest {
         @Override
         public MarketConnectorState state() {
             return MarketConnectorState.READY;
+        }
+
+        @Override
+        public QuoteStatusReqId requestQuoteStatus(final String instrument) {
+            return new QuoteStatusReqId("status-" + instrument);
         }
 
         @Override

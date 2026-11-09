@@ -1,5 +1,5 @@
 # Settings for the market NYSE Mini runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.27),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.28),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the
@@ -229,11 +229,18 @@ market:
     quote-type:
       require-dealer-specification: false
       default-value: "INDICATIVE"
+      # What a request without QuoteType (537) asks for (release 0.1.28, T-0342). RFQ is off here;
+      # INDICATIVE matches default-value, as before 0.1.28, so the release does not warn of the two.
+      request-default: "INDICATIVE"
     quote-window:
       default-type: "TIMER"
       max-timer-seconds: 300
       min-dealers: 1
       timer-seconds: 15
+    # What a restart does with an RFQ that was open (release 0.1.28, T-0306): END, the release's
+    # default; it has no effect without persistence, as in Topology A.
+    restart:
+      open-rfqs: "END"
     # Kept at 10, 0.1.24's default; 0.1.25 makes 0 (no limit) the default and arms this timer, which
     # matters only once RFQ is on (T-0087).
     selection-timeout-seconds: 10

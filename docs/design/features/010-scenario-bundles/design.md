@@ -622,7 +622,7 @@ The same run writes the `by-instrument:` block, each security's type, CUSIP, cou
 | `rfq.selection-timeout-seconds` | 5 | a request with quotes ends 5 s after quoting closes, when the client has not chosen (T-0087's finding) |
 | `rfq.max-concurrent-rfqs-per-requester-instrument` | 1 | the release's default; a client has one request a security at a time |
 
-**RFQ roles** (`MarketConfiguration`). With the release's default, every firm session is `BOTH`, and every client is invited to every other's requests, which it declines: 19 needless invitations and declines a request. When the scenario has an RFQ population, the simulator writes each order-entry session's `rfq-role`: `DEALER` for an `RfqDealerAgent`, `REQUESTER` for every other agent, so only dealers are invited. A scenario with none writes no role, so the configurations of the other bundles do not change. This is derived from the scenario, as the firms are (R-06). The session's `rfq-cancel-on-disconnect` is left at the market's default, `true`: a dealer's quotes are withdrawn when it disconnects, as the dealer agent withdraws its own at a reconnect.
+**RFQ roles** (`MarketConfiguration`). With the release's default, every firm session is `BOTH`, and every client is invited to every other's requests, which it declines: 19 needless invitations and declines a request. When the scenario has an RFQ population, the simulator writes each order-entry session's `rfq-role`: `DEALER` for an `RfqDealerAgent`, `REQUESTER` for every other agent, so only dealers are invited. A scenario with none writes no role, so the configurations of the other bundles do not change. This is derived from the scenario, as the firms are (R-06). The session's `rfq-cancel-on-disconnect` is left at the market's default, `true`: a dealer's quotes are withdrawn when it disconnects, and the dealer agent learns of that withdrawal when it asks after its reconnect (F-005 R-18).
 
 **The RFQ report** (built, #116; `RfqTape`, in `simulator-report`). The market tape (above, "The tape and the report") sees what comes to the agents, and not what they send. So in a scenario with an RFQ population each agent's connector is wrapped in a recorder (`RecordingConnector`). It passes every call on unchanged and then tells the tape, with the agent and the simulated time, of each request, acceptance and pass a client sends, and each quote, withdrawal and decline a dealer sends; a call that throws is not recorded. A request is followed by the client and the client's id for it.
 
@@ -651,7 +651,70 @@ The value is the fundamental engine's (`FundamentalEngine.lastValue`): the secur
 
 *Locks.* The RFQ tape has no lock of its own: it is kept under the market tape's lock, which `MarketTape.report` holds as it reports both. The recorder calls the tape after the connector call has returned, so no thread holds the tape's lock while it waits for an Artio library's lock; the poll thread takes the library's lock and then the tape's, and nothing takes them the other way. The engine's value is read before the tape's lock is taken: the engine delivers its observations through the market tape while holding its own lock.
 
-*Checked against the agents' own counts* (`RfqAgentsSmokeTest`, one client and four dealers, without a reconnect, a business reject or a request timeout, which the test checks did not happen): `sent` is the client's `requestsSent`; `refused` its `requestsRefused`; `traded` its `traded`; `passed` its `passed`; `expired` its `endedByMarket`; `forgotten` its `forgotten`, both 0; `quotes_shown` its `quotesShown`; `accepted` and `acceptances_refused` its `acceptancesSent` and `acceptancesRefused`; `invitations` the dealers' `invited` plus `declined`; `dealer_quoted` their `quoted`; `dealer_declined` their `passed` plus `declined`; `revisions` and `withdrawals` their `revised` and `withdrawn`. They differ by design where a run has what the test excludes: the tape counts a pass sent at a reconnect as passed, and a business reject as refused, which the agent does not; the agent's `forgotten` is its timeout, the tape's a request asked again; the dealer agent counts a decline before it sends it, so a call that throws is counted by the agent and not the tape; and a pass the client handles more than 2 s of simulated time after the market's end reached the tape is expired to the tape and passed to the agent, which a client that keeps up does not do. `RfqTapeTest` checks the order rules, quotes per request and the spreads to value against hand computations over recorded sequences.
+*Checked against the agents' own counts* (`RfqAgentsSmokeTest`, one client and four dealers, without a reconnect, a business reject or a request timeout, which the test checks did not happen): `sent` is the client's `requestsSent`; `refused` its `requestsRefused`; `traded` its `traded`; `passed` its `passed`; `expired` its `endedByMarket`; `forgotten` its `forgotten`, both 0; `quotes_shown` its `quotesShown`; `accepted` and `acceptances_refused` its `acceptancesSent` and `acceptancesRefused`; `invitations` the dealers' `invited` plus `declined`; `dealer_quoted` their `quoted`; `dealer_declined` their `passed` plus `declined`; `revisions` and `withdrawals` their `revised` and `withdrawn`. They differ by design where a run has what the test excludes: the tape counts a business reject as refused, which the agent does not; the agent's `forgotten` is its timeout, the tape's a request asked again; the dealer agent counts a decline before it sends it, so a call that throws is counted by the agent and not the tape; and a pass the client handles more than 2 s of simulated time after the market's end reached the tape is expired to the tape and passed to the agent, which a client that keeps up does not do. `RfqTapeTest` checks the order rules, quotes per request and the spreads to value against hand computations over recorded sequences.
+
+*Reconnects* (Built, T-0131; R-14, AC-18).
+- **What the tape takes in.** For each RFQ agent it takes in the `SessionStateEvent`s (`concerns` adds them), every `QuoteStatusEvent` to a dealer as well as to a client, and the dealers' execution reports and `QuoteResponseEvent`s. The last two are needed so it can follow a dealer's quotes.
+- **Following a dealer's quotes** (new). A quote the recorder reports sent is *live* until one of these:
+  - a later quote of the dealer's on the same invitation is acknowledged (0); if that later quote is refused (5), the earlier one stays live, as R-17 has it. An earlier quote noted at a reconnect and not yet decided is then lost: a dealer quotes again on an invitation only once it has taken its quote to be gone;
+  - its invitation is forgotten by the tape (`REMEMBER_NANOS`, as long as the dealer's 10-minute `request_timeout`), for a market that never tells a dealer it lost;
+  - it withdraws the quote;
+  - a report unasked names the quote with status 1, 4, 5, 6, 7 or 9;
+  - an execution report to the dealer under the quote's id;
+  - a `QuoteResponseEvent` naming it;
+  - the end of the run.
+- **The snapshot.** At a `READY` with `orderEntryReconnected`, the tape notes, for that agent:
+  - a client's requests that have not yet ended (not those ended and still settling, within `SETTLE_NANOS`);
+  - a dealer's live quotes;
+  - the time.
+- **Answers.** From then until 30 s of simulated time have passed, every `QuoteStatusEvent` to the agent that carries a `statusRequest` is an answer, whatever id it names. That avoids a race with the recorder's report of the ask, which may come after its answer. An answer is not handled as a report unasked, so a 6 in it does not also end the request as `expired`.
+  - A client's answer is classified as the requester classifies it (F-005 R-18): a quote shown, a priced quote not shown, or the request.
+  - A dealer's answer is about its quote when it names one of its quote ids.
+- **Recovered and lost.** 30 s is longer than any `status_wait` a bundle sets.
+  - A client's noted request is *recovered* at the first answer 0 about it or any of its quotes. It is *lost* when the 30 s end without one, whether or not an answer said 4, 6 or 7 about it, as the agent loses it at the end of its wait.
+  - A lost request is ended with the outcome `expired`, as the market ended it, at the moment of its loss.
+  - A recovered request goes on and ends as any other.
+  - A noted request not yet decided when the same client asks again in its instrument is lost then, and ended `expired`. A client that asks again has already lost the request at the end of its `status_wait`, which is shorter than the tape's 30 s. Without a noted request, asking again still ends the open one `forgotten`, as before. An answer 4, 6 or 7 about the request itself, after it is recovered, ends it `expired`, once, as the agent ends it; and a tradeable quote an answer 0 reports that the client was not shown can be accepted, and is followed like a quote shown, without counting as one.
+  - The recorder tells the tape of each status request sent, so that a business reject of one is not taken for a request's or held as unmatched.
+  - A dealer's noted quote is *recovered* at an answer 0 naming it. It is *lost* at any other answer naming it, at the dealer's withdrawal of it, or when the 30 s end without one, and is no longer live.
+  - A noted item that ends otherwise before it is decided (a fill, a `QuoteResponse`, a refusal, or a report unasked that ends it) is counted neither way, as the agent counts it.
+  - Each is counted for its instrument in the interval it is decided.
+- **What the counts leave out.**
+  - A quote reported in an answer is not counted in `quotes_shown`, on the tape as for the agent: it repeats what the venue shows.
+  - A dealer's re-answer to an invitation taken up is a quote on an invitation already quoted, so it counts as `revisions`, as the agent counts it `revised`.
+  - A refused ask's fallback pass counts as `passed` on both sides, and its request is lost on both.
+- **Columns.** The four counts go into `report-rfq.csv` and the intervals file as four columns appended at the end (`requests_recovered`, `requests_lost`, `quotes_recovered`, `quotes_lost`). `report.txt`'s RFQ line gives their totals.
+- **Checked against the agents' counts** in `RfqReconnectSmokeTest`:
+  - `requests_recovered` and `requests_lost` against the requester's `requestsRecovered` and `requestsLost`;
+  - `quotes_recovered` and `quotes_lost` against the dealer's `quotesRecovered` and `quotesLost`.
+
+  They differ by design in four cases:
+  - The agent's `status_wait` ends before an answer that the tape takes within its 30 s.
+  - An agent stops during its wait. Its counts stand, but the tape counts the quotes it withdraws at stop as lost.
+  - The run ends within 30 s of a reconnect. The tape decides nothing still noted, while the agent may already have counted it lost.
+  - A second drop comes during the wait, so the dealer cannot withdraw a quote no answer reported live. The agent keeps the quote for its next recovery, while the tape counts it lost at its 30 s.
+
+  A run whose answers come within `status_wait`, and that does not stop or end during a recovery, has none of these.
+
+*Sessions dropped* (Built, T-0131).
+- **The settings.** Every population sets `session_drops_per_hour: 0.002`, F-008 R-15's estimate of about once in 20 trading days of 23 hours a session. The RFQ kinds keep the default `status_wait`, 5 s.
+- **What a run expects.** Over the run's 2h15m of simulated time the 25 agents expect 25 × 0.002 × 2.25 ≈ 0.11 drops. With the bundle's seed the run most likely has none, and the report then shows no recovery, which is what a real 2h15m would most often show.
+- **What a drop would show.** Little, even when one comes.
+  - **The back-off outlasts the request.** The reconnect's back-off starts at 1 s of wall time (F-003 R-10), which at the run's rate of 5 is 5 s of simulated time or more. The market's quote window is 5 s and its selection timeout 5 s more. So a request open at a drop has most likely ended before the agent asks, and is lost. A dealer's quote is withdrawn at its disconnect, and its invitation has most likely ended too.
+  - **What falls short.** This is a limit of compressing wall-clock reconnects into simulated time, and the run records it as falling short: a real reconnect takes a second or two of a real window.
+  - **Where the recovery is shown.** `RfqReconnectSmokeTest`, with a window longer than the back-off.
+
+*Release 0.1.28* (Built, T-0131). The build moves to market release 0.1.28 (`market.version`), the first with T-0363's answers to `QuoteStatusRequest`.
+- **The bundles.** Every bundle that launches a market names 0.1.28 (`BundleReleasesTest`). Every `market.yaml` sets the two settings 0.1.28 adds:
+  - `market.rfq.quote-type.request-default`: `TRADEABLE`, its default, in Treasury Off-the-Run Mini, whose dealers quote firm. In the bundles with RFQ off, `INDICATIVE`, matching their `default-value`, as before 0.1.28, so that the release does not warn at start-up of a request default its quote default would refuse.
+  - `market.rfq.restart.open-rfqs: END`, its default, which has no effect in Topology A.
+- **The documents.** `CLAUDE.md`, build-and-test.md and dependency-management.md name 0.1.28.
+- **0.1.28's other changes, as they reach the simulator:**
+  - RFQ ExecIDs are numbers now. The simulator reads them as text.
+  - A request without `QuoteType` asks for tradeable quotes, which the dealers send.
+  - Invitations carry `QuoteType` 1, which the dealer reads as tradeable.
+  - One more report per open request answers a `QuoteStatusRequest`, which the agents take as R-18 has it.
+  - `market-settings.json`'s `market.instruments` entry gains `fields`, which the simulator's `MarketSettings` does not read: it checks only the top-level keys.
 
 An RFQ trade is also a trade between two agents, counted in `report.csv` from the buyer's fill like any other.
 
@@ -688,6 +751,22 @@ An RFQ trade is also a trade between two agents, counted in `report.csv` from th
 | 18:40 | 913 | 0 | 857 | 58 | 0 | 3.66 | 0.94 | 0.68 | 0.50 |
 
 Five-minute intervals from `report-rfq-intervals.csv`, totals over the securities and medians of their ratios; the break's rows are summed.
+
+**Measured with recovery** (2026-11-03, T-0131, release 0.1.28, `up` on `scenarios/treasury-off-the-run-mini` at a time rate of 5, `runs/t0131/`). The run went from 16:30 to 18:45 New York time: 8,100 s of simulated time in 1,620 s, exit 0, keeping pace (no "fell behind" line), at a load average of 6 rising to 12.
+- **Drops.** None, in every population (`Sessions dropped on purpose: clients 0 (skipped 0), …`). The 25 agents at 0.002 an hour expected 0.11 over the run, so the chance of none was about e^−0.11 ≈ 0.9. With no drop, no agent asked where its RFQ stood, the agents' recovery counts are all 0, and the report says `At reconnects: 0 request(s) recovered, 0 lost; 0 dealer quote(s) recovered, 0 lost`. This is the rate R-15 asks for, which in a real 2h15m most often has no drop.
+- **The day.** Release 0.1.28 traded as 0.1.27 did with the same seed:
+  - 24,236 requests, of which 12,292 traded, 1,213 passed, 15 expired and 10,716 were refused (the break), with none forgotten or open at the end;
+  - $82.0 billion of face value traded, every security trading;
+  - 3.69 quotes a request, and a hit ratio of 0.910;
+  - quoted to value a median 0.77 of half the table's spread, and traded to value 0.59;
+  - nothing unmatched.
+
+  Against #116's run: 12,264 traded, 1,238 passed, 26 expired and 10,708 refused, with 3.68 quotes a request. The small differences come from the run's own timing, since the agents' decisions are seeded but the market answers in wall time.
+- **The market's log.** It held only the 10,716 refusals in the break ("Instrument not available for RFQ"), the schedule's notes at start-up, and the 25 order-entry checks' "Unknown symbol" answers, as before.
+- **What falls short.**
+  - **No recovery in the run.** At a real rate, no drop came, so the run shows no recovery; `RfqReconnectSmokeTest` shows it against the same release. A rate high enough to show recovery in 2h15m would be one the user decided against (R-15).
+  - **A drop would show little.** If a drop had come, the reconnect's wall-clock back-off at rate 5 would most likely have outlasted the request's window ("Sessions dropped", above).
+  - **Nothing for the market to add.** No market issue was filed: 0.1.28 answered every status request in `RfqReconnectSmokeTest` and `RfqConnectorSmokeTest` as its contract says.
 
 **What falls short, and why:**
 - **The dealers' spreads narrow to two-thirds of the table's within the first 40 minutes,** and stay there. Each dealer learns (`learning_rate: 0.02`): a loss narrows its spread and a win widens it, and with 3.7 quotes a request each dealer loses about three requests in four. The spreads settle where wins and losses balance, at about 0.68 of the target quoted and 0.50 traded, and the clients, who take a quote within 1.2 half-spreads of their estimate, then pass on fewer requests (hit ratio 0.80 rising to 0.94). The table's spread is the start, not where competition leaves it; a dealer that keeps to it needs `learning_rate: 0`, or limits on the multiplier (`spread_multiplier_min`).

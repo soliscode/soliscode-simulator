@@ -196,6 +196,11 @@
             }
           }
         },
+        "session_drops_per_hour": {
+          "description": "Mean drops of each agent's connection per hour of simulated time, at the arrivals of a Poisson process seeded from the scenario's seed; 0, the default, for none (T-0131, F-008 R-15). Needs the connector's reconnect on.",
+          "type": "number",
+          "minimum": 0
+        },
         "market_data": {
           "type": "object",
           "additionalProperties": false,

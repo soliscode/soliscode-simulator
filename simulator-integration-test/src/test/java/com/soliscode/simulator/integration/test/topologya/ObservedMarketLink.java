@@ -80,6 +80,16 @@ final class ObservedMarketLink implements MarketLink {
     }
 
     @Override
+    public boolean drop(final AgentId agent) {
+        return delegate.drop(agent);
+    }
+
+    @Override
+    public boolean reconnects() {
+        return delegate.reconnects();
+    }
+
+    @Override
     public void close() {
         delegate.close();
     }

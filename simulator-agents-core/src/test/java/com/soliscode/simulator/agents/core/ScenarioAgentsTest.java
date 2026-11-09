@@ -6,9 +6,13 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.agent.api.AgentDriver;
+import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.PrivateSignal;
+import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteRequestEvent;
+import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
 import com.soliscode.simulator.agent.api.WakeupContext;
@@ -416,6 +420,57 @@ final class ScenarioAgentsTest {
         assertThat(client.estimate(0)).isEqualTo(25_600.0);
         dealer.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, "UST10Y", 25_600.0));
         assertThat(dealer.priceFor(0, Side.BUY, 1000L)).isEqualTo(25_602L);
+    }
+
+    /** T-0131, AC-21: each RFQ kind listens to the answers after a reconnect for its population's status_wait. */
+    @Test
+    void shouldGiveTheRfqKindsTheirStatusWait() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", """
+                schema_version: 1
+                scenario: { id: rfq }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3,
+                                  status_wait: 2s }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000,
+                                  status_wait: 3s }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                """);
+        final List<Member> members = build(scenario);
+        final FakeKernel clientKernel = new FakeKernel();
+        final FakeKernel dealerKernel = new FakeKernel();
+        final RfqRequesterAgent client = (RfqRequesterAgent) members.get(0).agent();
+        final RfqDealerAgent dealer = (RfqDealerAgent) members.get(1).agent();
+        AgentDriver.wireKernel(client, clientKernel);
+        AgentDriver.wireKernel(dealer, dealerKernel);
+        client.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, "UST10Y", 25_600.0));
+        dealer.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, "UST10Y", 25_600.0));
+        client.onWakeup(new WakeupContext(clientKernel, 0L, RfqRequesterAgent.ARRIVAL_TAG));
+        dealer.onRfq(new QuoteRequestEvent(0L, new QuoteReqId("R1"), "UST10Y", Side.BUY, 1000L, true, null));
+
+        for (final TradingAgent agent : List.of(client, dealer)) {
+            agent.onSessionState(new SessionStateEvent(0L, MarketConnectorState.DEGRADED.name()));
+            agent.onSessionState(new SessionStateEvent(0L, MarketConnectorState.READY.name(), true));
+        }
+
+        assertThat(clientKernel.wakeupTags().get(clientKernel.wakeupTags().size() - 1))
+                .isEqualTo(RfqRecovery.STATUS_TAG);
+        assertThat(clientKernel.wakeupDelays().get(clientKernel.wakeupDelays().size() - 1))
+                .isEqualTo(2_000_000_000L);
+        assertThat(dealerKernel.wakeupTags().get(dealerKernel.wakeupTags().size() - 1))
+                .isEqualTo(RfqRecovery.STATUS_TAG);
+        assertThat(dealerKernel.wakeupDelays().get(dealerKernel.wakeupDelays().size() - 1))
+                .isEqualTo(3_000_000_000L);
     }
 
     private static Scenario scenario(final String seedClause) {

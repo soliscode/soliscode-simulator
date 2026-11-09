@@ -357,6 +357,38 @@ final class ScenarioLoaderTest {
                 .singleElement().satisfies(p -> assertThat(p.message()).contains("reflection"));
     }
 
+    // ---- session drops (T-0131, F-008 R-15) --------------------------------
+
+    @Test
+    void aPopulationShouldHaveNoSessionDropsUnlessItSaysSo() {
+        final Scenario scenario = ScenarioLoader.parse("test", ONE_INSTRUMENT + "populations:\n" + NOISE);
+
+        assertThat(scenario.population("noise").sessionDropsPerHour()).isZero();
+        assertThat(ScenarioWriter.write(scenario)).doesNotContain("session_drops_per_hour");
+    }
+
+    @Test
+    void aPopulationShouldTakeItsSessionDropRateAndWriteItBack() {
+        final Scenario scenario = ScenarioLoader.parse("test", ONE_INSTRUMENT + "populations:\n"
+                + NOISE.replace("count: 1", "count: 1\n    session_drops_per_hour: 0.002"));
+
+        assertThat(scenario.population("noise").sessionDropsPerHour()).isEqualTo(0.002);
+        final String written = ScenarioWriter.write(scenario);
+        assertThat(written).contains("session_drops_per_hour: 0.002");
+        assertThat(ScenarioLoader.parse("written", written)).as("written out:%n%s", written).isEqualTo(scenario);
+    }
+
+    @Test
+    void shouldRefuseASessionDropRateThatIsNegativeOrNotANumber() {
+        // YAML's .inf does not get this far: the reader refuses it with the line it is on.
+        for (final String rate : List.of("-0.5", "often", "[1]", "{ per_instrument: { AAPL: 1 } }")) {
+            assertThat(problemsOf(ONE_INSTRUMENT + "populations:\n"
+                    + NOISE.replace("count: 1", "count: 1\n    session_drops_per_hour: " + rate)))
+                    .as("rate %s", rate).extracting(Problem::location)
+                    .containsExactly("populations.noise.session_drops_per_hour");
+        }
+    }
+
     @Test
     void shouldRefuseTextThatIsNotAScenarioAtAll() {
         assertThat(problemsOf("")).singleElement()

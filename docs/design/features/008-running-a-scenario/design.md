@@ -62,6 +62,13 @@ simulator-cli      SimulatorCli                  (now depends on simulator-app)
 8. Log out every agent's sessions, and wait, through `link.awaitDisconnected()`, until each has closed: the market answered its `Logout`, or the logout timeout dropped it (T-0077).
 9. Build the summary from the tally and the agents' positions.
 
+**Session drops** (Built, T-0131; R-15).
+- **`SessionDrops`**, in `simulator-app`, is built at step 4 for each population with `session_drops_per_hour` above 0. One is made per agent, each with its own `java.util.Random` from `SeedSource.random("drops:" + population, index)`, as the agents' streams are; a scenario with no seed gives unseeded streams.
+- **Scheduling.** It draws exponential gaps of mean 3,600 s / rate in simulated time, and schedules each arrival on the `DefaultScheduler` (`scheduleAt`). At an arrival it calls `link.drop(agentId)` and schedules the next. `MarketLink.drop` returns whether the connection was dropped: `ArtioMarketLink` calls `dropConnection()` on the agent's connector (F-003 R-25), and the test links record the call.
+- **Counting.** A drop made, or skipped because the connector was not `READY`, is counted by population, and the summary gives both counts.
+- **Reconnect off.** Before step 3 the run refuses a positive rate when the link says reconnect is off (`MarketLink.reconnects()`, from the bootstrap's configuration).
+- **Timing.** The arrivals run on the scheduler's thread, between agent steps, so a drop comes at a simulated time and the run with the same seed drops at the same times. The reconnect itself takes wall-clock time (F-003 R-10).
+
 A `finally` block disconnects every connector not yet disconnected, closes the link, and shuts the pool down. It runs on every path, so a refusal at step 1 or a failure at step 3 leaves nothing behind.
 
 `ArtioMarketLink.connect(address)` probes both ports and creates an `ArtioConnectorBootstrap`, which starts its media driver and FIX engine only when the first connector is asked for. `open` calls `createSplitConnector`, turns any failure into a `ScenarioRunException` naming the agent and both of its sessions, and waits for the connector to report `READY`.

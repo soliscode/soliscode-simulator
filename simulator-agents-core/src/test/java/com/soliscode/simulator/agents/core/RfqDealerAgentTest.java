@@ -4,11 +4,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.agent.api.AgentDriver;
 import com.soliscode.simulator.agent.api.AgentId;
+import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.ExecType;
@@ -21,6 +23,7 @@ import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
@@ -32,8 +35,10 @@ import static org.assertj.core.api.Assertions.within;
 
 /**
  * {@link RfqDealerAgent} (T-0087, F-005 R-17, AC-20): how it answers an
- * invitation, prices it, revises and withdraws, and learns the outcome.
- * No market: the market's messages are fed in directly.
+ * invitation, prices it, revises and withdraws, and learns the outcome;
+ * and after a reconnect of order entry, how it asks where its invitations
+ * stand and settles each by the answers, in R-18's order (T-0131, F-005
+ * R-18, AC-24). No market: the market's messages are fed in directly.
  */
 final class RfqDealerAgentTest {
 
@@ -42,6 +47,7 @@ final class RfqDealerAgentTest {
     private static final long SIZE = 1_000L;
     private static final long LIMIT = 3_000L;
     private static final long SECOND = 1_000_000_000L;
+    private static final long STATUS_WAIT = 5 * SECOND;
 
     private FakeConnector connector;
     private FakeKernel kernel;
@@ -292,17 +298,354 @@ final class RfqDealerAgentTest {
 
     // ---- reconnect, timeout, stop -------------------------------------------
 
+    // ---- after a reconnect (T-0131, F-005 R-18, AC-24) ----------------------
+
     @Test
-    void atAReconnectItWithdrawsAndForgetsEveryQuote() {
+    void aReconnectOfMarketDataAloneDoesNothingOfRfqs() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+
+        dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.DEGRADED.name()));
+        dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.READY.name(), false));
+
+        assertThat(connector.rfq("a")).isEmpty();
+        assertThat(connector.rfq("Z")).isEmpty();
+        assertThat(dealer.openResponses()).isEqualTo(1);
+        assertThat(kernel.wakeupTags()).doesNotContain(RfqRecovery.STATUS_TAG);
+    }
+
+    @Test
+    void aReconnectOfOrderEntryAsksOnceForEachInstrumentWithAnInvitationAndNothingWithNone() {
+        dropOrderEntry();
+        assertThat(connector.rfq("a")).isEmpty();
+
         invite("R1", Side.BUY, SIZE);
         quoteDue("R1");
         invite("R2", Side.SELL, SIZE);
+        dropOrderEntry();
+
+        assertThat(connector.rfq("a")).extracting(FakeConnector.RfqSent::payload).containsExactly(BOND);
+        assertThat(dealer.statusRequests()).isEqualTo(1L);
+        assertThat(kernel.wakeupDelays().get(kernel.wakeupDelays().size() - 1)).isEqualTo(STATUS_WAIT);
+        assertThat(kernel.wakeupTags()).contains(RfqRecovery.STATUS_TAG);
+    }
+
+    @Test
+    void aQuoteOfItsAnsweredZeroIsKeptAndCountedRecovered() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId quote = lastQuoteId();
+        dropOrderEntry();
+
+        dealer.onRfq(answer(lastAsk(), "R1", quote, QuoteStatusEvent.Status.ACCEPTED));
+        // A later answer about the invitation changes nothing: it is settled.
+        dealer.onRfq(answer(lastAsk(), "R1", null, QuoteStatusEvent.Status.ACCEPTED));
+        endWait();
+
+        assertThat(dealer.quotesRecovered()).isEqualTo(1L);
+        assertThat(dealer.invitationsRecovered()).isEqualTo(1L);
+        assertThat(dealer.quotesLost()).isZero();
+        assertThat(connector.rfq("Z")).isEmpty();
+        assertThat(dealer.openResponses()).isEqualTo(1);
+        // Settled, it goes on as usual: it revises at the next move of the value.
+        observe(25_602.0);
+        assertThat(connector.rfq("S")).hasSize(2);
+        assertThat(dealer.revised()).isEqualTo(1L);
+    }
+
+    @Test
+    void anInvitationAnsweredPassIsEndedCountedNeitherWayAndItsLiveQuoteLost() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        // R2: waiting for its first quote at the drop.
+        invite("R2", Side.SELL, SIZE);
+        dropOrderEntry();
+
+        dealer.onRfq(answer(lastAsk(), "R1", null, QuoteStatusEvent.Status.PASS));
+        dealer.onRfq(answer(lastAsk(), "R2", null, QuoteStatusEvent.Status.PASS));
+
+        assertThat(dealer.openResponses()).isZero();
+        assertThat(dealer.invitationsRecovered()).isZero();
+        assertThat(dealer.invitationsLost()).isZero();
+        assertThat(dealer.quotesLost()).as("only R1 had a live quote").isEqualTo(1L);
+        assertThat(dealer.quotesRecovered()).isZero();
+        assertThat(connector.rfq("Z")).isEmpty();
+    }
+
+    @Test
+    void anInvitationAnsweredFourSixOrSevenIsLostWithItsQuote() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        invite("R2", Side.BUY, SIZE);
+        dropOrderEntry();
+
+        dealer.onRfq(answer(lastAsk(), "R1", null, QuoteStatusEvent.Status.REMOVED_FROM_MARKET));
+        dealer.onRfq(answer(lastAsk(), "R2", null, QuoteStatusEvent.Status.EXPIRED));
+
+        assertThat(dealer.openResponses()).isZero();
+        assertThat(dealer.invitationsLost()).isEqualTo(2L);
+        assertThat(dealer.quotesLost()).as("only R1 had a live quote").isEqualTo(1L);
+        assertThat(connector.rfq("Z")).isEmpty();
+    }
+
+    @Test
+    void anInvitationAnsweredZeroWithNoQuoteLiveIsAnsweredAgainAfterItsDelayAsARevision() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId old = lastQuoteId();
+        dropOrderEntry();
+        final String ask = lastAsk();
+
+        // The two reports come in either order; neither decides until the wait is over.
+        dealer.onRfq(answer(ask, "R1", old, QuoteStatusEvent.Status.REMOVED_FROM_MARKET));
+        dealer.onRfq(answer(ask, "R1", null, QuoteStatusEvent.Status.ACCEPTED));
+        assertThat(dealer.invitationsRecovered()).isZero();
+        endWait();
+
+        assertThat(dealer.invitationsRecovered()).isEqualTo(1L);
+        assertThat(dealer.quotesLost()).isEqualTo(1L);
+        assertThat(connector.rfq("Z")).isEmpty();
+        assertThat(connector.rfq("S")).as("after its delay, not at once").hasSize(1);
+        assertThat(kernel.wakeupTags().get(kernel.wakeupTags().size() - 1))
+                .isEqualTo(RfqDealerAgent.QUOTE_TAG_PREFIX + "R1");
+        assertThat(dealer.rfqAnswersDue()).as("nothing owed for a quote gone").isEmpty();
+
+        quoteDue("R1");
+
+        assertThat(connector.rfq("S")).hasSize(2);
+        assertThat(lastQuoteId()).isNotEqualTo(old);
+        assertThat(dealer.revised()).isEqualTo(1L);
+        assertThat(dealer.quoted()).isEqualTo(1L);
+        assertThat(dealer.openResponses()).isEqualTo(1);
+    }
+
+    @Test
+    void anInvitationWaitingForItsDelayAtTheDropIsQuotedAtOnceIfItsTimeHasPassed() {
+        invite("R1", Side.BUY, SIZE);
+        kernel.advanceSeconds(10.0);
+        dropOrderEntry();
+        // Its wakeup came while it was held: nothing sent.
+        quoteDue("R1");
+        assertThat(connector.rfq("S")).isEmpty();
+
+        dealer.onRfq(answer(lastAsk(), "R1", null, QuoteStatusEvent.Status.ACCEPTED));
+        endWait();
+
+        assertThat(connector.rfq("S")).hasSize(1);
+        assertThat(dealer.quoted()).isEqualTo(1L);
+        assertThat(dealer.revised()).isZero();
+        assertThat(dealer.invitationsRecovered()).isEqualTo(1L);
+        assertThat(dealer.quotesLost()).isZero();
+    }
+
+    @Test
+    void anythingElseByTheEndOfTheWaitIsLostItsLiveQuoteWithdrawn() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId quote = lastQuoteId();
+        invite("R2", Side.SELL, SIZE);
+        quoteDue("R2");
+        dropOrderEntry();
+        // R1: only its quote answered, other than 0; R2: nothing at all.
+        dealer.onRfq(answer(lastAsk(), "R1", quote, QuoteStatusEvent.Status.REMOVED_FROM_MARKET));
+
+        endWait();
+
+        assertThat(connector.rfq("Z")).hasSize(2);
+        assertThat(dealer.openResponses()).isZero();
+        assertThat(dealer.invitationsLost()).isEqualTo(2L);
+        assertThat(dealer.quotesLost()).isEqualTo(2L);
+        assertThat(dealer.withdrawn()).as("every withdrawal sent is counted").isEqualTo(2L);
+        assertThat(dealer.rfqAnswersDue()).isEmpty();
+    }
+
+    @Test
+    void aWithdrawalRefusedAtTheEndOfTheWaitKeepsTheInvitationForTheNextRecovery() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId quote = lastQuoteId();
+        dropOrderEntry();
+        // A second drop before the wait is over: the withdrawal is refused.
+        connector.setState(MarketConnectorState.DEGRADED);
+
+        endWait();
+
+        assertThat(connector.rfq("Z")).isEmpty();
+        assertThat(dealer.openResponses()).as("kept, its quote still taken as live").isEqualTo(1);
+        assertThat(dealer.withdrawn()).isZero();
+        assertThat(dealer.quotesLost()).isZero();
+        assertThat(dealer.invitationsLost()).isZero();
+        assertThat(dealer.rfqAnswersDue()).as("no withdrawal sent, so none owed").isEmpty();
+
+        // The next recovery asks about it, and an answer 0 naming the quote keeps it.
+        connector.setState(MarketConnectorState.READY);
+        dropOrderEntry();
+        assertThat(connector.rfq("a")).hasSize(2);
+        dealer.onRfq(answer(lastAsk(), "R1", quote, QuoteStatusEvent.Status.ACCEPTED));
+        endWait();
+
+        assertThat(dealer.quotesRecovered()).isEqualTo(1L);
+        assertThat(dealer.quotesLost()).isZero();
+        assertThat(dealer.openResponses()).isEqualTo(1);
+    }
+
+    @Test
+    void nothingIsSentAboutAnInvitationBeforeItIsSettled() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        dropOrderEntry();
+
+        // No revision at a move of the value, no withdrawal of a quote a trade has made too large.
+        observe(25_602.0);
+        dealer.onExecutionReport(rfqReport("OTHER", Side.SELL, ExecType.TRADE, 2_500L));
+        observe(VALUE);
+        assertThat(connector.rfq("S")).hasSize(1);
+        assertThat(connector.rfq("Z")).isEmpty();
+
+        // Nor is it forgotten past its timeout.
+        kernel.advanceSeconds(601.0);
+        dealer.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqDealerAgent.SWEEP_TAG));
+        assertThat(dealer.forgotten()).isZero();
+        assertThat(dealer.openResponses()).isEqualTo(1);
+    }
+
+    @Test
+    void aRefusedAskGivesTheBehaviourBeforeTheRecoveryByAnyOfItsThreeRefusals() {
+        // 5 Rejected.
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        dropOrderEntry();
+        dealer.onRfq(answer(lastAsk(), null, null, QuoteStatusEvent.Status.REJECTED));
+        assertThat(connector.rfq("Z")).hasSize(1);
+        assertThat(dealer.withdrawn()).isEqualTo(1L);
+        assertThat(dealer.invitationsLost()).isEqualTo(1L);
+        assertThat(dealer.statusRefused()).isEqualTo(1L);
+        assertThat(dealer.openResponses()).isZero();
+
+        // A business reject of the status request.
+        invite("R2", Side.BUY, SIZE);
+        quoteDue("R2");
+        dropOrderEntry();
+        dealer.onBusinessReject(new BusinessRejectEvent(0L, "a", lastAsk(), 3, null));
+        assertThat(connector.rfq("Z")).hasSize(2);
+        assertThat(dealer.withdrawn()).isEqualTo(2L);
+        assertThat(dealer.invitationsLost()).isEqualTo(2L);
+        assertThat(dealer.statusRefused()).isEqualTo(2L);
+
+        // The connector's refusal.
+        invite("R3", Side.BUY, SIZE);
+        quoteDue("R3");
+        dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.DEGRADED.name()));
+        connector.setState(MarketConnectorState.DEGRADED);
+        dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.READY.name(), true));
+        assertThat(dealer.statusRefused()).isEqualTo(3L);
+        assertThat(dealer.invitationsLost()).isEqualTo(3L);
+        assertThat(dealer.openResponses()).isZero();
+        assertThat(dealer.statusRequests()).isEqualTo(2L);
+        assertThat(dealer.sendFailures()).isPositive();
+    }
+
+    @Test
+    void aQuoteNotFoundForTheAskSettlesItsInvitationsAsNotReported() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        dropOrderEntry();
+
+        dealer.onRfq(answer(lastAsk(), null, null, QuoteStatusEvent.Status.QUOTE_NOT_FOUND));
+
+        assertThat(dealer.openResponses()).isZero();
+        assertThat(dealer.invitationsLost()).isEqualTo(1L);
+        assertThat(connector.rfq("Z")).hasSize(1);
+    }
+
+    @Test
+    void aDropOfOrderEntryDuringTheWaitAsksAgainAndTheOldAnswersAreIgnored() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId quote = lastQuoteId();
+        dropOrderEntry();
+        final String first = lastAsk();
+
+        kernel.advanceSeconds(1.0);
+        dropOrderEntry();
+        assertThat(connector.rfq("a")).hasSize(2);
+        // An answer to the replaced recovery is no answer.
+        dealer.onRfq(answer(first, "R1", quote, QuoteStatusEvent.Status.ACCEPTED));
+        assertThat(dealer.quotesRecovered()).isZero();
+
+        // The first recovery's wakeup does not end the second.
+        kernel.advanceSeconds(4.0);
+        dealer.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRecovery.STATUS_TAG));
+        assertThat(connector.rfq("Z")).isEmpty();
+        dealer.onRfq(answer(lastAsk(), "R1", quote, QuoteStatusEvent.Status.ACCEPTED));
+        assertThat(dealer.quotesRecovered()).isEqualTo(1L);
+    }
+
+    @Test
+    void aDropOfMarketDataAloneDuringTheWaitLeavesTheRecoveryToFinish() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId quote = lastQuoteId();
+        invite("R2", Side.SELL, SIZE);
+        quoteDue("R2");
+        dropOrderEntry();
+        final String ask = lastAsk();
 
         dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.DEGRADED.name()));
-        dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.READY.name()));
+        // An answer that comes while degraded still settles.
+        dealer.onRfq(answer(ask, "R1", quote, QuoteStatusEvent.Status.ACCEPTED));
+        dealer.onSessionState(new SessionStateEvent(0L, MarketConnectorState.READY.name(), false));
+        assertThat(connector.rfq("a")).hasSize(1);
+        assertThat(dealer.quotesRecovered()).isEqualTo(1L);
 
+        // The same recovery's wait ends it: R2, never reported, is lost and its quote withdrawn.
+        endWait();
+        assertThat(dealer.openResponses()).isEqualTo(1);
+        assertThat(dealer.invitationsLost()).isEqualTo(1L);
         assertThat(connector.rfq("Z")).hasSize(1);
+        assertThat(dealer.statusRequests()).isEqualTo(1L);
+    }
+
+    @Test
+    void aStopDuringTheWaitWithdrawsEveryLiveQuoteAndLeavesTheCounts() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId quote = lastQuoteId();
+        dropOrderEntry();
+
+        AgentDriver.setLifecycleState(dealer, LifecycleState.STOPPING);
+        dealer.onStop(new StopContext(kernel, "test"));
+        dealer.onRfq(answer(lastAsk(), "R1", quote, QuoteStatusEvent.Status.ACCEPTED));
+        endWait();
+
+        assertThat(connector.rfq("Z")).extracting(FakeConnector.RfqSent::payload).containsExactly(quote);
+        assertThat(dealer.withdrawn()).isEqualTo(1L);
+        assertThat(dealer.quotesRecovered()).isZero();
+        assertThat(dealer.invitationsLost()).isZero();
+    }
+
+    @Test
+    void anInvitationEndedOtherwiseWhileHeldIsCountedNeitherWay() {
+        invite("R1", Side.BUY, SIZE);
+        quoteDue("R1");
+        final QuoteId won = lastQuoteId();
+        invite("R2", Side.BUY, SIZE);
+        quoteDue("R2");
+        final QuoteId removed = lastQuoteId();
+        dropOrderEntry();
+
+        dealer.onExecutionReport(rfqReport(won.value(), Side.SELL, ExecType.TRADE, SIZE));
+        // A report without a status request's id is no answer: taken as usual.
+        dealer.onRfq(status(removed, QuoteStatusEvent.Status.REMOVED_FROM_MARKET));
+        endWait();
+
+        assertThat(dealer.won()).isEqualTo(1L);
+        assertThat(dealer.endedWithoutOutcome()).isEqualTo(1L);
         assertThat(dealer.openResponses()).isZero();
+        assertThat(dealer.invitationsRecovered()).isZero();
+        assertThat(dealer.invitationsLost()).isZero();
+        assertThat(dealer.quotesLost()).isZero();
+        assertThat(connector.rfq("Z")).isEmpty();
     }
 
     @Test
@@ -335,11 +678,37 @@ final class RfqDealerAgentTest {
 
     private RfqDealerAgent dealer(final double passProbability, final double mean) {
         final RfqDealerAgent d = new RfqDealerAgent(new AgentId("DEALER"), connector, List.of(BOND), new Random(1L),
-                new RfqDealerAgent.Settings(0.5, passProbability, 500_000_000L, 0.1, 0.5, 2.0, 600 * SECOND),
+                new RfqDealerAgent.Settings(0.5, passProbability, 500_000_000L, 0.1, 0.5, 2.0, 600 * SECOND,
+                        STATUS_WAIT),
                 Map.of(BOND, new RfqDealerAgent.Parameters(new ValueModel(mean, 0.0, 1.0, 0.0), 2.0, SIZE, LIMIT,
                         SIZE, 0.5, 2.0, 1.0)));
         AgentDriver.wireKernel(d, kernel);
         return d;
+    }
+
+    /** A drop of order entry: {@code DEGRADED}, then {@code READY} with order entry logged on again. */
+    private void dropOrderEntry() {
+        dealer.onSessionState(new SessionStateEvent(kernel.currentTime(), MarketConnectorState.DEGRADED.name()));
+        dealer.onSessionState(new SessionStateEvent(kernel.currentTime(), MarketConnectorState.READY.name(), true));
+    }
+
+    private String lastAsk() {
+        final List<FakeConnector.RfqSent> asks = connector.rfq("a");
+        assertThat(asks).isNotEmpty();
+        return asks.get(asks.size() - 1).id();
+    }
+
+    /** An answer to the status request {@code ask}. */
+    private QuoteStatusEvent answer(final String ask, final @Nullable String request, final @Nullable QuoteId quote,
+                                    final QuoteStatusEvent.Status s) {
+        return new QuoteStatusEvent(kernel.currentTime(), request == null ? null : new QuoteReqId(request), quote,
+                BOND, s, s.code(), null, new QuoteStatusReqId(ask), RfqEvent.NO_PRICE, 0L, RfqEvent.NO_PRICE, 0L,
+                true, null);
+    }
+
+    private void endWait() {
+        kernel.advanceSeconds(STATUS_WAIT / 1e9);
+        dealer.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRecovery.STATUS_TAG));
     }
 
     private void observe(final double value) {

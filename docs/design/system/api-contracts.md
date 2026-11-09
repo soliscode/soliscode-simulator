@@ -267,13 +267,19 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 | `QuoteCancel` (35=Z) | 131 `QuoteReqID`; 117 `QuoteID`; 298 `QuoteCancelType`=1 (Cancel for Symbol); 295 `NoQuoteEntries`=1 holding 55 `Symbol` | Withdraws that quote. FIX 4.4 names the symbol in the entry; it has no QuoteCancelType for one quote by its id (5.0's 5), and the market project's contract takes the `QuoteID`. |
 | `QuoteRequestReject` (35=AG) | 131 `QuoteReqID`; 658 `QuoteRequestRejectReason`=10 (Pass); 146 `NoRelatedSym`=1 holding 55 `Symbol` | Declines the invitation. |
 
+**Out, either side's, after a reconnect** (Built, T-0131; F-003 R-24).
+
+| Message | Tags written | Notes |
+|---------|--------------|-------|
+| `QuoteStatusRequest` (35=a) | 649 `QuoteStatusReqID`; 55 `Symbol`; 263 `SubscriptionRequestType`=0 (Snapshot) | One for each instrument the agent has something open in, after its order-entry session comes back (F-005 R-18). No 117 `QuoteID`, so it asks about everything of the session's in the instrument; never Symbol `[N/A]`, which FIX 4.4 does not define. |
+
 **In.** Each is delivered as the event named (3.4); a message without a field marked required here is counted as an inbound decode failure, logged with the raw message, and not delivered.
 
 | Message | Event | Tags read |
 |---------|-------|-----------|
 | `QuoteRequest` (35=R), an invitation | `QuoteRequestEvent` | 131 required; from the first `NoRelatedSym` entry, 55 required, 54 (absent: two-way), 38 (absent: hidden, 0), 537 (absent or 1: tradeable), 126 |
 | `Quote` (35=S), a quote shown | `QuoteEvent` | 117 and 55 required; 131 (the agent's request; refused if absent, as nothing else names it); 132, 133, 134, 135, at least one of 132 and 133; 537; 62 |
-| `QuoteStatusReport` (35=AI) | `QuoteStatusEvent` | 297 required; 131, 117 (required by FIX 4.4, read leniently: a report not about a quote the agent was shown, by 117 absent or naming another, is about the request 131 names), 55, 58 |
+| `QuoteStatusReport` (35=AI) | `QuoteStatusEvent` | 297 required; 131, 117 (required by FIX 4.4, read leniently: a report not about a quote the agent was shown, by 117 absent or naming another, is about the request 131 names), 55, 58; Built (T-0131): 649 (an answer to the agent's `QuoteStatusRequest`; absent on a report sent unasked), 132, 133, 134, 135, in ticks on the instrument's grid, 537 (absent: tradeable) and 62 |
 | `QuoteRequestReject` (35=AG) | `QuoteRequestRejectEvent` | 131 required; 658; the first `NoRelatedSym` entry's 55; 58 |
 | `QuoteResponse` (35=AJ), to a dealer | `QuoteResponseEvent` | 694 required; 117 (the dealer's quote), 55, 44, 58. 131, which FIX 4.4 does not give this message, is not read |
 | `BusinessMessageReject` (35=j) | `BusinessRejectEvent` | 372 and 380 required; 379, 58 |
@@ -308,7 +314,7 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 
 ### 2.12 Messages the simulator does not use
 
-`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `QuoteStatusRequest` (35=a), `RFQRequest` (35=AH), `QuoteResponse` counters (`QuoteRespType`=2), two-way and indicative requests, and every other application message.
+`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `RFQRequest` (35=AH), `QuoteResponse` counters (`QuoteRespType`=2), two-way and indicative requests, and every other application message.
 
 ## 3. Agent-facing Java API
 
@@ -395,6 +401,7 @@ public interface MarketConnector {
     QuoteId sendQuote(DealerQuote quote);
     void withdrawQuote(QuoteReqId request, QuoteId quote, String instrument);
     void declineRequest(QuoteReqId request, String instrument);
+    QuoteStatusReqId requestQuoteStatus(String instrument);  // T-0131
     MarketConnectorState state();
     AgentId agentId();
 }
@@ -412,6 +419,7 @@ public interface MarketConnector {
 | `sendQuote` | Sends a 35=S answering an invitation, named by the market's `QuoteReqId`; again for the same request, a revision. Returns the quote's `QuoteId`, the id of the fill. |
 | `withdrawQuote` | Sends a 35=Z withdrawing that quote. |
 | `declineRequest` | Sends a 35=AG passing on an invitation. |
+| `requestQuoteStatus` | Built (T-0131). Sends a 35=a asking where everything of the session's in the instrument stands (2.10b). Returns its `QuoteStatusReqID`, which each report of the answer carries back. |
 | `state` | The aggregate state: `NEW`, `CONNECTING`, `READY`, `DEGRADED`, `STOPPING`, `STOPPED`, `FAILED`. |
 | `connect`, `disconnect` | Called by whoever runs the agents, not by agent code. Both are idempotent. |
 
@@ -461,14 +469,14 @@ All implement the sealed interface `Event`, which has `long deliveredAt()` and `
 | `ExecutionReportEvent` | `ClOrdId clOrdId`, `ClOrdId origClOrdId` (nullable), `String instrument`, `Side side`, `ExecType execType`, `long leavesQty`, `long cumQty`, `long lastQty`, `long lastPriceTicks`, `String text` (nullable), `boolean previouslyQuoted` (an RFQ report, T-0087; a constructor without it sets it false) | Yes |
 | `QuoteRequestEvent` (an `RfqEvent`) | `QuoteReqId request` (the market's), `String instrument`, `Side side` (nullable: two-way), `long quantity` (0: hidden), `boolean tradeable`, `Instant expireTime` (nullable, the market's clock) | Yes |
 | `QuoteEvent` (an `RfqEvent`) | `QuoteReqId request` (the agent's), `QuoteId quote` (the market's), `String instrument`, `long bidPriceTicks`, `long bidSize`, `long offerPriceTicks`, `long offerSize` (`NO_PRICE` and 0 where absent), `boolean tradeable`, `Instant validUntil` (nullable) | Yes |
-| `QuoteStatusEvent` (an `RfqEvent`) | `QuoteReqId request` (nullable), `QuoteId quote` (nullable; FIX 4.4 requires it, read leniently, F-003 R-23), `String instrument` (nullable), `Status status`, `int statusCode`, `String text` (nullable) | Yes |
+| `QuoteStatusEvent` (an `RfqEvent`) | `QuoteReqId request` (nullable), `QuoteId quote` (nullable; FIX 4.4 requires it, read leniently, F-003 R-23), `String instrument` (nullable), `Status status`, `int statusCode`, `String text` (nullable); Built (T-0131): `QuoteStatusReqId statusRequest` (nullable: absent on a report sent unasked), `long bidPriceTicks`, `long bidSize`, `long offerPriceTicks`, `long offerSize` (`RfqEvent.NO_PRICE` and 0 when absent), `boolean tradeable`, `Instant validUntil` (nullable). `Status` names 11 `PASS` | Yes |
 | `QuoteRequestRejectEvent` (an `RfqEvent`) | `QuoteReqId request`, `String instrument` (nullable), `int reason` (0 if absent), `String text` (nullable) | Yes |
 | `QuoteResponseEvent` (an `RfqEvent`) | `QuoteId quote` (the dealer's, nullable), `String instrument` (nullable), `ResponseType responseType`, `int responseCode`, `long priceTicks` (`NO_PRICE` if absent), `String text` (nullable) | Yes |
 | `BusinessRejectEvent` | `String refMsgType`, `String refId` (nullable), `int reason`, `String text` (nullable) | Yes |
 | `OrderCancelRejectEvent` | `ClOrdId clOrdId`, `ClOrdId origClOrdId` (nullable), `ResponseTo responseTo` (`CANCEL` or `REPLACE`), `int rejectReason` (`NO_REASON = -1` if none), `String text` (nullable) | Yes |
 | `MarketDataEvent` | `String instrument`, `List<DepthLevel> bids`, `List<DepthLevel> asks`, `long lastTradePriceTicks`, `long lastTradeQty`. `DepthLevel(long priceTicks, long quantity)` | No |
 | `MarketDataSubscriptionFailedEvent` | `MarketDataSubscriptionRequest request`, `Reason reason` (`REJECTED` or `NO_MARKET_DATA`), `String text` (nullable) | Yes |
-| `SessionStateEvent` | `String newState`, the name of a `MarketConnectorState` | Yes |
+| `SessionStateEvent` | `String newState`, the name of a `MarketConnectorState`; Built (T-0131): `boolean orderEntryReconnected`, on a `READY`, whether the order-entry session logged on again since the previous `READY` (F-003 R-25) | Yes |
 | `TradingStatusEvent` | `String instrument`, `int securityTradingStatus` (326, 0 if absent), `String tradingSessionSubId` (625, nullable). `phase()` gives `TRADING`, `EXTENDED`, `CALL`, `HALTED`, `CLOSED`, `INFORMATION` or `UNKNOWN`; `saysOpening()`, `saysClosing()` and `saysIntradayAuction()` read 625 | Yes |
 | `PrivateSignal` | `String category`, `String instrument`, `double value` | Yes |
 | `WakeupEvent` | `String reasonTag` | No |
@@ -493,7 +501,7 @@ Module `simulator-agents-core`. Every built-in kind extends it, and a new kind t
 |-------|---------|
 | Construction | `TradingAgent(AgentId id, MarketConnector connector, List<String> instruments)`. Instruments are fixed, at least one, no duplicates. `indexOf(String)` gives an instrument's index. |
 | Sending | `submit(instrument, side, type, timeInForce, quantity, priceTicks)` returns an `OpenOrder` or null. `cancel(OpenOrder)`, `replace(OpenOrder, newQuantity, newPriceTicks)`, `subscribe(request)`, `subscribeToInstruments(depth, includeTrades, incremental)` return whether the request was sent. `cancelAllOpenOrders()` returns the number sent. None of them throws `ConnectorNotReadyException`: a refused send returns null or false and is counted in `sendFailures()`. |
-| Sending RFQ (T-0087) | `requestQuote(instrument, side, quantity)` returns a `QuoteReqId` or null; `acceptQuote(quote, instrument, side, quantity)` a `ClOrdId` or null; `sendQuote(request, instrument, requesterSide, priceTicks, quantity)` a `QuoteId` or null; `passQuote`, `withdrawQuote`, `declineRequest` whether sent. Refusals are counted in `sendFailures()`. Each remembers the ids a fill may come under, the latest 4,096. |
+| Sending RFQ (T-0087) | `requestQuote(instrument, side, quantity)` returns a `QuoteReqId` or null; `acceptQuote(quote, instrument, side, quantity)` a `ClOrdId` or null; `sendQuote(request, instrument, requesterSide, priceTicks, quantity)` a `QuoteId` or null; `passQuote`, `withdrawQuote`, `declineRequest` whether sent; Built (T-0131): `requestQuoteStatus(instrument)` its `QuoteStatusReqId` or null. Refusals are counted in `sendFailures()`. Each remembers the ids a fill may come under, the latest 4,096. |
 | Hooks | `onFill`, `onRfqFill` (T-0087), `onOrderClosed`, `onReconnected`, `afterExecutionReport`, `afterOrderCancelReject`, `afterMarketData`, `afterSessionState`, `afterTradingPhase` (only for an agent aware of phases) |
 | Trading phases (T-0088) | `setPhaseBehaviour(PhaseBehaviour)` before it starts, `phaseBehaviour()`; `phase(i)`, continuous trading until the market says otherwise and always for an agent unaware of phases; `inClosingCall(i)`, `inReopeningCall(i)`; `phaseKnown(i)`, false for an aware agent until the market has said the phase or `PHASE_WAIT_NANOS` (two simulated seconds) has passed, before which it sends nothing for the instrument. `LiquidityTakerAgent.actsInContinuousTrading(i)`. [F-005](../features/005-agent-behaviours/requirements.md) R-14 |
 | Orders | `openOrderCount()`, `openOrder(int)`, `workingQuantity`, `workingQuantityAt`, `bestWorkingPrice`, `isStranded`, `strandedOrderCount()` |
@@ -621,6 +629,7 @@ Each entry's key is the population's name.
 | `parameters` * | mapping | | The kind's settings, below. |
 | `private_signal` | mapping | | `ValueAgent`, `RfqRequesterAgent` and `RfqDealerAgent` only, and required for each. |
 | `market_data` | mapping | | `depth`: integer 0 to 10, default 5. 0 is treated as 1. |
+| `session_drops_per_hour` | number >= 0 | 0 | Built (T-0131). Mean drops of each agent's connection per hour of simulated time, at the arrivals of a Poisson process seeded from the scenario's seed (T-0131, [F-008](../features/008-running-a-scenario/requirements.md) R-15). Any kind. Above 0 needs the connector's reconnect on. |
 | `phases` | mapping | unaware | How the agents act on the market's trading phases (T-0088, [F-005](../features/005-agent-behaviours/requirements.md) R-14). Without it they take every instrument to trade continuously. With it: `aware` (default `true`); `call_order_probability`, 0 to 1, default 0, a taker's chance, at an arrival in a call on which it would have traded, of an order for the auction; `call_order_type`, `LIMIT` (default) or `MARKET`; `extended_hours_activity`, 0 to 1, default 1, a taker's chance at an arrival in extended hours of acting at all. Refused, the whole block, for `RfqRequesterAgent` and `RfqDealerAgent`, which act on no phase. The last three are refused with `aware: false`, all three for a `MarketMakerAgent`, and the two call-order keys for a `NoiseAgent`, none of which acts on them. Written out by `--expand`. |
 
 A parameter with a second key in its row may be given by either key, not both; see [4.8](#48-parameter-forms) for what the relative keys mean and for the `per_instrument` and `column` forms every such key takes. A parameter with a single key in its row takes one number for the whole population.
@@ -682,6 +691,7 @@ Every instrument a `ValueAgent` population trades must have a `fundamental` bloc
 | `quote_wait` | | duration | `3s` | Time after a request at which it chooses. |
 | `quote_gather` | | duration | `200ms` | With no quote by `quote_wait`, the time after the first quote at which it chooses. |
 | `request_timeout` | | duration | `10m` | Time after which a request the market has not ended is forgotten. Longer than `quote_wait`, and than the market's longest window. |
+| `status_wait` | | duration | `5s` | Built (T-0131). After its order-entry session comes back, how long it listens to the answers to its status requests before ending what was not reported open (T-0131, F-005 R-18). Shorter than `request_timeout`. |
 
 `RfqDealerAgent` parameters (R-17), with `private_signal` as for `ValueAgent`:
 
@@ -700,6 +710,7 @@ Every instrument a `ValueAgent` population trades must have a `fundamental` bloc
 | `learning_rate` | | 0 to 1 | 0 | Share by which a win widens, and a loss narrows, its spread multiplier. 0 is no learning. |
 | `spread_multiplier_min`, `spread_multiplier_max` | | number > 0 | 0.5, 2 | Bounds on the multiplier, which starts at 1. Min at most 1, max at least 1. |
 | `request_timeout` | | duration | `10m` | Time after which an invitation the market has not ended is forgotten. |
+| `status_wait` | | duration | `5s` | Built (T-0131). As the requester's (F-005 R-18). Shorter than `request_timeout`. |
 
 Every instrument an RFQ population trades must have a `fundamental` block. An RFQ agent subscribes to no market data, so `market_data` is refused for it.
 
@@ -1041,10 +1052,11 @@ With `--expand`, the same lines are printed as YAML comments, each starting `# `
 Scenario <id> ran <seconds> s of simulated time in <seconds> s and <reached its duration | was stopped>.
   It fell behind the wall clock by as much as <seconds> s: it could not keep up, and its agents acted later than the scenario says.
   Agents took <n> instrument(s) to trade continuously because the market had not said their phase within 2.000 s of simulated time; they may have been closed or in a call (phases-assumed= below).
+  Sessions dropped on purpose: <population> <made> (skipped <n>), ...
   <agent id>  <population>[<index>] <kind>  fills=<n> traded=<n> positions={<instrument>=<n>, ...}  [phases-assumed=<n>]  [FAILED]
 ```
 
-The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. The `Agents took` line, and `phases-assumed` on an agent's line, appear only when an agent aware of the trading phases (F-005 R-14) took an instrument to trade because the market had not said its phase within the phase wait; the count is of instruments, each counted once per agent (T-0088). `FAILED` marks an agent the kernel took out of service.
+The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. The `Agents took` line, and `phases-assumed` on an agent's line, appear only when an agent aware of the trading phases (F-005 R-14) took an instrument to trade because the market had not said its phase within the phase wait; the count is of instruments, each counted once per agent (T-0088). `FAILED` marks an agent the kernel took out of service. The `Sessions dropped` line (Built, T-0131; F-008 R-15) appears only when a population has `session_drops_per_hour`, with each such population's drops made and those skipped because its agent was not `READY`.
 
 Problems go to standard error. A refused file is reported as:
 
@@ -1115,6 +1127,7 @@ A figure the period gave nothing to measure, and a target the table does not giv
 | `quoted_to_value_bps`, `traded_to_value_bps` | The mean distance of a quote shown, and of an RFQ fill to a client, from the fundamental value at that moment, on the dealer's side ((price − value) / value for a client buying, the reverse selling), in bp of the value |
 | `to_value_target_bps`, `quoted_vs_target`, `traded_vs_target` | Half the table's `rfq_spread_bps`, a bid-offer; the two means over it |
 | `rfq_volume` | Quantity traded by RFQ, from the clients' fills |
+| `requests_recovered`, `requests_lost`, `quotes_recovered`, `quotes_lost` | Built (T-0131, F-010 AC-18). At a reconnect of an agent's order-entry session: the clients' requests not yet ended, and the dealers' quotes live, as the tape had them then; recovered and lost as the F-010 design, "Reconnects", defines. `report.txt` gives their totals |
 
 ### 6.7 The orchestrator service's HTTP API
 

@@ -7,6 +7,7 @@ import java.net.Socket;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
@@ -41,17 +42,21 @@ public final class ArtioMarketLink implements MarketLink {
     private static final long READY_POLL_NANOS = 20_000_000L;
 
     private final Address address;
+    private final ArtioConnectorBootstrap.BootstrapConfig config;
     private final ArtioConnectorBootstrap bootstrap;
+    /** Each connector this link opened, by its agent, for the drops a scenario asks for (T-0131). */
+    private final Map<AgentId, ArtioMarketConnector> connectors = new ConcurrentHashMap<>();
 
     private ArtioMarketLink(final Address addressArg) {
         this.address = addressArg;
-        this.bootstrap = new ArtioConnectorBootstrap(ArtioConnectorBootstrap.BootstrapConfig.defaults()
+        this.config = ArtioConnectorBootstrap.BootstrapConfig.defaults()
                 .withSubscriptionRequestMode(addressArg.subscriptionRequests())
                 .withTradingStatusRequests(addressArg.statusRequests())
                 .withTradingStatusRequestType(addressArg.statusRequestType())
                 .withHeartbeatIntervalSeconds(addressArg.heartbeatIntervalSeconds())
                 .withVenueClock(addressArg.venueClock())
-                .withPrices(addressArg.prices()));
+                .withPrices(addressArg.prices());
+        this.bootstrap = new ArtioConnectorBootstrap(config);
     }
 
     /**
@@ -97,7 +102,20 @@ public final class ArtioMarketLink implements MarketLink {
             }
             LockSupport.parkNanos(READY_POLL_NANOS);
         }
+        connectors.put(agent, connector);
         return connector;
+    }
+
+    @Override
+    public boolean drop(final AgentId agent) {
+        final ArtioMarketConnector connector = connectors.get(agent);
+        return connector != null && connector.dropConnection();
+    }
+
+    /** Reconnect is on unless the bootstrap's configuration has no reconnect policy (F-003 R-10). */
+    @Override
+    public boolean reconnects() {
+        return config.reconnectPolicy() != null;
     }
 
     @Override

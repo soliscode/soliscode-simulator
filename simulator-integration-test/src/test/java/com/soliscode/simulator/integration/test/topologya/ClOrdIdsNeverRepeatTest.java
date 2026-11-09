@@ -41,6 +41,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
@@ -236,6 +237,16 @@ final class ClOrdIdsNeverRepeatTest {
         }
 
         @Override
+        public boolean drop(final AgentId agent) {
+            return link.drop(agent);
+        }
+
+        @Override
+        public boolean reconnects() {
+            return link.reconnects();
+        }
+
+        @Override
         public void close() {
             link.close();
         }
@@ -302,6 +313,11 @@ final class ClOrdIdsNeverRepeatTest {
         @Override
         public void declineRequest(final QuoteReqId request, final String instrument) {
             connector.declineRequest(request, instrument);
+        }
+
+        @Override
+        public QuoteStatusReqId requestQuoteStatus(final String instrument) {
+            return connector.requestQuoteStatus(instrument);
         }
 
         @Override

@@ -206,11 +206,18 @@ market:
     quote-type:
       require-dealer-specification: false
       default-value: "INDICATIVE"
+      # What a request without QuoteType (537) asks for (release 0.1.28, T-0342). RFQ is off here;
+      # INDICATIVE matches default-value, as before 0.1.28, so the release does not warn of the two.
+      request-default: "INDICATIVE"
     quote-window:
       default-type: "TIMER"
       max-timer-seconds: 300
       min-dealers: 1
       timer-seconds: 15
+    # What a restart does with an RFQ that was open (release 0.1.28, T-0306): END, the release's
+    # default; it has no effect without persistence, as in Topology A.
+    restart:
+      open-rfqs: "END"
     selection-timeout-seconds: 10
     timer-batch-size: 50
   # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also

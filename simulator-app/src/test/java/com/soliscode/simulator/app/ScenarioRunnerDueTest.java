@@ -15,6 +15,7 @@ import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agents.core.TradingAgent;
@@ -109,6 +110,11 @@ final class ScenarioRunnerDueTest {
 
         @Override
         public void declineRequest(final QuoteReqId request, final String instrument) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public QuoteStatusReqId requestQuoteStatus(final String instrument) {
             throw new UnsupportedOperationException();
         }
 

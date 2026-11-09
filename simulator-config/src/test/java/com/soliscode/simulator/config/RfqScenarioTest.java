@@ -55,6 +55,7 @@ final class RfqScenarioTest {
         assertThat(p.quoteWaitNanos()).isEqualTo(3_000_000_000L);
         assertThat(p.quoteGatherNanos()).isEqualTo(200_000_000L);
         assertThat(p.requestTimeoutNanos()).isEqualTo(600_000_000_000L);
+        assertThat(p.statusWaitNanos()).as("status_wait's default").isEqualTo(5_000_000_000L);
         assertThat(p.observationRateHz()).isEqualTo(2.0);
         final KindParameters.RfqRequester.Requesting r = p.instrument("UST10Y");
         // $10 million of face value at 100 is 10 lots of $1 million: a size in face value, as the bundle trades.
@@ -87,6 +88,7 @@ final class RfqScenarioTest {
         assertThat(d.responseTimeNanos()).isEqualTo(500_000_000L);
         assertThat(d.spreadMultiplierMin()).isEqualTo(0.5);
         assertThat(d.spreadMultiplierMax()).isEqualTo(2.0);
+        assertThat(d.statusWaitNanos()).as("status_wait's default").isEqualTo(5_000_000_000L);
         final KindParameters.RfqDealer.Dealing q = d.instrument("UST10Y");
         assertThat(q.halfSpreadTicks()).isCloseTo(2.56, within(1e-9));
         assertThat(q.skewTicksPerLot()).isCloseTo(1.28, within(1e-9));
@@ -122,6 +124,75 @@ final class RfqScenarioTest {
         assertThat(written).doesNotContain("market_data");
         assertThat(again.population("clients").parameters()).isEqualTo(scenario.population("clients").parameters());
         assertThat(again.population("dealers").parameters()).isEqualTo(scenario.population("dealers").parameters());
+    }
+
+    @Test
+    void statusWaitIsReadAndWrittenBackByExpandItsDefaultIncluded() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", BOND + """
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000000, max_position: 5000000, max_cost_ticks: 3,
+                                  status_wait: 750ms }
+                """ + SIGNAL + """
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2.5, reference_size: 1000000, inventory_limit: 9000000 }
+                """ + SIGNAL);
+
+        final KindParameters.RfqRequester clients =
+                (KindParameters.RfqRequester) scenario.population("clients").parameters();
+        final KindParameters.RfqDealer dealers = (KindParameters.RfqDealer) scenario.population("dealers").parameters();
+        assertThat(clients.statusWaitNanos()).isEqualTo(750_000_000L);
+        assertThat(dealers.statusWaitNanos()).isEqualTo(5_000_000_000L);
+
+        final String written = ScenarioWriter.write(scenario);
+        assertThat(written).contains("status_wait: 750ms").contains("status_wait: 5s");
+        final Scenario again = ScenarioLoader.parse("rfq", written);
+        assertThat(again.population("clients").parameters()).isEqualTo(clients);
+        assertThat(again.population("dealers").parameters()).isEqualTo(dealers);
+    }
+
+    @Test
+    void aStatusWaitNotShorterThanTheRequestTimeoutIsRefused() {
+        final List<Problem> problems = problemsOf(BOND + """
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1, max_position: 1, max_cost_ticks: 1,
+                                  request_timeout: 1m, status_wait: 1m }
+                """ + SIGNAL + """
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1, inventory_limit: 1,
+                                  request_timeout: 30s, status_wait: 2m }
+                """ + SIGNAL);
+
+        assertThat(problems).extracting(Problem::location).contains(
+                "populations.clients.parameters.status_wait",
+                "populations.dealers.parameters.status_wait");
+        assertThat(problems).filteredOn(p -> p.location().endsWith("status_wait"))
+                .allSatisfy(p -> assertThat(p.toString()).contains("must be shorter than request_timeout"));
+    }
+
+    @Test
+    void aStatusWaitThatIsNotADurationIsRefused() {
+        final List<Problem> problems = problemsOf(BOND + """
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1, max_position: 1, max_cost_ticks: 1,
+                                  status_wait: soon }
+                """ + SIGNAL);
+
+        assertThat(problems).extracting(Problem::location).contains("populations.clients.parameters.status_wait");
     }
 
     @Test

@@ -22,6 +22,7 @@ import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteRequestEvent;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
+import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
@@ -41,6 +42,11 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  * it when a trade since has made it too large. A win widens its spread,
  * a loss narrows it, at its learning rate. It does not hedge, reads no
  * market data and acts on no trading phase.
+ *
+ * <p>After its order-entry session comes back it asks the market where
+ * the requests it was answering stand, keeps the quotes reported live,
+ * answers again an invitation still open whose quote is gone, and ends
+ * the rest ({@link RfqRecovery}, T-0131, F-005 R-18).
  */
 public class RfqDealerAgent extends TradingAgent {
 
@@ -71,6 +77,15 @@ public class RfqDealerAgent extends TradingAgent {
     private long endedWithoutOutcome;
     private long quotesRefused;
     private long forgotten;
+    private long statusRequests;
+    private long statusRefused;
+    private long invitationsRecovered;
+    private long invitationsLost;
+    private long quotesRecovered;
+    private long quotesLost;
+
+    /** The recovery after a reconnect of order entry, while one runs. */
+    private @Nullable RfqRecovery recovery;
 
     /**
      * A dealer in several instruments, each with its own settings.
@@ -156,6 +171,36 @@ public class RfqDealerAgent extends TradingAgent {
         return forgotten;
     }
 
+    /** Status requests sent after a reconnect of order entry (T-0131, F-005 R-18). */
+    public final long statusRequests() {
+        return statusRequests;
+    }
+
+    /** Status requests refused: by the market (5, a business reject), or not sent by the connector. */
+    public final long statusRefused() {
+        return statusRefused;
+    }
+
+    /** Invitations taken up after a reconnect: a quote of its, or the invitation, reported open. */
+    public final long invitationsRecovered() {
+        return invitationsRecovered;
+    }
+
+    /** Invitations ended after a reconnect: reported ended, not reported open, or the market would not say. */
+    public final long invitationsLost() {
+        return invitationsLost;
+    }
+
+    /** Live quotes the market reported live after a reconnect, and that it kept. */
+    public final long quotesRecovered() {
+        return quotesRecovered;
+    }
+
+    /** Live quotes the market did not report live after a reconnect. */
+    public final long quotesLost() {
+        return quotesLost;
+    }
+
     /** Invitations held: waiting to be quoted, or quoted and not ended. */
     public final int openResponses() {
         return byRequest.size();
@@ -227,9 +272,14 @@ public class RfqDealerAgent extends TradingAgent {
         final String tag = ctx.reasonTag();
         if (tag.startsWith(QUOTE_TAG_PREFIX)) {
             final Response r = byRequest.get(tag.substring(QUOTE_TAG_PREFIX.length()));
-            if (r != null && r.dueToQuote) {
+            // One the recovery holds is quoted once settled.
+            if (r != null && r.dueToQuote && !isHeld(r)) {
                 quote(r);
             }
+            return;
+        }
+        if (RfqRecovery.STATUS_TAG.equals(tag)) {
+            endRecovery(kernel().currentTime());
             return;
         }
         if (SWEEP_TAG.equals(tag)) {
@@ -246,7 +296,15 @@ public class RfqDealerAgent extends TradingAgent {
     public void onRfq(final RfqEvent e) {
         switch (e) {
             case QuoteRequestEvent q -> onInvitation(q);
-            case QuoteStatusEvent s -> onQuoteStatus(s);
+            case QuoteStatusEvent s -> {
+                final QuoteStatusReqId asked = s.statusRequest();
+                if (asked != null) {
+                    // An answer to a status request goes to the recovery, and to nothing else.
+                    onAnswer(s, asked);
+                } else {
+                    onQuoteStatus(s);
+                }
+            }
             case QuoteResponseEvent a -> onOutcome(a);
             default -> {
                 // Quotes shown and requests refused are a requester's news.
@@ -271,6 +329,14 @@ public class RfqDealerAgent extends TradingAgent {
         if (ref == null) {
             return;
         }
+        final RfqRecovery recovering = recovery;
+        if (recovering != null && recovering.instrumentAskedUnder(ref) >= 0) {
+            statusRefused++;
+            LOG.debug("Agent {}: status request {} refused by the market ({}): {}", id(), ref, e.reason(),
+                    e.text());
+            refusedAsk(recovering, recovering.instrumentAskedUnder(ref));
+            return;
+        }
         final Response byItsQuote = byQuote.get(ref);
         if (byItsQuote != null) {
             refused(byItsQuote, new QuoteId(ref));
@@ -283,24 +349,52 @@ public class RfqDealerAgent extends TradingAgent {
     }
 
     /**
-     * After a drop of either session it cannot know which quotes the
-     * market withdrew while it was away: it withdraws each live one, takes
-     * whatever answer comes, and forgets every invitation.
+     * After its order-entry session comes back it asks where each
+     * invitation it was answering stands, one status request per
+     * instrument, and holds them until the answers settle them (F-005
+     * R-18). A drop of market data alone loses nothing of RFQ's: it does
+     * nothing then, and a recovery running goes on. A drop of order entry
+     * during the wait replaces the running recovery with a new one, which
+     * asks about every invitation open then; the old one's late answers
+     * are ignored.
      */
     @Override
     protected void onReconnected() {
         super.onReconnected();
-        for (final Response r : new ArrayList<>(byRequest.values())) {
-            final Sent live = r.live();
-            if (live != null) {
-                withdrawQuote(r.request, live.quote, r.instrument);
-            }
-            end(r);
+        if (!orderEntryReconnected() || isWindingDown()) {
+            return;
         }
+        final RfqRecovery recovering = new RfqRecovery();
+        for (final Response r : byRequest.values()) {
+            recovering.hold(r.request.value(), r.instrument);
+        }
+        recovery = null;
+        if (recovering.isEmpty()) {
+            return;
+        }
+        recovery = recovering;
+        for (final int instrument : recovering.instruments()) {
+            final QuoteStatusReqId id = requestQuoteStatus(instrument);
+            if (id == null) {
+                statusRefused++;
+                refusedAsk(recovering, instrument);
+            } else {
+                statusRequests++;
+                recovering.asked(id, instrument);
+            }
+        }
+        if (!recovering.askedAny()) {
+            recovery = null;
+            return;
+        }
+        recovering.endsAt(kernel().currentTime() + settings.statusWaitNanos());
+        kernel().scheduleWakeup(settings.statusWaitNanos(), RfqRecovery.STATUS_TAG);
     }
 
     @Override
     public void onStop(final StopContext ctx) {
+        // The stop wins: the recovery is abandoned, and every live quote is withdrawn as at any stop.
+        recovery = null;
         super.onStop(ctx);
         for (final Response r : byRequest.values()) {
             final Sent live = r.live();
@@ -335,12 +429,22 @@ public class RfqDealerAgent extends TradingAgent {
         }
         final Response r = new Response(q.request(), i, requesterSide, quantity, kernel().currentTime());
         byRequest.put(key, r);
+        scheduleQuote(r);
+    }
+
+    /** Draw its response delay and wake to quote then. */
+    private void scheduleQuote(final Response r) {
         final double seconds = -Math.log(1.0 - rng.nextDouble()) * settings.responseTimeNanos() / NANOS_PER_SECOND;
-        kernel().scheduleWakeup(Math.max(1L, (long) (seconds * NANOS_PER_SECOND)), QUOTE_TAG_PREFIX + key);
+        final long delay = Math.max(1L, (long) (seconds * NANOS_PER_SECOND));
+        r.dueToQuote = true;
+        r.quoteAt = kernel().currentTime() + delay;
+        kernel().scheduleWakeup(delay, QUOTE_TAG_PREFIX + r.request.value());
     }
 
     private void quote(final Response r) {
         r.dueToQuote = false;
+        final boolean again = r.reanswer;
+        r.reanswer = false;
         if (wouldBreach(r.instrument, r.side, r.size)) {
             passed++;
             declineRequest(r.request, instrument(r.instrument));
@@ -353,7 +457,12 @@ public class RfqDealerAgent extends TradingAgent {
             end(r);
             return;
         }
-        quoted++;
+        if (again) {
+            // Its answer again after a reconnect, its earlier quote gone: a revision (F-005 R-18).
+            revised++;
+        } else {
+            quoted++;
+        }
         r.add(id, price);
         byQuote.put(id.value(), r);
     }
@@ -361,7 +470,7 @@ public class RfqDealerAgent extends TradingAgent {
     /** At a new observation of the value: revise each live quote it moves far enough, withdraw one now too large. */
     private void reprice(final int instrument) {
         for (final Response r : new ArrayList<>(byRequest.values())) {
-            if (r.instrument != instrument) {
+            if (r.instrument != instrument || isHeld(r)) {
                 continue;
             }
             final Sent live = r.live();
@@ -476,7 +585,7 @@ public class RfqDealerAgent extends TradingAgent {
 
     private void forgetStale(final long now) {
         for (final Response r : new ArrayList<>(byRequest.values())) {
-            if (now - r.invitedAt > settings.requestTimeoutNanos()) {
+            if (!isHeld(r) && now - r.invitedAt > settings.requestTimeoutNanos()) {
                 forgotten++;
                 LOG.warn("Agent {}: invitation {} not ended by the market after {} ms; forgetting it", id(),
                         r.request, settings.requestTimeoutNanos() / 1_000_000L);
@@ -493,6 +602,174 @@ public class RfqDealerAgent extends TradingAgent {
         }
         r.quotes.clear();
         r.dueToQuote = false;
+        final RfqRecovery recovering = recovery;
+        if (recovering != null) {
+            recovering.forget(r.request.value());
+        }
+    }
+
+    // ---- recovery after a reconnect (T-0131, F-005 R-18) ---------------------
+
+    /** Whether the response is one the recovery holds unsettled. */
+    private boolean isHeld(final Response r) {
+        final RfqRecovery recovering = recovery;
+        return recovering != null && recovering.isHeld(r.request.value());
+    }
+
+    /** An answer to a status request: settles what it decides, if it is the current recovery's. */
+    private void onAnswer(final QuoteStatusEvent s, final QuoteStatusReqId asked) {
+        final RfqRecovery recovering = recovery;
+        if (recovering == null) {
+            return;
+        }
+        final int askedIn = recovering.instrumentAskedUnder(asked.value());
+        if (askedIn < 0) {
+            // An answer to a recovery abandoned.
+            return;
+        }
+        if (s.status() == QuoteStatusEvent.Status.REJECTED) {
+            statusRefused++;
+            LOG.debug("Agent {}: status request {} refused: {}", id(), asked, s.text());
+            refusedAsk(recovering, askedIn);
+            return;
+        }
+        final QuoteId quote = s.quote();
+        final Response byItsQuote = quote == null ? null : byQuote.get(quote.value());
+        if (byItsQuote != null) {
+            // About a quote of its own: only a 0 decides, keeping it (1). Any other waits for the end of the wait.
+            if (isHeld(byItsQuote) && s.status() == QuoteStatusEvent.Status.ACCEPTED) {
+                recovering.settle(byItsQuote.request.value());
+                quotesRecovered++;
+                invitationsRecovered++;
+                LOG.debug("Agent {}: quote {} reported live after the reconnect; kept", id(), quote);
+            }
+            return;
+        }
+        final QuoteReqId req = s.request();
+        final Response invitation = req == null ? null : byRequest.get(req.value());
+        if (invitation == null) {
+            if (s.status() == QuoteStatusEvent.Status.QUOTE_NOT_FOUND) {
+                // Nothing of its is open in the instrument.
+                for (final String key : recovering.unsettledIn(askedIn)) {
+                    notReported(recovering, key);
+                }
+            }
+            return;
+        }
+        final String key = invitation.request.value();
+        if (!recovering.isHeld(key)) {
+            // Settled already, or an invitation since the reconnect: not an item.
+            return;
+        }
+        switch (s.status()) {
+            // R-18 case 4: taken up at the end of the wait, unless a quote of its is reported live first.
+            case ACCEPTED -> recovering.noteOpen(key);
+            // Case 2: the requester passed; ended, the invitation counted neither way, a live quote lost.
+            case PASS -> {
+                if (invitation.live() != null) {
+                    quotesLost++;
+                }
+                end(invitation);
+            }
+            // Case 3: the request is over, and its quotes with it.
+            case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> {
+                invitationsLost++;
+                if (invitation.live() != null) {
+                    quotesLost++;
+                }
+                end(invitation);
+            }
+            case QUOTE_NOT_FOUND -> notReported(recovering, key);
+            default -> {
+                // Decides nothing.
+            }
+        }
+    }
+
+    /** The wait is over: what no answer settled is settled as not reported, and the recovery ends. */
+    private void endRecovery(final long now) {
+        final RfqRecovery recovering = recovery;
+        if (recovering == null || now < recovering.endsAt()) {
+            // An earlier recovery's wakeup, or none running.
+            return;
+        }
+        for (final String key : recovering.unsettled()) {
+            notReported(recovering, key);
+        }
+        recovery = null;
+    }
+
+    /**
+     * Not settled by an answer: taken up and answered again if the
+     * invitation was reported open (4), and otherwise ended, its live
+     * quote withdrawn (5); kept, for the next recovery, if the withdrawal
+     * is refused.
+     */
+    private void notReported(final RfqRecovery recovering, final String key) {
+        final Response r = byRequest.get(key);
+        if (r == null) {
+            return;
+        }
+        final Sent live = r.live();
+        if (recovering.reportedOpen(key)) {
+            recovering.settle(key);
+            invitationsRecovered++;
+            if (live != null) {
+                // The venue withdrew it at the disconnect.
+                quotesLost++;
+            }
+            if (r.quotes.isEmpty()) {
+                // Waiting for its first quote at the drop: quoted at its time, or at once if that has passed.
+                if (r.dueToQuote && r.quoteAt <= kernel().currentTime()) {
+                    quote(r);
+                }
+                return;
+            }
+            for (final Sent s : r.quotes) {
+                s.gone = true;
+                s.withdrawn = false;
+            }
+            LOG.debug("Agent {}: invitation {} reported open, its quote not; answering it again", id(), r.request);
+            r.reanswer = true;
+            scheduleQuote(r);
+            return;
+        }
+        if (live != null) {
+            // A quote the venue may still hold must not be hit at a stale price.
+            if (!withdrawQuote(r.request, live.quote, r.instrument)) {
+                // Refused (the session down again, say): kept, its quote still taken as live, and settled here,
+                // so the next recovery asks about it; counted neither way until then.
+                recovering.settle(key);
+                LOG.debug("Agent {}: withdrawal of quote {} refused after the reconnect; keeping invitation {}",
+                        id(), live.quote, r.request);
+                return;
+            }
+            withdrawn++;
+            quotesLost++;
+        }
+        invitationsLost++;
+        LOG.debug("Agent {}: invitation {} not reported open after the reconnect; ending it", id(), r.request);
+        end(r);
+    }
+
+    /** The market will not say: as before T-0131, withdraw its live quote, and end the invitation, lost. */
+    private void refusedAsk(final RfqRecovery recovering, final int instrument) {
+        for (final String key : recovering.unsettledIn(instrument)) {
+            final Response r = byRequest.get(key);
+            if (r == null) {
+                continue;
+            }
+            recovering.forget(key);
+            final Sent live = r.live();
+            invitationsLost++;
+            if (live != null) {
+                quotesLost++;
+                if (withdrawQuote(r.request, live.quote, r.instrument)) {
+                    withdrawn++;
+                }
+            }
+            end(r);
+        }
     }
 
     /** One invitation the dealer is answering. */
@@ -504,6 +781,10 @@ public class RfqDealerAgent extends TradingAgent {
         private final long invitedAt;
         private final List<Sent> quotes = new ArrayList<>(2);
         private boolean dueToQuote = true;
+        /** When it is due to be quoted, in simulated time. */
+        private long quoteAt;
+        /** Due to be quoted again after a reconnect, its earlier quote gone: the quote is a revision. */
+        private boolean reanswer;
         /** The market has refused a quote of this request's: it is not revised again. */
         private boolean revisionsRefused;
 
@@ -520,10 +801,13 @@ public class RfqDealerAgent extends TradingAgent {
             quotes.add(new Sent(quote, price));
         }
 
-        /** The quote it means to be live: the latest neither refused nor withdrawn. */
+        /** The quote it means to be live: the latest neither refused nor withdrawn, nor gone at a reconnect. */
         private @Nullable Sent live() {
             for (int k = quotes.size() - 1; k >= 0; k--) {
                 final Sent s = quotes.get(k);
+                if (s.gone) {
+                    return null;
+                }
                 if (!s.refused && !s.withdrawn) {
                     return s;
                 }
@@ -550,6 +834,8 @@ public class RfqDealerAgent extends TradingAgent {
         private final long price;
         private boolean withdrawn;
         private boolean refused;
+        /** Not reported live after a reconnect: the venue no longer holds it, and nothing is owed for it. */
+        private boolean gone;
 
         private Sent(final QuoteId quoteArg, final long priceArg) {
             this.quote = quoteArg;
@@ -567,9 +853,12 @@ public class RfqDealerAgent extends TradingAgent {
      * @param spreadMultiplierMin the narrowest its spread multiplier goes
      * @param spreadMultiplierMax the widest
      * @param requestTimeoutNanos after how long an invitation the market has not ended is forgotten
+     * @param statusWaitNanos     after a reconnect of order entry, how long it listens to the answers to its
+     *                            status requests before ending what was not reported open (F-005 R-18)
      */
     public record Settings(double sizePremium, double passProbability, long responseTimeNanos, double learningRate,
-                           double spreadMultiplierMin, double spreadMultiplierMax, long requestTimeoutNanos) {
+                           double spreadMultiplierMin, double spreadMultiplierMax, long requestTimeoutNanos,
+                           long statusWaitNanos) {
 
         public Settings {
             if (!(sizePremium >= 0.0) || Double.isInfinite(sizePremium)) {
@@ -587,6 +876,9 @@ public class RfqDealerAgent extends TradingAgent {
             }
             if (responseTimeNanos <= 0L || requestTimeoutNanos <= 0L) {
                 throw new IllegalArgumentException("responseTime and requestTimeout must be positive");
+            }
+            if (statusWaitNanos <= 0L || statusWaitNanos >= requestTimeoutNanos) {
+                throw new IllegalArgumentException("statusWait must be positive and shorter than requestTimeout");
             }
         }
     }

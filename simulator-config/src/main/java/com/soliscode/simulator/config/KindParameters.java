@@ -170,6 +170,8 @@ public sealed interface KindParameters
      * @param quoteWaitNanos      how long after a request it chooses
      * @param quoteGatherNanos    with no quote by then, how long after the first it chooses
      * @param requestTimeoutNanos after how long a request the market has not ended is forgotten
+     * @param statusWaitNanos     after a reconnect of order entry, how long it listens to the answers to its
+     *                            status requests (T-0131, F-005 R-18)
      * @param observationRateHz   observations of the value per simulated second
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
@@ -178,6 +180,7 @@ public sealed interface KindParameters
             long quoteWaitNanos,
             long quoteGatherNanos,
             long requestTimeoutNanos,
+            long statusWaitNanos,
             double observationRateHz,
             Map<String, Requesting> byInstrument) implements KindParameters {
 
@@ -212,6 +215,8 @@ public sealed interface KindParameters
      * @param spreadMultiplierMin the narrowest its spread multiplier goes
      * @param spreadMultiplierMax the widest
      * @param requestTimeoutNanos after how long an invitation the market has not ended is forgotten
+     * @param statusWaitNanos     after a reconnect of order entry, how long it listens to the answers to its
+     *                            status requests (T-0131, F-005 R-18)
      * @param observationRateHz   observations of the value per simulated second
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
@@ -223,6 +228,7 @@ public sealed interface KindParameters
             double spreadMultiplierMin,
             double spreadMultiplierMax,
             long requestTimeoutNanos,
+            long statusWaitNanos,
             double observationRateHz,
             Map<String, Dealing> byInstrument) implements KindParameters {
 

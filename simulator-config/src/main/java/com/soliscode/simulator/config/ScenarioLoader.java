@@ -58,6 +58,7 @@ public final class ScenarioLoader {
     private static final String DEFAULT_QUOTE_WAIT = "3s";
     private static final String DEFAULT_QUOTE_GATHER = "200ms";
     private static final String DEFAULT_RFQ_TIMEOUT = "10m";
+    private static final String DEFAULT_STATUS_WAIT = "5s";
     private static final String DEFAULT_RESPONSE_TIME = "500ms";
     private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
@@ -732,9 +733,28 @@ public final class ScenarioLoader {
                 };
                 final int depth = node.path("market_data").path("depth").asInt(DEFAULT_MARKET_DATA_DEPTH);
                 populations.add(new PopulationSpec(field.getKey(), kind, count, traded, perAgent, resolved,
-                        Math.max(1, depth), phases(node.path("phases"), kind, at + ".phases")));
+                        Math.max(1, depth), phases(node.path("phases"), kind, at + ".phases"),
+                        sessionDrops(node.path("session_drops_per_hour"), at + ".session_drops_per_hour")));
             }
             return populations;
+        }
+
+        /**
+         * The population's {@code session_drops_per_hour} (T-0131, F-008
+         * R-15): 0 when absent. The schema refuses a negative or
+         * non-numeric rate; one that is not finite, as YAML's {@code .inf}
+         * is, is refused here. A rate refused is taken as 0.
+         */
+        private double sessionDrops(final JsonNode node, final String at) {
+            if (!node.isNumber()) {
+                return 0.0;
+            }
+            final double rate = node.asDouble();
+            if (!Double.isFinite(rate)) {
+                problem(at, "'" + node.asText() + "' is not a number of drops an hour; write e.g. 0.002");
+                return 0.0;
+            }
+            return Math.max(0.0, rate);
         }
 
         /**
@@ -1024,6 +1044,7 @@ public final class ScenarioLoader {
             if (timeout <= wait) {
                 problem(in + ".request_timeout", "must be longer than quote_wait");
             }
+            final long statusWait = statusWait(p, in, timeout);
             final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
@@ -1031,7 +1052,7 @@ public final class ScenarioLoader {
                         sizing.get(id).maxPosition(), cost.get(id), noise.get(id)));
             }
             return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
-                    positive(signal.path("observation_rate_hz"), 1.0), each);
+                    statusWait, positive(signal.path("observation_rate_hz"), 1.0), each);
         }
 
         /** {@code RfqDealerAgent}'s settings (T-0087, F-005 R-17). */
@@ -1095,6 +1116,8 @@ public final class ScenarioLoader {
             if (!(max >= 1.0)) {
                 problem(in + ".spread_multiplier_max", "must be at least 1, was " + max);
             }
+            final long timeout = duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT);
+            final long statusWait = statusWait(p, in, timeout);
             final Map<String, KindParameters.RfqDealer.Dealing> each = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
@@ -1105,7 +1128,7 @@ public final class ScenarioLoader {
             return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0),
                     p.path("pass_probability").asDouble(0.0), duration(p, in, "response_time", DEFAULT_RESPONSE_TIME),
                     p.path("learning_rate").asDouble(0.0), min > 0.0 && min <= 1.0 ? min : 1.0,
-                    max >= 1.0 ? max : 1.0, duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT),
+                    max >= 1.0 ? max : 1.0, timeout, statusWait,
                     positive(signal.path("observation_rate_hz"), 1.0), each);
         }
 
@@ -1128,6 +1151,15 @@ public final class ScenarioLoader {
                 problem(signalAt, "needs sigma_n or sigma_n_bps");
             }
             return noise;
+        }
+
+        /** {@code status_wait} (T-0131, F-005 R-18): shorter than {@code request_timeout}. */
+        private long statusWait(final JsonNode p, final String in, final long requestTimeout) {
+            final long statusWait = duration(p, in, "status_wait", DEFAULT_STATUS_WAIT);
+            if (statusWait >= requestTimeout) {
+                problem(in + ".status_wait", "must be shorter than request_timeout");
+            }
+            return statusWait;
         }
 
         /** A duration parameter, its default when absent; one that is not a duration is a problem. */
