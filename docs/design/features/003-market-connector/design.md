@@ -184,18 +184,27 @@ Session-state callbacks (`onSessionConnected`, `onSessionDisconnected`, `onSessi
 
 ### State machine
 
-```java
-private final AtomicReference<MarketConnectorState> state =
-        new AtomicReference<>(MarketConnectorState.NEW);
+The state is an `AtomicReference<MarketConnectorState>`, read without a lock. It is changed only under `stateLock`, a leaf lock (T-0131). The change, the `SessionStateEvent` that tells the agent, and, on a `READY`, the `orderEntryReconnected` it carries (R-25) happen in one step, and the reconnector is told in the same step (see "Reconnect"). Three threads change it for one connector. Its library's poll thread reports a session down, the market data that confirms a restored subscription, the market's reject of one, and the answer to the check of order entry. The timer thread (`simulator-artio-timer`) reports a session up during a reconnect, and a restored subscription that fails. The thread making the connector reports its sessions up at first, and the thread calling `disconnect()` decides once itself (below). Both of a connector's sessions are on one library (see "Thread model"). The state is changed in two ways (Built, T-0132):
 
-private void transition(MarketConnectorState target) {
-    final MarketConnectorState previous = state.getAndSet(target);
-    if (previous != target) {
-        kernel.enqueue(agentId,
-                new SessionStateEvent(kernel.currentTime(), target.name()));
-    }
-}
-```
+- **Explicit changes.** `connect()` (`CONNECTING`) and `disconnect()` (`STOPPING`) set the state, enqueue the event, end any reconnect cycle, and then raise `decisionVersion`, an `AtomicLong`, all under the lock. `onFailure` and `abandon()` (`FAILED`) set the state and raise it too. `disconnect()` then logs the sessions out. If neither is still connected, no report of their closing will come, so it recomputes itself, and a connector whose sessions were already down is `STOPPED` at once.
+- **Decisions.** `recomputeAggregateState()` takes the next number of `decisionVersion` first. Then, outside `stateLock`, it reads its inputs: whether each session is up, whether a restored subscription is pending, and whether the check of order entry is awaited. Reading a session takes its library's lock. It then takes `stateLock` and commits only if `decisionVersion` still holds its number. Otherwise a later decision or an explicit change has started since, and this decision is dropped: nothing changes, nothing is enqueued, and the reconnector is not told. A decision that commits maps its inputs to a target from the state as it is under the lock:
+  - a terminal state (`STOPPED`, `FAILED`) stays as it is;
+  - `STOPPING` becomes `STOPPED` once neither session is logged on, and otherwise stays;
+  - every session logged on, no restored subscription pending and no check awaited gives `READY`;
+  - anything else gives `CONNECTING` from `NEW` or `CONNECTING`, and `DEGRADED` otherwise.
+
+  The status requests owed after a reconnect (R-22) are sent after the lock is released, by a decision that committed `READY`.
+- **A session's report** raises `decisionVersion` as its first step, before it changes any input. The poll thread's report of a drop records `orderEntryDownSinceReady` and discards the check and the pending subscriptions before its own decision. A decision that took its number before the report and committed in between could otherwise take that flag on a `READY` decided from the session up.
+
+Why this is enough: whatever changes what a decision reads is followed by a decision on the same thread, which takes a higher number.
+- A session counts as up only if it has been reported up and Artio still has it logged on (`orderEntryReported` and `marketDataReported`, both volatile). A report of a drop clears its role's flag at once, after raising the number. A report of a logon sets it last, after it has started the check of order entry and restored the subscriptions. In shared mode the one session's report sets or clears both. Artio's own flag goes down before a drop is reported, and a decision reading it then decides as if the drop had come just after it. But Artio's flag goes up before a logon is reported: during a reconnect's wait for the market's resend, and before the report starts the check. Reading it alone, a decision there could report `READY` before the check, or before the subscriptions were restored. The code reviewer found this case in T-0132's review.
+- The pending subscriptions and the check change on the threads that then recompute. The one exception was a subscription that cannot be sent again, which asks for the market-data session to be disconnected. Until T-0132 it also cleared the pending subscriptions at once, so a decision on another thread could see the session still up with nothing restored pending, and report `READY` before the drop. Now they are cleared at once only if the session is no longer connected, when no decision can read it up. Otherwise they are left for the drop's report, which clears them as any drop does. Until then the restored subscription still pending holds the connector `DEGRADED`. Its send threw before it armed its check, so the check is armed then: if the disconnect is never taken (Artio's `requestDisconnect` may be back-pressured too) and the session stays up, the check sends it again or fails it, and the connector is not held `DEGRADED` for good.
+
+A decision dropped for a later one leaves the state to a decision that read at least as late. The decision that started last is never dropped, unless an explicit change overtakes it, and the explicit change's own work covers that case. So the state settles on what the sessions last were. The target is mapped from the state under the lock, so a decision never acts on a state another commit has just replaced. An explicit change sets the state before it raises the number, so a decision that takes its number after the change reads the new state, and one that took it before is dropped.
+
+Holding `stateLock` across the reading was not done. Reading a session takes its library's lock, and the poll thread holds that lock when it takes `stateLock`, so that would be a cycle. Moving every decision onto one thread was not done either. A poll thread reports `READY` on the event that makes it so (the confirming market data, the check's answer) before the caller enqueues that event (R-10, "Pending subscriptions"), and moving the decision would put a thread hop between them.
+
+Until T-0132 the decision was not covered. The case found: a restored subscription failing on the timer thread read both sessions up just before order entry dropped on its poll thread. The drop's decision left the connector `DEGRADED` and started a reconnect, and the timer's then reported `READY` and ended it. The connector stayed `READY` with order entry down, and the agent was not told of the reconnect when it came.
 
 Transition triggers:
 - `connect()` called: `NEW` → `CONNECTING`
@@ -271,7 +280,9 @@ Shutdown follows the same rule: `close()` signals every poll loop, waits for eac
 `ArtioSessionSenderLockingTest` checks that each session call is made with the lock it was given held, and fails the build if any class other than `ArtioSessionSender` and `ArtioConnectorBootstrap` calls `trySend` or `FixLibrary.poll`. `ConcurrentSendStressTest` (integration) drives two submitting threads against the poll thread through real sessions, on a runtime of one library so that all three share it.
 
 Connector state:
-- `state`: `AtomicReference<MarketConnectorState>` — read by both the drain and poll threads.
+- `state`: `AtomicReference<MarketConnectorState>`. It is read without a lock by the drain thread, the poll threads and the timer thread. It is changed only under `stateLock`, by an explicit change or by a decision that is still current (see "State machine").
+- `stateLock`: a leaf lock (T-0131). It may be taken while a library's lock is held, never the other way round. While it is held, nothing is sent and no library is reached. The only other locks taken under it are the mailbox's own and, through the `Reconnector`, the timer's queue: `ReconnectScheduler.scheduleIn` only queues the task, and never runs it on the calling thread.
+- `decisionVersion`: an `AtomicLong`. A decision takes its next number before it reads anything, and commits only while that number is still the latest. A session's report raises it first, and an explicit change raises it after setting the state (T-0132).
 - `clOrdSequence`: `AtomicLong` — incremented by the drain thread only.
 - `orderEntrySession` / `marketDataSession`: `SessionSender` references set at construction, never reassigned.
 
@@ -295,11 +306,17 @@ If a re-send is refused or throws, the session itself is suspect: the connector 
 - **The attempt** walks the connector's session links (role, sender, CompID, endpoint). For each link whose session is not logged on it calls `FixLibrary.initiate` again, waits for the logon, points the link's `ArtioSessionSender` at the new `Session` (`rebind`), restores the session-id route for inbound dispatch, and reports the session up. A logon that fails or times out throws, which `Reconnector` counts as a failed attempt.
 - **The failure callback** moves the connector to `FAILED`.
 
-The trigger is the existing state machine: Artio's `onDisconnect` callback reports the session down, the aggregate state goes `READY → DEGRADED`, and that transition starts the reconnector. Reporting the session up returns the state to `READY`, which stops it. Reconnect work re-initiates a session on the library it belonged to, and obeys that library's lock like every other use of Artio, and is abandoned once shutdown has been requested.
+The trigger is the state machine. Artio's `onDisconnect` callback reports the session down, and the decision that follows, `DEGRADED` with a session down, starts the reconnector. Reporting the session up leads to a decision with every session up, which stops it. Reconnect work re-initiates a session on the library it belonged to, and obeys that library's lock like every other use of Artio, and is abandoned once shutdown has been requested.
 
 **Restoring subscriptions.** `ArtioMarketConnector` keeps every subscription that is in effect or being established in `activeSubscriptions`. `onSessionStateChange` sets a flag when a session that carries market data goes down — the market-data session in split mode, the one session in shared mode — and discards whatever was pending on it. When a session is next reported up and the market-data session is logged on, the connector sends every remembered subscription again as a pending subscription marked `restored` (see "Pending subscriptions"). The aggregate state is `READY` only when both sessions are logged on and no restored subscription is pending, so the `READY` event reaches the agent only once its market data is back.
 
-The reconnector is told about sessions, not states: `sessionRecovered` when every session is logged on, `sessionDropped` on the `READY → DEGRADED` transition or on a drop while already `DEGRADED`. A connector waiting for a restored subscription is `DEGRADED` with nothing left to reconnect, and should not be using up reconnect attempts.
+The reconnector is told under `stateLock`, in the step that changes the state (T-0132). Both calls are idempotent, and both only change the reconnector's atomics and queue its next attempt, so they are safe under the lock.
+- **A committed decision.** `sessionDropped` if its target is `DEGRADED` and it read a session down; `sessionRecovered` at any other target, including `STOPPING` and `STOPPED`. A dropped decision tells it nothing, and neither does one that found the state terminal.
+- **An explicit change.** `connect()` and `disconnect()` call `sessionRecovered`, so a cycle running when the agent disconnects starts no further attempt (R-10). An attempt already under way on the timer thread is not stopped: it may still log a session on, and the logout timeout closes that session, as it does any session still connected after `disconnect()`. `onFailure` comes from the reconnector giving up, and `abandon()` from a connector never handed out; neither calls it.
+
+So a cycle runs while the connector is `DEGRADED` with a session down. A connector waiting for a restored subscription, or for the answer to its check, is `DEGRADED` with nothing left to reconnect, and does not use up reconnect attempts. A connector still `CONNECTING` starts no cycle, as before. A drop whose session is back before the decision reads it (`READY` to `DEGRADED` with both sessions up, waiting for the check) starts none either.
+
+Until T-0132 the calls were made after the lock, each from what its own thread had read: `sessionRecovered` when every session was logged on, and `sessionDropped` on the `READY → DEGRADED` transition or on a drop while already `DEGRADED`. A stale `sessionRecovered` could follow a drop's `sessionDropped` and end a cycle that was still needed. A cycle running at `disconnect()` went on.
 
 Each scheduled attempt carries the number of the drop-and-recover cycle it belongs to, so a task left over from a cycle that has already recovered does nothing if it fires during a later one.
 

@@ -256,6 +256,8 @@ final class ArtioMarketConnectorResubscribeTest {
         final ArtioMarketConnector c = new ArtioMarketConnector(
                 AGENT, new FakeKernelHandle(1_000L), mailbox, oe, recordingMd);
         c.connect();
+        // Both reported up, as the bootstrap does: a session counts up only once reported (T-0132).
+        c.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
         c.onSessionStateChange(SessionRole.MARKET_DATA, true);
         final int readyBeforeDrop = readyEvents();
         c.subscribe(AAPL);

@@ -20,6 +20,7 @@ final class StubSessionSender implements SessionSender {
     private int disconnectRequests;
     private int logoutRequests;
     private boolean connected;
+    private boolean ignoresDisconnect;
 
     StubSessionSender(final String compIdArg) {
         this.compId = compIdArg;
@@ -58,6 +59,9 @@ final class StubSessionSender implements SessionSender {
     @Override
     public void requestDisconnect() {
         disconnectRequests++;
+        if (ignoresDisconnect) {
+            return;
+        }
         loggedOn = false;
         connected = false;
     }
@@ -76,6 +80,11 @@ final class StubSessionSender implements SessionSender {
     /** Make every subsequent {@link #send} throw, as a failing transport would. */
     void setSendFailure(final RuntimeException failure) {
         this.sendFailure = failure;
+    }
+
+    /** Make {@link #requestDisconnect} count the request and leave the session up, as one not written would. */
+    void setIgnoresDisconnect(final boolean ignoresDisconnectArg) {
+        this.ignoresDisconnect = ignoresDisconnectArg;
     }
 
     void setAccepts(final boolean acceptsArg) {

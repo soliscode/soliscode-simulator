@@ -12,9 +12,13 @@ package com.soliscode.simulator.connector;
 public interface ReconnectScheduler {
 
     /**
-     * Execute {@code task} after {@code delayNanos} of simulated time
-     * has elapsed. Implementations must respect the underlying clock
-     * (wall-clock or simulated-time, per ADR-001).
+     * Execute {@code task} after {@code delayNanos} has elapsed, on the
+     * implementation's clock: wall-clock time in production, since a
+     * dropped session is a real-time event (F-003 R-10).
+     *
+     * <p>Only queues the task: it never runs it on the calling thread, and
+     * takes no lock of a connector or a library. The {@link Reconnector}
+     * calls this under the connector's state lock (T-0132).
      */
     void scheduleIn(long delayNanos, Runnable task);
 }

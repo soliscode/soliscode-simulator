@@ -33,8 +33,10 @@ import org.slf4j.LoggerFactory;
  *       and stops. {@code maxAttempts == 0} means unlimited.</li>
  * </ul>
  *
- * <p>Thread model: methods are intended to be called from the connector's
- * inbound-dispatch thread (state-change observers); {@link
+ * <p>Thread model: {@link #sessionDropped} and {@link #sessionRecovered}
+ * are called by the connector under its state lock, from whichever thread
+ * changed the state (T-0132), so they only change atomics and queue the
+ * next attempt; {@link
  * ReconnectScheduler} fires the scheduled task on whichever thread the
  * underlying scheduler dispatches on. State writes happen under an
  * {@link AtomicBoolean} guard for the same reason {@code AgentKernel}
