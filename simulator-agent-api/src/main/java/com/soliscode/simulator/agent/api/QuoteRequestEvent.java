@@ -11,6 +11,11 @@ import org.jspecify.annotations.Nullable;
  * id (T-0087). A dealer answers by {@link MarketConnector#sendQuote}
  * naming {@link #request()}, or declines it.
  *
+ * <p>An invitation of several lines (a {@code NoRelatedSym} entry each)
+ * is delivered as one event a line, in order, each under the message's
+ * {@code QuoteReqID}; {@link #list()} ties a list's lines together when
+ * the market sends the whole list in one message (T-0119, F-003 R-26).
+ *
  * @param deliveredAt simulated time the event was enqueued
  * @param request     the market's id of the request
  * @param instrument  the instrument's symbol
@@ -18,6 +23,8 @@ import org.jspecify.annotations.Nullable;
  * @param quantity    the size asked for; 0 where the market hides it
  * @param tradeable   whether firm quotes are asked for ({@code QuoteType} absent or 1)
  * @param expireTime  when quoting closes, on the market's clock; null if not sent
+ * @param list        the list the line is on: the {@code QuoteReqID} of a message of two entries or more; null
+ *                    for an invitation of one entry ({@code RFQReqID}, 644, is not read: F-003 R-26)
  */
 public record QuoteRequestEvent(
         long deliveredAt,
@@ -26,7 +33,8 @@ public record QuoteRequestEvent(
         @Nullable Side side,
         long quantity,
         boolean tradeable,
-        @Nullable Instant expireTime
+        @Nullable Instant expireTime,
+        @Nullable String list
 ) implements RfqEvent {
 
     public QuoteRequestEvent {
@@ -35,5 +43,12 @@ public record QuoteRequestEvent(
         if (quantity < 0) {
             throw new IllegalArgumentException("quantity must not be negative, was: " + quantity);
         }
+    }
+
+    /** An invitation that is no list's line (T-0087's fields). */
+    public QuoteRequestEvent(final long deliveredAtArg, final QuoteReqId requestArg, final String instrumentArg,
+                             final @Nullable Side sideArg, final long quantityArg, final boolean tradeableArg,
+                             final @Nullable Instant expireTimeArg) {
+        this(deliveredAtArg, requestArg, instrumentArg, sideArg, quantityArg, tradeableArg, expireTimeArg, null);
     }
 }

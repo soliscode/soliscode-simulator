@@ -1,11 +1,13 @@
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 
+import org.agrona.collections.IntArrayList;
 import org.agrona.collections.Object2IntHashMap;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -27,6 +29,7 @@ import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
 import com.soliscode.simulator.agent.api.StopContext;
@@ -60,9 +63,11 @@ public class RfqRequesterAgent extends TradingAgent {
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
     private static final long NONE = Long.MIN_VALUE;
     private static final int MISSING = -1;
+    private static final char KEY_SEPARATOR = '\u0000';
 
     private final Random rng;
     private final Timing timing;
+    private final Lists lists;
     private final Parameters[] parameters;
     private final ValueEstimates values;
 
@@ -75,7 +80,13 @@ public class RfqRequesterAgent extends TradingAgent {
     private final @Nullable ClOrdId[] acceptance;
     private final @Nullable QuoteId[] accepted;
     private final List<List<Shown>> shown;
-    private final Object2IntHashMap<String> byRequest = new Object2IntHashMap<>(MISSING);
+    /** Whether the instrument's request is a list's line (T-0119, F-005 R-19). */
+    private final boolean[] inList;
+    /** The instruments each request holds: one for a single request, a list's lines for a list. */
+    private final Map<String, IntArrayList> byRequest = new HashMap<>();
+    /** A line's own QuoteID, from its acknowledgement, by which a report without its instrument may name it. */
+    private final @Nullable String[] lineQuote;
+    private final Object2IntHashMap<String> byLineQuote = new Object2IntHashMap<>(MISSING);
     private final Object2IntHashMap<String> byQuote = new Object2IntHashMap<>(MISSING);
     private final Object2IntHashMap<String> byAcceptance = new Object2IntHashMap<>(MISSING);
 
@@ -94,6 +105,17 @@ public class RfqRequesterAgent extends TradingAgent {
     private long statusRefused;
     private long requestsRecovered;
     private long requestsLost;
+    private long listsSent;
+    private long listLinesSent;
+    private long listLinesRefused;
+    private long listLinesQuoted;
+    private long listQuotesShown;
+    private long listAcceptancesSent;
+    private long listLinesTraded;
+    private long listAcceptancesRefused;
+    private long listLinesPassed;
+    private long listLinesEndedByMarket;
+    private long listLinesForgotten;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -110,9 +132,28 @@ public class RfqRequesterAgent extends TradingAgent {
                              final Random rngArg,
                              final Timing timingArg,
                              final Map<String, Parameters> parametersByInstrument) {
+        this(idArg, connectorArg, instrumentsArg, rngArg, timingArg, Lists.NONE, parametersByInstrument);
+    }
+
+    /**
+     * A requester that sends some of its requests as lists (T-0119, F-005 R-19).
+     *
+     * @param listsArg how many of its requests are lists, and their shape; {@link Lists#NONE} for none
+     */
+    public RfqRequesterAgent(final AgentId idArg,
+                             final MarketConnector connectorArg,
+                             final List<String> instrumentsArg,
+                             final Random rngArg,
+                             final Timing timingArg,
+                             final Lists listsArg,
+                             final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg);
         this.rng = Objects.requireNonNull(rngArg, "rng");
         this.timing = Objects.requireNonNull(timingArg, "timing");
+        this.lists = Objects.requireNonNull(listsArg, "lists");
+        if (lists.share() > 0.0 && lists.quoteWaitNanos() >= timing.requestTimeoutNanos()) {
+            throw new IllegalArgumentException("a list's quoteWait must be shorter than requestTimeout");
+        }
         this.parameters = perInstrument("RfqRequesterAgent", instrumentsArg, parametersByInstrument)
                 .toArray(Parameters[]::new);
         final int n = parameters.length;
@@ -129,6 +170,8 @@ public class RfqRequesterAgent extends TradingAgent {
         this.acceptance = new ClOrdId[n];
         this.accepted = new QuoteId[n];
         this.shown = new ArrayList<>(n);
+        this.inList = new boolean[n];
+        this.lineQuote = new String[n];
         for (int i = 0; i < n; i++) {
             shown.add(new ArrayList<>());
             chooseAt[i] = NONE;
@@ -212,6 +255,61 @@ public class RfqRequesterAgent extends TradingAgent {
         return requestsLost;
     }
 
+    /** Lists sent (T-0119). */
+    public final long listsSent() {
+        return listsSent;
+    }
+
+    /** Lines sent on its lists. Its single requests' counts above count no line. */
+    public final long listLinesSent() {
+        return listLinesSent;
+    }
+
+    /** Lines the market refused. */
+    public final long listLinesRefused() {
+        return listLinesRefused;
+    }
+
+    /** Lines shown at least one quote. */
+    public final long listLinesQuoted() {
+        return listLinesQuoted;
+    }
+
+    /** Quotes shown, over every line. */
+    public final long listQuotesShown() {
+        return listQuotesShown;
+    }
+
+    /** Acceptances sent on lines. */
+    public final long listAcceptancesSent() {
+        return listAcceptancesSent;
+    }
+
+    /** Lines that traded. */
+    public final long listLinesTraded() {
+        return listLinesTraded;
+    }
+
+    /** Acceptances on lines the market refused. */
+    public final long listAcceptancesRefused() {
+        return listAcceptancesRefused;
+    }
+
+    /** Lines it passed on. */
+    public final long listLinesPassed() {
+        return listLinesPassed;
+    }
+
+    /** Lines the market ended without a trade. */
+    public final long listLinesEndedByMarket() {
+        return listLinesEndedByMarket;
+    }
+
+    /** Lines forgotten after the timeout. */
+    public final long listLinesForgotten() {
+        return listLinesForgotten;
+    }
+
     /** Whether a request of its own is open in the instrument. */
     public final boolean hasOpenRequest(final int instrument) {
         return request[instrument] != null;
@@ -286,10 +384,23 @@ public class RfqRequesterAgent extends TradingAgent {
                 }
             }
             case QuoteRequestRejectEvent r -> {
-                final int i = byRequest.getValue(r.request().value());
-                if (i != MISSING) {
-                    requestsRefused++;
-                    LOG.debug("Agent {}: request {} refused ({}): {}", id(), r.request(), r.reason(), r.text());
+                // The lines it names, or, naming none, every line the request holds (T-0119, F-005 R-19).
+                final IntArrayList refused = r.instruments().isEmpty() ? slots(r.request()) : new IntArrayList();
+                for (final String instrument : r.instruments()) {
+                    final int i = slot(r.request(), instrument);
+                    if (i != MISSING) {
+                        refused.addInt(i);
+                    }
+                }
+                for (int k = 0; k < refused.size(); k++) {
+                    final int i = refused.getInt(k);
+                    if (inList[i]) {
+                        listLinesRefused++;
+                    } else {
+                        requestsRefused++;
+                    }
+                    LOG.debug("Agent {}: request {} in {} refused ({}): {}", id(), r.request(), instrument(i),
+                            r.reason(), r.text());
                     end(i);
                 }
             }
@@ -309,11 +420,17 @@ public class RfqRequesterAgent extends TradingAgent {
                              final ClOrdId clOrdId) {
         int i = byAcceptance.getValue(clOrdId.value());
         if (i == MISSING) {
-            // A venue that executes the best quote itself fills under the request's id.
-            i = byRequest.getValue(clOrdId.value());
+            // A venue that executes the best quote itself fills under the request's id, a list's in the line's
+            // instrument.
+            final QuoteReqId held = request[instrument];
+            i = held != null && held.value().equals(clOrdId.value()) ? instrument : MISSING;
         }
         if (i != MISSING) {
-            traded++;
+            if (inList[i]) {
+                listLinesTraded++;
+            } else {
+                traded++;
+            }
             end(i);
         }
     }
@@ -328,7 +445,11 @@ public class RfqRequesterAgent extends TradingAgent {
         if (i == MISSING) {
             return;
         }
-        acceptancesRefused++;
+        if (inList[i]) {
+            listAcceptancesRefused++;
+        } else {
+            acceptancesRefused++;
+        }
         LOG.debug("Agent {}: acceptance {} refused: {}", id(), e.clOrdId(), e.text());
         final QuoteId refused = accepted[i];
         if (refused != null) {
@@ -352,13 +473,15 @@ public class RfqRequesterAgent extends TradingAgent {
             refusedAsk(r, r.instrumentAskedUnder(ref));
             return;
         }
-        int i = byRequest.getValue(ref);
-        if (i == MISSING) {
-            i = byAcceptance.getValue(ref);
+        // A request's id names every line it holds; an acceptance's, its one line.
+        final IntArrayList named = slots(new QuoteReqId(ref));
+        final int accepting = byAcceptance.getValue(ref);
+        if (named.isEmpty() && accepting != MISSING) {
+            named.addInt(accepting);
         }
-        if (i != MISSING) {
+        for (int k = 0; k < named.size(); k++) {
             LOG.debug("Agent {}: {} refused by the market ({}): {}", id(), ref, e.reason(), e.text());
-            end(i);
+            end(named.getInt(k));
         }
     }
 
@@ -381,7 +504,7 @@ public class RfqRequesterAgent extends TradingAgent {
         for (int i = 0; i < instrumentCount(); i++) {
             final QuoteReqId id = request[i];
             if (id != null) {
-                r.hold(id.value(), i);
+                r.hold(itemKey(i), i);
             }
         }
         recovery = null;
@@ -417,7 +540,7 @@ public class RfqRequesterAgent extends TradingAgent {
             if (request[i] != null && acceptance[i] == null) {
                 final QuoteId quote = quoteToPass(i);
                 if (quote != null && passQuote(quote, i)) {
-                    passed++;
+                    countPassed(i);
                 }
             }
         }
@@ -445,6 +568,13 @@ public class RfqRequesterAgent extends TradingAgent {
         if (free == 0) {
             return;
         }
+        // No draw for a list unless the agent sends them, so a scenario without lists draws as before.
+        if (lists.share() > 0.0 && rng.nextDouble() < lists.share()) {
+            final int length = lists.linesMin() + rng.nextInt(lists.linesMax() - lists.linesMin() + 1);
+            if (free >= 2 && sendList(now, Math.min(length, free), free)) {
+                return;
+            }
+        }
         int pick = rng.nextInt(free);
         int instrument = -1;
         for (int i = 0; i < n; i++) {
@@ -466,13 +596,118 @@ public class RfqRequesterAgent extends TradingAgent {
             return;
         }
         requestsSent++;
+        open(instrument, id, want, p.orderSize(), now, timing.quoteWaitNanos(), false);
+        kernel().scheduleWakeup(timing.quoteWaitNanos(), CHOOSE_TAG);
+    }
+
+    /**
+     * A list of {@code length} lines from the {@code free} instruments, each
+     * on a side within its limit (T-0119, F-005 R-19). A list left with one
+     * line is not sent here: the caller sends a single request.
+     *
+     * @return whether it sent a list, or found the list left with no line, so that nothing else is to be sent
+     */
+    private boolean sendList(final long now, final int length, final int free) {
+        // The free instruments, then a partial Fisher-Yates shuffle for the list's.
+        final int[] candidates = new int[free];
+        int c = 0;
+        for (int i = 0; i < instrumentCount(); i++) {
+            if (request[i] == null && values.observations(i) > 0L) {
+                candidates[c++] = i;
+            }
+        }
+        final List<RfqRequest> lines = new ArrayList<>(length);
+        final IntArrayList picked = new IntArrayList();
+        final List<Side> sides = new ArrayList<>(length);
+        for (int k = 0; k < length; k++) {
+            final int j = k + rng.nextInt(free - k);
+            final int instrument = candidates[j];
+            candidates[j] = candidates[k];
+            candidates[k] = instrument;
+            final long quantity = parameters[instrument].listOrderSize();
+            Side want = rng.nextBoolean() ? Side.BUY : Side.SELL;
+            if (!within(instrument, want, quantity)) {
+                want = want == Side.BUY ? Side.SELL : Side.BUY;
+                if (!within(instrument, want, quantity)) {
+                    continue;
+                }
+            }
+            lines.add(new RfqRequest(instrument(instrument), want, quantity));
+            picked.addInt(instrument);
+            sides.add(want);
+        }
+        if (lines.size() < 2) {
+            // One line is sent as a single request by the caller; none sends nothing.
+            return lines.isEmpty();
+        }
+        final QuoteReqId id = requestQuoteList(lines);
+        if (id == null) {
+            return true;
+        }
+        listsSent++;
+        for (int k = 0; k < picked.size(); k++) {
+            listLinesSent++;
+            open(picked.getInt(k), id, sides.get(k), lines.get(k).quantity(), now, lists.quoteWaitNanos(), true);
+        }
+        kernel().scheduleWakeup(lists.quoteWaitNanos(), CHOOSE_TAG);
+        return true;
+    }
+
+    /** A request, or a list's line, open in the instrument from now. */
+    private void open(final int instrument, final QuoteReqId id, final Side want, final long quantity, final long now,
+                      final long waitNanos, final boolean line) {
         request[instrument] = id;
         side[instrument] = want;
-        size[instrument] = p.orderSize();
+        size[instrument] = quantity;
         sentAt[instrument] = now;
-        chooseAt[instrument] = now + timing.quoteWaitNanos();
-        byRequest.put(id.value(), instrument);
-        kernel().scheduleWakeup(timing.quoteWaitNanos(), CHOOSE_TAG);
+        chooseAt[instrument] = now + waitNanos;
+        inList[instrument] = line;
+        byRequest.computeIfAbsent(id.value(), k -> new IntArrayList()).addInt(instrument);
+    }
+
+    /**
+     * The slot an event under {@code id} is about: a single request's one
+     * slot, whatever instrument it names, as before lists; a list's line by
+     * its instrument; else {@link #MISSING}.
+     */
+    private int slot(final QuoteReqId id, final @Nullable String instrument) {
+        final IntArrayList held = byRequest.get(id.value());
+        if (held != null && held.size() == 1 && !inList[held.getInt(0)]) {
+            return held.getInt(0);
+        }
+        if (instrument == null) {
+            // A list's lines are each named.
+            return MISSING;
+        }
+        final int i = indexOf(instrument);
+        final QuoteReqId there = i < 0 ? null : request[i];
+        return there != null && there.equals(id) ? i : MISSING;
+    }
+
+    /** Every slot the request holds: its one, or a list's lines; a copy, as ending them changes the map. */
+    private IntArrayList slots(final QuoteReqId id) {
+        final IntArrayList held = byRequest.get(id.value());
+        final IntArrayList copy = new IntArrayList();
+        if (held != null) {
+            copy.addAll(held);
+        }
+        return copy;
+    }
+
+    private void countPassed(final int i) {
+        if (inList[i]) {
+            listLinesPassed++;
+        } else {
+            passed++;
+        }
+    }
+
+    private void countEndedByMarket(final int i) {
+        if (inList[i]) {
+            listLinesEndedByMarket++;
+        } else {
+            endedByMarket++;
+        }
     }
 
     private boolean within(final int instrument, final Side s, final long quantity) {
@@ -481,7 +716,7 @@ public class RfqRequesterAgent extends TradingAgent {
     }
 
     private void onQuote(final QuoteEvent q) {
-        final int i = byRequest.getValue(q.request().value());
+        final int i = slot(q.request(), q.instrument());
         if (i == MISSING || !q.tradeable()) {
             return;
         }
@@ -491,10 +726,18 @@ public class RfqRequesterAgent extends TradingAgent {
         }
         final List<Shown> quotes = shown.get(i);
         if (quotes.isEmpty()) {
-            requestsQuoted++;
+            if (inList[i]) {
+                listLinesQuoted++;
+            } else {
+                requestsQuoted++;
+            }
         }
         quotes.add(new Shown(q.quote(), price));
-        quotesShown++;
+        if (inList[i]) {
+            listQuotesShown++;
+        } else {
+            quotesShown++;
+        }
         byQuote.put(q.quote().value(), i);
         if (chooseAt[i] == NONE && acceptance[i] == null) {
             // Its wait had passed with nothing to choose from: gather what comes with this one, then choose.
@@ -514,14 +757,42 @@ public class RfqRequesterAgent extends TradingAgent {
             }
             return;
         }
-        final QuoteReqId req = s.request();
-        final int i = req == null ? MISSING : byRequest.getValue(req.value());
-        if (i == MISSING) {
+        final int byItsLine = quote == null ? MISSING : byLineQuote.getValue(quote.value());
+        if (byItsLine != MISSING) {
+            // A report under a line's own QuoteID, with or without its instrument (T-0119).
+            endedByTheMarket(byItsLine, s.status());
             return;
         }
-        switch (s.status()) {
+        final QuoteReqId req = s.request();
+        if (req == null) {
+            return;
+        }
+        // About a line, by its instrument; naming none, about every line the request holds (T-0119).
+        final IntArrayList about = new IntArrayList();
+        if (s.instrument() == null) {
+            about.addAll(slots(req));
+        } else {
+            final int i = slot(req, s.instrument());
+            if (i != MISSING) {
+                about.addInt(i);
+            }
+        }
+        for (int k = 0; k < about.size(); k++) {
+            final int i = about.getInt(k);
+            if (quote != null && s.status() == QuoteStatusEvent.Status.ACCEPTED && s.instrument() != null
+                    && inList[i] && lineQuote[i] == null) {
+                // A line's acknowledgement: keep its own QuoteID.
+                lineQuote[i] = quote.value();
+                byLineQuote.put(quote.value(), i);
+            }
+            endedByTheMarket(i, s.status());
+        }
+    }
+
+    private void endedByTheMarket(final int i, final QuoteStatusEvent.Status status) {
+        switch (status) {
             case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> {
-                endedByMarket++;
+                countEndedByMarket(i);
                 end(i);
             }
             default -> {
@@ -561,7 +832,11 @@ public class RfqRequesterAgent extends TradingAgent {
                 // Not sent: chosen for again at the next arrival.
                 return;
             }
-            acceptancesSent++;
+            if (inList[i]) {
+                listAcceptancesSent++;
+            } else {
+                acceptancesSent++;
+            }
             acceptance[i] = id;
             accepted[i] = best.quote;
             byAcceptance.put(id.value(), i);
@@ -570,7 +845,7 @@ public class RfqRequesterAgent extends TradingAgent {
         }
         final QuoteId quote = best != null ? best.quote : quotes.get(quotes.size() - 1).quote;
         if (passQuote(quote, i)) {
-            passed++;
+            countPassed(i);
             end(i);
         }
     }
@@ -606,7 +881,11 @@ public class RfqRequesterAgent extends TradingAgent {
     private void forgetStale(final long now) {
         for (int i = 0; i < instrumentCount(); i++) {
             if (request[i] != null && !isHeld(i) && now - sentAt[i] > timing.requestTimeoutNanos()) {
-                forgotten++;
+                if (inList[i]) {
+                    listLinesForgotten++;
+                } else {
+                    forgotten++;
+                }
                 LOG.warn("Agent {}: request {} not ended by the market after {} ms; forgetting it", id(),
                         request[i], timing.requestTimeoutNanos() / 1_000_000L);
                 end(i);
@@ -619,8 +898,7 @@ public class RfqRequesterAgent extends TradingAgent {
     /** Whether the instrument's request is one the recovery holds unsettled. */
     private boolean isHeld(final int i) {
         final RfqRecovery r = recovery;
-        final QuoteReqId id = request[i];
-        return r != null && id != null && r.isHeld(id.value());
+        return r != null && request[i] != null && r.isHeld(itemKey(i));
     }
 
     /** An answer to a status request: settles what it decides, if it is the current recovery's. */
@@ -651,12 +929,14 @@ public class RfqRequesterAgent extends TradingAgent {
             notShown = false;
         } else {
             final QuoteReqId req = s.request();
-            i = req == null ? MISSING : byRequest.getValue(req.value());
+            // A line's own QuoteID names it, with or without its instrument (R-19).
+            final int byItsLine = quote == null ? MISSING : byLineQuote.getValue(quote.value());
+            i = byItsLine != MISSING ? byItsLine : req == null ? MISSING : slot(req, s.instrument());
             if (i == MISSING) {
                 if (s.status() == QuoteStatusEvent.Status.QUOTE_NOT_FOUND) {
                     // Nothing of its is open in the instrument.
                     for (final String key : r.unsettledIn(askedIn)) {
-                        notReported(byRequest.getValue(key));
+                        notReported(itemSlot(r, key));
                     }
                 }
                 return;
@@ -665,11 +945,11 @@ public class RfqRequesterAgent extends TradingAgent {
             notShown = aboutQuote;
         }
         final QuoteReqId held = request[i];
-        if (held == null || !r.holds(held.value())) {
+        if (held == null || !r.holds(itemKey(i))) {
             // About a request made since the reconnect: not an item.
             return;
         }
-        final String key = held.value();
+        final String key = itemKey(i);
         if (r.isHeld(key)) {
             if (s.status() == QuoteStatusEvent.Status.QUOTE_NOT_FOUND && !aboutQuote) {
                 notReported(i);
@@ -703,7 +983,7 @@ public class RfqRequesterAgent extends TradingAgent {
             switch (s.status()) {
                 case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> {
                     // Taken up, then ended by the market: as the same report unasked, and no loss.
-                    endedByMarket++;
+                    countEndedByMarket(i);
                     end(i);
                     return;
                 }
@@ -746,7 +1026,7 @@ public class RfqRequesterAgent extends TradingAgent {
             return;
         }
         for (final String key : r.unsettled()) {
-            notReported(byRequest.getValue(key));
+            notReported(itemSlot(r, key));
         }
         recovery = null;
     }
@@ -757,7 +1037,7 @@ public class RfqRequesterAgent extends TradingAgent {
             return;
         }
         requestsLost++;
-        endedByMarket++;
+        countEndedByMarket(i);
         LOG.debug("Agent {}: request {} not reported open after the reconnect; ending it", id(), request[i]);
         end(i);
     }
@@ -765,14 +1045,14 @@ public class RfqRequesterAgent extends TradingAgent {
     /** The market will not say: as before T-0131, pass on a quote it holds, and end the request, lost. */
     private void refusedAsk(final RfqRecovery r, final int instrument) {
         for (final String key : r.unsettledIn(instrument)) {
-            final int i = byRequest.getValue(key);
+            final int i = itemSlot(r, key);
             if (i == MISSING) {
                 continue;
             }
             r.forget(key);
             final QuoteId quote = quoteToPass(i);
             if (quote != null && passQuote(quote, i)) {
-                passed++;
+                countPassed(i);
             }
             requestsLost++;
             end(i);
@@ -804,8 +1084,23 @@ public class RfqRequesterAgent extends TradingAgent {
     /** The request is over on the agent's side: forget it, and the ids it went by. */
     private void end(final int i) {
         final QuoteReqId id = request[i];
+        final RfqRecovery r = recovery;
+        if (r != null && id != null) {
+            r.forget(itemKey(i));
+        }
         if (id != null) {
-            byRequest.removeKey(id.value());
+            final IntArrayList held = byRequest.get(id.value());
+            if (held != null) {
+                held.removeInt(i);
+                if (held.isEmpty()) {
+                    byRequest.remove(id.value());
+                }
+            }
+        }
+        final String own = lineQuote[i];
+        if (own != null) {
+            byLineQuote.removeKey(own);
+            lineQuote[i] = null;
         }
         for (final Shown s : shown.get(i)) {
             byQuote.removeKey(s.quote.value());
@@ -814,10 +1109,19 @@ public class RfqRequesterAgent extends TradingAgent {
         clearAcceptance(i);
         request[i] = null;
         chooseAt[i] = NONE;
-        final RfqRecovery r = recovery;
-        if (r != null && id != null) {
-            r.forget(id.value());
-        }
+        inList[i] = false;
+    }
+
+    /** The recovery's key for the instrument's request: a list's lines share an id, so the slot is part of it. */
+    private String itemKey(final int i) {
+        final QuoteReqId id = Objects.requireNonNull(request[i], "request");
+        return id.value() + KEY_SEPARATOR + i;
+    }
+
+    /** The slot an item's key names, if the slot still holds that request; else {@link #MISSING}. */
+    private int itemSlot(final RfqRecovery r, final String key) {
+        final int i = r.instrumentOf(key);
+        return i >= 0 && request[i] != null && itemKey(i).equals(key) ? i : MISSING;
     }
 
     /** A quote shown for a request. */
@@ -868,16 +1172,53 @@ public class RfqRequesterAgent extends TradingAgent {
      * @param orderSize    size of each request
      * @param maxPosition  largest position, long or short, it will build
      * @param maxCostTicks how far past its estimate it accepts a price: above it buying, below it selling
+     * @param listOrderSize size of each line of a list (T-0119)
      */
-    public record Parameters(ValueModel value, long orderSize, long maxPosition, double maxCostTicks) {
+    public record Parameters(ValueModel value, long orderSize, long maxPosition, double maxCostTicks,
+                             long listOrderSize) {
 
         public Parameters {
             Objects.requireNonNull(value, "value");
             if (orderSize <= 0L || maxPosition < orderSize) {
                 throw new IllegalArgumentException("orderSize must be positive and no larger than maxPosition");
             }
+            if (listOrderSize <= 0L || maxPosition < listOrderSize) {
+                throw new IllegalArgumentException("listOrderSize must be positive and no larger than maxPosition");
+            }
             if (!(maxCostTicks >= 0.0) || Double.isInfinite(maxCostTicks)) {
                 throw new IllegalArgumentException("maxCostTicks must be zero or positive, was: " + maxCostTicks);
+            }
+        }
+
+        /** Settings with a list's line the size of a single request (T-0087's fields). */
+        public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
+                          final double maxCostTicksArg) {
+            this(valueArg, orderSizeArg, maxPositionArg, maxCostTicksArg, orderSizeArg);
+        }
+    }
+
+    /**
+     * How many of its requests are lists, and their shape (T-0119, F-005 R-19).
+     *
+     * @param share          chance an arrival sends a list, 0 to 1; 0 sends none
+     * @param linesMin       fewest lines a list is drawn with, at least 2
+     * @param linesMax       most lines, at least {@code linesMin}
+     * @param quoteWaitNanos how long after a list it chooses on each line
+     */
+    public record Lists(double share, int linesMin, int linesMax, long quoteWaitNanos) {
+
+        /** No lists. */
+        public static final Lists NONE = new Lists(0.0, 2, 2, 1L);
+
+        public Lists {
+            if (!(share >= 0.0 && share <= 1.0)) {
+                throw new IllegalArgumentException("share must be from 0 to 1, was: " + share);
+            }
+            if (linesMin < 2 || linesMax < linesMin) {
+                throw new IllegalArgumentException("lines must be at least 2, the minimum at most the maximum");
+            }
+            if (quoteWaitNanos <= 0L) {
+                throw new IllegalArgumentException("quoteWait must be positive");
             }
         }
     }

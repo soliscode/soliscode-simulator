@@ -55,13 +55,14 @@ final class ReportWriterTest {
         assertThat(directory.resolve(ReportWriter.RFQ)).as("no RFQ in the scenario").doesNotExist();
 
         final RfqLine aaa = new RfqLine("AAA", 10, 1, 4, 3, 1, 0, 1, 7, 20, List.of(1L, 1L, 2L, 3L, 1L, 0L), 18,
-                5, 1, 45, 20, 25, 2, 1, 6.0, 5.0, 40, 3, 2, 4, 1);
+                5, 1, 45, 20, 25, 2, 1, 6.0, 5.0, 40, 3, 2, 4, 1,
+                new RfqLine.Lists(6, 1, 3, 2, 1, 1, 0, 9, 7, 3, 1, 4.0, 3.0, 12));
         final RfqLine bbb = new RfqLine("BBB", 0, 0, 0, 0, 0, 0, 0, 0, 0, List.of(0L, 0L, 0L, 0L, 0L, 0L), 0,
                 0, 0, 0, 0, 0, 0, 0, Double.NaN, Double.NaN, 0, 0, 1, 0, 0);
         final Report base = report(SECOND, 3 * SECOND);
         final Report withRfq = new Report(base.startNanos(), base.intervalStartNanos(), base.atNanos(),
                 base.returnIntervalNanos(), base.sessionNanos(), base.run(), base.interval(), List.of(aaa, bbb),
-                List.of(aaa, bbb), 2, 3);
+                List.of(aaa, bbb), 2, 3, new RfqLists(2, 6, 3, List.of(1L, 1L, 0L, 0L, 0L)));
         assertThat(writer.write(withRfq, true)).isTrue();
 
         final List<String> rfq = Files.readAllLines(directory.resolve(ReportWriter.RFQ));
@@ -70,18 +71,25 @@ final class ReportWriterTest {
                 + "quoted,quotes_shown,quotes_per_request,drew_0,drew_1,drew_2,drew_3,drew_4,drew_5_plus,hit_ratio,"
                 + "accepted,acceptances_refused,invitations,dealer_quoted,dealer_declined,revisions,withdrawals,"
                 + "quoted_to_value_bps,traded_to_value_bps,to_value_target_bps,quoted_vs_target,traded_vs_target,"
-                + "rfq_volume,requests_recovered,requests_lost,quotes_recovered,quotes_lost");
+                + "rfq_volume,requests_recovered,requests_lost,quotes_recovered,quotes_lost,list_lines_sent,"
+                + "list_lines_refused,list_lines_quoted,list_lines_traded,list_lines_passed,list_lines_expired,"
+                + "list_lines_forgotten,list_quotes_shown,list_accepted,list_acceptances_refused,"
+                + "list_quotes_per_line,list_hit_ratio,list_quoted_edge_bps,list_traded_edge_bps,dealer_list_lines");
         // 18 quotes over 8 settled requests; 4 traded of 7 quoted; 6 and 5 bp against half of 10.
+        // The lines: 7 quotes over 4 settled lines; 2 traded of 3 quoted.
         assertThat(rfq.get(1)).isEqualTo("0.000,3.000,AAA,10,1,4,3,1,0,1,7,20,2.250,1,1,2,3,1,0,0.571,5,1,45,20,25,"
-                + "2,1,6.000,5.000,5.000,1.200,1.000,40,3,2,4,1");
+                + "2,1,6.000,5.000,5.000,1.200,1.000,40,3,2,4,1,6,1,3,2,1,1,0,9,3,1,1.750,0.667,4.000,3.000,12");
         assertThat(rfq.get(2)).isEqualTo("0.000,3.000,BBB,0,0,0,0,0,0,0,0,0,,0,0,0,0,0,0,,0,0,0,0,0,0,0,,,,,,0,"
-                + "0,1,0,0");
+                + "0,1,0,0,0,0,0,0,0,0,0,0,0,0,,,,,0");
         assertThat(Files.readAllLines(directory.resolve(ReportWriter.RFQ_INTERVALS))).hasSize(3)
                 .element(1).asString().startsWith("1.000,3.000,AAA,10,");
         assertThat(Files.readString(directory.resolve(ReportWriter.SUMMARY)))
                 .contains("RFQ: 10 request(s) sent; 1 refused, 4 traded, 3 passed, 1 expired, 0 forgotten, 1 open; "
                         + "7 quoted, 2.25 quote(s) a request, hit ratio 0.571. At reconnects: 3 request(s) recovered, "
                         + "3 lost; 4 dealer quote(s) recovered, 1 lost.")
+                .contains("  lists: 2 sent, 3.00 line(s) a list; their lines 1 refused, 2 traded, 1 passed, 1 expired, "
+                        + "0 forgotten; 3 quoted, hit ratio 0.667; of 3 list(s) invited whole, traded with 1 dealer 1, "
+                        + "2 dealers 1, 3 dealers 0, 4 dealers 0, 5 or more 0.")
                 .contains("unmatched: 2 request record(s), 3 report(s) or reject(s)");
     }
 

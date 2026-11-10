@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.within;
 final class RfqDealerAgentTest {
 
     private static final String BOND = "UST10Y";
+    private static final String OTHER = "UST30Y";
     private static final double VALUE = 25_600.0;
     private static final long SIZE = 1_000L;
     private static final long LIMIT = 3_000L;
@@ -67,7 +68,7 @@ final class RfqDealerAgentTest {
     void itQuotesTheRequestersSideAfterItsDelayAtTheEstimateAndItsHalfSpread() {
         invite("R1", Side.BUY, SIZE);
         assertThat(connector.rfq("S")).isEmpty();
-        assertThat(kernel.wakeupTags()).contains(RfqDealerAgent.QUOTE_TAG_PREFIX + "R1");
+        assertThat(kernel.wakeupTags()).contains(RfqDealerAgent.quoteTag(new QuoteReqId("R1"), BOND));
 
         quoteDue("R1");
 
@@ -407,7 +408,7 @@ final class RfqDealerAgentTest {
         assertThat(connector.rfq("Z")).isEmpty();
         assertThat(connector.rfq("S")).as("after its delay, not at once").hasSize(1);
         assertThat(kernel.wakeupTags().get(kernel.wakeupTags().size() - 1))
-                .isEqualTo(RfqDealerAgent.QUOTE_TAG_PREFIX + "R1");
+                .isEqualTo(RfqDealerAgent.quoteTag(new QuoteReqId("R1"), BOND));
         assertThat(dealer.rfqAnswersDue()).as("nothing owed for a quote gone").isEmpty();
 
         quoteDue("R1");
@@ -676,6 +677,157 @@ final class RfqDealerAgentTest {
 
     // ---- helpers ------------------------------------------------------------
 
+    // ---- lists (T-0119, F-005 R-19, AC-27) -------------------------------------
+
+    @Test
+    void aLinesPriceCountsTheListsOtherLinesItIsAnswering() {
+        final RfqDealerAgent d = listDealer(0.0);
+        // Alone: the estimate plus the half spread of 2, no position: 25,602.
+        d.onRfq(lineInvitation("S1", BOND, Side.BUY, SIZE, null));
+        due(d, "S1", BOND);
+        assertThat(lastQuote().priceTicks()).isEqualTo(25_602L);
+
+        // The list's other line bought from it too: a lot short, 0.5 tick of skew, raising its offer to 25,603.
+        d.onRfq(lineInvitation("L1", BOND, Side.BUY, SIZE, "L1"));
+        d.onRfq(lineInvitation("L1", OTHER, Side.BUY, SIZE, "L1"));
+        due(d, "L1", BOND);
+        assertThat(lastQuote().priceTicks()).isEqualTo(25_603L);
+
+        // A list whose other line it buys back, two lots: 1 tick of skew the other way, 25,601.
+        d.onRfq(lineInvitation("L2", BOND, Side.BUY, SIZE, "L2"));
+        d.onRfq(lineInvitation("L2", OTHER, Side.SELL, 2 * SIZE, "L2"));
+        due(d, "L2", BOND);
+        assertThat(lastQuote().priceTicks()).isEqualTo(25_601L);
+
+        // Ten lots short on the other line: the skew is capped at 2 ticks, 25,604.
+        d.onRfq(lineInvitation("L3", BOND, Side.BUY, SIZE, "L3"));
+        d.onRfq(lineInvitation("L3", OTHER, Side.BUY, 10 * SIZE, "L3"));
+        due(d, "L3", BOND);
+        assertThat(lastQuote().priceTicks()).isEqualTo(25_604L);
+        assertThat(d.listLinesInvited()).isEqualTo(6L);
+        assertThat(d.invited()).as("every invitation, lines included").isEqualTo(7L);
+    }
+
+    @Test
+    void aLineThatEndsNoLongerCountsAndItsListsOtherLineIsRepricedWithout() {
+        final RfqDealerAgent d = listDealer(0.0);
+        d.onRfq(lineInvitation("L1", BOND, Side.BUY, SIZE, "L1"));
+        d.onRfq(lineInvitation("L1", OTHER, Side.BUY, SIZE, "L1"));
+        due(d, "L1", OTHER);
+        final QuoteId other = lastQuoteId();
+        due(d, "L1", BOND);
+        assertThat(lastQuote().priceTicks()).isEqualTo(25_603L);
+        assertThat(lastQuote().request()).isEqualTo(new QuoteReqId("L1"));
+        assertThat(lastQuote().instrument()).isEqualTo(BOND);
+
+        // OTHER's quote expires: its line ends, and BOND's, repriced at the next observation, is alone again.
+        d.onRfq(new QuoteStatusEvent(0L, new QuoteReqId("L1"), other, OTHER, QuoteStatusEvent.Status.EXPIRED, 7,
+                null));
+        assertThat(d.openResponses()).isEqualTo(1);
+        observe(d, BOND, VALUE);
+        assertThat(lastQuote().priceTicks()).as("revised without the ended line").isEqualTo(25_602L);
+    }
+
+    @Test
+    void aListsLinesAreHeldOneByOne() {
+        final RfqDealerAgent d = listDealer(0.0);
+        d.onRfq(lineInvitation("L1", BOND, Side.BUY, SIZE, "L1"));
+        d.onRfq(lineInvitation("L1", OTHER, Side.SELL, SIZE, "L1"));
+        // The same line again is ignored; the list's other line was not.
+        d.onRfq(lineInvitation("L1", BOND, Side.BUY, SIZE, "L1"));
+        assertThat(d.invited()).isEqualTo(2L);
+        assertThat(d.openResponses()).isEqualTo(2);
+        due(d, "L1", BOND);
+        final QuoteId bond = lastQuoteId();
+        due(d, "L1", OTHER);
+        final QuoteId other = lastQuoteId();
+        assertThat(d.listLinesQuoted()).isEqualTo(2L);
+
+        // A loss on BOND's line ends it alone; a fill on OTHER's ends the other.
+        d.onRfq(new QuoteResponseEvent(0L, bond, BOND, QuoteResponseEvent.ResponseType.DONE_AWAY,
+                QuoteResponseEvent.ResponseType.DONE_AWAY.code(), RfqEvent.NO_PRICE, null));
+        assertThat(d.openResponses()).isEqualTo(1);
+        assertThat(d.lost()).isEqualTo(1L);
+        d.onExecutionReport(new ExecutionReportEvent(0L, new ClOrdId(other.value()), null, OTHER, Side.BUY,
+                ExecType.TRADE, 0L, SIZE, SIZE, (long) VALUE, null, true));
+        assertThat(d.openResponses()).isZero();
+        assertThat(d.listLinesWon()).isEqualTo(1L);
+    }
+
+    @Test
+    void itPassesOnALinesByItsListPassProbabilityAndAnInvitationOfOneLineIsASingleRequest() {
+        final RfqDealerAgent d = listDealer(1.0);
+        d.onRfq(lineInvitation("L1", BOND, Side.BUY, SIZE, "L1"));
+        d.onRfq(lineInvitation("L1", OTHER, Side.BUY, SIZE, "L1"));
+        assertThat(d.listLinesPassed()).isEqualTo(2L);
+        assertThat(connector.rfq("AG")).hasSize(2);
+
+        // A single request: its pass probability is 0, so it is quoted.
+        d.onRfq(lineInvitation("R5", BOND, Side.BUY, SIZE, null));
+        assertThat(d.listLinesInvited()).isEqualTo(2L);
+        assertThat(d.openResponses()).isEqualTo(1);
+    }
+
+    @Test
+    void aListOpenAtAReconnectIsAskedAboutAndSettledLineByLine() {
+        final RfqDealerAgent d = listDealer(0.0);
+        d.onRfq(lineInvitation("L1", BOND, Side.BUY, SIZE, "L1"));
+        d.onRfq(lineInvitation("L1", OTHER, Side.BUY, SIZE, "L1"));
+        due(d, "L1", BOND);
+        due(d, "L1", OTHER);
+
+        d.onSessionState(new SessionStateEvent(kernel.currentTime(), MarketConnectorState.DEGRADED.name()));
+        d.onSessionState(new SessionStateEvent(kernel.currentTime(), MarketConnectorState.READY.name(), true));
+
+        final List<FakeConnector.RfqSent> asks = connector.rfq("a");
+        assertThat(asks).extracting(FakeConnector.RfqSent::payload).containsExactlyInAnyOrder(BOND, OTHER);
+        // OTHER's line reported over; BOND's quote reported live.
+        d.onRfq(new QuoteStatusEvent(kernel.currentTime(), new QuoteReqId("L1"), null, OTHER,
+                QuoteStatusEvent.Status.EXPIRED, 7, null, new QuoteStatusReqId(askFor(asks, OTHER)),
+                RfqEvent.NO_PRICE, 0L, RfqEvent.NO_PRICE, 0L, true, null));
+        assertThat(d.openResponses()).isEqualTo(1);
+        assertThat(d.invitationsLost()).isEqualTo(1L);
+        final QuoteId bond = new QuoteId(connector.rfq("S").get(0).id());
+        d.onRfq(new QuoteStatusEvent(kernel.currentTime(), new QuoteReqId("L1"), bond, BOND,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null, new QuoteStatusReqId(askFor(asks, BOND)),
+                RfqEvent.NO_PRICE, 0L, RfqEvent.NO_PRICE, 0L, true, null));
+        assertThat(d.quotesRecovered()).isEqualTo(1L);
+        assertThat(d.openResponses()).isEqualTo(1);
+    }
+
+    /** A dealer in two securities, room for ten lots, that passes on a list's lines with {@code listPass}. */
+    private RfqDealerAgent listDealer(final double listPass) {
+        final RfqDealerAgent.Parameters each = new RfqDealerAgent.Parameters(new ValueModel(VALUE, 0.0, 1.0, 0.0),
+                2.0, SIZE, 100 * SIZE, SIZE, 0.5, 2.0, 1.0);
+        final RfqDealerAgent d = new RfqDealerAgent(new AgentId("LISTS"), connector, List.of(BOND, OTHER),
+                new Random(1L), new RfqDealerAgent.Settings(0.0, 0.0, 500_000_000L, 0.0, 0.5, 2.0, 600 * SECOND,
+                        STATUS_WAIT, listPass, 3 * SECOND),
+                Map.of(BOND, each, OTHER, each));
+        AgentDriver.wireKernel(d, kernel);
+        observe(d, BOND, VALUE);
+        observe(d, OTHER, VALUE);
+        return d;
+    }
+
+    private void observe(final RfqDealerAgent d, final String instrument, final double value) {
+        d.onPrivateSignal(new PrivateSignal(kernel.currentTime(), PrivateSignal.FUNDAMENTAL_OBSERVATION, instrument,
+                value));
+    }
+
+    private static QuoteRequestEvent lineInvitation(final String id, final String instrument, final Side side,
+                                                    final long size, final @Nullable String list) {
+        return new QuoteRequestEvent(0L, new QuoteReqId(id), instrument, side, size, true, null, list);
+    }
+
+    private void due(final RfqDealerAgent d, final String id, final String instrument) {
+        d.onWakeup(new WakeupContext(kernel, kernel.currentTime(),
+                RfqDealerAgent.quoteTag(new QuoteReqId(id), instrument)));
+    }
+
+    private static String askFor(final List<FakeConnector.RfqSent> asks, final String instrument) {
+        return asks.stream().filter(s -> instrument.equals(s.payload())).findFirst().orElseThrow().id();
+    }
+
     private RfqDealerAgent dealer(final double passProbability, final double mean) {
         final RfqDealerAgent d = new RfqDealerAgent(new AgentId("DEALER"), connector, List.of(BOND), new Random(1L),
                 new RfqDealerAgent.Settings(0.5, passProbability, 500_000_000L, 0.1, 0.5, 2.0, 600 * SECOND,
@@ -725,7 +877,8 @@ final class RfqDealerAgentTest {
     }
 
     private void quoteDue(final String id) {
-        dealer.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqDealerAgent.QUOTE_TAG_PREFIX + id));
+        dealer.onWakeup(new WakeupContext(kernel, kernel.currentTime(),
+                RfqDealerAgent.quoteTag(new QuoteReqId(id), BOND)));
     }
 
     private DealerQuote lastQuote() {

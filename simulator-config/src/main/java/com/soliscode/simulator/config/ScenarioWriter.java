@@ -217,6 +217,14 @@ public final class ScenarioWriter {
                 p.put("quote_gather", Durations.format(r.quoteGatherNanos()));
                 p.put("request_timeout", Durations.format(r.requestTimeoutNanos()));
                 p.put("status_wait", Durations.format(r.statusWaitNanos()));
+                // Lists only where the scenario sends them, so one without loads back as before (F-007 R-13).
+                if (r.listShare() > 0.0) {
+                    p.put("list_share", r.listShare());
+                    p.put("list_lines_min", r.listLinesMin());
+                    p.put("list_lines_max", r.listLinesMax());
+                    p.put("list_quote_wait", Durations.format(r.listQuoteWaitNanos()));
+                    put(p, "list_order_size", symbols, s -> r.instrument(s).listOrderSize());
+                }
                 signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
             }
             case KindParameters.RfqDealer d -> {
@@ -235,6 +243,13 @@ public final class ScenarioWriter {
                 p.put("spread_multiplier_max", d.spreadMultiplierMax());
                 p.put("request_timeout", Durations.format(d.requestTimeoutNanos()));
                 p.put("status_wait", Durations.format(d.statusWaitNanos()));
+                // A list's lines only where they are answered otherwise than single requests (F-007 R-13).
+                if (d.listPassProbability() != d.passProbability()) {
+                    p.put("list_pass_probability", d.listPassProbability());
+                }
+                if (d.listResponseTimeNanos() != d.responseTimeNanos()) {
+                    p.put("list_response_time", Durations.format(d.listResponseTimeNanos()));
+                }
                 signal(node, scenario, symbols, s -> d.instrument(s).observationNoiseTicks(), d.observationRateHz());
             }
         }

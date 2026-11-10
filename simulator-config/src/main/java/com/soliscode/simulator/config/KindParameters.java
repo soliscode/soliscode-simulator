@@ -172,6 +172,10 @@ public sealed interface KindParameters
      * @param requestTimeoutNanos after how long a request the market has not ended is forgotten
      * @param statusWaitNanos     after a reconnect of order entry, how long it listens to the answers to its
      *                            status requests (T-0131, F-005 R-18)
+     * @param listShare           chance an arrival sends a list (T-0119, F-005 R-19); 0 sends none
+     * @param listLinesMin        fewest lines a list is drawn with
+     * @param listLinesMax        most lines a list is drawn with
+     * @param listQuoteWaitNanos  how long after a list it chooses on each line
      * @param observationRateHz   observations of the value per simulated second
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
@@ -181,6 +185,10 @@ public sealed interface KindParameters
             long quoteGatherNanos,
             long requestTimeoutNanos,
             long statusWaitNanos,
+            double listShare,
+            int listLinesMin,
+            int listLinesMax,
+            long listQuoteWaitNanos,
             double observationRateHz,
             Map<String, Requesting> byInstrument) implements KindParameters {
 
@@ -200,9 +208,10 @@ public sealed interface KindParameters
          * @param maxPosition           largest position to build
          * @param maxCostTicks          how far past its estimate it accepts a price
          * @param observationNoiseTicks standard deviation of the noise on its observations
+         * @param listOrderSize         size of each line of a list (T-0119); {@code orderSize} without lists
          */
         public record Requesting(long orderSize, long maxPosition, double maxCostTicks,
-                                 double observationNoiseTicks) { }
+                                 double observationNoiseTicks, long listOrderSize) { }
     }
 
     /**
@@ -217,6 +226,8 @@ public sealed interface KindParameters
      * @param requestTimeoutNanos after how long an invitation the market has not ended is forgotten
      * @param statusWaitNanos     after a reconnect of order entry, how long it listens to the answers to its
      *                            status requests (T-0131, F-005 R-18)
+     * @param listPassProbability chance it passes on a list's line it could answer (T-0119, F-005 R-19)
+     * @param listResponseTimeNanos mean delay before it quotes a list's line
      * @param observationRateHz   observations of the value per simulated second
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
@@ -229,6 +240,8 @@ public sealed interface KindParameters
             double spreadMultiplierMax,
             long requestTimeoutNanos,
             long statusWaitNanos,
+            double listPassProbability,
+            long listResponseTimeNanos,
             double observationRateHz,
             Map<String, Dealing> byInstrument) implements KindParameters {
 

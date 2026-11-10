@@ -92,6 +92,83 @@ final class ArtioInboundSessionHandlerRfqTest {
         assertThat(e.isMustDeliver()).isTrue();
     }
 
+    // ---- AC-59: lists (T-0119, R-26) -----------------------------------------
+
+    @Test
+    void anInvitationOfThreeLinesIsThreeEventsInOrderTiedByTheRequestsId() {
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=L5|146=3|55=UST10Y|54=1|38=2000000|"
+                + "126=20261102-15:00:30.000|55=UST2Y|54=2|38=1000000|55=UST30Y|54=1|38=3000000|537=0|");
+
+        final List<QuoteRequestEvent> lines = all(QuoteRequestEvent.class);
+        assertThat(lines).extracting(QuoteRequestEvent::instrument).containsExactly("UST10Y", "UST2Y", "UST30Y");
+        assertThat(lines).extracting(QuoteRequestEvent::request).containsOnly(new QuoteReqId("L5"));
+        assertThat(lines).extracting(QuoteRequestEvent::list).containsOnly("L5");
+        assertThat(lines).extracting(QuoteRequestEvent::side).containsExactly(Side.BUY, Side.SELL, Side.BUY);
+        assertThat(lines).extracting(QuoteRequestEvent::quantity).containsExactly(2_000_000L, 1_000_000L, 3_000_000L);
+        assertThat(lines).extracting(QuoteRequestEvent::expireTime)
+                .containsExactly(Instant.parse("2026-11-02T15:00:30Z"), null, null);
+        assertThat(lines).extracting(QuoteRequestEvent::tradeable).containsExactly(true, true, false);
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void anInvitationOfOneLineAfterOneOfThreeIsOneLine() {
+        // Found in T-0119's run: Artio reuses its group decoders, and next() after this message's last entry
+        // returned the second entry of the list before it.
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=L5|146=3|55=UST10Y|54=1|38=2000000|"
+                + "55=UST2Y|54=2|38=1000000|55=UST30Y|54=1|38=3000000|");
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R22|146=1|55=UST5Y|48=91282CHC8|22=1|54=1|38=1|");
+        deliver(QuoteRequestRejectDecoder.MESSAGE_TYPE, "AG", "131=124|658=99|146=3|55=UST10Y|55=UST2Y|55=UST30Y|");
+        deliver(QuoteRequestRejectDecoder.MESSAGE_TYPE, "AG", "131=125|658=1|146=1|55=UST5Y|");
+
+        final List<QuoteRequestEvent> lines = all(QuoteRequestEvent.class);
+        assertThat(lines).extracting(QuoteRequestEvent::instrument).containsExactly("UST10Y", "UST2Y", "UST30Y",
+                "UST5Y");
+        assertThat(lines.get(3).list()).isNull();
+        assertThat(all(QuoteRequestRejectEvent.class).get(1).instruments()).containsExactly("UST5Y");
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void anInvitationWithoutNoRelatedSymAfterOneWithEntriesIsCountedUndecodable() {
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=L5|146=2|55=UST10Y|54=1|38=1|55=UST2Y|54=2|38=1|");
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R23|");
+
+        assertThat(all(QuoteRequestEvent.class)).hasSize(2);
+        assertThat(decodeFailures.get()).isEqualTo(1);
+    }
+
+    @Test
+    void anInvitationOfOneEntryIsOnNoListWhateverItsRfqReqId() {
+        // 644 is FIX 4.4's id of an RFQRequest subscription, which a market may put on every invitation.
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R21|644=L5|146=1|55=UST10Y|54=1|38=2000000|");
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R22|146=1|55=UST2Y|54=1|38=2000000|");
+
+        final List<QuoteRequestEvent> lines = all(QuoteRequestEvent.class);
+        assertThat(lines).extracting(QuoteRequestEvent::list).containsExactly(null, null);
+    }
+
+    @Test
+    void anInvitationWithAnEntryWithoutSymbolDeliversNoLine() {
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=L6|146=2|55=UST10Y|54=1|38=1|54=2|38=1|");
+
+        assertThat(all(QuoteRequestEvent.class)).isEmpty();
+        assertThat(decodeFailures.get()).isEqualTo(1);
+    }
+
+    @Test
+    void aRefusalOfThreeLinesNamesTheThreeInOrderAndOneNamingNoneNamesNone() {
+        deliver(QuoteRequestRejectDecoder.MESSAGE_TYPE, "AG",
+                "131=124|658=99|146=3|55=UST10Y|55=UST2Y|55=UST10Y|58=Instrument UST10Y is on lines 1 and 3|");
+        deliver(QuoteRequestRejectDecoder.MESSAGE_TYPE, "AG", "131=125|658=3|");
+
+        final List<QuoteRequestRejectEvent> refusals = all(QuoteRequestRejectEvent.class);
+        assertThat(refusals.get(0).instruments()).containsExactly("UST10Y", "UST2Y", "UST10Y");
+        assertThat(refusals.get(0).instrument()).isEqualTo("UST10Y");
+        assertThat(refusals.get(1).instruments()).isEmpty();
+        assertThat(refusals.get(1).instrument()).isNull();
+    }
+
     @Test
     void aTwoWayIndicativeInvitationWithHiddenSizeHasNoSideNoQuantityAndIsNotTradeable() {
         deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R18|146=1|55=UST10Y|537=0|");

@@ -1,6 +1,7 @@
 package com.soliscode.simulator.report;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Every instrument's figures as of one moment (F-010 R-08), over the
@@ -20,17 +21,28 @@ import java.util.List;
  * @param unmatchedRequests   RFQ records no client's call confirmed
  * @param unmatchedFills      RFQ reports and rejects to a client that no
  *                            call claimed
+ * @param rfqLists            RFQ lists over the whole run (T-0119)
  */
 public record Report(long startNanos, long intervalStartNanos, long atNanos, long returnIntervalNanos,
                      long sessionNanos, List<InstrumentLine> run, List<InstrumentLine> interval,
                      List<RfqLine> rfqRun, List<RfqLine> rfqInterval, long unmatchedRequests,
-                     long unmatchedFills) {
+                     long unmatchedFills, RfqLists rfqLists) {
 
     public Report {
         run = List.copyOf(run);
         interval = List.copyOf(interval);
         rfqRun = List.copyOf(rfqRun);
         rfqInterval = List.copyOf(rfqInterval);
+        Objects.requireNonNull(rfqLists, "rfqLists");
+    }
+
+    /** A report with RFQ and no list (#116's fields). */
+    public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
+                  final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
+                  final List<InstrumentLine> intervalArg, final List<RfqLine> rfqRunArg,
+                  final List<RfqLine> rfqIntervalArg, final long unmatchedRequestsArg, final long unmatchedFillsArg) {
+        this(startNanosArg, intervalStartNanosArg, atNanosArg, returnIntervalNanosArg, sessionNanosArg, runArg,
+                intervalArg, rfqRunArg, rfqIntervalArg, unmatchedRequestsArg, unmatchedFillsArg, RfqLists.NONE);
     }
 
     /** A report without RFQ. */

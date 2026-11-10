@@ -50,6 +50,8 @@ final class RfqRequesterAgentTest {
     private static final long SECOND = 1_000_000_000L;
     private static final long STATUS_WAIT = 5 * SECOND;
     private static final String OTHER_BOND = "UST30Y";
+    private static final String THIRD_BOND = "UST2Y";
+    private static final long LINE_SIZE = 500L;
 
     private FakeConnector connector;
     private FakeKernel kernel;
@@ -681,7 +683,270 @@ final class RfqRequesterAgentTest {
         assertThat(two.rfqAnswersDue()).hasSize(1);
     }
 
+    // ---- lists (T-0119, F-005 R-19, AC-26) -------------------------------------
+
+    @Test
+    void withListShareOneAnArrivalSendsOneListOfFreeSecuritiesWithinItsLimits() {
+        final RfqRequesterAgent a = lister(3, 3, 1L);
+
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+
+        assertThat(connector.rfq("R")).isEmpty();
+        final List<FakeConnector.RfqSent> lists = connector.rfq("RL");
+        assertThat(lists).hasSize(1);
+        final List<RfqRequest> lines = lines(lists.get(0));
+        assertThat(lines).extracting(RfqRequest::instrument).containsExactlyInAnyOrder(BOND, OTHER_BOND, THIRD_BOND);
+        assertThat(lines).extracting(RfqRequest::quantity).containsOnly(LINE_SIZE);
+        assertThat(a.listsSent()).isEqualTo(1L);
+        assertThat(a.listLinesSent()).isEqualTo(3L);
+        assertThat(a.requestsSent()).as("single requests count no line").isZero();
+        for (final String s : List.of(BOND, OTHER_BOND, THIRD_BOND)) {
+            assertThat(a.hasOpenRequest(a.indexOf(s))).isTrue();
+        }
+        // Every security is taken: the next arrival sends nothing.
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        assertThat(connector.rfq("RL")).hasSize(1);
+        assertThat(connector.rfq("R")).isEmpty();
+    }
+
+    @Test
+    void aListLeftWithOneFreeSecurityIsSentAsASingleRequest() {
+        // Only one security has an estimate, so only one is free.
+        final RfqRequesterAgent one = new RfqRequesterAgent(new AgentId("ONE"), connector,
+                List.of(BOND, OTHER_BOND), new Random(2L), timing(),
+                new RfqRequesterAgent.Lists(1.0, 2, 3, 20 * SECOND),
+                Map.of(BOND, listParameters(), OTHER_BOND, listParameters()));
+        AgentDriver.wireKernel(one, kernel);
+        one.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, BOND, VALUE));
+
+        one.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+
+        assertThat(connector.rfq("RL")).isEmpty();
+        assertThat(connector.rfq("R")).hasSize(1);
+        assertThat(one.requestsSent()).isEqualTo(1L);
+        assertThat(one.listsSent()).isZero();
+    }
+
+    @Test
+    void eachLineChoosesOnItsOwnAndEndsOnItsOwn() {
+        final RfqRequesterAgent a = lister(3, 3, 3L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final FakeConnector.RfqSent sent = connector.rfq("RL").get(0);
+        final QuoteReqId list = new QuoteReqId(sent.id());
+        final Side bondSide = sideOf(sent, BOND);
+        final Side otherSide = sideOf(sent, OTHER_BOND);
+        // A good quote on BOND, a dear one on OTHER_BOND, none on the third.
+        a.onRfq(lineQuote(list, "QA", BOND, bondSide, 1));
+        a.onRfq(lineQuote(list, "QB", OTHER_BOND, otherSide, 10));
+        kernel.advanceSeconds(20.0);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.CHOOSE_TAG));
+
+        assertThat(connector.rfq("ACCEPT")).as("BOND's quote accepted").hasSize(1);
+        assertThat(connector.rfq("PASS")).as("OTHER_BOND's passed on").hasSize(1);
+        assertThat(a.listAcceptancesSent()).isEqualTo(1L);
+        assertThat(a.listLinesPassed()).isEqualTo(1L);
+        assertThat(a.hasOpenRequest(a.indexOf(BOND))).isTrue();
+        assertThat(a.hasOpenRequest(a.indexOf(OTHER_BOND))).isFalse();
+        assertThat(a.hasOpenRequest(a.indexOf(THIRD_BOND))).as("no quote: it waits").isTrue();
+
+        // The acceptance is refused: BOND chooses again on its own line, with nothing live left, and passes; the
+        // third is untouched.
+        final ClOrdId acceptance = new ClOrdId(connector.rfq("ACCEPT").get(0).id());
+        a.onExecutionReport(rejected(acceptance, BOND, bondSide));
+        assertThat(a.listAcceptancesRefused()).isEqualTo(1L);
+        assertThat(a.hasOpenRequest(a.indexOf(BOND))).isFalse();
+        assertThat(a.listLinesPassed()).isEqualTo(2L);
+        assertThat(a.hasOpenRequest(a.indexOf(THIRD_BOND))).isTrue();
+
+        // A fill under the list's id in the third's instrument (a venue choosing itself) ends the third alone.
+        final Side thirdSide = sideOf(sent, THIRD_BOND);
+        a.onExecutionReport(filled(new ClOrdId(list.value()), THIRD_BOND, thirdSide));
+        assertThat(a.listLinesTraded()).isEqualTo(1L);
+        assertThat(a.hasOpenRequest(a.indexOf(THIRD_BOND))).isFalse();
+        assertThat(a.position(a.indexOf(THIRD_BOND))).isEqualTo(thirdSide == Side.BUY ? LINE_SIZE : -LINE_SIZE);
+        assertThat(a.traded() + a.passed() + a.endedByMarket()).as("no single request counted").isZero();
+    }
+
+    @Test
+    void aReportUnderALinesOwnQuoteIdEndsThatLineAndARefusalNamingNoneEndsEveryLine() {
+        final RfqRequesterAgent a = lister(3, 3, 4L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final QuoteReqId list = new QuoteReqId(connector.rfq("RL").get(0).id());
+        // Each line acknowledged under its own QuoteID.
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R1"), BOND,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R2"), OTHER_BOND,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+
+        // R1 ended, its instrument left off.
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R1"), null,
+                QuoteStatusEvent.Status.EXPIRED, 7, null));
+        assertThat(a.hasOpenRequest(a.indexOf(BOND))).isFalse();
+        assertThat(a.hasOpenRequest(a.indexOf(OTHER_BOND))).isTrue();
+        assertThat(a.listLinesEndedByMarket()).isEqualTo(1L);
+
+        a.onRfq(new QuoteRequestRejectEvent(kernel.currentTime(), list, List.of(), 3, "closed"));
+        assertThat(a.hasOpenRequest(a.indexOf(OTHER_BOND))).isFalse();
+        assertThat(a.hasOpenRequest(a.indexOf(THIRD_BOND))).isFalse();
+        assertThat(a.listLinesRefused()).isEqualTo(2L);
+        assertThat(a.requestsRefused()).isZero();
+    }
+
+    @Test
+    void twoLinesFilledUnderTheListsIdAreEachMeasuredByTheirOwnCumQty() {
+        final RfqRequesterAgent a = lister(3, 3, 7L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final FakeConnector.RfqSent sent = connector.rfq("RL").get(0);
+        final ClOrdId list = new ClOrdId(sent.id());
+        final Side bondSide = sideOf(sent, BOND);
+        final Side otherSide = sideOf(sent, OTHER_BOND);
+
+        // A venue choosing itself fills each line under the list's id, each line's CumQty its own.
+        a.onExecutionReport(filled(list, BOND, bondSide));
+        a.onExecutionReport(filled(list, OTHER_BOND, otherSide));
+
+        assertThat(a.position(a.indexOf(BOND))).isEqualTo(bondSide == Side.BUY ? LINE_SIZE : -LINE_SIZE);
+        assertThat(a.position(a.indexOf(OTHER_BOND))).isEqualTo(otherSide == Side.BUY ? LINE_SIZE : -LINE_SIZE);
+        assertThat(a.listLinesTraded()).isEqualTo(2L);
+        assertThat(a.duplicateFillReports()).isZero();
+        // A repeat of one is counted once, and changes nothing.
+        a.onExecutionReport(filled(list, BOND, bondSide));
+        assertThat(a.duplicateFillReports()).isEqualTo(1L);
+        assertThat(a.position(a.indexOf(BOND))).isEqualTo(bondSide == Side.BUY ? LINE_SIZE : -LINE_SIZE);
+    }
+
+    @Test
+    void anAnswerAfterAReconnectNamingALineByItsOwnQuoteIdAloneTakesThatLineUp() {
+        final RfqRequesterAgent a = lister(3, 3, 8L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final QuoteReqId list = new QuoteReqId(connector.rfq("RL").get(0).id());
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R1"), BOND,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+
+        dropOrderEntry(a);
+        final String askBond = askFor(connector.rfq("a"), BOND);
+        // The line by its own QuoteID, no instrument.
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R1"), null,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null, new QuoteStatusReqId(askBond), RfqEvent.NO_PRICE, 0L,
+                RfqEvent.NO_PRICE, 0L, true, null));
+
+        assertThat(a.requestsRecovered()).isEqualTo(1L);
+        kernel.advanceSeconds(6.0);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRecovery.STATUS_TAG));
+        assertThat(a.hasOpenRequest(a.indexOf(BOND))).isTrue();
+        assertThat(a.requestsLost()).as("the other two lines").isEqualTo(2L);
+    }
+
+    @Test
+    void anAcknowledgementNamingNoInstrumentIsNoLinesOwnQuoteId() {
+        final RfqRequesterAgent a = lister(3, 3, 9L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final QuoteReqId list = new QuoteReqId(connector.rfq("RL").get(0).id());
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R1"), null,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+
+        // R1 was taken as no line's: its later end names none, and so every line.
+        a.onRfq(new QuoteStatusEvent(kernel.currentTime(), list, new QuoteId("R1"), null,
+                QuoteStatusEvent.Status.EXPIRED, 7, null));
+        assertThat(a.listLinesEndedByMarket()).isEqualTo(3L);
+    }
+
+    @Test
+    void aRefusalNamingLinesEndsThoseLinesAlone() {
+        final RfqRequesterAgent a = lister(3, 3, 5L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final QuoteReqId list = new QuoteReqId(connector.rfq("RL").get(0).id());
+
+        a.onRfq(new QuoteRequestRejectEvent(kernel.currentTime(), list, List.of(BOND, THIRD_BOND), 2, "closed"));
+
+        assertThat(a.hasOpenRequest(a.indexOf(BOND))).isFalse();
+        assertThat(a.hasOpenRequest(a.indexOf(THIRD_BOND))).isFalse();
+        assertThat(a.hasOpenRequest(a.indexOf(OTHER_BOND))).isTrue();
+        assertThat(a.listLinesRefused()).isEqualTo(2L);
+    }
+
+    @Test
+    void aListOpenAtAReconnectIsAskedAboutLineByLineAndEachSettledOnItsOwn() {
+        final RfqRequesterAgent a = lister(3, 3, 6L);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRequesterAgent.ARRIVAL_TAG));
+        final QuoteReqId list = new QuoteReqId(connector.rfq("RL").get(0).id());
+
+        dropOrderEntry(a);
+
+        final List<FakeConnector.RfqSent> asks = connector.rfq("a");
+        assertThat(asks).extracting(FakeConnector.RfqSent::payload)
+                .containsExactlyInAnyOrder(BOND, OTHER_BOND, THIRD_BOND);
+        final String askBond = askFor(asks, BOND);
+        final String askOther = askFor(asks, OTHER_BOND);
+        // BOND's line reported open; OTHER_BOND's reported expired; the third not reported.
+        a.onRfq(lineAnswer(askBond, list, BOND, QuoteStatusEvent.Status.ACCEPTED));
+        a.onRfq(lineAnswer(askOther, list, OTHER_BOND, QuoteStatusEvent.Status.EXPIRED));
+        assertThat(a.requestsRecovered()).as("BOND's line alone").isEqualTo(1L);
+        kernel.advanceSeconds(6.0);
+        a.onWakeup(new WakeupContext(kernel, kernel.currentTime(), RfqRecovery.STATUS_TAG));
+
+        assertThat(a.hasOpenRequest(a.indexOf(BOND))).isTrue();
+        assertThat(a.hasOpenRequest(a.indexOf(OTHER_BOND))).isFalse();
+        assertThat(a.hasOpenRequest(a.indexOf(THIRD_BOND))).isFalse();
+        assertThat(a.requestsLost()).isEqualTo(2L);
+    }
+
     // ---- helpers ------------------------------------------------------------
+    /** A requester on three securities with an estimate in each, every arrival a list. */
+    private RfqRequesterAgent lister(final int linesMin, final int linesMax, final long seed) {
+        final RfqRequesterAgent a = new RfqRequesterAgent(new AgentId("LIST"), connector,
+                List.of(BOND, OTHER_BOND, THIRD_BOND), new Random(seed), timing(),
+                new RfqRequesterAgent.Lists(1.0, linesMin, linesMax, 20 * SECOND),
+                Map.of(BOND, listParameters(), OTHER_BOND, listParameters(), THIRD_BOND, listParameters()));
+        AgentDriver.wireKernel(a, kernel);
+        for (final String s : List.of(BOND, OTHER_BOND, THIRD_BOND)) {
+            a.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, s, VALUE));
+        }
+        return a;
+    }
+
+    private static RfqRequesterAgent.Parameters listParameters() {
+        return new RfqRequesterAgent.Parameters(new ValueModel(VALUE, 0.0, 1.0, 0.0), SIZE, 10 * SIZE, MAX_COST,
+                LINE_SIZE);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<RfqRequest> lines(final FakeConnector.RfqSent sent) {
+        return (List<RfqRequest>) sent.payload();
+    }
+
+    private static Side sideOf(final FakeConnector.RfqSent sent, final String instrument) {
+        return lines(sent).stream().filter(l -> l.instrument().equals(instrument)).findFirst().orElseThrow().side();
+    }
+
+    private QuoteEvent lineQuote(final QuoteReqId list, final String quote, final String instrument, final Side side,
+                                 final long ticksWorse) {
+        final long price = side == Side.BUY ? (long) VALUE + ticksWorse : (long) VALUE - ticksWorse;
+        return new QuoteEvent(kernel.currentTime(), list, new QuoteId(quote), instrument,
+                side == Side.SELL ? price : RfqEvent.NO_PRICE, side == Side.SELL ? LINE_SIZE : 0L,
+                side == Side.BUY ? price : RfqEvent.NO_PRICE, side == Side.BUY ? LINE_SIZE : 0L, true, null);
+    }
+
+    private ExecutionReportEvent rejected(final ClOrdId id, final String instrument, final Side side) {
+        return new ExecutionReportEvent(kernel.currentTime(), id, null, instrument, side, ExecType.REJECTED,
+                0L, 0L, 0L, 0L, "refused", true);
+    }
+
+    private ExecutionReportEvent filled(final ClOrdId id, final String instrument, final Side side) {
+        return new ExecutionReportEvent(kernel.currentTime(), id, null, instrument, side, ExecType.TRADE,
+                0L, LINE_SIZE, LINE_SIZE, (long) VALUE + 1, null, true);
+    }
+
+    private static String askFor(final List<FakeConnector.RfqSent> asks, final String instrument) {
+        return asks.stream().filter(s -> instrument.equals(s.payload())).findFirst().orElseThrow().id();
+    }
+
+    private QuoteStatusEvent lineAnswer(final String ask, final QuoteReqId list, final String instrument,
+                                        final QuoteStatusEvent.Status s) {
+        return new QuoteStatusEvent(kernel.currentTime(), list, null, instrument, s, s.code(), null,
+                new QuoteStatusReqId(ask), RfqEvent.NO_PRICE, 0L, RfqEvent.NO_PRICE, 0L, true, null);
+    }
+
 
     private RfqRequesterAgent requester(final long maxPosition, final long seed) {
         final RfqRequesterAgent a = new RfqRequesterAgent(new AgentId("REQ"), connector, List.of(BOND),

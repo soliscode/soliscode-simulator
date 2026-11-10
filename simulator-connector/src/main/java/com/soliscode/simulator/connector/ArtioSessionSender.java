@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
@@ -361,16 +362,28 @@ public final class ArtioSessionSender implements SessionSender {
         }
     }
 
-    /** A request for quotes (T-0087): one {@code NoRelatedSym} entry, with the time, as FIX 4.4 places it. */
+    /**
+     * A request for quotes: a {@code NoRelatedSym} entry for each line, in
+     * order, each with its time, as FIX 4.4 places it (T-0087); a list has
+     * two or more (T-0119, F-003 R-26). The encoder writes each entry's
+     * {@code Symbol} first, the group's delimiter.
+     */
     static void populateQuoteRequest(final QuoteRequestEncoder encoder, final FixOutboundMessage.QuoteRequest q,
                                      final byte[] transactTime) {
         encoder.reset();
         encoder.quoteReqID(q.request().value());
-        final QuoteRequestEncoder.RelatedSymGroupEncoder entry = encoder.relatedSymGroup(1);
-        entry.instrument().symbol(q.instrument());
-        entry.side(q.side().wireValue());
-        entry.orderQtyData().orderQty(q.quantity(), 0);
-        entry.transactTime(transactTime);
+        final int count = q.lines().size();
+        QuoteRequestEncoder.RelatedSymGroupEncoder entry = encoder.relatedSymGroup(count);
+        for (int i = 0; i < count; i++) {
+            final RfqRequest line = q.lines().get(i);
+            entry.instrument().symbol(line.instrument());
+            entry.side(line.side().wireValue());
+            entry.orderQtyData().orderQty(line.quantity(), 0);
+            entry.transactTime(transactTime);
+            if (i + 1 < count) {
+                entry = entry.next();
+            }
+        }
     }
 
     /** An acceptance or a pass (T-0087), naming the market's quote; no {@code QuoteReqID}, as FIX 4.4 has none. */

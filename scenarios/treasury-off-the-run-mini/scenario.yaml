@@ -1,10 +1,10 @@
 # Treasury Off-the-Run Mini (#116): 60 off-the-run U.S. Treasury notes and bonds traded dealer-to-client by
 # request for quote, as the client platforms run it, but no particular venue. 20 clients ask 5 dealers for a
-# price; every logged-on dealer is invited to every request (the market cannot name dealers yet,
-# soliscode/soliscode-market#311), and each passes on some by its own appetite, so a request draws 0 to 5
-# quotes. Quotes are shown as they come (LIVE), anonymously, and the client accepts the best within its
-# limit or passes; the dealers that lose are told it was done away. No dealer hedges: each skews its quotes
-# by its inventory. No agent sends an order, so the securities' order books stand empty.
+# price; every logged-on dealer is invited to every request (the clients name no dealers; choosing them is
+# the simulator's #122), and each passes on some by its own appetite, so a request draws 0 to 5 quotes. One
+# request in ten is a list of 5 to 15 securities, each line quoted and traded on its own (T-0119). Quotes
+# are shown as they come (LIVE), anonymously, and the client accepts the best within its limit or passes;
+# the dealers that lose are told it was done away. No dealer hedges: each skews its quotes by its inventory. No agent sends an order, so the securities' order books stand empty.
 #
 # Prices are in percent of par to 1/256 of a point, sizes in face value, as Treasury OTR's. Every figure that
 # belongs to one security comes from instruments.csv, which is real securities with approximate figures;
@@ -65,6 +65,15 @@ populations:
       quote_wait: 3s
       quote_gather: 200ms
       request_timeout: 2m
+      # Lists (T-0119, F-005 R-19): one arrival in ten sends a list of 5 to 15 securities it has no request
+      # open in, each line half the table's size, rounded to the $1 million lot, and it chooses on each line
+      # 20 s after the list; the market closes a list's quoting at 30 s (market.yaml). Estimates: no public
+      # figure for Treasuries' share of lists was found (the F-010 design, "Treasury Off-the-Run Mini").
+      list_share: 0.1
+      list_lines_min: 5
+      list_lines_max: 15
+      list_quote_wait: 20s
+      list_order_size: { column: rfq_size, times: 0.5 }
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
   # The dealers, by appetite: two keen, passing on a tenth of the requests they could answer; two that pass
@@ -85,6 +94,9 @@ populations:
       max_skew_bps: { column: rfq_spread_bps, times: 0.5 }
       pass_probability: 0.1
       response_time: 500ms
+      # A list's lines (T-0119): passed on more often, and quoted after 3 s on average.
+      list_pass_probability: 0.2
+      list_response_time: 3s
       learning_rate: 0.02
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
@@ -103,6 +115,9 @@ populations:
       max_skew_bps: { column: rfq_spread_bps, times: 0.5 }
       pass_probability: 0.3
       response_time: 500ms
+      # A list's lines (T-0119): passed on more often, and quoted after 3 s on average.
+      list_pass_probability: 0.4
+      list_response_time: 3s
       learning_rate: 0.02
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
@@ -121,6 +136,9 @@ populations:
       max_skew_bps: { column: rfq_spread_bps, times: 0.5 }
       pass_probability: 0.5
       response_time: 500ms
+      # A list's lines (T-0119): passed on more often, and quoted after 3 s on average.
+      list_pass_probability: 0.6
+      list_response_time: 3s
       learning_rate: 0.02
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }

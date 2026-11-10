@@ -89,6 +89,14 @@ final class FakeConnector implements MarketConnector {
         return id;
     }
 
+    /** A list (T-0119), recorded as "RL" with its lines. */
+    @Override
+    public QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+        final QuoteReqId id = new QuoteReqId(nextId().value());
+        rfq.add(new RfqSent(id.value(), "RL", List.copyOf(lines)));
+        return id;
+    }
+
     @Override
     public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
         final ClOrdId id = nextId();

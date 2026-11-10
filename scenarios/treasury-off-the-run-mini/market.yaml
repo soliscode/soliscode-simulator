@@ -1,5 +1,5 @@
 # Settings for the market Treasury Off-the-Run Mini runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.28),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.30),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
@@ -36,6 +36,10 @@ market:
     engine:
       acceptor-bind-host: "0.0.0.0"
       message-store: "in-memory"
+      # The largest FIX message the order-entry engine reads, and the largest an order-entry
+      # session sends (release 0.1.30, T-0355): Artio's 16 KB, the release's default.
+      receiver-buffer-size: 16384
+      session-buffer-size: 16384
       # An agent that falls this far behind its reports is disconnected and reconnects (market release 0.1.23).
       slow-consumer:
         max-buffer-bytes: 4194304
@@ -52,6 +56,12 @@ market:
       enabled: true
       library-poll-idle-ms: 0
     termination-shutdown-timeout-seconds: 20
+  audit:
+    # Audit's trade records and RFQ best-execution records (releases 0.1.29 and 0.1.30, T-0307 and
+    # T-0309): recorded, through feeds of the release's default sizes.
+    best-execution-feed-capacity: 4096
+    feed-capacity: 65536
+    record: true
   # The market's clock starts at 16:30 New York time on Wednesday 2026-10-28 (daylight saving time, UTC-4),
   # an hour before the day's close, whatever the time on this machine. The simulator writes
   # market.clock.anchor, the moment the market's time counts from, as it starts the market, and
@@ -115,6 +125,11 @@ market:
       update-type-mismatch: "REJECT"
     queue-capacity: 0
     rfq-fill-queue-capacity: 0
+    rfq-trade-mark:
+      # How an RFQ trade print is marked on market data (release 0.1.29, T-0307): MDMkt (275) RFQ, the
+      # release's default.
+      field: "MD_MKT"
+      value: "RFQ"
   matching:
     auction:
       cancel-freeze-millis: 0
@@ -194,20 +209,29 @@ market:
     session-recovery-timeout-seconds: 0
   rate-limit:
     enabled: false
-    firm:
-      allow-lazy-buckets: false
-      capacity: 100
-      enabled: false
-      refill-per-second: 50
     otr:
       action: "MONITOR"
     session:
+      # The throttle, per session since release 0.1.30 (T-0375), is off (enabled: false); these are the
+      # release's defaults, disconnect.enabled taking the place of firm.enabled, which was false too.
+      action: "REJECT"
       capacity: 100
+      disconnect:
+        enabled: false
+        max-throttled: 100
+        window-seconds: 10
+      extension:
+        enabled: false
+        notify-on-logon: true
+      queue:
+        max-messages: 100
+        max-wait-millis: 1000
       refill-per-second: 50
     warning-threshold-pct: 0.0
     weights:
       cancel: 1.0
       cancel-replace: 1.0
+      mass-cancel: 0.0
       new-order: 1.0
       quote: 1.0
       quote-cancel: 1.0
@@ -225,19 +249,39 @@ market:
     # Who asks is not shown to the dealers: the only model the market builds (soliscode/soliscode-market#313).
     anonymization:
       strategy: "ANONYMOUS"
+    best-execution:
+      # The quotes an RFQ's best-execution record lists (release 0.1.30, T-0309): 64, the release's
+      # default here, the larger of 64 and max-dealers.
+      max-quotes: 64
+    dealers-per-request:
+      # The fewest and most dealer firms a request may reach or name (release 0.1.29, T-0311): 1 and
+      # max-dealers, the release's defaults.
+      max: 64
+      min: 1
     # The dealers that lose are told the request was done away; not the cover or the best price, which wait
     # for soliscode/soliscode-market#314.
     done-away-notification: true
     # The client accepts a quote; the market does not choose for it.
     execution-mode: "EXPLICIT"
     expiry-batch-size: 50
+    # RFQ lists (release 0.1.30, T-0355; the simulator's T-0119): each dealer is shown a list whole, in one
+    # request, as the dealer-to-client platforms show it; at most 40 lines, the most a 16 KB session buffer
+    # holds for such an invitation (352 bytes a line, less 2 KB), where the clients send at most 15; quoting
+    # closes 30 s after a list, against 5 s for a single request (quote-window); an invalid line is refused
+    # alone. per-line-list-id is read only when lines are invited one by one; the release's default.
+    list:
+      invitation: "WHOLE_LIST"
+      max-lines: 40
+      per-line-list-id: "RFQ_REQ_ID"
+      quote-window-seconds: 30
+      reject-mode: "INVALID_LINES"
     # The release's default, 1024 (0 is read as it): about 30 requests are open at once here.
     max-concurrent-rfqs: 0
     max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
     negotiation-timeout-seconds: 0
-    # Every logged-on dealer is invited to every request: no instrument has a dealer list, and the market
-    # cannot take one on a request (soliscode/soliscode-market#311).
+    # Every logged-on dealer is invited to every request: no instrument has a dealer list, and the clients
+    # name none (the market takes named dealers since release 0.1.29; the simulator's choosing them is #122).
     no-dealer-list: "EVERYONE"
     # A quote is for the size asked.
     quantity-matching: "EXACT"
@@ -263,6 +307,10 @@ market:
     # default; it has no effect without persistence, as in Topology A.
     restart:
       open-rfqs: "END"
+    risk:
+      # An acceptance refused for the dealer's risk limits leaves its quote live (release 0.1.29, T-0308),
+      # the release's default; no limit is set here (market.risk).
+      dealer-limit-refusal: "KEEP_QUOTE"
     # A request with quotes ends 5 s after quoting closes if the client has not chosen; the release's
     # default, 0, leaves it open, and the client's next request in the security is refused (T-0087).
     selection-timeout-seconds: 5
@@ -374,6 +422,8 @@ left-out:
   market.codec.type: "Read only by the split processes of topologies B and C and by ROLE_DRIVEN; this market is SINGLE_PROCESS."
   market.config.datasource.*: "Read only when market.config.source is JDBC; this market reads YAML."
   market.drop-copy.store-path: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
+  market.drop-copy.trd-sub-type.order-book: "Read only when drop copy is on; it is off."
+  market.drop-copy.trd-sub-type.rfq: "Read only when drop copy is on; it is off."
   market.eod.admin-cut-time: "Read only when market.eod.trigger is ADMIN_CUT."
   market.eod.output-dir: "Unset, no settlement files are written; a run does not use them."
   market.eod.state-dir: "Unset, the last business date is kept in memory: each run starts afresh."
@@ -413,6 +463,7 @@ left-out:
   market.pre-trade.trading-hours.timezone: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.rate-limit.otr.max-ratio: "Unset, the order-to-trade ratio is not watched; rate limits are off."
   market.rate-limit.otr.window-seconds: "Required only with market.rate-limit.otr.max-ratio."
+  market.rfq.list.selection-timeout-seconds: "Unset, a list's line waits for an acceptance as long as a single request does (selection-timeout-seconds)."
   market.rfq.quote-selection.weighted.price-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
   market.rfq.quote-selection.weighted.size-weight: "Read only with quote-selection strategy WEIGHTED; it is BEST_PRICE."
   market.risk.persist.enabled: "Bound, but read by nothing in this release (the market's T-0279), and with no default."

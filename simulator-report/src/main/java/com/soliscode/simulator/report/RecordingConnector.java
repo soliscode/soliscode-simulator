@@ -1,5 +1,6 @@
 package com.soliscode.simulator.report;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.function.LongSupplier;
 
@@ -23,7 +24,8 @@ import com.soliscode.simulator.agent.api.RfqRequest;
  * the agent makes (#116): every call goes to the connector unchanged,
  * and once it has returned the tape is told, with the agent and the
  * simulated time; and of each status request it sends (T-0131), so that
- * a business reject of one is not taken for a request's. A call that
+ * a business reject of one is not taken for a request's; and of each list
+ * a client sends (T-0119). A call that
  * throws is not told of. The tape is told
  * after the call so that this thread never waits for an Artio library's
  * lock while holding the tape's.
@@ -76,6 +78,13 @@ final class RecordingConnector implements MarketConnector {
     public QuoteReqId requestQuote(final RfqRequest request) {
         final QuoteReqId id = delegate.requestQuote(request);
         tape.requested(agent, id, request, clock.getAsLong());
+        return id;
+    }
+
+    @Override
+    public QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+        final QuoteReqId id = delegate.requestQuoteList(lines);
+        tape.requestedList(agent, id, lines, clock.getAsLong());
         return id;
     }
 

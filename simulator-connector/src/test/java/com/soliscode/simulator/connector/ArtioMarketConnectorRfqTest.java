@@ -307,6 +307,58 @@ final class ArtioMarketConnectorRfqTest {
                 .orElseThrow();
     }
 
+    // ---- AC-58: lists (T-0119, R-26) -----------------------------------------
+
+    @Test
+    void aListIsOneQuoteRequestWithItsLinesInOrderUnderOneNewId() {
+        final QuoteReqId single = connector.requestQuote(new RfqRequest("UST10Y", Side.BUY, 5_000_000L));
+        final List<RfqRequest> lines = List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L),
+                new RfqRequest("UST2Y", Side.SELL, 1_000_000L), new RfqRequest("UST30Y", Side.BUY, 3_000_000L));
+
+        final QuoteReqId list = connector.requestQuoteList(lines);
+
+        assertThat(list).isNotEqualTo(single);
+        assertThat(orderEntry.sent()).hasSize(2);
+        assertThat(orderEntry.sent().get(1)).isEqualTo(new FixOutboundMessage.QuoteRequest(list, lines));
+        assertThat(marketData.sent()).isEmpty();
+    }
+
+    @Test
+    void aListOfOneLineOrWithAnInstrumentTwiceIsRefusedBeforeAnythingIsSent() {
+        assertThatThrownBy(() -> connector.requestQuoteList(List.of(new RfqRequest("UST10Y", Side.BUY, 1L))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> connector.requestQuoteList(List.of(new RfqRequest("UST10Y", Side.BUY, 1L),
+                new RfqRequest("UST10Y", Side.SELL, 1L)))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(orderEntry.sent()).isEmpty();
+    }
+
+    @Test
+    void aListIsRefusedWhenNotReady() {
+        orderEntry.setLoggedOn(false);
+        connector.onSessionStateChange(SessionRole.ORDER_ENTRY, false);
+
+        assertThatThrownBy(() -> connector.requestQuoteList(List.of(new RfqRequest("UST10Y", Side.BUY, 1L),
+                new RfqRequest("UST2Y", Side.BUY, 1L)))).isInstanceOf(ConnectorNotReadyException.class);
+        assertThat(orderEntry.sent()).isEmpty();
+    }
+
+    @Test
+    void aListCarriesAnEntryPerLineEachBeginningWithItsSymbol() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("124"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L),
+                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L))), now());
+
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|35=R|", "|131=124|", "|146=2|55=UST10Y|", "|54=1|", "|38=2000000|");
+        final int second = wire.indexOf("|55=UST2Y|");
+        assertThat(second).as("the second entry, after the first's fields").isGreaterThan(wire.indexOf("|38=2000000|"));
+        assertThat(wire.substring(second)).contains("|54=2|", "|38=1000000|", "|60=");
+        assertThat(wire.indexOf("|60=")).as("the first entry's time, in the first entry")
+                .isLessThan(second).isGreaterThan(wire.indexOf("|146=2|"));
+        assertThat(wire).doesNotContain("|126=", "|644=", "|453=");
+    }
+
     // ---- AC-50: on the wire -----------------------------------------------
 
     @Test

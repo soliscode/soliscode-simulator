@@ -5,11 +5,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.function.ToDoubleFunction;
@@ -63,6 +65,13 @@ import com.soliscode.simulator.agent.api.Side;
  * lost as the F-010 design, "Reconnects", has it. So it follows each
  * dealer's quotes from the recorder's report of them to their end.
  *
+ * <p>A list's lines (T-0119) are each a request of its own, keyed by the
+ * client, the list's id and the line's instrument, and counted apart from
+ * the single requests; what comes to the client about a list is placed on
+ * its lines by instrument. A dealer's invitations are kept by the market's
+ * id and the instrument, so the lines of a list invited whole are
+ * invitations of their own. The F-010 design, "Lists", says how.
+ *
  * <p>Guarded by the market tape's lock, which it shares. The value is
  * read before that lock is taken: the fundamental engine delivers
  * through the market tape while holding its own.
@@ -97,8 +106,10 @@ public final class RfqTape {
     private final Map<AgentId, Role> roles = new ConcurrentHashMap<>();
     private volatile @Nullable ToDoubleFunction<String> values;
 
-    /** Every request not yet settled, by client and the client's id for it. */
+    /** Every request not yet settled, by client and the client's id for it; a list's line by its instrument too. */
     private final Map<String, Request> requests = new HashMap<>();
+    /** Each client's list the recorder has told of, by client and the list's id, until its lines are settled. */
+    private final Map<String, ClientList> lists = new HashMap<>();
     private final Map<String, Request> byQuote = new HashMap<>();
     private final Map<String, Request> byAcceptance = new HashMap<>();
     /** Each client's open request in each instrument, by client and instrument. */
@@ -107,7 +118,14 @@ public final class RfqTape {
     private final ArrayDeque<Request> unconfirmed = new ArrayDeque<>();
     /** Reports and rejects to a client naming an id no call has been told of yet, by client and id. */
     private final LinkedHashMap<String, List<Held>> heldById = new LinkedHashMap<>();
+    /** Each dealer's invitations, by dealer, the market's id and the instrument. */
     private final LinkedHashMap<String, Invitation> invitations = new LinkedHashMap<>();
+    /** The market's lists, as it named them to the dealers it invited whole (an invitation's list), by that id. */
+    private final Map<String, MarketList> marketLists = new HashMap<>();
+    /** The dealers' quotes on a list's lines, by dealer and quote id, so a fill can be followed to its list. */
+    private final LinkedHashMap<String, ListQuote> listQuotes = new LinkedHashMap<>();
+    /** Fills to a dealer naming a quote the recorder has not yet reported, by dealer and quote id, with when. */
+    private final LinkedHashMap<String, Long> earlyFills = new LinkedHashMap<>();
     private final LinkedHashMap<String, Long> settled = new LinkedHashMap<>();
     /** Every dealer's quotes live, as the recorder reported them sent, by dealer and quote id. */
     private final LinkedHashMap<String, Live> live = new LinkedHashMap<>();
@@ -124,6 +142,8 @@ public final class RfqTape {
     private long now = Long.MIN_VALUE;
     private long unmatched;
     private long unmatchedFills;
+    private long listsSent;
+    private long listLinesSent;
 
     /**
      * @param lockArg    the lock it is kept under: the market tape's
@@ -240,6 +260,14 @@ public final class RfqTape {
     private void client(final AgentId target, final Event event, final double value) {
         switch (event) {
             case QuoteEvent q -> {
+                final ClientList list = lists.get(key(target, q.request().value()));
+                if (list != null) {
+                    final Request line = list.openLine(q.instrument());
+                    if (line != null) {
+                        shown(line, q, value);
+                    }
+                    return;
+                }
                 final Request r = open(target, q.request().value(), q.instrument(), q.deliveredAt());
                 if (r != null && !hold(r, event, value)) {
                     shown(r, q, value);
@@ -254,6 +282,20 @@ public final class RfqTape {
                 }
             }
             case QuoteRequestRejectEvent rejected -> {
+                final ClientList list = lists.get(key(target, rejected.request().value()));
+                if (list != null) {
+                    // The lines it names; one naming none refuses the whole list.
+                    if (rejected.instruments().isEmpty()) {
+                        endAll(list, Outcome.REFUSED, rejected.deliveredAt());
+                    }
+                    for (final String instrument : rejected.instruments()) {
+                        final Request line = list.openLine(instrument);
+                        if (line != null) {
+                            end(line, Outcome.REFUSED, rejected.deliveredAt());
+                        }
+                    }
+                    return;
+                }
                 final Request r = open(target, rejected.request().value(), rejected.instrument(),
                         rejected.deliveredAt());
                 if (r != null && !hold(r, event, value)) {
@@ -263,10 +305,17 @@ public final class RfqTape {
             case BusinessRejectEvent b -> businessReject(target, b, value);
             case ExecutionReportEvent e -> {
                 final Request r = byAcceptance.get(key(target, e.clOrdId().value()));
-                if (r == null) {
-                    holdById(target, e.clOrdId().value(), e, value);
-                } else {
+                final ClientList list = r == null ? lists.get(key(target, e.clOrdId().value())) : null;
+                if (r != null) {
                     acceptance(r, e, value);
+                } else if (list != null) {
+                    // Under the list's id (a market that executes the best quote itself): the line of its instrument.
+                    final Request line = list.openLine(e.instrument());
+                    if (line != null) {
+                        acceptance(line, e, value);
+                    }
+                } else {
+                    holdById(target, e.clOrdId().value(), e, value);
                 }
             }
             default -> {
@@ -291,14 +340,59 @@ public final class RfqTape {
         if (request == null) {
             return;
         }
+        final ClientList list = lists.get(key(target, request.value()));
+        if (list != null) {
+            listStatus(list, s);
+            return;
+        }
         final Request r = open(target, request.value(), s.instrument(), s.deliveredAt());
         if (r == null || hold(r, s, value)) {
             return;
         }
-        switch (s.status()) {
-            case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> end(r, Outcome.EXPIRED, s.deliveredAt());
-            default -> {
-                // An acknowledgement, or a status the requester agent does not act on.
+        if (endsRequest(s.status())) {
+            end(r, Outcome.EXPIRED, s.deliveredAt());
+        }
+    }
+
+    /**
+     * A report unasked under a list's id, not about a quote shown: about the
+     * line of its instrument, or, naming none, the line whose acknowledgement
+     * carried its quote id; with neither, about every line (F-005 R-19).
+     */
+    private void listStatus(final ClientList list, final QuoteStatusEvent s) {
+        final String instrument = s.instrument();
+        final QuoteId quote = s.quote();
+        final Request line = list.about(instrument, quote);
+        if (line == null) {
+            if (instrument == null && endsRequest(s.status())) {
+                endAll(list, Outcome.EXPIRED, s.deliveredAt());
+            }
+            return;
+        }
+        if (line.done) {
+            return;
+        }
+        if (s.status() == QuoteStatusEvent.Status.ACCEPTED && quote != null) {
+            // The line's acknowledgement: a later report under this quote id is about the line.
+            list.byAck.put(quote.value(), line);
+        } else if (endsRequest(s.status())) {
+            end(line, Outcome.EXPIRED, s.deliveredAt());
+        }
+    }
+
+    /** Whether a status about a request itself ends it, as the requester agent takes it. */
+    private static boolean endsRequest(final QuoteStatusEvent.Status status) {
+        return switch (status) {
+            case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> true;
+            default -> false;
+        };
+    }
+
+    /** End every line of a list still open. */
+    private void endAll(final ClientList list, final Outcome outcome, final long at) {
+        for (final Request line : list.lines.values()) {
+            if (!line.done) {
+                end(line, outcome, at);
             }
         }
     }
@@ -309,6 +403,11 @@ public final class RfqTape {
             // A status request refused: its items are lost at the end of the recovery, or recovered by an answer.
             return;
         }
+        final ClientList list = lists.get(key(target, ref));
+        if (list != null) {
+            endAll(list, Outcome.REFUSED, b.deliveredAt());
+            return;
+        }
         final Request r = requests.get(key(target, ref));
         if (r != null && r.known) {
             end(r, Outcome.REFUSED, b.deliveredAt());
@@ -316,7 +415,8 @@ public final class RfqTape {
         }
         final Request accepted = byAcceptance.get(key(target, ref));
         if (accepted != null) {
-            count(Count.ACCEPTANCES_REFUSED, accepted.instrument, 1L);
+            count(accepted.list == null ? Count.ACCEPTANCES_REFUSED : Count.LIST_ACCEPTANCES_REFUSED,
+                    accepted.instrument, 1L);
             end(accepted, Outcome.REFUSED, b.deliveredAt());
             return;
         }
@@ -342,21 +442,26 @@ public final class RfqTape {
     }
 
     private void acceptance(final Request r, final ExecutionReportEvent e, final double value) {
+        final boolean line = r.list != null;
         if (e.execType() == ExecType.REJECTED) {
-            count(Count.ACCEPTANCES_REFUSED, r.instrument, 1L);
+            count(line ? Count.LIST_ACCEPTANCES_REFUSED : Count.ACCEPTANCES_REFUSED, r.instrument, 1L);
             return;
         }
-        final boolean fill = e.execType() == ExecType.TRADE || e.execType() == ExecType.FILL
-                || e.execType() == ExecType.PARTIAL_FILL;
-        if (!fill || e.lastQty() <= 0L) {
+        if (!isFill(e)) {
             return;
         }
         count(Count.RFQ_VOLUME, r.instrument, e.lastQty());
         final Side side = r.side;
         if (side != null) {
-            edge(Sum.TRADED_EDGE, r.instrument, side, e.lastPriceTicks(), value);
+            edge(line ? Sum.LIST_TRADED_EDGE : Sum.TRADED_EDGE, r.instrument, side, e.lastPriceTicks(), value);
         }
         end(r, Outcome.TRADED, e.deliveredAt());
+    }
+
+    private static boolean isFill(final ExecutionReportEvent e) {
+        final boolean fill = e.execType() == ExecType.TRADE || e.execType() == ExecType.FILL
+                || e.execType() == ExecType.PARTIAL_FILL;
+        return fill && e.lastQty() > 0L;
     }
 
     private void shown(final Request r, final QuoteEvent q, final double value) {
@@ -373,18 +478,24 @@ public final class RfqTape {
         final String key = key(r.agent, q.quote().value());
         byQuote.put(key, r);
         r.keys.add(key);
-        count(Count.QUOTES_SHOWN, r.instrument, 1L);
-        edge(Sum.QUOTED_EDGE, r.instrument, side, price, value);
+        final boolean line = r.list != null;
+        count(line ? Count.LIST_QUOTES_SHOWN : Count.QUOTES_SHOWN, r.instrument, 1L);
+        edge(line ? Sum.LIST_QUOTED_EDGE : Sum.QUOTED_EDGE, r.instrument, side, price, value);
     }
 
     private void invited(final AgentId dealer, final QuoteRequestEvent invitation) {
-        final String key = key(dealer, invitation.request().value());
+        final String key = invitationKey(dealer, invitation.request(), invitation.instrument());
         final Integer at = index.get(invitation.instrument());
         if (at == null || invitations.containsKey(key)) {
             return;
         }
-        invitations.put(key, new Invitation(invitation.deliveredAt()));
+        final String list = invitation.list();
+        final MarketList of = list == null ? null : marketLists.computeIfAbsent(list, k -> new MarketList());
+        invitations.put(key, new Invitation(invitation.deliveredAt(), of));
         count(Count.INVITATIONS, at, 1L);
+        if (of != null) {
+            count(Count.DEALER_LIST_LINES, at, 1L);
+        }
     }
 
     // ---- the recorders' feed ------------------------------------------------
@@ -406,27 +517,96 @@ public final class RfqTape {
             r.instrument = instrument;
             r.side = request.side();
             count(Count.SENT, instrument, 1L);
-            final Request before = openIn.put(key(client, Integer.toString(instrument)), r);
-            if (before != null && before != r && before.end == null) {
-                if (before.undecided) {
-                    // Noted at a reconnect and not taken up: the client asks again only once its wait has lost
-                    // it (F-005 R-18), so it is lost, as the agent counts it, and not forgotten (T-0131).
-                    before.undecided = false;
-                    count(Count.REQUESTS_LOST, before.instrument, 1L);
-                    end(before, Outcome.EXPIRED, at);
-                } else {
-                    end(before, Outcome.FORGOTTEN, at);
-                }
-            }
+            claim(client, r, at);
             final List<Held> held = r.held;
             r.held = null;
-            if (held != null) {
-                for (final Held h : held) {
-                    client(client, h.event, h.value);
-                }
-            }
+            replay(client, held);
             replayHeld(client, id.value());
             sweep();
+        }
+    }
+
+    /**
+     * A client sent a list (T-0119): a record a line, keyed by the client,
+     * the list's id and the line's instrument. What came about the id before
+     * is placed on the lines now.
+     */
+    void requestedList(final AgentId client, final QuoteReqId id, final List<RfqRequest> lines, final long at) {
+        synchronized (lock) {
+            if (roles.get(client) != Role.CLIENT) {
+                return;
+            }
+            advance(at);
+            final String key = key(client, id.value());
+            if (lists.containsKey(key) || settled.containsKey(key)) {
+                sweep();
+                return;
+            }
+            // Events that came before the call were held under the client and the id, as a single request's are.
+            final Request first = requests.get(key);
+            List<Held> held = null;
+            if (first != null && !first.known) {
+                requests.remove(key, first);
+                held = first.held;
+                first.held = null;
+                // No record to confirm: the unconfirmed queue lets it go.
+                first.known = true;
+            }
+            final ClientList list = new ClientList(key);
+            for (final RfqRequest line : lines) {
+                final Integer instrument = index.get(line.instrument());
+                if (instrument == null || list.lines.containsKey(line.instrument())) {
+                    continue;
+                }
+                final Request r = new Request(client, key + SEPARATOR + line.instrument(), at);
+                r.list = list;
+                r.known = true;
+                r.instrument = instrument;
+                r.side = line.side();
+                requests.put(r.key, r);
+                list.lines.put(line.instrument(), r);
+                list.unsettled++;
+                count(Count.LIST_LINES_SENT, instrument, 1L);
+                claim(client, r, at);
+            }
+            listsSent++;
+            listLinesSent += list.lines.size();
+            if (list.unsettled == 0) {
+                // Nothing in the table: nothing to follow.
+                settled.put(key, now);
+            } else {
+                lists.put(key, list);
+            }
+            replay(client, held);
+            replayHeld(client, id.value());
+            sweep();
+        }
+    }
+
+    /**
+     * The client's open request in the request's instrument is now this one:
+     * one still open before it is forgotten, or lost if a reconnect noted it.
+     */
+    private void claim(final AgentId client, final Request r, final long at) {
+        final Request before = openIn.put(key(client, Integer.toString(r.instrument)), r);
+        if (before != null && before != r && before.end == null) {
+            if (before.undecided) {
+                // Noted at a reconnect and not taken up: the client asks again only once its wait has lost
+                // it (F-005 R-18), so it is lost, as the agent counts it, and not forgotten (T-0131).
+                before.undecided = false;
+                count(Count.REQUESTS_LOST, before.instrument, 1L);
+                end(before, Outcome.EXPIRED, at);
+            } else {
+                end(before, Outcome.FORGOTTEN, at);
+            }
+        }
+    }
+
+    private void replay(final AgentId client, final @Nullable List<Held> held) {
+        if (held != null) {
+            for (final Held h : held) {
+                client(client, h.event, h.value);
+            }
         }
     }
 
@@ -438,7 +618,7 @@ public final class RfqTape {
             if (r == null) {
                 return;
             }
-            count(Count.ACCEPTED, r.instrument, 1L);
+            count(r.list == null ? Count.ACCEPTED : Count.LIST_ACCEPTED, r.instrument, 1L);
             final String key = key(client, acceptance.value());
             byAcceptance.put(key, r);
             r.keys.add(key);
@@ -468,10 +648,10 @@ public final class RfqTape {
             }
             advance(at);
             closeWindows();
-            final String key = key(dealer, quote.request().value());
+            final String key = invitationKey(dealer, quote.request(), quote.instrument());
             Invitation invitation = invitations.get(key);
             if (invitation == null) {
-                invitation = new Invitation(at);
+                invitation = new Invitation(at, null);
                 invitations.put(key, invitation);
             }
             if (invitation.quoted) {
@@ -481,9 +661,18 @@ public final class RfqTape {
                 count(Count.DEALER_QUOTED, i, 1L);
             }
             final String quoteKey = key(dealer, id.value());
+            final MarketList list = invitation.list;
+            final boolean filled = earlyFills.remove(quoteKey) != null;
+            if (list != null) {
+                // Followed to its fill, for the dealers the list traded with.
+                listQuotes.put(quoteKey, new ListQuote(list, at));
+                if (filled) {
+                    list.dealers.add(dealer);
+                }
+            }
             final Early before = early.remove(quoteKey);
-            if (before != null && before.status != QuoteStatusEvent.Status.ACCEPTED) {
-                // The market ended it before the call was told of: it was never live.
+            if (filled || (before != null && before.status != QuoteStatusEvent.Status.ACCEPTED)) {
+                // The market filled or ended it before the call was told of: it was never live.
                 sweep();
                 return;
             }
@@ -594,7 +783,13 @@ public final class RfqTape {
         final boolean aboutShown = r != null;
         if (r == null) {
             final QuoteReqId request = s.request();
-            r = request == null ? null : requests.get(key(target, request.value()));
+            final ClientList list = request == null ? null : lists.get(key(target, request.value()));
+            if (list != null) {
+                // About the line of its instrument, or the line whose acknowledgement carried its quote id.
+                r = list.about(s.instrument(), quote);
+            } else {
+                r = request == null ? null : requests.get(key(target, request.value()));
+            }
         }
         if (r == null || !r.known || !(r.undecided || r.recovered)) {
             // About nothing noted at the reconnect: not an item.
@@ -620,12 +815,9 @@ public final class RfqTape {
             byQuote.put(key, r);
             r.keys.add(key);
         } else if (!aboutShown && !aboutUnshown) {
-            switch (s.status()) {
-                // Taken up, then ended by the market: as the agent takes it, once.
-                case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> end(r, Outcome.EXPIRED, s.deliveredAt());
-                default -> {
-                    // 0 confirms the request; anything else changes nothing.
-                }
+            // Taken up, then ended by the market: as the agent takes it, once. 0 confirms it.
+            if (endsRequest(s.status())) {
+                end(r, Outcome.EXPIRED, s.deliveredAt());
             }
         }
     }
@@ -658,9 +850,19 @@ public final class RfqTape {
                 }
             }
             case ExecutionReportEvent e -> {
-                final Live l = live.get(key(target, e.clOrdId().value()));
+                final String key = key(target, e.clOrdId().value());
+                final Live l = live.get(key);
                 if (l != null) {
                     endQuote(l);
+                }
+                if (isFill(e)) {
+                    final ListQuote on = listQuotes.get(key);
+                    if (on != null) {
+                        on.list().dealers.add(target);
+                    } else if (l == null) {
+                        // Perhaps a quote the recorder has not yet told of: kept for it a while.
+                        earlyFills.putIfAbsent(key, e.deliveredAt());
+                    }
                 }
             }
             default -> {
@@ -798,7 +1000,8 @@ public final class RfqTape {
             sweep();
             final long[] open = new long[symbols.length];
             for (final Request r : requests.values()) {
-                if (r.known) {
+                // A single request's column, as the others from sent to the spreads: lines are counted apart.
+                if (r.known && r.list == null) {
                     open[r.instrument]++;
                 }
             }
@@ -812,6 +1015,24 @@ public final class RfqTape {
                 interval.clear();
             }
             return List.of(whole, lately);
+        }
+    }
+
+    /** The lists over the whole run (T-0119): those the clients sent, and the dealers the market's traded with. */
+    RfqLists lists() {
+        synchronized (lock) {
+            final long[] with = new long[RfqLists.TRADED_WITH_BUCKETS];
+            for (final MarketList list : marketLists.values()) {
+                final int n = list.dealers.size();
+                if (n > 0) {
+                    with[Math.min(n, RfqLists.TRADED_WITH_BUCKETS) - 1]++;
+                }
+            }
+            final List<Long> tradedWith = new ArrayList<>(with.length);
+            for (final long count : with) {
+                tradedWith.add(count);
+            }
+            return new RfqLists(listsSent, listLinesSent, marketLists.size(), tradedWith);
         }
     }
 
@@ -878,16 +1099,26 @@ public final class RfqTape {
         if (!requests.remove(r.key, r)) {
             return;
         }
+        r.done = true;
         final Outcome end = r.traded ? Outcome.TRADED : r.passed ? Outcome.PASSED : Objects.requireNonNull(r.end);
         final int i = r.instrument;
-        count(end.count, i, 1L);
+        final ClientList list = r.list;
+        if (list == null) {
+            count(end.count, i, 1L);
+        } else {
+            count(end.lineCount, i, 1L);
+        }
         if (end != Outcome.REFUSED) {
             final int drawn = Math.max(0, r.shown - r.removed);
-            count(Count.DRAWN_QUOTES, i, drawn);
-            run.drew[Math.min(drawn, MOST_DRAWN)][i]++;
-            interval.drew[Math.min(drawn, MOST_DRAWN)][i]++;
+            if (list == null) {
+                count(Count.DRAWN_QUOTES, i, drawn);
+                run.drew[Math.min(drawn, MOST_DRAWN)][i]++;
+                interval.drew[Math.min(drawn, MOST_DRAWN)][i]++;
+            } else {
+                count(Count.LIST_DRAWN_QUOTES, i, drawn);
+            }
             if (r.shown > 0) {
-                count(Count.QUOTED, i, 1L);
+                count(list == null ? Count.QUOTED : Count.LIST_LINES_QUOTED, i, 1L);
             }
         }
         for (final String key : r.keys) {
@@ -896,6 +1127,14 @@ public final class RfqTape {
         }
         openIn.remove(key(r.agent, Integer.toString(i)), r);
         settled.put(r.key, now);
+        if (list != null) {
+            list.unsettled--;
+            if (list.unsettled == 0) {
+                // Every line settled: anything later about the list is ignored, as about a settled request.
+                lists.remove(list.key, list);
+                settled.put(list.key, now);
+            }
+        }
     }
 
     /** Settle what is due, and forget what has waited too long. */
@@ -952,6 +1191,14 @@ public final class RfqTape {
         while (asked.hasNext() && asked.next() <= now - REMEMBER_NANOS) {
             asked.remove();
         }
+        final Iterator<ListQuote> onList = listQuotes.values().iterator();
+        while (onList.hasNext() && onList.next().at() <= now - REMEMBER_NANOS) {
+            onList.remove();
+        }
+        final Iterator<Long> filled = earlyFills.values().iterator();
+        while (filled.hasNext() && filled.next() <= now - UNMATCHED_NANOS) {
+            filled.remove();
+        }
     }
 
     private void advance(final long at) {
@@ -984,29 +1231,39 @@ public final class RfqTape {
         return agent.value() + SEPARATOR + id;
     }
 
-    /** How a request ended, and the count it adds to. */
+    /** A dealer's invitation: by the market's id and the instrument, since a list's lines share the id. */
+    private static String invitationKey(final AgentId dealer, final QuoteReqId request, final String instrument) {
+        return key(dealer, request.value()) + SEPARATOR + instrument;
+    }
+
+    /** How a request ended, and the counts it adds to: a single request's, and a list's line's. */
     private enum Outcome {
-        REFUSED(Count.REFUSED),
-        TRADED(Count.TRADED),
-        PASSED(Count.PASSED),
-        EXPIRED(Count.EXPIRED),
-        FORGOTTEN(Count.FORGOTTEN);
+        REFUSED(Count.REFUSED, Count.LIST_LINES_REFUSED),
+        TRADED(Count.TRADED, Count.LIST_LINES_TRADED),
+        PASSED(Count.PASSED, Count.LIST_LINES_PASSED),
+        EXPIRED(Count.EXPIRED, Count.LIST_LINES_EXPIRED),
+        FORGOTTEN(Count.FORGOTTEN, Count.LIST_LINES_FORGOTTEN);
 
         private final Count count;
+        private final Count lineCount;
 
-        Outcome(final Count countArg) {
+        Outcome(final Count countArg, final Count lineCountArg) {
             this.count = countArg;
+            this.lineCount = lineCountArg;
         }
     }
 
     private enum Count {
         SENT, REFUSED, TRADED, PASSED, EXPIRED, FORGOTTEN, QUOTED, QUOTES_SHOWN, DRAWN_QUOTES, ACCEPTED,
         ACCEPTANCES_REFUSED, INVITATIONS, DEALER_QUOTED, DEALER_DECLINED, REVISIONS, WITHDRAWALS, RFQ_VOLUME,
-        REQUESTS_RECOVERED, REQUESTS_LOST, QUOTES_RECOVERED, QUOTES_LOST
+        REQUESTS_RECOVERED, REQUESTS_LOST, QUOTES_RECOVERED, QUOTES_LOST,
+        LIST_LINES_SENT, LIST_LINES_REFUSED, LIST_LINES_QUOTED, LIST_LINES_TRADED, LIST_LINES_PASSED,
+        LIST_LINES_EXPIRED, LIST_LINES_FORGOTTEN, LIST_QUOTES_SHOWN, LIST_DRAWN_QUOTES, LIST_ACCEPTED,
+        LIST_ACCEPTANCES_REFUSED, DEALER_LIST_LINES
     }
 
     private enum Sum {
-        QUOTED_EDGE, TRADED_EDGE
+        QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE
     }
 
     /** One client's request. */
@@ -1030,6 +1287,10 @@ public final class RfqTape {
         private boolean undecided;
         /** Recovered at the latest reconnect. */
         private boolean recovered;
+        /** The list it is a line of; null for a single request (T-0119). */
+        private @Nullable ClientList list;
+        /** Settled. */
+        private boolean done;
 
         Request(final AgentId agentArg, final String keyArg, final long seenAtArg) {
             this.agent = agentArg;
@@ -1037,6 +1298,44 @@ public final class RfqTape {
             this.seenAt = seenAtArg;
         }
     }
+
+    /** A client's list (T-0119): its lines by instrument, until every one is settled. */
+    private static final class ClientList {
+
+        private final String key;
+        private final Map<String, Request> lines = new LinkedHashMap<>();
+        /** The lines by the quote id their acknowledgement carried. */
+        private final Map<String, Request> byAck = new HashMap<>();
+        /** Lines not yet settled. */
+        private int unsettled;
+
+        ClientList(final String keyArg) {
+            this.key = keyArg;
+        }
+
+        /** The line in this instrument, if it is on the list and not yet settled. */
+        @Nullable Request openLine(final @Nullable String instrument) {
+            final Request line = instrument == null ? null : lines.get(instrument);
+            return line == null || line.done ? null : line;
+        }
+
+        /** The line a report names: by its instrument, or, naming none, by its acknowledgement's quote id. */
+        @Nullable Request about(final @Nullable String instrument, final @Nullable QuoteId quote) {
+            if (instrument != null) {
+                return lines.get(instrument);
+            }
+            return quote == null ? null : byAck.get(quote.value());
+        }
+    }
+
+    /** One of the market's lists, as it named it to the dealers, and the dealers with a fill on one of its lines. */
+    private static final class MarketList {
+
+        private final Set<AgentId> dealers = new HashSet<>(4);
+    }
+
+    /** A dealer's quote on a list's line, with when it was sent. */
+    private record ListQuote(MarketList list, long at) { }
 
     /** An event kept until its request, or its acceptance, is told of, with the value as it came. */
     private record Held(Event event, double value, long at) { }
@@ -1084,14 +1383,16 @@ public final class RfqTape {
         }
     }
 
-    /** A dealer's invitation, and whether it has quoted it. */
+    /** A dealer's invitation, the market's list it is a line of, if any, and whether the dealer has quoted it. */
     private static final class Invitation {
 
         private final long at;
+        private final @Nullable MarketList list;
         private boolean quoted;
 
-        Invitation(final long atArg) {
+        Invitation(final long atArg, final @Nullable MarketList listArg) {
             this.at = atArg;
+            this.list = listArg;
         }
     }
 
@@ -1126,7 +1427,12 @@ public final class RfqTape {
                     c(Count.DEALER_DECLINED, i), c(Count.REVISIONS, i), c(Count.WITHDRAWALS, i),
                     mean(Sum.QUOTED_EDGE, i), mean(Sum.TRADED_EDGE, i), c(Count.RFQ_VOLUME, i),
                     c(Count.REQUESTS_RECOVERED, i), c(Count.REQUESTS_LOST, i), c(Count.QUOTES_RECOVERED, i),
-                    c(Count.QUOTES_LOST, i));
+                    c(Count.QUOTES_LOST, i), new RfqLine.Lists(c(Count.LIST_LINES_SENT, i),
+                    c(Count.LIST_LINES_REFUSED, i), c(Count.LIST_LINES_QUOTED, i), c(Count.LIST_LINES_TRADED, i),
+                    c(Count.LIST_LINES_PASSED, i), c(Count.LIST_LINES_EXPIRED, i), c(Count.LIST_LINES_FORGOTTEN, i),
+                    c(Count.LIST_QUOTES_SHOWN, i), c(Count.LIST_DRAWN_QUOTES, i), c(Count.LIST_ACCEPTED, i),
+                    c(Count.LIST_ACCEPTANCES_REFUSED, i), mean(Sum.LIST_QUOTED_EDGE, i),
+                    mean(Sum.LIST_TRADED_EDGE, i), c(Count.DEALER_LIST_LINES, i)));
         }
 
         /** The count's figures, by instrument; every count has them from the start. */

@@ -182,6 +182,27 @@ market:
       trading-mode: RFQ
       # No dealer list: every logged-on dealer is invited (market.rfq.no-dealer-list EVERYONE, release 0.1.27,
       # soliscode/soliscode-market#352).
+    # T-0119: two more securities traded by RFQ alone, so that a list has lines in three.
+    - id: 6
+      symbol: UST2Y
+      tick: "0.00390625"
+      lowest-price: "0.00390625"
+      highest-price: "1000"
+      min-qty: 1
+      max-qty: 100000000
+      lot-size: 1
+      shard: 0
+      trading-mode: RFQ
+    - id: 7
+      symbol: UST30Y
+      tick: "0.00390625"
+      lowest-price: "0.00390625"
+      highest-price: "1000"
+      min-qty: 1
+      max-qty: 100000000
+      lot-size: 1
+      shard: 0
+      trading-mode: RFQ
 
   # Firm-nested session model — the simulator agents' OE sessions live here.
   # Two firms so T-0019's smoke can cross orders between two agents

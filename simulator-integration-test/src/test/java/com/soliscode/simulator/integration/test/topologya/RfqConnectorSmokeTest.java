@@ -1,8 +1,11 @@
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionFactory;
@@ -12,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.BusinessRejectEvent;
+import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
@@ -47,6 +51,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class RfqConnectorSmokeTest {
 
     private static final String BOND = TopologyAFixture.RFQ_INSTRUMENT;
+    private static final String SECOND = TopologyAFixture.RFQ_SECOND_INSTRUMENT;
+    private static final String THIRD = TopologyAFixture.RFQ_THIRD_INSTRUMENT;
+    /** 99.25 on a tick of 1/256, a dealer's bid. */
+    private static final long BID = 25_408L;
     private static final long SIZE = 5_000_000L;
     /** 99.5 on a tick of 1/256. */
     private static final long OFFER = 25_472L;
@@ -64,16 +72,24 @@ final class RfqConnectorSmokeTest {
     private ArtioMarketConnector dealerBConnector;
 
     /** Start the market with a quote window of the given length, and the three probes on it. */
-    private void start(final String windowSeconds) {
-        fixture = TopologyAFixture.start(
+    private void start(final String windowSeconds, final String... extra) {
+        final List<String> args = new ArrayList<>(List.of(
                 "--market.rfq.enabled=true",
+                // Release 0.1.29 checks RFQ trades against the risk limits (its T-0308): the fixture's position
+                // and quantity limits, sized for the stock smokes, would refuse a bond trade of millions.
+                "--market.risk.max-net-long-position=0",
+                "--market.risk.max-net-short-position=0",
+                "--market.risk.max-gross-position=0",
+                "--market.risk.max-daily-qty=0",
                 "--market.rfq.quote-window.timer-seconds=" + windowSeconds,
                 "--market.rfq.execution-mode=EXPLICIT",
                 "--market.rfq.anonymization.strategy=ANONYMOUS",
                 "--market.rfq.quote-type.default-value=TRADEABLE",
                 // With quotes, a request outlives its window until the requester chooses, or this passes.
                 "--market.rfq.selection-timeout-seconds=2",
-                "--market.rfq.done-away-notification=true");
+                "--market.rfq.done-away-notification=true"));
+        args.addAll(List.of(extra));
+        fixture = TopologyAFixture.start(args.toArray(String[]::new));
         requesterConnector = fixture().connector(1);
         dealerAConnector = fixture().connector(2);
         dealerBConnector = fixture().connector(3);
@@ -336,6 +352,96 @@ final class RfqConnectorSmokeTest {
         assertThat(aboutQuote.offerPriceTicks()).as("the withdrawn quote's price").isEqualTo(OFFER);
         assertThat(answersTo(dealerA, asked)).as("one report each, the invitation and the quote").hasSize(2);
         assertThat(businessRejects()).isEmpty();
+    }
+
+    // ---- lists (T-0119, F-003 R-26, AC-60) -------------------------------------
+
+    @Test
+    void aListIsInvitedWholeQuotedLineByLineAndEachLineTradesPassesOrExpiresOnItsOwn() {
+        start(WINDOW_SECONDS, "--market.rfq.list.invitation=WHOLE_LIST", "--market.rfq.list.max-lines=40");
+        final QuoteReqId list = requesterConnector.requestQuoteList(List.of(new RfqRequest(BOND, Side.BUY, SIZE),
+                new RfqRequest(SECOND, Side.SELL, SIZE), new RfqRequest(THIRD, Side.BUY, SIZE)));
+
+        // Each line acknowledged under the list's id and its instrument.
+        await("every line acknowledged").until(() -> Set.of(BOND, SECOND, THIRD).equals(
+                requester.all(QuoteStatusEvent.class).stream()
+                        .filter(s -> list.equals(s.request()) && s.status() == QuoteStatusEvent.Status.ACCEPTED)
+                        .map(QuoteStatusEvent::instrument).collect(Collectors.toSet())));
+        // One invitation to each dealer, delivered as three lines on one list.
+        final List<QuoteRequestEvent> toA = await("the list to A").until(
+                () -> dealerA.all(QuoteRequestEvent.class), lines -> lines.size() == 3);
+        await("the list to B").until(() -> dealerB.all(QuoteRequestEvent.class), lines -> lines.size() == 3);
+        assertThat(toA).extracting(QuoteRequestEvent::instrument).containsExactly(BOND, SECOND, THIRD);
+        assertThat(toA).extracting(QuoteRequestEvent::list).containsOnly(toA.get(0).request().value());
+        final QuoteReqId invitedA = toA.get(0).request();
+        final QuoteReqId invitedB = firstInvitation(dealerB);
+
+        // Both dealers quote BOND and SECOND; nobody quotes THIRD; each passes on THIRD.
+        final QuoteId bondA = dealerAConnector.sendQuote(new DealerQuote(invitedA, BOND, Side.BUY, OFFER, SIZE));
+        dealerBConnector.sendQuote(new DealerQuote(invitedB, BOND, Side.BUY, OFFER + 2, SIZE));
+        dealerAConnector.sendQuote(new DealerQuote(invitedA, SECOND, Side.SELL, BID, SIZE));
+        dealerBConnector.sendQuote(new DealerQuote(invitedB, SECOND, Side.SELL, BID - 2, SIZE));
+        dealerAConnector.declineRequest(invitedA, THIRD);
+        dealerBConnector.declineRequest(invitedB, THIRD);
+
+        final QuoteEvent bestBond = await("BOND's best quote shown").until(() -> requester.first(QuoteEvent.class,
+                q -> list.equals(q.request()) && BOND.equals(q.instrument()) && q.offerPriceTicks() == OFFER)
+                .orElse(null), Objects::nonNull);
+        final QuoteEvent secondShown = await("a quote on SECOND shown").until(() -> requester.first(QuoteEvent.class,
+                q -> list.equals(q.request()) && SECOND.equals(q.instrument())).orElse(null), Objects::nonNull);
+
+        // BOND's line traded with A; SECOND's passed on; THIRD's, quoted by nobody, ends.
+        final ClOrdId acceptance = requesterConnector.acceptQuote(new QuoteAcceptance(bestBond.quote(), BOND,
+                Side.BUY, SIZE));
+        requesterConnector.passQuote(secondShown.quote(), SECOND);
+        final ExecutionReportEvent bought = await("BOND's fill").until(() -> requester.first(
+                ExecutionReportEvent.class, r -> r.execType() == ExecType.TRADE).orElse(null), Objects::nonNull);
+        assertThat(bought.clOrdId()).isEqualTo(acceptance);
+        assertThat(bought.instrument()).isEqualTo(BOND);
+        assertThat(bought.lastPriceTicks()).isEqualTo(OFFER);
+        final ExecutionReportEvent sold = await("A's fill").until(() -> dealerA.first(ExecutionReportEvent.class,
+                r -> r.execType() == ExecType.TRADE).orElse(null), Objects::nonNull);
+        assertThat(sold.clOrdId().value()).isEqualTo(bondA.value());
+        await("THIRD's line ended").atMost(Duration.ofSeconds(20)).until(() -> requester.first(
+                QuoteStatusEvent.class, s -> list.equals(s.request()) && THIRD.equals(s.instrument())
+                        && endsALine(s.status())).isPresent());
+        await("SECOND's line ended").until(() -> requester.first(QuoteStatusEvent.class,
+                s -> list.equals(s.request()) && SECOND.equals(s.instrument()) && endsALine(s.status()))
+                .isPresent());
+        assertThat(requester.all(ExecutionReportEvent.class).stream().filter(r -> r.execType() == ExecType.TRADE))
+                .as("only BOND's line traded").hasSize(1);
+        assertThat(businessRejects()).isEmpty();
+    }
+
+    @Test
+    void aListLongerThanTheMarketTakesIsRefusedWholeNamingEveryLine() {
+        start(WINDOW_SECONDS, "--market.rfq.list.max-lines=2");
+        final QuoteReqId list = requesterConnector.requestQuoteList(List.of(new RfqRequest(BOND, Side.BUY, SIZE),
+                new RfqRequest(SECOND, Side.SELL, SIZE), new RfqRequest(THIRD, Side.BUY, SIZE)));
+
+        final QuoteRequestRejectEvent refused = await("the refusal").until(() -> requester.first(
+                QuoteRequestRejectEvent.class, r -> list.equals(r.request())).orElse(null), Objects::nonNull);
+        assertThat(refused.instruments()).containsExactly(BOND, SECOND, THIRD);
+        assertThat(requester.all(QuoteRequestRejectEvent.class)).as("one message for the whole list").hasSize(1);
+        assertThat(dealerA.all(QuoteRequestEvent.class)).isEmpty();
+    }
+
+    @Test
+    void invitedLineByLineEachLineReachesADealerAsASingleRequest() {
+        start(WINDOW_SECONDS, "--market.rfq.list.invitation=PER_LINE");
+        requesterConnector.requestQuoteList(List.of(new RfqRequest(BOND, Side.BUY, SIZE),
+                new RfqRequest(SECOND, Side.SELL, SIZE)));
+
+        final List<QuoteRequestEvent> toA = await("each line to A").until(
+                () -> dealerA.all(QuoteRequestEvent.class), lines -> lines.size() == 2);
+        assertThat(toA).extracting(QuoteRequestEvent::instrument).containsExactlyInAnyOrder(BOND, SECOND);
+        assertThat(toA).extracting(QuoteRequestEvent::list).as("644 is not read").containsOnlyNulls();
+        assertThat(toA.get(0).request()).isNotEqualTo(toA.get(1).request());
+    }
+
+    private static boolean endsALine(final QuoteStatusEvent.Status status) {
+        return status == QuoteStatusEvent.Status.CANCELED_ALL || status == QuoteStatusEvent.Status.REMOVED_FROM_MARKET
+                || status == QuoteStatusEvent.Status.EXPIRED;
     }
 
     // ---- helpers ------------------------------------------------------------

@@ -80,6 +80,9 @@ final class TopologyAFixture implements AutoCloseable {
     static final String BOND_INSTRUMENT = "BOND";
     /** The fixture YAML's security traded by RFQ alone, on a tick of 1/256 (T-0087). */
     static final String RFQ_INSTRUMENT = "UST10Y";
+    /** Two more securities traded by RFQ alone, for lists (T-0119). */
+    static final String RFQ_SECOND_INSTRUMENT = "UST2Y";
+    static final String RFQ_THIRD_INSTRUMENT = "UST30Y";
     /**
      * Each instrument's tick, as the fixture YAML gives the market, by which the fixture's connectors
      * send and read prices as decimals (T-0086), unless a test's bootstrap configuration gives its own.
@@ -89,7 +92,9 @@ final class TopologyAFixture implements AutoCloseable {
             SECOND_INSTRUMENT, new BigDecimal("0.01"),
             NICKEL_INSTRUMENT, new BigDecimal("0.05"),
             BOND_INSTRUMENT, new BigDecimal("0.00390625"),
-            RFQ_INSTRUMENT, new BigDecimal("0.00390625")));
+            RFQ_INSTRUMENT, new BigDecimal("0.00390625"),
+            RFQ_SECOND_INSTRUMENT, new BigDecimal("0.00390625"),
+            RFQ_THIRD_INSTRUMENT, new BigDecimal("0.00390625")));
 
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
     /// What the embedded market's clock reads when the market starts: a Monday, mid-session

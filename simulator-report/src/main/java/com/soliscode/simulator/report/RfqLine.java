@@ -16,7 +16,7 @@ import java.util.Objects;
  * @param passed             requests the client passed on
  * @param expired            requests the market ended without a trade
  * @param forgotten          requests still open when the client asked again
- * @param open               requests sent and not yet settled
+ * @param open               single requests sent and not yet settled
  * @param quoted             settled requests, other than refused, shown at
  *                           least one quote
  * @param quotesShown        quotes shown to the clients, revisions included
@@ -43,23 +43,45 @@ import java.util.Objects;
  * @param quotesLost         dealers' quotes live at a reconnect that an
  *                           answer said were not, the dealer withdrew, or
  *                           no answer named within its wait
+ * @param lists              the lists' lines in the instrument, counted apart
+ *                           from the single requests, which the counts above
+ *                           from {@code sent} to {@code tradedToValueBps}
+ *                           are of (T-0119); {@code rfqVolume}, the recoveries
+ *                           and the dealers' counts take in lines too
  */
 public record RfqLine(String symbol, long sent, long refused, long traded, long passed, long expired,
                       long forgotten, long open, long quoted, long quotesShown, List<Long> drew, long drawnQuotes,
                       long accepted, long acceptancesRefused, long invitations, long dealerQuoted,
                       long dealerDeclined, long revisions, long withdrawals, double quotedToValueBps,
                       double tradedToValueBps, long rfqVolume, long requestsRecovered, long requestsLost,
-                      long quotesRecovered, long quotesLost) {
+                      long quotesRecovered, long quotesLost, Lists lists) {
 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;
 
     public RfqLine {
         Objects.requireNonNull(symbol, "symbol");
+        Objects.requireNonNull(lists, "lists");
         drew = List.copyOf(drew);
         if (drew.size() != DREW_BUCKETS) {
             throw new IllegalArgumentException("drew needs " + DREW_BUCKETS + " counts, had " + drew.size());
         }
+    }
+
+    /** An instrument's figures with no list's line among them (#116's and T-0131's fields). */
+    public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
+                   final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
+                   final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
+                   final long drawnQuotesArg, final long acceptedArg, final long acceptancesRefusedArg,
+                   final long invitationsArg, final long dealerQuotedArg, final long dealerDeclinedArg,
+                   final long revisionsArg, final long withdrawalsArg, final double quotedToValueBpsArg,
+                   final double tradedToValueBpsArg, final long rfqVolumeArg, final long requestsRecoveredArg,
+                   final long requestsLostArg, final long quotesRecoveredArg, final long quotesLostArg) {
+        this(symbolArg, sentArg, refusedArg, tradedArg, passedArg, expiredArg, forgottenArg, openArg, quotedArg,
+                quotesShownArg, drewArg, drawnQuotesArg, acceptedArg, acceptancesRefusedArg, invitationsArg,
+                dealerQuotedArg, dealerDeclinedArg, revisionsArg, withdrawalsArg, quotedToValueBpsArg,
+                tradedToValueBpsArg, rfqVolumeArg, requestsRecoveredArg, requestsLostArg, quotesRecoveredArg,
+                quotesLostArg, Lists.NONE);
     }
 
     /** Settled requests other than refused: those {@link #drew} counts. */
@@ -76,5 +98,57 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
     /** Traded over quoted; {@code NaN} if none was quoted. */
     public double hitRatio() {
         return quoted == 0L ? Double.NaN : (double) traded / quoted;
+    }
+
+    /**
+     * One instrument's list lines over the period (T-0119, F-010 design,
+     * "Lists"): each line is a request of its own, counted by the rules of
+     * a single request. A mean the period gave nothing to measure is
+     * {@code NaN}.
+     *
+     * @param linesSent          lines the clients sent in lists
+     * @param linesRefused       lines refused by the market
+     * @param linesQuoted        settled lines, other than refused, shown at
+     *                           least one quote
+     * @param linesTraded        lines traded on the client's acceptance
+     * @param linesPassed        lines the client passed on
+     * @param linesExpired       lines the market ended without a trade
+     * @param linesForgotten     lines still open when the client asked again
+     *                           in the security
+     * @param quotesShown        quotes shown to the clients for lines
+     * @param drawnQuotes        the quotes the settled lines, other than
+     *                           refused, drew, in all
+     * @param accepted           acceptances the clients sent on lines
+     * @param acceptancesRefused those the market refused
+     * @param quotedToValueBps   the mean distance of a quote shown for a line
+     *                           from value, on the dealer's side, in bp
+     * @param tradedToValueBps   the same for a line's fill
+     * @param dealerListLines    invitations to dealers that are a list's lines
+     *                           (they carry a list)
+     */
+    public record Lists(long linesSent, long linesRefused, long linesQuoted, long linesTraded, long linesPassed,
+                        long linesExpired, long linesForgotten, long quotesShown, long drawnQuotes, long accepted,
+                        long acceptancesRefused, double quotedToValueBps, double tradedToValueBps,
+                        long dealerListLines) {
+
+        /** No line. */
+        public static final Lists NONE = new Lists(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, Double.NaN,
+                Double.NaN, 0L);
+
+        /** Settled lines other than refused. */
+        public long settledAnswered() {
+            return linesTraded + linesPassed + linesExpired + linesForgotten;
+        }
+
+        /** The mean of the quotes each settled line, other than refused, drew; {@code NaN} if none settled. */
+        public double quotesPerLine() {
+            final long n = settledAnswered();
+            return n == 0L ? Double.NaN : (double) drawnQuotes / n;
+        }
+
+        /** Lines traded over lines quoted; {@code NaN} if none was quoted. */
+        public double hitRatio() {
+            return linesQuoted == 0L ? Double.NaN : (double) linesTraded / linesQuoted;
+        }
     }
 }

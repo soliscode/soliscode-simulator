@@ -87,6 +87,12 @@ final class RfqReconnectSmokeTest {
         // No connector opens before the tape is in front of the agents' mailboxes (#116).
         fixture = TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults(),
                 "--market.rfq.enabled=true",
+                // Release 0.1.29 checks RFQ trades against the risk limits (its T-0308): the fixture's position
+                // and quantity limits, sized for the stock smokes, would refuse a bond trade of millions.
+                "--market.risk.max-net-long-position=0",
+                "--market.risk.max-net-short-position=0",
+                "--market.risk.max-gross-position=0",
+                "--market.risk.max-daily-qty=0",
                 // Longer than a reconnect's back-off, status_wait and the requester's quote_wait together.
                 "--market.rfq.quote-window.timer-seconds=30",
                 "--market.rfq.execution-mode=EXPLICIT",

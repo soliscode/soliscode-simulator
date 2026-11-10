@@ -79,6 +79,15 @@
     "status_wait": {
       "type": "string",
       "minLength": 1
+    },
+    "list_pass_probability": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "list_response_time": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }

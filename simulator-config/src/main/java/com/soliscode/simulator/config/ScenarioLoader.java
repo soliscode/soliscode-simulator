@@ -60,6 +60,10 @@ public final class ScenarioLoader {
     private static final String DEFAULT_RFQ_TIMEOUT = "10m";
     private static final String DEFAULT_STATUS_WAIT = "5s";
     private static final String DEFAULT_RESPONSE_TIME = "500ms";
+    private static final int DEFAULT_LIST_LINES_MIN = 5;
+    private static final int DEFAULT_LIST_LINES_MAX = 15;
+    /** The most lines a scenario may ask a list to have (F-007 R-13; F-003 R-26, "How long a list"). */
+    private static final int MOST_LIST_LINES = 100;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
     private static final double NANOS_PER_SECOND = 1e9;
@@ -1045,14 +1049,46 @@ public final class ScenarioLoader {
                 problem(in + ".request_timeout", "must be longer than quote_wait");
             }
             final long statusWait = statusWait(p, in, timeout);
+            // Lists (T-0119, F-007 R-13): only with list_share, which nothing else reads without.
+            final double share = p.path("list_share").asDouble(0.0);
+            if (share <= 0.0) {
+                for (final String key : List.of("list_lines_min", "list_lines_max", "list_quote_wait",
+                        "list_order_size", "list_order_notional")) {
+                    if (Forms.given(p, key)) {
+                        problem(in + "." + key, "is read only with list_share, which is 0 or absent");
+                    }
+                }
+            }
+            final int linesMin = p.path("list_lines_min").asInt(DEFAULT_LIST_LINES_MIN);
+            final int linesMax = p.path("list_lines_max").asInt(DEFAULT_LIST_LINES_MAX);
+            if (share > 0.0 && (linesMin < 2 || linesMax > MOST_LIST_LINES || linesMin > linesMax)) {
+                problem(in + ".list_lines_min", "list_lines_min and list_lines_max must be from 2 to "
+                        + MOST_LIST_LINES + ", the minimum at most the maximum; were " + linesMin + " and "
+                        + linesMax);
+            }
+            final long listWait = Forms.given(p, "list_quote_wait") ? duration(p, in, "list_quote_wait", "1s") : wait;
+            if (share > 0.0 && listWait >= timeout) {
+                problem(in + ".list_quote_wait", "must be shorter than request_timeout");
+            }
+            final Map<String, Long> lineSize = forms.shares(p, in, "list_order_size", "list_order_notional", traded,
+                    s -> sizing.get(s).orderSize());
             final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
+            final List<String> overLimit = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
+                if (lineSize.get(id) > sizing.get(id).maxPosition()) {
+                    overLimit.add(id + " (" + lineSize.get(id) + " > " + sizing.get(id).maxPosition() + ")");
+                }
                 each.put(id, new KindParameters.RfqRequester.Requesting(sizing.get(id).orderSize(),
-                        sizing.get(id).maxPosition(), cost.get(id), noise.get(id)));
+                        sizing.get(id).maxPosition(), cost.get(id), noise.get(id), lineSize.get(id)));
+            }
+            if (!overLimit.isEmpty()) {
+                problem(in + ".list_order_size", "must be at most max_position; it is not for "
+                        + String.join(", ", overLimit));
             }
             return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
-                    statusWait, positive(signal.path("observation_rate_hz"), 1.0), each);
+                    statusWait, share, linesMin, linesMax, listWait,
+                    positive(signal.path("observation_rate_hz"), 1.0), each);
         }
 
         /** {@code RfqDealerAgent}'s settings (T-0087, F-005 R-17). */
@@ -1125,11 +1161,15 @@ public final class ScenarioLoader {
                         inventory.get(id), skewLot.get(id), skewPerLot.get(id), maxSkew.get(id),
                         threshold.get(id) > 0.0 ? threshold.get(id) : 1.0, noise.get(id)));
             }
-            return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0),
-                    p.path("pass_probability").asDouble(0.0), duration(p, in, "response_time", DEFAULT_RESPONSE_TIME),
+            final double pass = p.path("pass_probability").asDouble(0.0);
+            final long response = duration(p, in, "response_time", DEFAULT_RESPONSE_TIME);
+            // A list's lines (T-0119, F-007 R-13), as single requests unless set.
+            final long listResponse = Forms.given(p, "list_response_time")
+                    ? duration(p, in, "list_response_time", DEFAULT_RESPONSE_TIME) : response;
+            return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0), pass, response,
                     p.path("learning_rate").asDouble(0.0), min > 0.0 && min <= 1.0 ? min : 1.0,
-                    max >= 1.0 ? max : 1.0, timeout, statusWait,
-                    positive(signal.path("observation_rate_hz"), 1.0), each);
+                    max >= 1.0 ? max : 1.0, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
+                    listResponse, positive(signal.path("observation_rate_hz"), 1.0), each);
         }
 
         private void requireFundamentals(final List<InstrumentSpec> traded, final String who, final String at) {

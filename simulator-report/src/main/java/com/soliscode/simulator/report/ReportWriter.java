@@ -56,7 +56,10 @@ public final class ReportWriter {
             + "quotes_shown,quotes_per_request,drew_0,drew_1,drew_2,drew_3,drew_4,drew_5_plus,hit_ratio,accepted,"
             + "acceptances_refused,invitations,dealer_quoted,dealer_declined,revisions,withdrawals,"
             + "quoted_to_value_bps,traded_to_value_bps,to_value_target_bps,quoted_vs_target,traded_vs_target,"
-            + "rfq_volume,requests_recovered,requests_lost,quotes_recovered,quotes_lost";
+            + "rfq_volume,requests_recovered,requests_lost,quotes_recovered,quotes_lost,list_lines_sent,"
+            + "list_lines_refused,list_lines_quoted,list_lines_traded,list_lines_passed,list_lines_expired,"
+            + "list_lines_forgotten,list_quotes_shown,list_accepted,list_acceptances_refused,list_quotes_per_line,"
+            + "list_hit_ratio,list_quoted_edge_bps,list_traded_edge_bps,dealer_list_lines";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -167,6 +170,14 @@ public final class ReportWriter {
                 Long.toString(line.rfqVolume()), Long.toString(line.requestsRecovered()),
                 Long.toString(line.requestsLost()), Long.toString(line.quotesRecovered()),
                 Long.toString(line.quotesLost())));
+        final RfqLine.Lists lists = line.lists();
+        cells.addAll(List.of(Long.toString(lists.linesSent()), Long.toString(lists.linesRefused()),
+                Long.toString(lists.linesQuoted()), Long.toString(lists.linesTraded()),
+                Long.toString(lists.linesPassed()), Long.toString(lists.linesExpired()),
+                Long.toString(lists.linesForgotten()), Long.toString(lists.quotesShown()),
+                Long.toString(lists.accepted()), Long.toString(lists.acceptancesRefused()),
+                number(lists.quotesPerLine(), 3), number(lists.hitRatio(), 3), number(lists.quotedToValueBps(), 3),
+                number(lists.tradedToValueBps(), 3), Long.toString(lists.dealerListLines())));
         return String.join(",", cells);
     }
 
@@ -188,6 +199,12 @@ public final class ReportWriter {
         long requestsLost = 0L;
         long quotesRecovered = 0L;
         long quotesLost = 0L;
+        long linesRefused = 0L;
+        long linesTraded = 0L;
+        long linesPassed = 0L;
+        long linesExpired = 0L;
+        long linesForgotten = 0L;
+        long linesQuoted = 0L;
         final List<Double> hits = new ArrayList<>();
         final List<Double> quotedRatios = new ArrayList<>();
         final List<Double> tradedRatios = new ArrayList<>();
@@ -206,6 +223,12 @@ public final class ReportWriter {
             requestsLost += line.requestsLost();
             quotesRecovered += line.quotesRecovered();
             quotesLost += line.quotesLost();
+            linesRefused += line.lists().linesRefused();
+            linesTraded += line.lists().linesTraded();
+            linesPassed += line.lists().linesPassed();
+            linesExpired += line.lists().linesExpired();
+            linesForgotten += line.lists().linesForgotten();
+            linesQuoted += line.lists().linesQuoted();
             add(hits, line.hitRatio());
             final Double spread = InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN);
             if (spread != null) {
@@ -220,11 +243,29 @@ public final class ReportWriter {
                 answered == 0L ? "no" : String.format(Locale.ROOT, "%.2f", (double) drawn / answered),
                 quoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) traded / quoted),
                 requestsRecovered, requestsLost, quotesRecovered, quotesLost));
+        final RfqLists lists = report.rfqLists();
+        lines.add(String.format(Locale.ROOT, "  lists: %d sent, %s line(s) a list; their lines %d refused, %d traded, "
+                        + "%d passed, %d expired, %d forgotten; %d quoted, hit ratio %s; %s.", lists.listsSent(),
+                lists.listsSent() == 0L ? "no" : String.format(Locale.ROOT, "%.2f", lists.meanLength()),
+                linesRefused, linesTraded, linesPassed, linesExpired, linesForgotten, linesQuoted,
+                linesQuoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) linesTraded / linesQuoted),
+                tradedWith(lists)));
         lines.add("  hit ratio by instrument:          " + quantiles(hits));
         lines.add("  quoted to value / half the table's RFQ spread: " + quantiles(quotedRatios));
         lines.add("  traded to value / half the table's RFQ spread: " + quantiles(tradedRatios));
         lines.add(String.format(Locale.ROOT, "  unmatched: %d request record(s), %d report(s) or reject(s)",
                 report.unmatchedRequests(), report.unmatchedFills()));
+    }
+
+    /** How many lists traded with 1 to 5 or more dealers, or that the market invited none whole. */
+    private static String tradedWith(final RfqLists lists) {
+        if (lists.invitedWhole() == 0L) {
+            return "no list invited whole";
+        }
+        return String.format(Locale.ROOT, "of %d list(s) invited whole, traded with 1 dealer %d, 2 dealers %d, "
+                        + "3 dealers %d, 4 dealers %d, 5 or more %d", lists.invitedWhole(), lists.tradedWithDealers(1),
+                lists.tradedWithDealers(2), lists.tradedWithDealers(3), lists.tradedWithDealers(4),
+                lists.tradedWithDealers(5));
     }
 
     private List<String> summary(final Report report) {

@@ -153,6 +153,8 @@ public abstract class TradingAgent extends Agent {
     private long untrackedFills;
     private long ordersGoneAtMarket;
     private final RfqFills rfqIds = new RfqFills();
+    /** Whether it has sent a list, whose lines may be filled under its id and instrument (T-0119). */
+    private boolean sentLists;
     private long rfqFills;
     private long businessRejects;
 
@@ -738,6 +740,34 @@ public abstract class TradingAgent extends Agent {
     }
 
     /**
+     * Ask for quotes on a list of lines in one request (T-0119, F-005
+     * R-19). A venue that executes the best quote itself fills each line
+     * under the list's id, so a fill is expected under the id and each
+     * line's instrument. A connector that sends no list is counted as a
+     * send failure, as one not ready is.
+     *
+     * @return the list's id, or {@code null} if it was not sent
+     */
+    protected final @Nullable QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        try {
+            final QuoteReqId id = connector.requestQuoteList(lines);
+            sentLists = true;
+            rfqIds.expect(id.value());
+            for (final RfqRequest line : lines) {
+                rfqIds.expect(lineKey(id.value(), line.instrument()));
+            }
+            return id;
+        } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /**
      * Accept a quote shown.
      *
      * @return the acceptance's id, under which its fill comes, or {@code null} if it was not sent
@@ -1141,7 +1171,15 @@ public abstract class TradingAgent extends Agent {
             // A refused acceptance, or a status: nothing of the position changes.
             return;
         }
-        final long quantity = rfqIds.take(e.clOrdId().value(), e.cumQty());
+        // A list's line filled under the list's id is measured by the id and its instrument (T-0119).
+        String key = e.clOrdId().value();
+        if (sentLists) {
+            final String line = lineKey(key, e.instrument());
+            if (rfqIds.knows(line)) {
+                key = line;
+            }
+        }
+        final long quantity = rfqIds.take(key, e.cumQty());
         if (quantity <= 0L) {
             duplicateFillReports++;
             return;
@@ -1154,6 +1192,11 @@ public abstract class TradingAgent extends Agent {
         rfqFills++;
         positions.applyFill(instrument, e.side(), quantity, e.lastPriceTicks());
         onRfqFill(instrument, e.side(), quantity, e.lastPriceTicks(), e.clOrdId());
+    }
+
+    /** The key a list's line is filled under, the list's id and the line's instrument. */
+    private static String lineKey(final String id, final String instrument) {
+        return id + '\u0000' + instrument;
     }
 
     private void closeOrder(final TrackedOrder order) {

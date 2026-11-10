@@ -9,6 +9,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
 
@@ -93,9 +94,26 @@ public sealed interface FixOutboundMessage
     record SecurityStatusRequest(String securityStatusReqId, String instrument, SubscriptionType subscriptionType)
             implements FixOutboundMessage { }
 
-    /** A requester's request for quotes (35=R, T-0087): one instrument, one side, a whole quantity. */
-    record QuoteRequest(QuoteReqId request, String instrument, Side side, long quantity)
-            implements FixOutboundMessage { }
+    /**
+     * A requester's request for quotes (35=R): one line, an instrument, a
+     * side and a whole quantity (T-0087), or a list of lines, each its own
+     * {@code NoRelatedSym} entry, in order (T-0119, F-003 R-26).
+     */
+    record QuoteRequest(QuoteReqId request, List<RfqRequest> lines) implements FixOutboundMessage {
+
+        public QuoteRequest {
+            lines = List.copyOf(lines);
+            if (lines.isEmpty()) {
+                throw new IllegalArgumentException("a request has at least one line");
+            }
+        }
+
+        /** A single request. */
+        public QuoteRequest(final QuoteReqId requestArg, final String instrumentArg, final Side sideArg,
+                            final long quantityArg) {
+            this(requestArg, List.of(new RfqRequest(instrumentArg, sideArg, quantityArg)));
+        }
+    }
 
     /**
      * A requester's answer to a quote shown (35=AJ, T-0087), naming the

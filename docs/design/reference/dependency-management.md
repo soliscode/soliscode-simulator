@@ -72,7 +72,7 @@ command-line classpaths even though nothing calls them.
 | Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
 | SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
-| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 0.1.28, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
+| The market | `com.soliscode:market-app`, `market-api`, `market-session` | 0.1.30, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
 | The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.1, `webui.version` in the root POM | `simulator-admin-ui` | The admin interface's plugins (T-0065). A release, from the framework's local release repository (T-0068); see below. The plugin jar shades in Jackson and nothing of the framework. |
 | Simulator modules at test scope | `simulator-kernel` | project version | `simulator-agents-core` | Agent tests that need a real kernel |
 
@@ -129,7 +129,7 @@ command-line tool (`exec:java` in `simulator-cli`) uses `exec-maven-plugin` by p
 The simulator trades against the Electronic Market, a separate Maven project expected in
 the directory `../market`, beside this repository. The two are connected in exactly one
 place: `simulator-integration-test/pom.xml` depends on
-`com.soliscode:market-app:${market.version}` at test scope, a release of the market (0.1.28).
+`com.soliscode:market-app:${market.version}` at test scope, a release of the market (0.1.30).
 
 What that means in practice:
 

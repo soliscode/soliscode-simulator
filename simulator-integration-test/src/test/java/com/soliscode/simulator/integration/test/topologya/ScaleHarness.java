@@ -561,6 +561,11 @@ final class ScaleHarness {
         }
 
         @Override
+        public QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+            return delegate.requestQuoteList(lines);
+        }
+
+        @Override
         public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
             return delegate.acceptQuote(acceptance);
         }

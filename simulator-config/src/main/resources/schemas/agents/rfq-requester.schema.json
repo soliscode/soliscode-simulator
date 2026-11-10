@@ -44,6 +44,31 @@
     "status_wait": {
       "type": "string",
       "minLength": 1
+    },
+    "list_share": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "list_lines_min": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 100
+    },
+    "list_lines_max": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 100
+    },
+    "list_quote_wait": {
+      "type": "string",
+      "minLength": 1
+    },
+    "list_order_size": {
+      "$ref": "forms.schema.json#/$defs/shares"
+    },
+    "list_order_notional": {
+      "$ref": "forms.schema.json#/$defs/positive"
     }
   }
 }

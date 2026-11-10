@@ -39,27 +39,35 @@ import static org.assertj.core.api.Assertions.within;
 /**
  * The RFQ part of the report (#116, F-010 AC-17): its counts, quotes per
  * request and spreads to value against hand computations over recorded
- * sequences, with the two feeds in either order; and the requests and
- * dealers' quotes recovered and lost at reconnects (T-0131, AC-18).
+ * sequences, with the two feeds in either order; the requests and
+ * dealers' quotes recovered and lost at reconnects (T-0131, AC-18); and
+ * lists, each line a request of its own (T-0119, AC-19).
  */
 final class RfqTapeTest {
 
     private static final long SECOND = 1_000_000_000L;
     private static final String SYMBOL = "BOND";
+    /** The other securities a list's lines are in. */
+    private static final String SECOND_SYMBOL = "BOND2";
+    private static final String THIRD_SYMBOL = "BOND3";
     /** The value, in ticks: 1,000, so a tick off it is 10 bp. */
     private static final double VALUE = 1_000.0;
     private static final AgentId CLIENT = new AgentId("C1");
     private static final AgentId DEALER = new AgentId("D1");
+    private static final AgentId OTHER_DEALER = new AgentId("D2");
 
     private final List<Object> delivered = new ArrayList<>();
-    private final MarketTape tape = new MarketTape((target, event) -> delivered.add(event), List.of(SYMBOL),
-            List.of(1.0), 0L, 10 * SECOND, ReportSettings.DEFAULT_SESSION_NANOS);
+    private final MarketTape tape = new MarketTape((target, event) -> delivered.add(event),
+            List.of(SYMBOL, SECOND_SYMBOL, THIRD_SYMBOL), List.of(1.0, 1.0, 1.0), 0L, 10 * SECOND,
+            ReportSettings.DEFAULT_SESSION_NANOS);
     private final RfqTape rfq = tape.rfq();
     private long clock;
     private final StubConnector clientStub = new StubConnector(CLIENT);
     private final StubConnector dealerStub = new StubConnector(DEALER);
     private final MarketConnector client = rfq.record(clientStub, RfqTape.Role.CLIENT, () -> clock);
     private final MarketConnector dealer = rfq.record(dealerStub, RfqTape.Role.DEALER, () -> clock);
+    private final MarketConnector otherDealer = rfq.record(new StubConnector(OTHER_DEALER), RfqTape.Role.DEALER,
+            () -> clock);
 
     RfqTapeTest() {
         rfq.valueFrom(instrument -> VALUE);
@@ -741,7 +749,215 @@ final class RfqTapeTest {
         assertThat(line.quotesLost()).isZero();
     }
 
+    // ---- lists (T-0119, F-010 AC-19) ------------------------------------------
+
+    @Test
+    void aListsLinesEachEndOnTheirOwnAndAreCountedApartFromSingleRequests() {
+        // A quote for the second line comes before the call is told of: held under the id, placed by instrument.
+        clientStub.nextRequest = "L1";
+        inbound(CLIENT, new QuoteEvent(0L, new QuoteReqId("L1"), new QuoteId("Q2"), SECOND_SYMBOL, RfqEvent.NO_PRICE,
+                0L, 1_030L, 5L, true, null));
+        final QuoteReqId list = list(SYMBOL, SECOND_SYMBOL, THIRD_SYMBOL);
+        assertThat(list.value()).isEqualTo("L1");
+        // The first line: two quotes, and traded on the better.
+        listQuote(list, "Q1", SYMBOL, 1_010L, SECOND / 10);
+        listQuote(list, "Q3", SYMBOL, 1_020L, SECOND / 10);
+        // A quote under the list's id in a security not on it is no line's.
+        listQuote(list, "Q9", "ELSEWHERE", 1_010L, SECOND / 10);
+        clock = SECOND / 2;
+        fill(accept("Q1"), 1_010L, SECOND);
+        // The second: passed. The third: acknowledged with a quote id of its own, then ended by a report under that
+        // id naming no instrument, which is about that line alone.
+        clock = 2 * SECOND;
+        client.passQuote(new QuoteId("Q2"), SECOND_SYMBOL);
+        inbound(CLIENT, new QuoteStatusEvent(SECOND / 10, list, new QuoteId("ACK3"), THIRD_SYMBOL,
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+        inbound(CLIENT, new QuoteStatusEvent(3 * SECOND, list, new QuoteId("ACK3"), null,
+                QuoteStatusEvent.Status.EXPIRED, 7, null));
+
+        final Report report = tape.report(10 * SECOND, false);
+        final RfqLine traded = line(report, SYMBOL);
+        assertThat(traded.lists().linesSent()).isEqualTo(1L);
+        assertThat(traded.lists().linesTraded()).isEqualTo(1L);
+        assertThat(traded.lists().linesQuoted()).isEqualTo(1L);
+        assertThat(traded.lists().quotesShown()).isEqualTo(2L);
+        assertThat(traded.lists().quotesPerLine()).isEqualTo(2.0);
+        assertThat(traded.lists().hitRatio()).isEqualTo(1.0);
+        assertThat(traded.lists().accepted()).isEqualTo(1L);
+        // A client buying: 1 and 2 ticks above value quoted, 1 traded.
+        assertThat(traded.lists().quotedToValueBps()).isCloseTo(150.0, within(1e-9));
+        assertThat(traded.lists().tradedToValueBps()).isCloseTo(100.0, within(1e-9));
+        assertThat(traded.rfqVolume()).as("every RFQ trade, lines included").isEqualTo(5L);
+        assertThat(traded.sent()).as("the single requests' columns count none of it").isZero();
+        assertThat(traded.traded()).isZero();
+        assertThat(traded.quotesShown()).isZero();
+        assertThat(traded.accepted()).isZero();
+        assertThat(traded.quotedToValueBps()).isNaN();
+        assertThat(traded.open()).isZero();
+        final RfqLine passed = line(report, SECOND_SYMBOL);
+        assertThat(passed.lists().linesPassed()).isEqualTo(1L);
+        assertThat(passed.lists().quotesShown()).as("the quote held before the call").isEqualTo(1L);
+        assertThat(passed.lists().hitRatio()).isZero();
+        assertThat(passed.lists().quotedToValueBps()).isCloseTo(300.0, within(1e-9));
+        final RfqLine expired = line(report, THIRD_SYMBOL);
+        assertThat(expired.lists().linesExpired()).isEqualTo(1L);
+        assertThat(expired.lists().linesQuoted()).isZero();
+        assertThat(expired.lists().quotesPerLine()).isZero();
+        assertThat(expired.lists().hitRatio()).isNaN();
+        assertThat(report.rfqLists().listsSent()).isEqualTo(1L);
+        assertThat(report.rfqLists().meanLength()).isEqualTo(3.0);
+        assertThat(report.rfqLists().invitedWhole()).as("no dealer invited to it whole").isZero();
+        rfq.settleAll();
+        assertThat(tape.report(10 * SECOND, false).unmatchedRequests()).as("the held record went to the lines")
+                .isZero();
+    }
+
+    @Test
+    void aRefusalNamingNoLineEndsEveryLineAndOneNamingLinesEndsThose() {
+        final QuoteReqId whole = list(SYMBOL, SECOND_SYMBOL, THIRD_SYMBOL);
+        inbound(CLIENT, new QuoteRequestRejectEvent(SECOND / 10, whole, List.of(), 2, "too long"));
+        clock = 10 * SECOND;
+        final QuoteReqId some = list(SYMBOL, SECOND_SYMBOL, THIRD_SYMBOL);
+        inbound(CLIENT, new QuoteRequestRejectEvent(10 * SECOND, some, List.of(SYMBOL, SECOND_SYMBOL), 2, null));
+        clock = 20 * SECOND;
+        final QuoteReqId rejected = list(SYMBOL, SECOND_SYMBOL);
+        inbound(CLIENT, new BusinessRejectEvent(20 * SECOND, "R", rejected.value(), 3, "no"));
+
+        final Report report = tape.report(30 * SECOND, false);
+        assertThat(line(report, SYMBOL).lists().linesRefused()).isEqualTo(3L);
+        assertThat(line(report, SECOND_SYMBOL).lists().linesRefused()).isEqualTo(3L);
+        assertThat(line(report, THIRD_SYMBOL).lists().linesRefused()).as("the third list's line still open")
+                .isEqualTo(1L);
+        assertThat(line(report, THIRD_SYMBOL).lists().linesSent()).isEqualTo(2L);
+        assertThat(line(report, SYMBOL).lists().quotesPerLine()).as("refused lines drew nothing").isNaN();
+        assertThat(line(report, SYMBOL).refused()).as("no single request").isZero();
+        assertThat(report.rfqLists().listsSent()).isEqualTo(3L);
+        assertThat(report.rfqLists().meanLength()).isCloseTo(8.0 / 3, within(1e-9));
+    }
+
+    @Test
+    void aLineIsForgottenWhenTheClientAsksAgainInItsSecurityAndAFillUnderTheListsIdEndsItsInstrumentsLine() {
+        final QuoteReqId first = list(SYMBOL, SECOND_SYMBOL);
+        clock = SECOND;
+        request(Side.BUY);
+        final QuoteReqId second = list(SECOND_SYMBOL, THIRD_SYMBOL);
+        // A market that executes the best quote itself: the fill comes under the list's id, in its line's instrument.
+        inbound(CLIENT, new ExecutionReportEvent(2 * SECOND, new ClOrdId(second.value()), null, THIRD_SYMBOL,
+                Side.BUY, ExecType.TRADE, 0L, 5L, 5L, 1_010L, null, true));
+
+        final Report report = tape.report(10 * SECOND, false);
+        assertThat(first.value()).isNotEqualTo(second.value());
+        assertThat(line(report, SYMBOL).lists().linesForgotten()).as("asked again by a single request").isEqualTo(1L);
+        assertThat(line(report, SYMBOL).sent()).isEqualTo(1L);
+        assertThat(line(report, SYMBOL).open()).isEqualTo(1L);
+        assertThat(line(report, SECOND_SYMBOL).lists().linesForgotten()).as("asked again by a list").isEqualTo(1L);
+        assertThat(line(report, THIRD_SYMBOL).lists().linesTraded()).isEqualTo(1L);
+        assertThat(line(report, THIRD_SYMBOL).rfqVolume()).isEqualTo(5L);
+        assertThat(line(report, SECOND_SYMBOL).lists().linesTraded()).as("the other line goes on").isZero();
+    }
+
+    @Test
+    void aDealerQuotingTwoLinesOfAListInvitedWholeQuotesTwoInvitationsEachFollowedToItsEnd() {
+        final QuoteReqId invitation = new QuoteReqId("ML1");
+        inbound(DEALER, new QuoteRequestEvent(0L, invitation, SYMBOL, Side.BUY, 5L, true, null, "ML1"));
+        inbound(DEALER, new QuoteRequestEvent(0L, invitation, SECOND_SYMBOL, Side.BUY, 5L, true, null, "ML1"));
+        // The same line again is the same invitation.
+        inbound(DEALER, new QuoteRequestEvent(0L, invitation, SYMBOL, Side.BUY, 5L, true, null, "ML1"));
+        clock = SECOND / 10;
+        final QuoteId first = dealer.sendQuote(new DealerQuote(invitation, SYMBOL, Side.BUY, 1_010L, 5L));
+        final QuoteId second = dealer.sendQuote(new DealerQuote(invitation, SECOND_SYMBOL, Side.BUY, 1_010L, 5L));
+        // The second's acknowledgement leaves the first live: it is no revision of it.
+        dealerStatus(second, QuoteStatusEvent.Status.ACCEPTED, SECOND / 5);
+        reconnect(DEALER, SECOND);
+        answer(DEALER, invitation, first.value(), QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+        answer(DEALER, invitation, second.value(), QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_010L);
+        dealerFill(DEALER, first, SYMBOL, 3 * SECOND);
+        dealerFill(DEALER, second, SECOND_SYMBOL, 3 * SECOND);
+        // Both ended by their fills: nothing is live at a later reconnect, so nothing is lost when its wait ends.
+        reconnect(DEALER, 40 * SECOND);
+
+        final Report report = tape.report(40 * SECOND + 2 * RfqTape.RECOVERY_NANOS, false);
+        for (final String symbol : List.of(SYMBOL, SECOND_SYMBOL)) {
+            final RfqLine line = line(report, symbol);
+            assertThat(line.invitations()).as(symbol).isEqualTo(1L);
+            assertThat(line.dealerQuoted()).as(symbol).isEqualTo(1L);
+            assertThat(line.revisions()).as(symbol).isZero();
+            assertThat(line.lists().dealerListLines()).as(symbol).isEqualTo(1L);
+            assertThat(line.quotesRecovered()).as(symbol + ": live at the reconnect").isEqualTo(1L);
+            assertThat(line.quotesLost()).as(symbol).isZero();
+        }
+        assertThat(report.rfqLists().invitedWhole()).isEqualTo(1L);
+        assertThat(report.rfqLists().tradedWithDealers(1)).isEqualTo(1L);
+    }
+
+    @Test
+    void listsAreCountedByTheDealersTheyTradedWith() {
+        // ML2: two dealers, each the one filled on a line.
+        final QuoteId d1OnFirst = invitedWhole(dealer, DEALER, "ML2", SYMBOL);
+        invitedWhole(dealer, DEALER, "ML2", SECOND_SYMBOL);
+        invitedWhole(otherDealer, OTHER_DEALER, "ML2", SYMBOL);
+        final QuoteId d2OnSecond = invitedWhole(otherDealer, OTHER_DEALER, "ML2", SECOND_SYMBOL);
+        dealerFill(DEALER, d1OnFirst, SYMBOL, SECOND);
+        dealerFill(OTHER_DEALER, d2OnSecond, SECOND_SYMBOL, SECOND);
+        // ML3: one dealer filled on both lines; the other quoted and not filled.
+        final QuoteId both1 = invitedWhole(dealer, DEALER, "ML3", SYMBOL);
+        final QuoteId both2 = invitedWhole(dealer, DEALER, "ML3", SECOND_SYMBOL);
+        invitedWhole(otherDealer, OTHER_DEALER, "ML3", SYMBOL);
+        dealerFill(DEALER, both1, SYMBOL, 2 * SECOND);
+        dealerFill(DEALER, both2, SECOND_SYMBOL, 2 * SECOND);
+        // ML4: quoted, never filled. And a single invitation, which is no list.
+        invitedWhole(dealer, DEALER, "ML4", THIRD_SYMBOL);
+        final QuoteReqId single = new QuoteReqId("M9");
+        inbound(DEALER, new QuoteRequestEvent(3 * SECOND, single, THIRD_SYMBOL, Side.BUY, 5L, true, null));
+        clock = 3 * SECOND;
+        final QuoteId alone = dealer.sendQuote(new DealerQuote(single, THIRD_SYMBOL, Side.BUY, 1_010L, 5L));
+        dealerFill(DEALER, alone, THIRD_SYMBOL, 4 * SECOND);
+
+        final Report report = tape.report(10 * SECOND, false);
+        final RfqLists lists = report.rfqLists();
+        assertThat(lists.invitedWhole()).isEqualTo(3L);
+        assertThat(lists.tradedWithDealers(1)).as("ML3").isEqualTo(1L);
+        assertThat(lists.tradedWithDealers(2)).as("ML2").isEqualTo(1L);
+        assertThat(lists.tradedWithDealers(3)).isZero();
+        assertThat(lists.tradedWithDealers(5)).isZero();
+        assertThat(line(report, THIRD_SYMBOL).invitations()).isEqualTo(2L);
+        assertThat(line(report, THIRD_SYMBOL).lists().dealerListLines()).isEqualTo(1L);
+        assertThat(line(report, SYMBOL).lists().dealerListLines()).isEqualTo(4L);
+    }
+
     // ---- helpers ------------------------------------------------------------
+
+    /** A client's list, a line in each security, each buying 5. */
+    private QuoteReqId list(final String... securities) {
+        final List<RfqRequest> lines = new ArrayList<>();
+        for (final String security : securities) {
+            lines.add(new RfqRequest(security, Side.BUY, 5L));
+        }
+        return client.requestQuoteList(lines);
+    }
+
+    private void listQuote(final QuoteReqId list, final String quote, final String security, final long offer,
+                           final long at) {
+        inbound(CLIENT, new QuoteEvent(at, list, new QuoteId(quote), security, RfqEvent.NO_PRICE, 0L, offer, 5L,
+                true, null));
+    }
+
+    /** A dealer invited to a list's line whole, quoting it at once. */
+    private QuoteId invitedWhole(final MarketConnector connector, final AgentId dealerId, final String list,
+                                 final String security) {
+        final QuoteReqId id = new QuoteReqId(list);
+        inbound(dealerId, new QuoteRequestEvent(0L, id, security, Side.BUY, 5L, true, null, list));
+        return connector.sendQuote(new DealerQuote(id, security, Side.BUY, 1_010L, 5L));
+    }
+
+    private void dealerFill(final AgentId dealerId, final QuoteId quote, final String security, final long at) {
+        inbound(dealerId, new ExecutionReportEvent(at, new ClOrdId(quote.value()), null, security, Side.SELL,
+                ExecType.TRADE, 0L, 5L, 5L, 1_010L, null, true));
+    }
+
+    private static RfqLine line(final Report report, final String security) {
+        return report.rfqRun().stream().filter(l -> l.symbol().equals(security)).findFirst().orElseThrow();
+    }
 
     private QuoteReqId request(final Side side) {
         return client.requestQuote(new RfqRequest(SYMBOL, side, 5L));
@@ -851,6 +1067,13 @@ final class RfqTapeTest {
             final String set = nextRequest;
             nextRequest = null;
             return new QuoteReqId(set != null ? set : id.value() + "-R" + ++next);
+        }
+
+        @Override
+        public QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+            final String set = nextRequest;
+            nextRequest = null;
+            return new QuoteReqId(set != null ? set : id.value() + "-L" + ++next);
         }
 
         @Override

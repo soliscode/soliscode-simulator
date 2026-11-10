@@ -108,6 +108,14 @@ Added by [F-010](../010-scenario-bundles/requirements.md) (R-03, R-04), and spec
 
 `ScenarioWriter` writes a loaded scenario as `scenario.yaml` text with every instrument listed and every setting in ticks and shares: one number where every instrument has the same value, `per_instrument` where they differ, and no relative or table form. Loading what it writes gives an equal `Scenario`. `validate --expand` prints it ([F-008](../008-running-a-scenario/requirements.md)).
 
+### R-13 — RFQ lists are a requester population's parameters (Built, T-0119)
+
+Added by T-0119 (2026-11-10). A requester population gives its mix of single requests and lists, and its lists' shape, in its `parameters` ([F-005](../005-agent-behaviours/requirements.md) R-19; [api-contracts.md](../../system/api-contracts.md) section 4.4 has them field by field):
+- for the agent, as `request_rate_hz` and the waits are: `list_share` (0 to 1, default 0, no lists), `list_lines_min` and `list_lines_max` (whole numbers from 2 to 100, the minimum at most the maximum; defaults 5 and 15), and `list_quote_wait` (a duration, default `quote_wait`, shorter than `request_timeout`);
+- for each instrument, as `order_size` is: `list_order_size`, or `list_order_notional` relative to price, each line's size, which may be a number, `per_instrument`, or a column of the instrument table with `times` (R-11); at most `max_position` in every instrument; default `order_size`.
+
+A dealer population gives how it answers a list's lines: `list_pass_probability` (0 to 1, default `pass_probability`) and `list_response_time` (a duration, default `response_time`), for the agent. The list keys are refused for every other kind, as any key a kind does not implement is (R-10), and `list_lines_*`, `list_quote_wait` and `list_order_size` (or `list_order_notional`) are refused where `list_share` is 0 or absent, since nothing would read them. `ScenarioWriter` writes them, `list_order_size` in shares, only when `list_share` is above 0, so that the scenario loads back equal (R-12) and one without lists is written as before.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -128,6 +136,7 @@ Added by [F-010](../010-scenario-bundles/requirements.md) (R-03, R-04), and spec
 | AC-14 | A scenario written with table and relative forms equals the same scenario written out by hand, its agents send the same orders and its value traders get the same observations from the same seed, and every scenario the writer writes loads back equal. | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`, `LocalScenarioTest`) |
 | AC-15 | `WHERE(column=value)` takes the table's rows whose column holds the value, or one of several, in table order, and is refused for a column the table lacks, when it selects nothing, and in a scenario without a table. A `phases` block gives its defaults when empty and its values when set; a value out of range, a key without `aware: true`, and a key the kind does not act on are refused; and the writer writes only the keys a kind acts on, so that phases and `WHERE` written out load back equal, every bundle among them. A population's `phases` reach its agents. (T-0088) | Unit (`ScenarioFormsTest`, `ScenarioAgentsTest`) |
 | AC-16 | A fundamental block's `session_length`, with any form of the volatility, is kept on the loaded scenario and is the day the report scales measured volatility to (6h30m when none is given); blocks that give or imply different days are refused, and a scenario written out in full keeps its day (T-0088). | Unit (`ScenarioFormsTest`, `BundleRunTest`) |
+| AC-17 | Met (T-0119, R-13). An RFQ scenario without lists, written out and loaded back, has no list key and is equal. A requester population with `list_share`, `list_lines_min`, `list_lines_max`, `list_quote_wait` and `list_order_size` from a table column with `times` builds agents with those lists and line sizes; written out and loaded back, it is equal. Without them the agents send no list. Each is refused, naming its place: out of its range, a minimum above the maximum, a `list_order_size` above `max_position`, `list_quote_wait` not shorter than `request_timeout`, the `list_lines_*`, `list_quote_wait` or `list_order_size` keys with no `list_share`, and a list key on a kind that has none. A dealer population's `list_pass_probability` and `list_response_time` reach its agents, and default to `pass_probability` and `response_time`; written out, they appear only where they differ from those, and load back equal. | Unit (`RfqScenarioTest`) |
 
 ## Configuration
 

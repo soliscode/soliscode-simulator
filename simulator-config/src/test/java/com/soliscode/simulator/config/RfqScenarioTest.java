@@ -1,8 +1,12 @@
 package com.soliscode.simulator.config;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.soliscode.simulator.config.ScenarioException.Problem;
 
@@ -33,6 +37,138 @@ final class RfqScenarioTest {
             populations:
             """;
     private static final String SIGNAL = "    private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 2 }\n";
+
+    @TempDir
+    private Path directory;
+
+    // ---- lists (T-0119, F-007 R-13, AC-17) ------------------------------------
+
+    @Test
+    void aRequesterWithListsTakesTheirShapeAndLineSizeFromTheTable() throws IOException {
+        Files.writeString(directory.resolve("instruments.csv"), """
+                symbol,price,rfq_size
+                UST2Y,100,2000000
+                UST10Y,100,5000000
+                """);
+        final Scenario scenario = ScenarioLoader.load(Files.writeString(directory.resolve("scenario.yaml"), """
+                schema_version: 1
+                scenario: { id: rfq-lists }
+                instruments:
+                  table: instruments.csv
+                  tick_size: 0.00390625
+                  lot_size: 1000000
+                  price_basis: PERCENT_OF_PAR
+                  asset_class: GOVERNMENT_BOND
+                  fundamental: { kappa: 0.0001, sigma_s: 0.01 }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters:
+                      request_rate_hz: 0.5
+                      order_size: { column: rfq_size }
+                      max_position: { column: rfq_size, times: 10 }
+                      max_cost_ticks: 3
+                      list_share: 0.1
+                      list_lines_min: 3
+                      list_lines_max: 7
+                      list_quote_wait: 20s
+                      list_order_size: { column: rfq_size, times: 0.5 }
+                """ + SIGNAL));
+
+        final KindParameters.RfqRequester p = (KindParameters.RfqRequester) scenario.population("clients").parameters();
+        assertThat(p.listShare()).isEqualTo(0.1);
+        assertThat(p.listLinesMin()).isEqualTo(3);
+        assertThat(p.listLinesMax()).isEqualTo(7);
+        assertThat(p.listQuoteWaitNanos()).isEqualTo(20_000_000_000L);
+        assertThat(p.instrument("UST2Y").listOrderSize()).as("half of 2 million").isEqualTo(1_000_000L);
+        assertThat(p.instrument("UST10Y").listOrderSize()).as("half of 5 million, to the nearest lot, half up")
+                .isEqualTo(3_000_000L);
+
+        final Scenario again = ScenarioLoader.parse("rfq-lists", ScenarioWriter.write(scenario));
+        assertThat(again.population("clients").parameters()).isEqualTo(p);
+    }
+
+    @Test
+    void withoutListsARequesterSendsNoneAndIsWrittenWithNoListKey() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", BOND + """
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 2000000, max_position: 5000000, max_cost_ticks: 3,
+                                  quote_wait: 2s }
+                """ + SIGNAL);
+
+        final KindParameters.RfqRequester p = (KindParameters.RfqRequester) scenario.population("clients").parameters();
+        assertThat(p.listShare()).isZero();
+        assertThat(p.listQuoteWaitNanos()).as("quote_wait").isEqualTo(2_000_000_000L);
+        assertThat(p.instrument("UST10Y").listOrderSize()).as("order_size").isEqualTo(2_000_000L);
+        final String written = ScenarioWriter.write(scenario);
+        assertThat(written).doesNotContain("list_share", "list_lines", "list_quote_wait", "list_order_size");
+        assertThat(ScenarioLoader.parse("rfq", written).population("clients").parameters()).isEqualTo(p);
+    }
+
+    @Test
+    void theListKeysAreRefusedOutOfRangeOrWithoutListShare() {
+        final String client = BOND + """
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000000, max_position: 5000000, max_cost_ticks: 3,
+                                  request_timeout: 30s, %s }
+                """ + SIGNAL;
+        assertThat(problemsOf(client.formatted("list_lines_min: 3, list_order_size: 1000000")))
+                .extracting(Problem::location).contains("populations.clients.parameters.list_lines_min",
+                        "populations.clients.parameters.list_order_size");
+        assertThat(problemsOf(client.formatted("list_share: 0.5, list_lines_min: 8, list_lines_max: 4")))
+                .extracting(Problem::location).contains("populations.clients.parameters.list_lines_min");
+        assertThat(problemsOf(client.formatted("list_share: 0.5, list_quote_wait: 30s")))
+                .extracting(Problem::location).contains("populations.clients.parameters.list_quote_wait");
+        assertThat(problemsOf(client.formatted("list_share: 0.5, list_order_size: 6000000")))
+                .extracting(Problem::location).contains("populations.clients.parameters.list_order_size");
+        assertThat(problemsOf(client.formatted("list_share: 1.5"))).isNotEmpty();
+        assertThat(problemsOf(client.formatted("list_share: 0.5, list_lines_max: 101"))).isNotEmpty();
+    }
+
+    @Test
+    void aDealerTakesItsListSettingsOrItsSingleRequestsOnes() {
+        final String dealers = BOND + """
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000000, inventory_limit: 9000000,
+                                  pass_probability: 0.2, response_time: 1s %s }
+                """ + SIGNAL;
+        final KindParameters.RfqDealer set = (KindParameters.RfqDealer) ScenarioLoader.parse("rfq",
+                dealers.formatted(", list_pass_probability: 0.4, list_response_time: 3s"))
+                .population("dealers").parameters();
+        assertThat(set.listPassProbability()).isEqualTo(0.4);
+        assertThat(set.listResponseTimeNanos()).isEqualTo(3_000_000_000L);
+        final KindParameters.RfqDealer unset = (KindParameters.RfqDealer) ScenarioLoader.parse("rfq",
+                dealers.formatted("")).population("dealers").parameters();
+        assertThat(unset.listPassProbability()).isEqualTo(0.2);
+        assertThat(unset.listResponseTimeNanos()).isEqualTo(1_000_000_000L);
+        // Written out: the list keys only where they differ; both load back equal.
+        final Scenario unsetScenario = ScenarioLoader.parse("rfq", dealers.formatted(""));
+        final String writtenUnset = ScenarioWriter.write(unsetScenario);
+        assertThat(writtenUnset).doesNotContain("list_pass_probability", "list_response_time");
+        assertThat(ScenarioLoader.parse("rfq", writtenUnset).population("dealers").parameters()).isEqualTo(unset);
+        final Scenario setScenario = ScenarioLoader.parse("rfq",
+                dealers.formatted(", list_pass_probability: 0.4, list_response_time: 3s"));
+        assertThat(ScenarioLoader.parse("rfq", ScenarioWriter.write(setScenario)).population("dealers")
+                .parameters()).isEqualTo(set);
+        assertThat(problemsOf(BOND + """
+                  noise:
+                    kind: NoiseAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { wakeup_rate_hz: 1, order_size: 1, list_share: 0.5 }
+                """)).as("a list key on a kind that has none").isNotEmpty();
+    }
 
     @Test
     void aRequesterPopulationIsBuiltWithItsSettingsAndDefaults() {

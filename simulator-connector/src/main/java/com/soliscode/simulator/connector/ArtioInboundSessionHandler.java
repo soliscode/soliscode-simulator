@@ -1,6 +1,8 @@
 package com.soliscode.simulator.connector;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 
@@ -262,7 +264,11 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             if (messageType == QuoteRequestDecoder.MESSAGE_TYPE) {
                 quoteRequestDecoder.reset();
                 quoteRequestDecoder.decode(asciiBuffer, offset, length);
-                event = toQuoteRequest(quoteRequestDecoder, now);
+                // One event a line, in order, and none if any line is malformed (T-0119, F-003 R-26).
+                for (final QuoteRequestEvent line : toQuoteRequests(quoteRequestDecoder, now)) {
+                    connector.onRfq(line);
+                }
+                return;
             } else if (messageType == QuoteDecoder.MESSAGE_TYPE) {
                 quoteDecoder.reset();
                 quoteDecoder.decode(asciiBuffer, offset, length);
@@ -288,19 +294,42 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         }
     }
 
-    private static QuoteRequestEvent toQuoteRequest(final QuoteRequestDecoder d, final long now) {
+    /**
+     * An invitation, one event for each {@code NoRelatedSym} entry, in
+     * order (T-0119, F-003 R-26). A line's {@code list} is the {@code
+     * QuoteReqID} where the message has two entries or more. {@code
+     * RFQReqID} (644) is not read: FIX 4.4's id of an {@code RFQRequest}
+     * subscription, not of a list. A malformed entry throws before any is
+     * returned.
+     */
+    static List<QuoteRequestEvent> toQuoteRequests(final QuoteRequestDecoder d, final long now) {
         final QuoteReqId request = new QuoteReqId(required(d.quoteReqID(), d.quoteReqIDLength(), "QuoteReqID (131)"));
-        final QuoteRequestDecoder.RelatedSymGroupDecoder entry = d.relatedSymGroup();
-        if (entry == null) {
+        QuoteRequestDecoder.@Nullable RelatedSymGroupDecoder entry = d.relatedSymGroup();
+        // A list is a message of several entries (146 above 1). The group is walked by its count: Artio reuses its
+        // group decoders, so next() after the last entry of this message may return one left from an earlier one,
+        // and the first entry is there, reset, whether or not this message has the group.
+        final int count = d.hasNoRelatedSymGroupCounter() ? d.noRelatedSymGroupCounter() : 0;
+        if (entry == null || count < 1) {
             throw new IllegalArgumentException("no NoRelatedSym (146) entry");
         }
-        final String instrument = required(entry.symbol(), entry.symbolLength(), "Symbol (55)");
-        final @Nullable Side side = entry.hasSide() ? Side.fromWire(entry.side()) : null;
-        final long quantity = entry.hasOrderQty() ? FixDecimals.wholeNumber(entry.orderQty(), "OrderQty (38)") : 0L;
-        final boolean tradeable = !entry.hasQuoteType() || entry.quoteType() == QUOTE_TYPE_TRADEABLE;
-        final @Nullable Instant expireTime = entry.hasExpireTime()
-                ? timestamp(entry.expireTime(), entry.expireTimeLength()) : null;
-        return new QuoteRequestEvent(now, request, instrument, side, quantity, tradeable, expireTime);
+        final @Nullable String list = count > 1 ? request.value() : null;
+        final List<QuoteRequestEvent> lines = new ArrayList<>(Math.max(1, count));
+        for (int k = 0; k < count; k++) {
+            if (entry == null) {
+                throw new IllegalArgumentException("fewer entries than NoRelatedSym (146) declares: " + k + " of "
+                        + count);
+            }
+            final String instrument = required(entry.symbol(), entry.symbolLength(), "Symbol (55)");
+            final @Nullable Side side = entry.hasSide() ? Side.fromWire(entry.side()) : null;
+            final long quantity = entry.hasOrderQty()
+                    ? FixDecimals.wholeNumber(entry.orderQty(), "OrderQty (38)") : 0L;
+            final boolean tradeable = !entry.hasQuoteType() || entry.quoteType() == QUOTE_TYPE_TRADEABLE;
+            final @Nullable Instant expireTime = entry.hasExpireTime()
+                    ? timestamp(entry.expireTime(), entry.expireTimeLength()) : null;
+            lines.add(new QuoteRequestEvent(now, request, instrument, side, quantity, tradeable, expireTime, list));
+            entry = entry.next();
+        }
+        return lines;
     }
 
     private QuoteEvent toQuote(final QuoteDecoder d, final long now) {
@@ -361,13 +390,21 @@ final class ArtioInboundSessionHandler implements SessionHandler {
 
     private static QuoteRequestRejectEvent toQuoteRequestReject(final QuoteRequestRejectDecoder d, final long now) {
         final QuoteReqId request = new QuoteReqId(required(d.quoteReqID(), d.quoteReqIDLength(), "QuoteReqID (131)"));
-        final QuoteRequestRejectDecoder.@Nullable RelatedSymGroupDecoder entry =
+        // Every line it names, in order (T-0119): a list's refusal may name several, or all.
+        QuoteRequestRejectDecoder.@Nullable RelatedSymGroupDecoder entry =
                 d.hasNoRelatedSymGroupCounter() ? d.relatedSymGroup() : null;
-        final @Nullable String instrument = entry != null && entry.symbolLength() > 0
-                ? extractString(entry.symbol(), entry.symbolLength()) : null;
+        final List<String> instruments = new ArrayList<>(1);
+        // By its count, as Artio reuses its group decoders (toQuoteRequests).
+        final int count = entry == null ? 0 : d.noRelatedSymGroupCounter();
+        for (int k = 0; k < count && entry != null; k++) {
+            if (entry.symbolLength() > 0) {
+                instruments.add(extractString(entry.symbol(), entry.symbolLength()));
+            }
+            entry = entry.next();
+        }
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
         final int reason = d.quoteRequestRejectReason() == MISSING_INT ? 0 : d.quoteRequestRejectReason();
-        return new QuoteRequestRejectEvent(now, request, instrument, reason, text);
+        return new QuoteRequestRejectEvent(now, request, instruments, reason, text);
     }
 
     private QuoteResponseEvent toQuoteResponse(final QuoteResponseDecoder d, final long now) {

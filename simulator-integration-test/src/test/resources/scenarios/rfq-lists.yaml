@@ -1,0 +1,75 @@
+# RFQ lists (T-0119, F-005 AC-28): one client sending half its requests as a list of two securities and
+# half as single requests, to two dealers that each price one of them a tick from value and the other four,
+# so that each list's lines trade with both. A list needs both securities free; with one, it is a single
+# request. The securities are the fixture market's UST10Y and UST2Y (application-topology-a.yml),
+# quoted in 1/256ths of a point at about par, and invited to the dealers as a whole list (the test sets
+# market.rfq.list.invitation WHOLE_LIST). Sizes are face value in dollars; the market's lot is 1.
+schema_version: 1
+scenario:
+  id: rfq-lists
+  description: "One client sending lists of two Treasuries to two dealers, each the cheaper on one"
+  seed: 20261110
+
+instruments:
+  - id: UST10Y
+    tick_size: 0.00390625
+    starting_price: 100
+    price_basis: PERCENT_OF_PAR
+    asset_class: GOVERNMENT_BOND
+    fundamental: { kappa: 0.0001, sigma_s: 0.004 }
+  - id: UST2Y
+    tick_size: 0.00390625
+    starting_price: 100
+    price_basis: PERCENT_OF_PAR
+    asset_class: GOVERNMENT_BOND
+    fundamental: { kappa: 0.0001, sigma_s: 0.004 }
+
+populations:
+  client:
+    kind: RfqRequesterAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      # A request every two seconds or so, chosen on a second after it is sent, inside the market's window.
+      request_rate_hz: 0.5
+      order_size: 5000000
+      max_position: 500000000
+      # The cheaper dealer's quote, a tick or two from its estimate, is within it; the dearer one's is not.
+      max_cost_ticks: 2.5
+      quote_wait: 1s
+      request_timeout: 1m
+      list_share: 0.5
+      list_lines_min: 2
+      list_lines_max: 2
+      list_quote_wait: 1s
+      list_order_size: 5000000
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  # Each dealer the cheaper on one security; no skew or learning, so their prices stay apart.
+  dealer_ten:
+    kind: RfqDealerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: { per_instrument: { UST10Y: 1, UST2Y: 4 } }
+      reference_size: 5000000
+      inventory_limit: 1000000000
+      requote_threshold_ticks: 1
+      response_time: 200ms
+      list_response_time: 200ms
+      request_timeout: 1m
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  dealer_two:
+    kind: RfqDealerAgent
+    count: 1
+    instruments: ALL
+    parameters:
+      half_spread_ticks: { per_instrument: { UST10Y: 4, UST2Y: 1 } }
+      reference_size: 5000000
+      inventory_limit: 1000000000
+      requote_threshold_ticks: 1
+      response_time: 200ms
+      list_response_time: 200ms
+      request_timeout: 1m
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }

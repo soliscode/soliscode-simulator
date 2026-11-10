@@ -1,5 +1,7 @@
 package com.soliscode.simulator.agent.api;
 
+import java.util.List;
+
 /**
  * The agent's only outbound surface to the market. One connector per
  * agent (F-003 R-01).
@@ -97,6 +99,25 @@ public interface MarketConnector {
      * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
      */
     QuoteReqId requestQuote(RfqRequest request);
+
+    /**
+     * Ask dealers for quotes on a list of securities in one request
+     * (T-0119): a FIX {@code QuoteRequest} (35=R) with a {@code
+     * NoRelatedSym} entry for each line, in order, each line quoted,
+     * accepted and passed on as a request of its own. The market's
+     * messages about a line carry the list's id and the line's instrument.
+     *
+     * <p>A connector that cannot send a list throws {@link
+     * UnsupportedOperationException}; the default does.
+     *
+     * @param lines two or more, each a different instrument
+     * @return the list's id
+     * @throws IllegalArgumentException   if there are fewer than two lines, or an instrument is on two
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    default QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+        throw new UnsupportedOperationException("this connector sends no RFQ list");
+    }
 
     /**
      * Accept a quote shown (T-0087): a FIX {@code QuoteResponse} (35=AJ),

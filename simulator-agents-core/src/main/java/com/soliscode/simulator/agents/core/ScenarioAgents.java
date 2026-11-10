@@ -103,11 +103,16 @@ public final class ScenarioAgents {
                     final KindParameters.RfqRequester.Requesting r = p.instrument(instrument);
                     each.put(instrument, new RfqRequesterAgent.Parameters(
                             valueModel(scenario, instrument, r.observationNoiseTicks()), r.orderSize(),
-                            r.maxPosition(), r.maxCostTicks()));
+                            r.maxPosition(), r.maxCostTicks(), r.listOrderSize()));
                 }
+                // Lists (T-0119): none unless the population sends them.
+                final RfqRequesterAgent.Lists lists = p.listShare() > 0.0
+                        ? new RfqRequesterAgent.Lists(p.listShare(), p.listLinesMin(), p.listLinesMax(),
+                                p.listQuoteWaitNanos())
+                        : RfqRequesterAgent.Lists.NONE;
                 yield new RfqRequesterAgent(id, connector, instruments, rng, new RfqRequesterAgent.Timing(
                         p.requestRateHz(), p.quoteWaitNanos(), p.quoteGatherNanos(), p.requestTimeoutNanos(),
-                        p.statusWaitNanos()), each);
+                        p.statusWaitNanos()), lists, each);
             }
             case KindParameters.RfqDealer p -> {
                 final Map<String, RfqDealerAgent.Parameters> each = new LinkedHashMap<>();
@@ -121,7 +126,7 @@ public final class ScenarioAgents {
                 yield new RfqDealerAgent(id, connector, instruments, rng, new RfqDealerAgent.Settings(
                         p.sizePremium(), p.passProbability(), p.responseTimeNanos(), p.learningRate(),
                         p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos(),
-                        p.statusWaitNanos()), each);
+                        p.statusWaitNanos(), p.listPassProbability(), p.listResponseTimeNanos()), each);
             }
             case KindParameters.Noise p -> {
                 // A noise agent trades one instrument; a population's instruments are dealt out in turn.

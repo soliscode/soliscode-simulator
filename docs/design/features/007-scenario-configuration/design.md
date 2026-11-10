@@ -69,6 +69,8 @@ Instruments are resolved before populations so that a population's instrument se
 
 `ScenarioFundamentals.engine(scenario, clock, mailbox)` adds a process for each instrument with a fundamental block. `subscribe(engine, population, agentId)` subscribes one agent to each of its population's instruments and returns the number of subscriptions; for a kind with no observations it does nothing and returns zero.
 
+RFQ lists (T-0119, R-13): `KindParameters` reads `list_order_size` (or `list_order_notional`) per instrument as it reads `order_size`, through the same table and relative forms, defaulting to the instrument's `order_size`; and `list_share`, `list_lines_min`, `list_lines_max` and `list_quote_wait` once for the agent, as `request_rate_hz` is, into `RfqRequesterAgent.Lists` (`Lists.NONE` without `list_share`). The dealer's `list_pass_probability` and `list_response_time` go into its `Settings`. The kinds' JSON Schemas list the keys, so a key on the wrong kind is refused by the schema, and `ScenarioLoader`'s cross-field checks give the rest of R-13's refusals with their places. `ScenarioWriter` writes the list keys, `list_order_size` per instrument among them, only when `list_share` is above 0, so that a scenario without lists is written out as before and loads back; a dealer's `list_pass_probability` and `list_response_time` only where they differ from `pass_probability` and `response_time`, which they default to.
+
 `LocalScenario.assemble` calls both and keeps the result. `agents(population)` and `agent(population, index, type)` give a test the agents it wants to watch; `startObservations` subscribes the value traders.
 
 ### The smokes

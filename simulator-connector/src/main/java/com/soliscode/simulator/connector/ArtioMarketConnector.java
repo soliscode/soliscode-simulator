@@ -705,6 +705,26 @@ public final class ArtioMarketConnector implements MarketConnector {
         return id;
     }
 
+    /** One {@code QuoteRequest} with an entry per line, in order (T-0119, F-003 R-26). */
+    @Override
+    public QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
+        Objects.requireNonNull(lines, "lines");
+        if (lines.size() < 2) {
+            throw new IllegalArgumentException("a list has two lines or more, was: " + lines.size());
+        }
+        final Set<String> seen = new HashSet<>();
+        for (final RfqRequest line : lines) {
+            Objects.requireNonNull(line, "line");
+            if (!seen.add(line.instrument())) {
+                throw new IllegalArgumentException("instrument " + line.instrument() + " is on two lines");
+            }
+        }
+        ensureReady(null);
+        final QuoteReqId id = new QuoteReqId(nextClOrdId().value());
+        sendOrderEntry(new FixOutboundMessage.QuoteRequest(id, lines));
+        return id;
+    }
+
     @Override
     public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
         Objects.requireNonNull(acceptance, "acceptance");
