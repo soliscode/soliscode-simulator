@@ -69,6 +69,24 @@
     },
     "list_order_notional": {
       "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "panel_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "panel_concentration": {
+      "type": "number",
+      "minimum": 0
+    },
+    "record_weight": {
+      "type": "number",
+      "minimum": 0
+    },
+    "dealers_per_request_min": {
+      "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "dealers_per_request_max": {
+      "$ref": "forms.schema.json#/$defs/positive"
     }
   }
 }

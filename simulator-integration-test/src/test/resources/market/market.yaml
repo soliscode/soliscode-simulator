@@ -214,6 +214,9 @@ market:
     # The release's defaults, 0.1.27 (T-0087): RFQ is off, so none of these acts.
     allow-negotiation: false
     anonymization:
+      # The fewest dealer firms an anonymous request must reach (release 0.1.31, T-0313): 1, the
+      # release's default.
+      min-dealers: 1
       strategy: "ANONYMOUS"
     best-execution:
       # The quotes an RFQ's best-execution record lists (release 0.1.30, T-0309): 64, the release's
@@ -224,7 +227,9 @@ market:
       # max-dealers, the release's defaults.
       max: 64
       min: 1
-    done-away-notification: false
+    # What a losing dealer is told (release 0.1.31, T-0314): NONE, what
+    # done-away-notification: false did; the release removes it, and its default is now TRADED_AWAY.
+    dealer-feedback: "NONE"
     enabled: false
     expiry-batch-size: 50
     list:

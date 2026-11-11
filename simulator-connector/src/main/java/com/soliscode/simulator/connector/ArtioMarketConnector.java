@@ -700,8 +700,8 @@ public final class ArtioMarketConnector implements MarketConnector {
         ensureReady(null);
         // Every RFQ id from the ClOrdID source, so none repeats another id the session sends (R-23).
         final QuoteReqId id = new QuoteReqId(nextClOrdId().value());
-        sendOrderEntry(new FixOutboundMessage.QuoteRequest(id, request.instrument(), request.side(),
-                request.quantity()));
+        // The request whole, with the dealers it names (T-0122, R-27).
+        sendOrderEntry(new FixOutboundMessage.QuoteRequest(id, List.of(request)));
         return id;
     }
 

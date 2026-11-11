@@ -225,6 +225,14 @@ public final class ScenarioWriter {
                     p.put("list_quote_wait", Durations.format(r.listQuoteWaitNanos()));
                     put(p, "list_order_size", symbols, s -> r.instrument(s).listOrderSize());
                 }
+                // Dealer selection only where the population chooses, so one without loads back as before (R-14).
+                if (r.choosesDealers()) {
+                    p.put("panel_size", r.panelSize());
+                    p.put("panel_concentration", r.panelConcentration());
+                    p.put("record_weight", r.recordWeight());
+                    put(p, "dealers_per_request_min", symbols, s -> (long) r.instrument(s).dealersMin());
+                    put(p, "dealers_per_request_max", symbols, s -> (long) r.instrument(s).dealersMax());
+                }
                 signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
             }
             case KindParameters.RfqDealer d -> {

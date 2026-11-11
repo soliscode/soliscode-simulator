@@ -3,6 +3,7 @@ package com.soliscode.simulator.app.market;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.soliscode.simulator.config.DeploymentLoader;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.VenueClock;
@@ -112,6 +114,15 @@ final class MarketConfigurationTest {
         assertThat(firms.get(2).path("sessions").get(0).path("rfq-role").asText()).isEqualTo("DEALER");
         assertThat(firms.get(3).path("sessions").get(0).path("rfq-role").asText())
                 .as("an agent that does not quote is not invited").isEqualTo("REQUESTER");
+        // T-0122, F-009 R-10: a launched market's firm ids are the party ids the clients name the dealers by.
+        final List<String> written = new ArrayList<>();
+        firms.forEach(firm -> written.add(firm.path("id").asText()));
+        assertThat(DeploymentLoader.parse("launch.yaml", """
+                schema_version: 1
+                deployment:
+                  market:
+                    launch: { release: 0.1.31 }
+                """).partyIds(rfq)).containsExactlyElementsOf(written);
     }
 
     @Test

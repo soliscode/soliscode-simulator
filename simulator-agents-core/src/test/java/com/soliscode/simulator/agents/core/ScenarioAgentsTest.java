@@ -422,6 +422,48 @@ final class ScenarioAgentsTest {
         assertThat(dealer.priceFor(0, Side.BUY, 1000L)).isEqualTo(25_602L);
     }
 
+    /** T-0122, F-005 AC-29: a requester's panel, drawn from the dealers by a stream of its own. */
+    @Test
+    void shouldDrawEachRequestersPanelFromTheDealersTheSameFromTheSameSeed() {
+        final String yaml = """
+                schema_version: 1
+                scenario: { id: rfq, seed: 9 }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 2
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3%s }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 5
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000 }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                """;
+        final Scenario choosing = ScenarioLoader.parse("rfq", yaml.formatted(
+                ", panel_size: 3, dealers_per_request_min: 1, dealers_per_request_max: 2"));
+        final Scenario asking = ScenarioLoader.parse("rfq", yaml.formatted(""));
+        final List<String> parties = List.of("C1", "C2", "D1", "D2", "D3", "D4", "D5");
+
+        final RfqRequesterAgent first = (RfqRequesterAgent) buildWith(choosing, parties).get(0).agent();
+        final RfqRequesterAgent again = (RfqRequesterAgent) buildWith(choosing, parties).get(0).agent();
+
+        assertThat(first.panel().partyIds()).hasSize(3).doesNotHaveDuplicates().allMatch(id -> id.startsWith("D"));
+        assertThat(again.panel().partyIds()).isEqualTo(first.panel().partyIds());
+        assertThat(first.panel().concentration()).isZero();
+        assertThat(first.panel().recordWeight()).isEqualTo(1.0);
+        assertThat(((RfqRequesterAgent) build(asking).get(0).agent()).panel().partyIds()).isEmpty();
+        // The panel draws nothing from the arrivals' stream: the same delays as a requester without one.
+        assertThat(requesterDelays((RfqRequesterAgent) buildWith(choosing, parties).get(0).agent()))
+                .isEqualTo(requesterDelays((RfqRequesterAgent) build(asking).get(0).agent()));
+        assertThatThrownBy(() -> build(choosing)).as("a dealer without a party id")
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     /** T-0131, AC-21: each RFQ kind listens to the answers after a reconnect for its population's status_wait. */
     @Test
     void shouldGiveTheRfqKindsTheirStatusWait() {
@@ -484,6 +526,26 @@ final class ScenarioAgentsTest {
             connectors.add(connector);
             return connector;
         });
+    }
+
+    private List<Member> buildWith(final Scenario scenario, final List<String> parties) {
+        connectors.clear();
+        return ScenarioAgents.build(scenario, (population, index) -> {
+            final FakeConnector connector = new FakeConnector(population.name() + "-" + index);
+            connectors.add(connector);
+            return connector;
+        }, new ArrayList<>(parties));
+    }
+
+    /** A requester's first arrivals' delays, with no estimate, so that it asks nothing. */
+    private static List<Long> requesterDelays(final RfqRequesterAgent agent) {
+        final FakeKernel kernel = new FakeKernel();
+        AgentDriver.wireKernel(agent, kernel);
+        agent.onStart(new StartContext(kernel));
+        for (int i = 0; i < 4; i++) {
+            agent.onWakeup(new WakeupContext(kernel, 1L, RfqRequesterAgent.ARRIVAL_TAG));
+        }
+        return kernel.wakeupDelays();
     }
 
     /** For each agent, the delays of its first few arrivals; empty for the maker, which has a fixed timer. */

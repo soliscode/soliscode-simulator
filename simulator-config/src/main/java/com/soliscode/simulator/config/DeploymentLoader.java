@@ -42,6 +42,8 @@ public final class DeploymentLoader {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^}]*)}");
     private static final List<String> PLACEHOLDERS = List.of("n", "population", "index");
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]+");
+    /** The longest party id, so that a list naming dealers on every line fits a session's buffer (T-0122). */
+    private static final int MOST_PARTY_ID = 16;
 
     private DeploymentLoader() { }
 
@@ -150,7 +152,21 @@ public final class DeploymentLoader {
                     && entry.path("name").isTextual()) {
                 final String name = entry.path("name").asText();
                 checkName(name, "deployment.sessions.names[" + i + "].name", problems);
-                names.add(new SessionName(entry.path("population").asText(), entry.path("index").asInt(), name));
+                // A party id (T-0122, F-009 R-10): only for a market the simulator does not launch.
+                String partyId = null;
+                if (entry.has("party_id")) {
+                    partyId = entry.path("party_id").asText();
+                    final String at = "deployment.sessions.names[" + i + "].party_id";
+                    if (launchNode.isObject()) {
+                        problems.add(new Problem(at, "the simulator gives each agent its firm id in a market it"
+                                + " launches; remove party_id, or connect_to a market already running"));
+                    } else if (!NAME.matcher(partyId).matches() || partyId.length() > MOST_PARTY_ID) {
+                        problems.add(new Problem(at, "a party id has at most " + MOST_PARTY_ID
+                                + " characters, each a letter, digit, '_', '-' or '.'"));
+                    }
+                }
+                names.add(new SessionName(entry.path("population").asText(), entry.path("index").asInt(), name,
+                        partyId));
             }
         }
         return new Deployment(

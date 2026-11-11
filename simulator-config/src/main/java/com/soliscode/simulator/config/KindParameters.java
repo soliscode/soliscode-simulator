@@ -177,6 +177,10 @@ public sealed interface KindParameters
      * @param listLinesMax        most lines a list is drawn with
      * @param listQuoteWaitNanos  how long after a list it chooses on each line
      * @param observationRateHz   observations of the value per simulated second
+     * @param panelSize           the dealers in each client's panel (T-0122, F-005 R-20); 0 for no panel, naming
+     *                            no dealer
+     * @param panelConcentration  the panel dealer of rank r weighs 1 / r to this power
+     * @param recordWeight        the power of a dealer's record in its weight
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
     record RfqRequester(
@@ -190,10 +194,29 @@ public sealed interface KindParameters
             int listLinesMax,
             long listQuoteWaitNanos,
             double observationRateHz,
+            int panelSize,
+            double panelConcentration,
+            double recordWeight,
             Map<String, Requesting> byInstrument) implements KindParameters {
+
+        /** Without a panel (T-0122): the population names no dealer. */
+        public static final int NO_PANEL = 0;
+        /** {@code panel_concentration} when none is given: an even panel. */
+        public static final double DEFAULT_PANEL_CONCENTRATION = 0.0;
+        /** {@code record_weight} when none is given. */
+        public static final double DEFAULT_RECORD_WEIGHT = 1.0;
+        /** {@code dealers_per_request_min} when none is given (F-005 R-20's figures). */
+        public static final int DEFAULT_DEALERS_MIN = 3;
+        /** {@code dealers_per_request_max} when none is given. */
+        public static final int DEFAULT_DEALERS_MAX = 5;
 
         public RfqRequester {
             byInstrument = Map.copyOf(byInstrument);
+        }
+
+        /** Whether its agents choose the dealers they ask (T-0122). */
+        public boolean choosesDealers() {
+            return panelSize > NO_PANEL;
         }
 
         /** The settings for one instrument the population trades. */
@@ -209,9 +232,20 @@ public sealed interface KindParameters
          * @param maxCostTicks          how far past its estimate it accepts a price
          * @param observationNoiseTicks standard deviation of the noise on its observations
          * @param listOrderSize         size of each line of a list (T-0119); {@code orderSize} without lists
+         * @param dealersMin            fewest dealers a request asks (T-0122); read only with a panel
+         * @param dealersMax            most dealers a request asks
          */
         public record Requesting(long orderSize, long maxPosition, double maxCostTicks,
-                                 double observationNoiseTicks, long listOrderSize) { }
+                                 double observationNoiseTicks, long listOrderSize, int dealersMin,
+                                 int dealersMax) {
+
+            /** Settings without dealer selection's bounds: the defaults. */
+            public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
+                              final double observationNoiseTicksArg, final long listOrderSizeArg) {
+                this(orderSizeArg, maxPositionArg, maxCostTicksArg, observationNoiseTicksArg, listOrderSizeArg,
+                        DEFAULT_DEALERS_MIN, DEFAULT_DEALERS_MAX);
+            }
+        }
     }
 
     /**

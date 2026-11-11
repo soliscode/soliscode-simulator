@@ -66,7 +66,7 @@ final class RfqAgentsSmokeTest {
                 "--market.rfq.quote-presentation=LIVE",
                 // With quotes, a request outlives its window until the requester chooses, or this passes.
                 "--market.rfq.selection-timeout-seconds=1",
-                "--market.rfq.done-away-notification=true");
+                "--market.rfq.dealer-feedback=TRADED_AWAY");
     }
 
     @AfterEach

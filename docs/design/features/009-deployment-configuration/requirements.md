@@ -74,6 +74,15 @@ Every agent always ends up with a name, since the pattern covers any agent not n
 
 Added by [F-010](../010-scenario-bundles/requirements.md) R-02. A scenario bundle is a directory holding a `scenario.yaml` and a `deployment.yaml`, and an instrument table and a `market.yaml` when used. The bundle's deployment has the keys this feature gives, and is checked against the bundle's scenario as R-06 says when the bundle is loaded. Its problems, and a misfit, are reported with the problems of the bundle's other files, each prefixed with its file name: `deployment.yaml (against scenario.yaml): deployment.sessions.names[0].population: ...`. `simulator validate <bundle directory>` checks a bundle; a bundle is not yet given to `run` (F-010's `up`, not built).
 
+### R-10 — Each dealer's party id (Built, T-0122)
+
+Added by T-0122 (2026-11-10). A client that chooses its dealers names each by the id the market knows its firm by (F-003 R-27, F-005 R-20). That id is where-information, as a session name is: it belongs to the deployment, never the scenario. Each agent's *party id* is:
+- the `party_id` of its entry under `sessions.names`, when given (at most 16 letters, digits, `_`, `-` and `.`, so that a list naming dealers on every line fits a session's buffer, F-003 R-27; `name` stays required beside it);
+- otherwise, when the deployment launches the market (`market.launch`), the firm id the simulator gives the agent in the market's configuration: its position in the scenario's order, from 1 ([api-contracts.md](../../system/api-contracts.md) 5.5; `Deployment.launchedFirmId`, which `MarketConfiguration` writes too), as text;
+- otherwise none.
+
+`party_id` beside `market.launch` is refused: the simulator writes the market's firms and their ids, so a different one would name a firm that is not there. Two agents with one party id are refused. When the scenario has a requester population with `panel_size` (F-007 R-14), every agent of its `RfqDealerAgent` populations must have a party id: one without is refused, naming the agent, where the deployment is checked against the scenario (`validate`, `run`, a bundle). `run` with the market's options on the command line, and no deployment, gives no party ids, so such a scenario is refused there.
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -91,6 +100,7 @@ Added by [F-010](../010-scenario-bundles/requirements.md) R-02. A scenario bundl
 | AC-11 | A bundle's deployment is loaded, checked against the bundle's scenario, and its problems reported with the bundle's others. | Unit (`BundleLoaderTest`, `SimulatorCliTest`) |
 | AC-12 | `market.launch` loads with every key and with its defaults; `connect_to` and `launch` together, and neither, are refused; `jar` and `release` together, shared sessions, equal ports, a bad duration, a bad release, and a bad heap are each refused at their place; in a bundle the jar is relative to the bundle and settings other than its `market.yaml` are refused. | Unit (`DeploymentLoaderTest`, `BundleLoaderTest`) |
 | AC-13 | `sessions.status_requests` loads as each of `order_entry` (also its default, and the command line's), `market_data` and `none`, and `sessions.status_request_type` as each of `subscribe` (also its default) and `snapshot`; any other value of either is refused at its place; each value reaches the address the connector is built from. | Unit (`DeploymentLoaderTest`, `ArtioMarketLinkAddressTest`) |
+| AC-14 | T-0122, R-10. An agent's party id is its `party_id` under `sessions.names` where given, else its position in the scenario's order from 1 when the market is launched, else none. `party_id` beside `launch`, a bad or longer than 16 characters one, and two agents with one are refused at their place; the firm ids `MarketConfiguration` writes for a launched market are the party ids `partyIds` gives (`MarketConfigurationTest`); a scenario whose requesters have a panel is refused, naming each dealer agent without a party id, by `validate` and `run`, and with the command line's market options. | Unit (`DeploymentPartiesTest`, `SimulatorCliTest`, `MarketConfigurationTest`) |
 
 ## Configuration
 

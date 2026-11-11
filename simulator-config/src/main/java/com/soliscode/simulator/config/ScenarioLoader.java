@@ -64,6 +64,14 @@ public final class ScenarioLoader {
     private static final int DEFAULT_LIST_LINES_MAX = 15;
     /** The most lines a scenario may ask a list to have (F-007 R-13; F-003 R-26, "How long a list"). */
     private static final int MOST_LIST_LINES = 100;
+    /** A list's line as the connector writes it, without dealers, at most (F-003 R-26, R-27). */
+    private static final long LIST_LINE_BYTES = 86L;
+    /** A dealer named on a line, with a party id of at most 16 characters: {@code 448=..|447=D|452=35|}. */
+    private static final long NAMED_DEALER_BYTES = 34L;
+    /** The most a list may take: a session's 16 KB buffer less 2 KB for the header and trailer. */
+    private static final long MOST_LIST_BYTES = 14_336L;
+    /** The largest {@code panel_concentration} and {@code record_weight}. */
+    private static final double MOST_POWER = 10.0;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
     private static final double NANOS_PER_SECOND = 1e9;
@@ -233,6 +241,7 @@ public final class ScenarioLoader {
                 resolveInstruments(list);
             }
             final List<PopulationSpec> populations = resolvePopulations();
+            checkPanels(populations);
             final JsonNode seed = header.path("seed");
             return new Scenario(
                     header.path("id").asText(""),
@@ -244,6 +253,53 @@ public final class ScenarioLoader {
                     dayGiven ? dayNanos : null,
                     List.copyOf(instruments.values()),
                     populations);
+        }
+
+        /**
+         * A requester's panel is drawn from the scenario's dealer agents
+         * (T-0122, F-007 R-14): there must be dealers, at least {@code
+         * panel_size} of them.
+         */
+        private void checkPanels(final List<PopulationSpec> populations) {
+            int dealers = 0;
+            for (final PopulationSpec population : populations) {
+                if (population.kind() == AgentKind.RFQ_DEALER) {
+                    dealers += population.count();
+                }
+            }
+            for (final PopulationSpec population : populations) {
+                if (!(population.parameters() instanceof KindParameters.RfqRequester r) || !r.choosesDealers()) {
+                    continue;
+                }
+                final String at = "populations." + population.name() + ".parameters.panel_size";
+                if (r.panelSize() > dealers) {
+                    problem(at, "is " + r.panelSize() + ", but the scenario has " + dealers
+                            + " RfqDealerAgent agent(s) to draw a panel from");
+                }
+                // A panel is drawn from every dealer, so every dealer must trade what the requester asks about.
+                for (final PopulationSpec dealer : populations) {
+                    if (dealer.kind() != AgentKind.RFQ_DEALER) {
+                        continue;
+                    }
+                    for (int index = 0; index < dealer.count(); index++) {
+                        final List<String> missing = new ArrayList<>(population.instrumentsOf(0));
+                        for (int k = 1; k < population.count(); k++) {
+                            for (final String s : population.instrumentsOf(k)) {
+                                if (!missing.contains(s)) {
+                                    missing.add(s);
+                                }
+                            }
+                        }
+                        missing.removeAll(dealer.instrumentsOf(index));
+                        if (!missing.isEmpty()) {
+                            problem(at, "the panel is drawn from every RfqDealerAgent, and " + dealer.name() + "["
+                                    + index + "] does not trade " + missing.size() + " of the instruments "
+                                    + population.name() + " asks about, such as " + missing.get(0));
+                            return;
+                        }
+                    }
+                }
+            }
         }
 
         /**
@@ -1072,6 +1128,59 @@ public final class ScenarioLoader {
             }
             final Map<String, Long> lineSize = forms.shares(p, in, "list_order_size", "list_order_notional", traded,
                     s -> sizing.get(s).orderSize());
+            // Dealer selection (T-0122, F-007 R-14): only with panel_size, which nothing else reads without.
+            final int panel = panelSize(p, in);
+            if (panel == KindParameters.RfqRequester.NO_PANEL) {
+                for (final String key : List.of("panel_concentration", "record_weight", "dealers_per_request_min",
+                        "dealers_per_request_max")) {
+                    if (Forms.given(p, key)) {
+                        problem(in + "." + key, "is read only with panel_size, which is absent");
+                    }
+                }
+            }
+            final double concentration = power(p, in, "panel_concentration",
+                    KindParameters.RfqRequester.DEFAULT_PANEL_CONCENTRATION);
+            final double recordWeight = power(p, in, "record_weight",
+                    KindParameters.RfqRequester.DEFAULT_RECORD_WEIGHT);
+            final Map<String, Integer> dealersMin = count(p, in, "dealers_per_request_min", traded,
+                    KindParameters.RfqRequester.DEFAULT_DEALERS_MIN);
+            final Map<String, Integer> dealersMax = count(p, in, "dealers_per_request_max", traded,
+                    KindParameters.RfqRequester.DEFAULT_DEALERS_MAX);
+            if (panel > KindParameters.RfqRequester.NO_PANEL) {
+                final List<String> outOfOrder = new ArrayList<>();
+                final List<String> overPanel = new ArrayList<>();
+                for (final InstrumentSpec instrument : traded) {
+                    final String id = instrument.id();
+                    if (dealersMin.get(id) > dealersMax.get(id)) {
+                        outOfOrder.add(id + " (" + dealersMin.get(id) + " > " + dealersMax.get(id) + ")");
+                    }
+                    if (dealersMax.get(id) > panel) {
+                        overPanel.add(id + " (" + dealersMax.get(id) + ")");
+                    }
+                }
+                if (!outOfOrder.isEmpty()) {
+                    problem(in + ".dealers_per_request_min", "must be at most dealers_per_request_max; it is not for "
+                            + String.join(", ", outOfOrder));
+                }
+                if (!overPanel.isEmpty()) {
+                    problem(in + ".panel_size", "must be at least dealers_per_request_max; it is " + panel
+                            + ", below that for " + String.join(", ", overPanel));
+                }
+                // A list names its dealers on every line (F-003 R-27): its longest must fit a session's buffer.
+                if (share > 0.0) {
+                    int most = 0;
+                    for (final InstrumentSpec instrument : traded) {
+                        most = Math.max(most, dealersMax.get(instrument.id()));
+                    }
+                    final long bytes = (long) linesMax * (LIST_LINE_BYTES + (long) most * NAMED_DEALER_BYTES);
+                    if (bytes > MOST_LIST_BYTES) {
+                        problem(in + ".list_lines_max", "a list of " + linesMax + " lines naming " + most
+                                + " dealers on each could be about " + bytes + " bytes, more than the "
+                                + MOST_LIST_BYTES + " a session's 16 KB buffer takes; ask fewer dealers or send "
+                                + "shorter lists");
+                    }
+                }
+            }
             final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
             final List<String> overLimit = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
@@ -1080,7 +1189,8 @@ public final class ScenarioLoader {
                     overLimit.add(id + " (" + lineSize.get(id) + " > " + sizing.get(id).maxPosition() + ")");
                 }
                 each.put(id, new KindParameters.RfqRequester.Requesting(sizing.get(id).orderSize(),
-                        sizing.get(id).maxPosition(), cost.get(id), noise.get(id), lineSize.get(id)));
+                        sizing.get(id).maxPosition(), cost.get(id), noise.get(id), lineSize.get(id),
+                        dealersMin.get(id), dealersMax.get(id)));
             }
             if (!overLimit.isEmpty()) {
                 problem(in + ".list_order_size", "must be at most max_position; it is not for "
@@ -1088,7 +1198,7 @@ public final class ScenarioLoader {
             }
             return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
                     statusWait, share, linesMin, linesMax, listWait,
-                    positive(signal.path("observation_rate_hz"), 1.0), each);
+                    positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, each);
         }
 
         /** {@code RfqDealerAgent}'s settings (T-0087, F-005 R-17). */
@@ -1236,6 +1346,63 @@ public final class ScenarioLoader {
         }
 
         // ---- values --------------------------------------------------------
+
+        /** {@code panel_size}: a whole number of at least 1, or {@link KindParameters.RfqRequester#NO_PANEL} absent. */
+        private int panelSize(final JsonNode p, final String in) {
+            final JsonNode node = p.path("panel_size");
+            if (node.isMissingNode()) {
+                return KindParameters.RfqRequester.NO_PANEL;
+            }
+            if (!node.isIntegralNumber() || node.asLong() < 1L || node.asLong() > Integer.MAX_VALUE) {
+                problem(in + ".panel_size", "must be a whole number of at least 1, was " + node);
+                return KindParameters.RfqRequester.NO_PANEL;
+            }
+            return node.asInt();
+        }
+
+        /** A power from 0 to {@link #MOST_POWER}, {@code otherwise} when absent. */
+        private double power(final JsonNode p, final String in, final String key, final double otherwise) {
+            final JsonNode node = p.path(key);
+            if (node.isMissingNode()) {
+                return otherwise;
+            }
+            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= MOST_POWER)) {
+                problem(in + "." + key, "must be a number from 0 to " + MOST_POWER + ", was " + node);
+                return otherwise;
+            }
+            return node.asDouble();
+        }
+
+        /**
+         * A whole number of at least 1 for each instrument, from a literal,
+         * {@code per_instrument} or a table column with {@code times},
+         * rounded half up; {@code otherwise} for every instrument when absent.
+         */
+        private Map<String, Integer> count(final JsonNode p, final String in, final String key,
+                                           final List<InstrumentSpec> traded, final int otherwise) {
+            final Map<String, Double> given = forms.number(p, in, key, traded);
+            final Map<String, Integer> counts = new LinkedHashMap<>();
+            final List<String> low = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                final Double value = given == null ? null : given.get(id);
+                if (value == null) {
+                    counts.put(id, otherwise);
+                    continue;
+                }
+                final long rounded = Math.round(value);
+                if (rounded < 1L || rounded > Integer.MAX_VALUE) {
+                    low.add(id + " (" + value + ")");
+                    counts.put(id, otherwise);
+                } else {
+                    counts.put(id, (int) rounded);
+                }
+            }
+            if (!low.isEmpty()) {
+                problem(in + "." + key, "must be at least 1 once rounded; it is not for " + String.join(", ", low));
+            }
+            return counts;
+        }
 
         private static @Nullable Double number(final JsonNode node) {
             return node.isNumber() ? node.asDouble() : null;

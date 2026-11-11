@@ -2,6 +2,7 @@ package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -53,11 +54,19 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  * <p>After its order-entry session comes back it asks the market where
  * its open requests stand, takes up those the market reports open, and
  * ends the rest ({@link RfqRecovery}, T-0131, F-005 R-18).
+ *
+ * <p>Given a {@link Panel}, it names the dealers it asks on each request,
+ * drawn from its panel by relationship and by each dealer's record with
+ * it during the run (T-0122, F-005 R-20); without one it names none.
  */
 public class RfqRequesterAgent extends TradingAgent {
 
     static final String ARRIVAL_TAG = "rfq-arrival";
     static final String CHOOSE_TAG = "rfq-choose";
+    /** Fewest dealers a request asks when its settings give none (F-005 R-20). */
+    static final int DEFAULT_DEALERS_MIN = 3;
+    /** Most dealers a request asks when its settings give none. */
+    static final int DEFAULT_DEALERS_MAX = 5;
 
     private static final Logger LOG = LoggerFactory.getLogger(RfqRequesterAgent.class);
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
@@ -70,6 +79,19 @@ public class RfqRequesterAgent extends TradingAgent {
     private final Lists lists;
     private final Parameters[] parameters;
     private final ValueEstimates values;
+
+    // Dealer selection (T-0122, F-005 R-20), by each dealer's index in the panel.
+    private final Panel panel;
+    private final double[] relationship;
+    private final long[] dealerInvitations;
+    private final long[] dealerNamed;
+    private final double[] dealerCredit;
+    private final double[] weights;
+    private final Object2IntHashMap<String> byParty = new Object2IntHashMap<>(MISSING);
+    /** The panel dealers each instrument's request named. */
+    private final List<IntArrayList> namedDealers;
+    /** Whether the market refused the instrument's request, which leaves the record as it was. */
+    private final boolean[] refusedByMarket;
 
     // One request per instrument, at most.
     private final @Nullable QuoteReqId[] request;
@@ -116,6 +138,8 @@ public class RfqRequesterAgent extends TradingAgent {
     private long listLinesPassed;
     private long listLinesEndedByMarket;
     private long listLinesForgotten;
+    private long dealersNamed;
+    private long listDealersNamed;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -147,7 +171,24 @@ public class RfqRequesterAgent extends TradingAgent {
                              final Timing timingArg,
                              final Lists listsArg,
                              final Map<String, Parameters> parametersByInstrument) {
+        this(idArg, connectorArg, instrumentsArg, rngArg, timingArg, listsArg, Panel.NONE, parametersByInstrument);
+    }
+
+    /**
+     * A requester that chooses the dealers it asks from its panel (T-0122, F-005 R-20).
+     *
+     * @param panelArg its panel, in rank order; {@link Panel#NONE} to name no dealer
+     */
+    public RfqRequesterAgent(final AgentId idArg,
+                             final MarketConnector connectorArg,
+                             final List<String> instrumentsArg,
+                             final Random rngArg,
+                             final Timing timingArg,
+                             final Lists listsArg,
+                             final Panel panelArg,
+                             final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg);
+        this.panel = Objects.requireNonNull(panelArg, "panel");
         this.rng = Objects.requireNonNull(rngArg, "rng");
         this.timing = Objects.requireNonNull(timingArg, "timing");
         this.lists = Objects.requireNonNull(listsArg, "lists");
@@ -176,6 +217,21 @@ public class RfqRequesterAgent extends TradingAgent {
             shown.add(new ArrayList<>());
             chooseAt[i] = NONE;
         }
+        final int dealers = panel.partyIds().size();
+        this.relationship = new double[dealers];
+        this.dealerInvitations = new long[dealers];
+        this.dealerNamed = new long[dealers];
+        this.dealerCredit = new double[dealers];
+        this.weights = new double[dealers];
+        for (int d = 0; d < dealers; d++) {
+            relationship[d] = 1.0 / Math.pow(d + 1, panel.concentration());
+            byParty.put(panel.partyIds().get(d), d);
+        }
+        this.namedDealers = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            namedDealers.add(new IntArrayList());
+        }
+        this.refusedByMarket = new boolean[n];
     }
 
     // ---- counts -------------------------------------------------------------
@@ -310,6 +366,30 @@ public class RfqRequesterAgent extends TradingAgent {
         return listLinesForgotten;
     }
 
+    /** Dealers named over its single requests (T-0122): the sum of each request's. */
+    public final long dealersNamed() {
+        return dealersNamed;
+    }
+
+    /** Dealers named over its lists, a list counted once. */
+    public final long listDealersNamed() {
+        return listDealersNamed;
+    }
+
+    /** Its panel (T-0122), in rank order; empty without one. */
+    public final Panel panel() {
+        return panel;
+    }
+
+    /**
+     * A panel dealer's record with it so far (T-0122, F-005 R-20); null for
+     * a party id not in its panel.
+     */
+    public final @Nullable DealerRecord record(final String partyId) {
+        final int d = byParty.getValue(partyId);
+        return d == MISSING ? null : new DealerRecord(dealerNamed[d], dealerInvitations[d], dealerCredit[d]);
+    }
+
     /** Whether a request of its own is open in the instrument. */
     public final boolean hasOpenRequest(final int instrument) {
         return request[instrument] != null;
@@ -401,6 +481,7 @@ public class RfqRequesterAgent extends TradingAgent {
                     }
                     LOG.debug("Agent {}: request {} in {} refused ({}): {}", id(), r.request(), instrument(i),
                             r.reason(), r.text());
+                    refusedByMarket[i] = true;
                     end(i);
                 }
             }
@@ -475,12 +556,15 @@ public class RfqRequesterAgent extends TradingAgent {
         }
         // A request's id names every line it holds; an acceptance's, its one line.
         final IntArrayList named = slots(new QuoteReqId(ref));
+        // A reject naming the request refused it, which leaves the record as it was (F-005 R-20).
+        final boolean namesRequest = !named.isEmpty();
         final int accepting = byAcceptance.getValue(ref);
         if (named.isEmpty() && accepting != MISSING) {
             named.addInt(accepting);
         }
         for (int k = 0; k < named.size(); k++) {
             LOG.debug("Agent {}: {} refused by the market ({}): {}", id(), ref, e.reason(), e.text());
+            refusedByMarket[named.getInt(k)] = namesRequest;
             end(named.getInt(k));
         }
     }
@@ -591,12 +675,16 @@ public class RfqRequesterAgent extends TradingAgent {
                 return;
             }
         }
-        final QuoteReqId id = requestQuote(instrument, want, p.orderSize());
+        final IntArrayList dealers = chooseDealers(p.dealersMin(), p.dealersMax());
+        final QuoteReqId id = requestQuote(instrument, want, p.orderSize(), partyIds(dealers));
         if (id == null) {
             return;
         }
         requestsSent++;
+        dealersNamed += dealers.size();
+        countNamed(dealers);
         open(instrument, id, want, p.orderSize(), now, timing.quoteWaitNanos(), false);
+        namedDealers.get(instrument).addAll(dealers);
         kernel().scheduleWakeup(timing.quoteWaitNanos(), CHOOSE_TAG);
     }
 
@@ -640,17 +728,146 @@ public class RfqRequesterAgent extends TradingAgent {
             // One line is sent as a single request by the caller; none sends nothing.
             return lines.isEmpty();
         }
-        final QuoteReqId id = requestQuoteList(lines);
+        // One set of dealers for the list, within the lowest bounds of its lines (T-0122, F-005 R-20).
+        int dealersMin = Integer.MAX_VALUE;
+        int dealersMax = Integer.MAX_VALUE;
+        for (int k = 0; k < picked.size(); k++) {
+            dealersMin = Math.min(dealersMin, parameters[picked.getInt(k)].dealersMin());
+            dealersMax = Math.min(dealersMax, parameters[picked.getInt(k)].dealersMax());
+        }
+        final IntArrayList dealers = chooseDealers(dealersMin, dealersMax);
+        final List<RfqRequest> sent = dealers.isEmpty() ? lines : withDealers(lines, partyIds(dealers));
+        final QuoteReqId id = requestQuoteList(sent);
         if (id == null) {
             return true;
         }
         listsSent++;
+        listDealersNamed += dealers.size();
         for (int k = 0; k < picked.size(); k++) {
             listLinesSent++;
+            countNamed(dealers);
             open(picked.getInt(k), id, sides.get(k), lines.get(k).quantity(), now, lists.quoteWaitNanos(), true);
+            namedDealers.get(picked.getInt(k)).addAll(dealers);
         }
         kernel().scheduleWakeup(lists.quoteWaitNanos(), CHOOSE_TAG);
         return true;
+    }
+
+    /**
+     * The dealers to ask (T-0122, F-005 R-20): from {@code min} to {@code
+     * max} of the panel, at most all of it, drawn without repeats with
+     * chance proportional to relationship times record to {@code
+     * recordWeight}. Without a panel, none, and no draw.
+     */
+    private IntArrayList chooseDealers(final int min, final int max) {
+        final IntArrayList chosen = new IntArrayList();
+        final int n = relationship.length;
+        if (n == 0) {
+            return chosen;
+        }
+        final int k = Math.min(n, min + rng.nextInt(max - min + 1));
+        final boolean[] taken = new boolean[n];
+        for (int d = 0; d < n; d++) {
+            final double score = (dealerCredit[d] + 1.0) / (dealerInvitations[d] + 2.0);
+            weights[d] = relationship[d] * Math.pow(score, panel.recordWeight());
+        }
+        for (int j = 0; j < k; j++) {
+            // The total over those not yet taken, afresh each draw, so that rounding cannot drift.
+            double total = 0.0;
+            int left = 0;
+            for (int d = 0; d < n; d++) {
+                if (!taken[d]) {
+                    total += weights[d];
+                    left++;
+                }
+            }
+            final double u = rng.nextDouble();
+            int pick = -1;
+            if (total > 0.0) {
+                final double at = u * total;
+                double sum = 0.0;
+                for (int d = 0; d < n; d++) {
+                    if (!taken[d] && weights[d] > 0.0) {
+                        pick = d;
+                        sum += weights[d];
+                        if (at < sum) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (pick < 0) {
+                // No weight left (it cannot underflow within the parameters' bounds): evenly among the rest.
+                int nth = Math.min(left - 1, (int) (u * left));
+                for (int d = 0; d < n; d++) {
+                    if (!taken[d] && nth-- == 0) {
+                        pick = d;
+                        break;
+                    }
+                }
+            }
+            chosen.addInt(pick);
+            taken[pick] = true;
+        }
+        return chosen;
+    }
+
+    private void countNamed(final IntArrayList dealers) {
+        for (int k = 0; k < dealers.size(); k++) {
+            dealerNamed[dealers.getInt(k)]++;
+        }
+    }
+
+    private List<String> partyIds(final IntArrayList dealers) {
+        final List<String> ids = new ArrayList<>(dealers.size());
+        for (int k = 0; k < dealers.size(); k++) {
+            ids.add(panel.partyIds().get(dealers.getInt(k)));
+        }
+        return ids;
+    }
+
+    private static List<RfqRequest> withDealers(final List<RfqRequest> lines, final List<String> dealers) {
+        final List<RfqRequest> out = new ArrayList<>(lines.size());
+        for (final RfqRequest line : lines) {
+            out.add(new RfqRequest(line.instrument(), line.side(), line.quantity(), dealers));
+        }
+        return out;
+    }
+
+    /**
+     * The request in the instrument is over: one invitation for each dealer
+     * it named, and its credit, unless the market refused it (T-0122,
+     * F-005 R-20). The credit is 1 for the best price shown, falling to 0 a
+     * whole {@code max_cost} worse, and 0 with no quote of its; a quote
+     * naming no panel dealer counts towards the best and credits no one.
+     */
+    private void settleRecord(final int i) {
+        final IntArrayList asked = namedDealers.get(i);
+        if (request[i] == null || refusedByMarket[i] || asked.isEmpty()) {
+            return;
+        }
+        final boolean buying = side[i] == Side.BUY;
+        long best = NONE;
+        for (final Shown q : shown.get(i)) {
+            if (best == NONE || (buying ? q.price < best : q.price > best)) {
+                best = q.price;
+            }
+        }
+        final double scale = Math.max(1.0, parameters[i].maxCostTicks());
+        for (int k = 0; k < asked.size(); k++) {
+            final int d = asked.getInt(k);
+            long own = NONE;
+            for (final Shown q : shown.get(i)) {
+                if (q.dealer == d && (own == NONE || (buying ? q.price < own : q.price > own))) {
+                    own = q.price;
+                }
+            }
+            dealerInvitations[d]++;
+            if (own != NONE) {
+                final double gap = buying ? own - best : best - own;
+                dealerCredit[d] += 1.0 - Math.min(1.0, gap / scale);
+            }
+        }
     }
 
     /** A request, or a list's line, open in the instrument from now. */
@@ -732,7 +949,8 @@ public class RfqRequesterAgent extends TradingAgent {
                 requestsQuoted++;
             }
         }
-        quotes.add(new Shown(q.quote(), price));
+        final String dealer = q.dealer();
+        quotes.add(new Shown(q.quote(), price, dealer == null ? MISSING : byParty.getValue(dealer)));
         if (inList[i]) {
             listQuotesShown++;
         } else {
@@ -972,8 +1190,8 @@ public class RfqRequesterAgent extends TradingAgent {
                 markNotLive(i, quote);
             } else if (notShown) {
                 if (s.tradeable()) {
-                    // What the market shows again, not a new quote: not counted as shown.
-                    shown.get(i).add(new Shown(quote, priceOn(s, side[i])));
+                    // What the market shows again, not a new quote: not counted as shown; it names no dealer.
+                    shown.get(i).add(new Shown(quote, priceOn(s, side[i]), MISSING));
                     byQuote.put(quote.value(), i);
                 }
             } else {
@@ -1083,6 +1301,9 @@ public class RfqRequesterAgent extends TradingAgent {
 
     /** The request is over on the agent's side: forget it, and the ids it went by. */
     private void end(final int i) {
+        settleRecord(i);
+        namedDealers.get(i).clear();
+        refusedByMarket[i] = false;
         final QuoteReqId id = request[i];
         final RfqRecovery r = recovery;
         if (r != null && id != null) {
@@ -1128,11 +1349,65 @@ public class RfqRequesterAgent extends TradingAgent {
     private static final class Shown {
         private final QuoteId quote;
         private final long price;
+        /** Its dealer's index in the panel; {@link #MISSING} for none named, or one outside the panel. */
+        private final int dealer;
         private boolean live = true;
 
-        private Shown(final QuoteId quoteArg, final long priceArg) {
+        private Shown(final QuoteId quoteArg, final long priceArg, final int dealerArg) {
             this.quote = quoteArg;
             this.price = priceArg;
+            this.dealer = dealerArg;
+        }
+    }
+
+    /**
+     * A panel dealer's record with the requester (T-0122, F-005 R-20).
+     *
+     * @param named       the requests and lines that named it, counted as they were sent
+     * @param invitations those of them that ended, other than refused
+     * @param credit      the credit it earned over them, each from 0 to 1
+     */
+    public record DealerRecord(long named, long invitations, double credit) {
+
+        /** (credit + 1) / (invitations + 2): ½ for a dealer not yet asked. */
+        public double score() {
+            return (credit + 1.0) / (invitations + 2.0);
+        }
+    }
+
+    /**
+     * The dealers a requester may ask, in rank order, and how it weighs them
+     * (T-0122, F-005 R-20).
+     *
+     * @param partyIds      each dealer's party id, none repeated or blank; empty for none
+     * @param concentration the dealer of rank r weighs 1 / r to this power; 0 or more
+     * @param recordWeight  the power of a dealer's record in its weight; 0 or more
+     */
+    public record Panel(List<String> partyIds, double concentration, double recordWeight) {
+
+        /** The largest concentration and record weight: beyond it a dealer's weight could underflow. */
+        public static final double MOST_POWER = 10.0;
+        /** No panel: the requester names no dealer. */
+        public static final Panel NONE = new Panel(List.of(), 0.0, 1.0);
+
+        public Panel {
+            partyIds = List.copyOf(partyIds);
+            if (new HashSet<>(partyIds).size() != partyIds.size()) {
+                throw new IllegalArgumentException("a dealer is on the panel twice: " + partyIds);
+            }
+            for (final String id : partyIds) {
+                if (id.isBlank()) {
+                    throw new IllegalArgumentException("a dealer's party id must not be blank");
+                }
+            }
+            if (!(concentration >= 0.0 && concentration <= MOST_POWER)) {
+                throw new IllegalArgumentException("concentration must be from 0 to " + MOST_POWER + ", was: "
+                        + concentration);
+            }
+            if (!(recordWeight >= 0.0 && recordWeight <= MOST_POWER)) {
+                throw new IllegalArgumentException("recordWeight must be from 0 to " + MOST_POWER + ", was: "
+                        + recordWeight);
+            }
         }
     }
 
@@ -1173,9 +1448,11 @@ public class RfqRequesterAgent extends TradingAgent {
      * @param maxPosition  largest position, long or short, it will build
      * @param maxCostTicks how far past its estimate it accepts a price: above it buying, below it selling
      * @param listOrderSize size of each line of a list (T-0119)
+     * @param dealersMin   fewest dealers a request asks, with a panel (T-0122)
+     * @param dealersMax   most dealers a request asks, at least {@code dealersMin}
      */
     public record Parameters(ValueModel value, long orderSize, long maxPosition, double maxCostTicks,
-                             long listOrderSize) {
+                             long listOrderSize, int dealersMin, int dealersMax) {
 
         public Parameters {
             Objects.requireNonNull(value, "value");
@@ -1188,6 +1465,17 @@ public class RfqRequesterAgent extends TradingAgent {
             if (!(maxCostTicks >= 0.0) || Double.isInfinite(maxCostTicks)) {
                 throw new IllegalArgumentException("maxCostTicks must be zero or positive, was: " + maxCostTicks);
             }
+            if (dealersMin < 1 || dealersMax < dealersMin) {
+                throw new IllegalArgumentException("dealersMin must be at least 1 and at most dealersMax, were: "
+                        + dealersMin + " and " + dealersMax);
+            }
+        }
+
+        /** Settings with T-0119's fields and dealer selection's defaults, 3 to 5 dealers. */
+        public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
+                          final double maxCostTicksArg, final long listOrderSizeArg) {
+            this(valueArg, orderSizeArg, maxPositionArg, maxCostTicksArg, listOrderSizeArg, DEFAULT_DEALERS_MIN,
+                    DEFAULT_DEALERS_MAX);
         }
 
         /** Settings with a list's line the size of a single request (T-0087's fields). */

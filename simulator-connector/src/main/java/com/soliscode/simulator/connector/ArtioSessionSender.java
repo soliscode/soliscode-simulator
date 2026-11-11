@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.Lock;
 
@@ -14,10 +15,12 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.connector.codec.PartyIDSource;
 import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
 import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.codec.builder.PartiesEncoder.PartyIDsGroupEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteCancelEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteEncoder;
 import com.soliscode.simulator.connector.codec.builder.QuoteRequestEncoder;
@@ -75,6 +78,8 @@ public final class ArtioSessionSender implements SessionSender {
     private static final int QUOTE_CANCEL_FOR_SYMBOL = 1;
     /** FIX {@code QuoteRequestRejectReason} 10, Pass. */
     private static final int QUOTE_REQUEST_REJECT_PASS = 10;
+    /** FIX {@code PartyRole} 35, Liquidity Provider: a dealer asked to quote (T-0122). */
+    private static final int PARTY_ROLE_LIQUIDITY_PROVIDER = 35;
     /** FIX {@code SubscriptionRequestType} 0, Snapshot. */
     private static final char SNAPSHOT_REQUEST = '0';
     private static final PriceGrid.Tick CHECK_TICK =
@@ -380,6 +385,19 @@ public final class ArtioSessionSender implements SessionSender {
             entry.side(line.side().wireValue());
             entry.orderQtyData().orderQty(line.quantity(), 0);
             entry.transactTime(transactTime);
+            final List<String> dealers = line.dealers();
+            if (!dealers.isEmpty()) {
+                // The dealers asked (T-0122, F-003 R-27): FIX 4.4's Parties inside the entry.
+                PartyIDsGroupEncoder party = entry.parties().partyIDsGroup(dealers.size());
+                for (int k = 0; k < dealers.size(); k++) {
+                    // PartyIDSource Proprietary/Custom code: the market's own id for a firm.
+                    party.partyID(dealers.get(k)).partyIDSource(PartyIDSource.PROPRIETARY_CUSTOM_CODE)
+                            .partyRole(PARTY_ROLE_LIQUIDITY_PROVIDER);
+                    if (k + 1 < dealers.size()) {
+                        party = party.next();
+                    }
+                }
+            }
             if (i + 1 < count) {
                 entry = entry.next();
             }

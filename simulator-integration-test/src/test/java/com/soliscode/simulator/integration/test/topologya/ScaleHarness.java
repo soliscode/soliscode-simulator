@@ -57,6 +57,7 @@ import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.BundleLoader;
+import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.ScenarioLoader;
@@ -173,6 +174,11 @@ final class ScaleHarness {
             final SessionEndpoint marketData = new SessionEndpoint(LOOPBACK, market.marketDataPort(), MARKET_COMP_ID);
 
             final long connectStart = System.nanoTime();
+            // A bundle's market has the firms MarketConfiguration writes, whose ids are the party ids (T-0122).
+            final List<String> parties = new ArrayList<>();
+            for (int i = 0; i < names.size(); i++) {
+                parties.add(bundle == null ? null : Integer.toString(Deployment.launchedFirmId(i)));
+            }
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
                     (population, index) -> {
                         final AgentId id = new AgentId(names.get(connectors.size()));
@@ -181,7 +187,7 @@ final class ScaleHarness {
                                 population.kind() == AgentKind.MARKET_MAKER, driver, acks);
                         connectors.add(connector);
                         return connector;
-                    });
+                    }, parties);
             result.connectMillis = (System.nanoTime() - connectStart) / NANOS_PER_MILLI;
             LOG.info("Scale run: {} agents connected in {} ms; starting", connectors.size(), result.connectMillis);
 

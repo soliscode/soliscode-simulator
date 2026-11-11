@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agents.core.ScenarioAgents;
 import com.soliscode.simulator.agents.core.ScenarioAgents.ConnectorSource;
@@ -54,6 +56,23 @@ public final class LocalScenario {
         return new LocalScenario(scenario,
                 ScenarioFundamentals.engine(scenario, clock, mailbox),
                 ScenarioAgents.build(scenario, connectors));
+    }
+
+    /**
+     * Build the engine and the agents, giving each requester with a panel
+     * its dealers by their party ids (T-0122, F-005 R-20).
+     *
+     * @param parties every agent's party id, in the scenario's order; null for none
+     */
+    public static LocalScenario assemble(final Scenario scenario,
+                                         final SimulationClock clock,
+                                         final MailboxSink mailbox,
+                                         final ConnectorSource connectors,
+                                         final List<@Nullable String> parties) {
+        Objects.requireNonNull(scenario, "scenario");
+        return new LocalScenario(scenario,
+                ScenarioFundamentals.engine(scenario, clock, mailbox),
+                ScenarioAgents.build(scenario, connectors, parties));
     }
 
     public Scenario scenario() {

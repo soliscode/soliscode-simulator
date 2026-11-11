@@ -20,6 +20,8 @@ import org.jspecify.annotations.Nullable;
  * @param offerSize       the offer's size; 0 if none
  * @param tradeable       whether it can be accepted ({@code QuoteType} absent or 1)
  * @param validUntil      when it expires, on the market's clock; null if not sent
+ * @param dealer          the dealer's party id, the {@code PartyID} the market gave with {@code PartyRole} 35
+ *                        (T-0122, F-003 R-27); null if the market named none
  */
 public record QuoteEvent(
         long deliveredAt,
@@ -31,13 +33,23 @@ public record QuoteEvent(
         long offerPriceTicks,
         long offerSize,
         boolean tradeable,
-        @Nullable Instant validUntil
+        @Nullable Instant validUntil,
+        @Nullable String dealer
 ) implements RfqEvent {
 
     public QuoteEvent {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(quote, "quote");
         Objects.requireNonNull(instrument, "instrument");
+    }
+
+    /** A quote whose dealer the market did not name. */
+    public QuoteEvent(final long deliveredAtArg, final QuoteReqId requestArg, final QuoteId quoteArg,
+                      final String instrumentArg, final long bidPriceTicksArg, final long bidSizeArg,
+                      final long offerPriceTicksArg, final long offerSizeArg, final boolean tradeableArg,
+                      final @Nullable Instant validUntilArg) {
+        this(deliveredAtArg, requestArg, quoteArg, instrumentArg, bidPriceTicksArg, bidSizeArg, offerPriceTicksArg,
+                offerSizeArg, tradeableArg, validUntilArg, null);
     }
 
     /** The price a requester on {@code side} can trade at: the offer to a buyer, the bid to a seller. */

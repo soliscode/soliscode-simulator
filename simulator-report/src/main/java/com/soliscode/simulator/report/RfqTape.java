@@ -145,6 +145,20 @@ public final class RfqTape {
     private long listsSent;
     private long listLinesSent;
 
+    // By dealer and by client (T-0122, F-010 R-08), over the whole run; guarded by the lock.
+    /** Each RFQ agent's population and party id, in the order described. */
+    private final LinkedHashMap<AgentId, Described> described = new LinkedHashMap<>();
+    /** Each party id's agent. */
+    private final Map<String, AgentId> byParty = new HashMap<>();
+    private final LinkedHashMap<AgentId, DealerCounts> dealerCounts = new LinkedHashMap<>();
+    private final LinkedHashMap<AgentId, ClientCounts> clientCounts = new LinkedHashMap<>();
+    /** Each dealer's quotes filled, by dealer and quote id, so that a quote filled in parts is won once. */
+    private final Set<String> wonQuotes = new HashSet<>();
+    private long requestsNaming;
+    private long requestDealers;
+    private long listsNaming;
+    private long listDealers;
+
     /**
      * @param lockArg    the lock it is kept under: the market tape's
      * @param symbolsArg the instruments, in report order
@@ -172,6 +186,25 @@ public final class RfqTape {
             roles.put(connector.agentId(), role);
         }
         return new RecordingConnector(connector, this, clock);
+    }
+
+    /**
+     * Say who an RFQ agent is, for the report by dealer and by client
+     * (T-0122): its population and its party id (F-009 R-10), by which the
+     * clients' requests name the dealers. Call it before the agent's
+     * connector delivers anything.
+     *
+     * @param partyId its party id; null for none
+     */
+    public void describe(final AgentId agent, final String population, final @Nullable String partyId) {
+        Objects.requireNonNull(agent, "agent");
+        Objects.requireNonNull(population, "population");
+        synchronized (lock) {
+            described.put(agent, new Described(population, partyId));
+            if (partyId != null) {
+                byParty.put(partyId, agent);
+            }
+        }
     }
 
     /**
@@ -493,8 +526,11 @@ public final class RfqTape {
         final MarketList of = list == null ? null : marketLists.computeIfAbsent(list, k -> new MarketList());
         invitations.put(key, new Invitation(invitation.deliveredAt(), of));
         count(Count.INVITATIONS, at, 1L);
+        final DealerCounts mine = dealerCounts(dealer);
+        mine.invitations++;
         if (of != null) {
             count(Count.DEALER_LIST_LINES, at, 1L);
+            mine.listLines++;
         }
     }
 
@@ -517,6 +553,9 @@ public final class RfqTape {
             r.instrument = instrument;
             r.side = request.side();
             count(Count.SENT, instrument, 1L);
+            named(client, request.dealers());
+            requestsNaming++;
+            requestDealers += request.dealers().size();
             claim(client, r, at);
             final List<Held> held = r.held;
             r.held = null;
@@ -567,9 +606,12 @@ public final class RfqTape {
                 list.lines.put(line.instrument(), r);
                 list.unsettled++;
                 count(Count.LIST_LINES_SENT, instrument, 1L);
+                named(client, line.dealers());
                 claim(client, r, at);
             }
             listsSent++;
+            listsNaming++;
+            listDealers += lines.isEmpty() ? 0 : lines.get(0).dealers().size();
             listLinesSent += list.lines.size();
             if (list.unsettled == 0) {
                 // Nothing in the table: nothing to follow.
@@ -659,6 +701,7 @@ public final class RfqTape {
             } else {
                 invitation.quoted = true;
                 count(Count.DEALER_QUOTED, i, 1L);
+                dealerCounts(dealer).quoted++;
             }
             final String quoteKey = key(dealer, id.value());
             final MarketList list = invitation.list;
@@ -697,6 +740,9 @@ public final class RfqTape {
             advance(at);
             closeWindows();
             count(declined ? Count.DEALER_DECLINED : Count.WITHDRAWALS, i, 1L);
+            if (declined) {
+                dealerCounts(dealer).declined++;
+            }
             if (!declined && quote != null) {
                 final Live l = live.get(key(dealer, quote.value()));
                 if (l != null) {
@@ -856,6 +902,9 @@ public final class RfqTape {
                     endQuote(l);
                 }
                 if (isFill(e)) {
+                    if (wonQuotes.add(key)) {
+                        dealerCounts(target).won++;
+                    }
                     final ListQuote on = listQuotes.get(key);
                     if (on != null) {
                         on.list().dealers.add(target);
@@ -1018,6 +1067,32 @@ public final class RfqTape {
         }
     }
 
+    /** By dealer and by client over the whole run (T-0122). */
+    RfqDealers dealers() {
+        synchronized (lock) {
+            final List<RfqDealers.Dealer> rows = new ArrayList<>();
+            for (final Map.Entry<AgentId, Described> e : described.entrySet()) {
+                if (roles.get(e.getKey()) != Role.DEALER) {
+                    continue;
+                }
+                final DealerCounts c = dealerCounts.getOrDefault(e.getKey(), new DealerCounts());
+                rows.add(new RfqDealers.Dealer(e.getKey().value(), e.getValue().population(),
+                        e.getValue().partyId(), c.invitations, c.listLines, c.quoted, c.declined, c.won));
+            }
+            final List<RfqDealers.Panel> panels = new ArrayList<>();
+            for (final Map.Entry<AgentId, ClientCounts> e : clientCounts.entrySet()) {
+                final Described who = described.get(e.getKey());
+                final String population = who == null ? "" : who.population();
+                for (final Map.Entry<String, long[]> n : e.getValue().named.entrySet()) {
+                    final AgentId dealer = byParty.get(n.getKey());
+                    panels.add(new RfqDealers.Panel(e.getKey().value(), population,
+                            dealer == null ? n.getKey() : dealer.value(), n.getValue()[0], e.getValue().sent));
+                }
+            }
+            return new RfqDealers(rows, panels, requestsNaming, requestDealers, listsNaming, listDealers);
+        }
+    }
+
     /** The lists over the whole run (T-0119): those the clients sent, and the dealers the market's traded with. */
     RfqLists lists() {
         synchronized (lock) {
@@ -1037,6 +1112,19 @@ public final class RfqTape {
     }
 
     // ---- internals ------------------------------------------------------------
+
+    private DealerCounts dealerCounts(final AgentId dealer) {
+        return dealerCounts.computeIfAbsent(dealer, k -> new DealerCounts());
+    }
+
+    /** A client's request or line sent, naming these dealers by party id. */
+    private void named(final AgentId client, final List<String> dealers) {
+        final ClientCounts c = clientCounts.computeIfAbsent(client, k -> new ClientCounts());
+        c.sent++;
+        for (final String dealer : dealers) {
+            c.named.computeIfAbsent(dealer, k -> new long[1])[0]++;
+        }
+    }
 
     private double value(final Event event) {
         final ToDoubleFunction<String> source = values;
@@ -1339,6 +1427,24 @@ public final class RfqTape {
 
     /** An event kept until its request, or its acceptance, is told of, with the value as it came. */
     private record Held(Event event, double value, long at) { }
+
+    /** An RFQ agent's population and party id (T-0122). */
+    private record Described(String population, @Nullable String partyId) { }
+
+    /** One dealer's counts over the run (T-0122). */
+    private static final class DealerCounts {
+        private long invitations;
+        private long listLines;
+        private long quoted;
+        private long declined;
+        private long won;
+    }
+
+    /** One client's requests and lines sent, and how many named each dealer, by party id (T-0122). */
+    private static final class ClientCounts {
+        private final LinkedHashMap<String, long[]> named = new LinkedHashMap<>();
+        private long sent;
+    }
 
     /** A report unasked about a dealer's quote the recorder has not yet told of. */
     private record Early(QuoteStatusEvent.Status status, long at) { }

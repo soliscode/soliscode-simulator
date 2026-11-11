@@ -66,7 +66,7 @@ final class RfqListsSmokeTest {
                 "--market.rfq.quote-type.default-value=TRADEABLE",
                 "--market.rfq.quote-presentation=LIVE",
                 "--market.rfq.selection-timeout-seconds=1",
-                "--market.rfq.done-away-notification=true",
+                "--market.rfq.dealer-feedback=TRADED_AWAY",
                 // Each dealer is sent a list whole, so that it knows the list's lines as a list (F-003 R-26).
                 "--market.rfq.list.invitation=WHOLE_LIST", "--market.rfq.list.max-lines=40");
     }

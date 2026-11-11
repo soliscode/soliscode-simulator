@@ -359,6 +359,62 @@ final class ArtioMarketConnectorRfqTest {
         assertThat(wire).doesNotContain("|126=", "|644=", "|453=");
     }
 
+    // ---- AC-61: named dealers (T-0122, R-27) ---------------------------------
+
+    @Test
+    void aRequestNamingDealersCarriesTheirPartiesInItsEntryAfterTheTime() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("125"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, List.of("12", "14")))), now());
+
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|146=1|55=UST10Y|", "|453=2|448=12|447=D|452=35|448=14|447=D|452=35|");
+        assertThat(wire.indexOf("|453=2|")).as("after the entry's time").isGreaterThan(wire.indexOf("|60="));
+    }
+
+    @Test
+    void aListNamesItsDealersOnEveryLine() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        final List<String> dealers = List.of("3", "7");
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("126"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, dealers),
+                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L, dealers))), now());
+
+        final String wire = wire(encoder);
+        final String parties = "|453=2|448=3|447=D|452=35|448=7|447=D|452=35|";
+        final int second = wire.indexOf("|55=UST2Y|");
+        assertThat(wire.substring(0, second + 1)).contains(parties);
+        assertThat(wire.substring(second)).contains(parties);
+    }
+
+    @Test
+    void requestQuoteSendsTheDealersItIsGiven() {
+        final RfqRequest named = new RfqRequest("UST10Y", Side.BUY, 5_000_000L, List.of("12", "14"));
+
+        final QuoteReqId id = connector.requestQuote(named);
+
+        assertThat(orderEntry.sent()).containsExactly(new FixOutboundMessage.QuoteRequest(id, List.of(named)));
+    }
+
+    @Test
+    void aRequestNamingNoneAfterOneNamingSomeCarriesNoParties() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("127"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, List.of("12")))), now());
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("128"),
+                "UST10Y", Side.BUY, 2_000_000L), now());
+
+        assertThat(wire(encoder)).contains("|131=128|").doesNotContain("|453=", "|448=");
+    }
+
+    @Test
+    void aRequestWithADealerRepeatedOrBlankIsRefusedWhenMade() {
+        assertThatThrownBy(() -> new RfqRequest("UST10Y", Side.BUY, 1L, List.of("12", "12")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RfqRequest("UST10Y", Side.BUY, 1L, List.of(" ")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     // ---- AC-50: on the wire -----------------------------------------------
 
     @Test

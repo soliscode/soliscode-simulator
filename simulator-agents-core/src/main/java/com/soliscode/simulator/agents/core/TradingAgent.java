@@ -724,12 +724,23 @@ public abstract class TradingAgent extends Agent {
      * @return the request's id, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteReqId requestQuote(final int instrument, final Side side, final long quantity) {
+        return requestQuote(instrument, side, quantity, List.of());
+    }
+
+    /**
+     * Ask for quotes, naming the dealers to ask (T-0122, F-005 R-20); none
+     * asks whom the market asks. As {@link #requestQuote(int, Side, long)}
+     * otherwise.
+     */
+    protected final @Nullable QuoteReqId requestQuote(final int instrument, final Side side, final long quantity,
+                                                      final List<String> dealers) {
         if (isWindingDown()) {
             sendsRefusedWhileStopping++;
             return null;
         }
         try {
-            final QuoteReqId id = connector.requestQuote(new RfqRequest(instruments[instrument], side, quantity));
+            final QuoteReqId id = connector.requestQuote(new RfqRequest(instruments[instrument], side, quantity,
+                    dealers));
             // A venue that executes the best quote itself fills under the request's id.
             rfqIds.expect(id.value());
             return id;

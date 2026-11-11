@@ -100,7 +100,7 @@ final class RfqReconnectSmokeTest {
                 "--market.rfq.quote-type.default-value=TRADEABLE",
                 "--market.rfq.quote-presentation=LIVE",
                 "--market.rfq.selection-timeout-seconds=2",
-                "--market.rfq.done-away-notification=true");
+                "--market.rfq.dealer-feedback=TRADED_AWAY");
     }
 
     @AfterEach

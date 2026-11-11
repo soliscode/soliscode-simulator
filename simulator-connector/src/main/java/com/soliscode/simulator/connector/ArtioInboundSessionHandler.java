@@ -37,6 +37,7 @@ import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefr
 import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
 import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
 import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
+import com.soliscode.simulator.connector.codec.decoder.PartiesDecoder.PartyIDsGroupDecoder;
 import com.soliscode.simulator.connector.codec.decoder.QuoteDecoder;
 import com.soliscode.simulator.connector.codec.decoder.QuoteRequestDecoder;
 import com.soliscode.simulator.connector.codec.decoder.QuoteRequestRejectDecoder;
@@ -96,6 +97,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
     /** FIX {@code QuoteType} 1, Tradeable. */
     private static final int QUOTE_TYPE_TRADEABLE = 1;
+    /** FIX {@code PartyRole} 35, Liquidity Provider: the dealer of a quote (T-0122). */
+    private static final int PARTY_ROLE_LIQUIDITY_PROVIDER = 35;
     /** FIX {@code OrdType} D, Previously Quoted: an RFQ report (T-0087). */
     private static final char PREVIOUSLY_QUOTED = OrdType.PREVIOUSLY_QUOTED.representation();
     private static final UtcTimestampDecoder TIMESTAMPS = new UtcTimestampDecoder(false);
@@ -349,7 +352,30 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final boolean tradeable = !d.hasQuoteType() || d.quoteType() == QUOTE_TYPE_TRADEABLE;
         final @Nullable Instant validUntil = d.hasValidUntilTime()
                 ? timestamp(d.validUntilTime(), d.validUntilTimeLength()) : null;
-        return new QuoteEvent(now, request, quote, instrument, bid, bidSize, offer, offerSize, tradeable, validUntil);
+        return new QuoteEvent(now, request, quote, instrument, bid, bidSize, offer, offerSize, tradeable, validUntil,
+                dealerOf(d));
+    }
+
+    /**
+     * The dealer the market names on a quote (T-0122, F-003 R-27): the
+     * {@code PartyID} of the first {@code Parties} entry with {@code
+     * PartyRole} 35, or null. The group is walked by its count: Artio
+     * reuses the group's decoders, so {@code next()} past the last entry
+     * may read an earlier message's.
+     */
+    private static @Nullable String dealerOf(final QuoteDecoder d) {
+        if (!d.hasNoPartyIDsGroupCounter()) {
+            return null;
+        }
+        PartyIDsGroupDecoder party = d.partyIDsGroup();
+        for (int k = 0; k < d.noPartyIDsGroupCounter() && party != null; k++) {
+            if (party.hasPartyRole() && party.partyRole() == PARTY_ROLE_LIQUIDITY_PROVIDER && party.hasPartyID()
+                    && party.partyIDLength() > 0) {
+                return extractString(party.partyID(), party.partyIDLength());
+            }
+            party = party.next();
+        }
+        return null;
     }
 
     private QuoteStatusEvent toQuoteStatus(final QuoteStatusReportDecoder d, final long now) {

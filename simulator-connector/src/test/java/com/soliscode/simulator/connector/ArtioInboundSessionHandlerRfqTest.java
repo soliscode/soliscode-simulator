@@ -196,6 +196,42 @@ final class ArtioInboundSessionHandlerRfqTest {
         assertThat(e.validUntil()).isEqualTo(Instant.parse("2026-11-02T15:00:30Z"));
     }
 
+    // ---- AC-62: the dealer of a quote (T-0122, R-27) ----------------------------
+
+    @Test
+    void aQuoteNamesItsDealerByTheEntryWithRoleThirtyFive() {
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q5|453=2|448=21|447=D|452=13|448=12|447=D|452=35|"
+                + "55=UST10Y|537=1|133=99.515625|135=5000000|");
+
+        assertThat(only(QuoteEvent.class).dealer()).isEqualTo("12");
+    }
+
+    @Test
+    void aQuoteWithoutPartiesOrWithoutRoleThirtyFiveNamesNoDealer() {
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q6|55=UST10Y|537=1|133=99.515625|135=5000000|");
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q7|453=1|448=21|447=D|452=13|"
+                + "55=UST10Y|537=1|133=99.515625|135=5000000|");
+
+        assertThat(all(QuoteEvent.class)).extracting(QuoteEvent::dealer).containsExactly(null, null);
+    }
+
+    @Test
+    void anEntryWithoutARoleIsSkippedAndTheQuoteStillDelivered() {
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q8|453=2|448=21|447=D|448=12|447=D|452=35|"
+                + "55=UST10Y|537=1|133=99.515625|135=5000000|");
+
+        assertThat(only(QuoteEvent.class).dealer()).isEqualTo("12");
+    }
+
+    @Test
+    void aQuoteWithoutPartiesAfterOneWithThemNamesNoDealer() {
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q9|453=1|448=12|447=D|452=35|"
+                + "55=UST10Y|537=1|133=99.515625|135=5000000|");
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q10|55=UST10Y|537=1|133=99.515625|135=5000000|");
+
+        assertThat(all(QuoteEvent.class)).extracting(QuoteEvent::dealer).containsExactly("12", null);
+    }
+
     @Test
     void aStatusOfAQuoteAndAStatusOfTheWholeRequestAreBothDelivered() {
         deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|117=Q4|55=UST10Y|297=6|");

@@ -1,10 +1,15 @@
 package com.soliscode.simulator.report;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.BusinessRejectEvent;
@@ -923,6 +928,57 @@ final class RfqTapeTest {
         assertThat(line(report, THIRD_SYMBOL).invitations()).isEqualTo(2L);
         assertThat(line(report, THIRD_SYMBOL).lists().dealerListLines()).isEqualTo(1L);
         assertThat(line(report, SYMBOL).lists().dealerListLines()).isEqualTo(4L);
+    }
+
+    // ---- by dealer and by client (T-0122, F-010 R-08) ----------------------------
+
+    @Test
+    void eachDealersInvitationsQuotesDeclinesAndWinsAndEachClientsDealersAreCounted(@TempDir final Path out)
+            throws IOException {
+        rfq.describe(CLIENT, "clients", null);
+        rfq.describe(DEALER, "keen", "11");
+        rfq.describe(OTHER_DEALER, "steady", "12");
+        // A single request naming both dealers: D1 quotes and wins, filled in two parts; D2 declines.
+        final QuoteReqId single = client.requestQuote(new RfqRequest(SYMBOL, Side.BUY, 5L, List.of("11", "12")));
+        final QuoteReqId market = new QuoteReqId("M1");
+        inbound(DEALER, new QuoteRequestEvent(0L, market, SYMBOL, Side.BUY, 5L, true, null));
+        inbound(OTHER_DEALER, new QuoteRequestEvent(0L, market, SYMBOL, Side.BUY, 5L, true, null));
+        final QuoteId won = dealer.sendQuote(new DealerQuote(market, SYMBOL, Side.BUY, 1_010L, 5L));
+        otherDealer.declineRequest(market, SYMBOL);
+        inbound(DEALER, new ExecutionReportEvent(SECOND, new ClOrdId(won.value()), null, SYMBOL, Side.SELL,
+                ExecType.PARTIAL_FILL, 3L, 2L, 2L, 1_010L, null, true));
+        inbound(DEALER, new ExecutionReportEvent(SECOND, new ClOrdId(won.value()), null, SYMBOL, Side.SELL,
+                ExecType.TRADE, 0L, 5L, 3L, 1_010L, null, true));
+        assertThat(single).isNotNull();
+        // A list of two lines naming D1 and a dealer no agent is, D1 invited to one line whole.
+        client.requestQuoteList(List.of(new RfqRequest(SECOND_SYMBOL, Side.BUY, 5L, List.of("11", "99")),
+                new RfqRequest(THIRD_SYMBOL, Side.BUY, 5L, List.of("11", "99"))));
+        invitedWhole(dealer, DEALER, "L1", SECOND_SYMBOL);
+
+        final RfqDealers dealers = tape.report(10 * SECOND, false).rfqDealers();
+
+        assertThat(dealers.dealers()).containsExactly(
+                new RfqDealers.Dealer("D1", "keen", "11", 2L, 1L, 2L, 0L, 1L),
+                new RfqDealers.Dealer("D2", "steady", "12", 1L, 0L, 0L, 1L, 0L));
+        assertThat(dealers.dealers().get(0).hitRatio()).isEqualTo(0.5);
+        assertThat(dealers.dealers().get(0).quoteRatio()).isEqualTo(1.0);
+        assertThat(dealers.panels()).containsExactly(
+                new RfqDealers.Panel("C1", "clients", "D1", 3L, 3L),
+                new RfqDealers.Panel("C1", "clients", "D2", 1L, 3L),
+                new RfqDealers.Panel("C1", "clients", "99", 2L, 3L));
+        assertThat(dealers.meanRequestDealers()).isEqualTo(2.0);
+        assertThat(dealers.meanListDealers()).isEqualTo(2.0);
+
+        final ReportWriter writer = new ReportWriter(out, Map.of());
+        assertThat(writer.write(tape.report(10 * SECOND, false), false)).isTrue();
+        assertThat(Files.readAllLines(out.resolve(ReportWriter.RFQ_DEALERS))).containsExactly(
+                "dealer,population,party_id,invitations,list_lines,quoted,declined,won,quote_ratio,hit_ratio",
+                "D1,keen,11,2,1,2,0,1,1.000,0.500", "D2,steady,12,1,0,0,1,0,0.000,");
+        assertThat(Files.readAllLines(out.resolve(ReportWriter.RFQ_PANELS))).containsExactly(
+                "client,client_population,dealer,named,client_requests,share", "C1,clients,D1,3,3,1.000",
+                "C1,clients,D2,1,3,0.333", "C1,clients,99,2,3,0.667");
+        assertThat(Files.readString(out.resolve(ReportWriter.SUMMARY)))
+                .contains("dealers named: 2.00 a request, 2.00 a list; invitations by dealer 1 to 2.");
     }
 
     // ---- helpers ------------------------------------------------------------

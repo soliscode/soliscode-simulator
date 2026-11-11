@@ -1,5 +1,5 @@
 # Settings for the market Treasury Off-the-Run Mini runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.30),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.31),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
@@ -246,9 +246,14 @@ market:
     # A dealer may revise its quote; the client is told the old one was removed.
     allow-dealer-quote-update: true
     allow-negotiation: false
-    # Who asks is not shown to the dealers: the only model the market builds (soliscode/soliscode-market#313).
+    # Both sides named (release 0.1.31, soliscode/soliscode-market#313; T-0122): each quote shown to a client
+    # names its dealer, which the client's record of its dealers needs, and each invitation names the client,
+    # as the dealer-to-client platforms disclose both. Until T-0122 ANONYMOUS, the only model built then.
     anonymization:
-      strategy: "ANONYMOUS"
+      # The fewest dealer firms an anonymous request must reach (release 0.1.31, T-0313): 1, the
+      # release's default; read only under ANONYMOUS.
+      min-dealers: 1
+      strategy: "FULL_DISCLOSURE"
     best-execution:
       # The quotes an RFQ's best-execution record lists (release 0.1.30, T-0309): 64, the release's
       # default here, the larger of 64 and max-dealers.
@@ -258,20 +263,22 @@ market:
       # max-dealers, the release's defaults.
       max: 64
       min: 1
-    # The dealers that lose are told the request was done away; not the cover or the best price, which wait
-    # for soliscode/soliscode-market#314.
-    done-away-notification: true
+    # The dealers that lose are told the request was done away (release 0.1.31, T-0314; before it,
+    # done-away-notification: true); not the cover or the best price, which the release can tell (COVER, BEST)
+    # and the bundle does not.
+    dealer-feedback: "TRADED_AWAY"
     # The client accepts a quote; the market does not choose for it.
     execution-mode: "EXPLICIT"
     expiry-batch-size: 50
     # RFQ lists (release 0.1.30, T-0355; the simulator's T-0119): each dealer is shown a list whole, in one
-    # request, as the dealer-to-client platforms show it; at most 40 lines, the most a 16 KB session buffer
-    # holds for such an invitation (352 bytes a line, less 2 KB), where the clients send at most 15; quoting
+    # request, as the dealer-to-client platforms show it; at most 37 lines, the most a 16 KB session buffer
+    # holds for such an invitation (352 bytes a line, and 26 more for the client named under FULL_DISCLOSURE,
+    # less 2 KB; 40 before T-0122), where the clients send at most 15; quoting
     # closes 30 s after a list, against 5 s for a single request (quote-window); an invalid line is refused
     # alone. per-line-list-id is read only when lines are invited one by one; the release's default.
     list:
       invitation: "WHOLE_LIST"
-      max-lines: 40
+      max-lines: 37
       per-line-list-id: "RFQ_REQ_ID"
       quote-window-seconds: 30
       reject-mode: "INVALID_LINES"
@@ -280,8 +287,9 @@ market:
     max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
     negotiation-timeout-seconds: 0
-    # Every logged-on dealer is invited to every request: no instrument has a dealer list, and the clients
-    # name none (the market takes named dealers since release 0.1.29; the simulator's choosing them is #122).
+    # A request naming no dealer would ask every logged-on one (no instrument has a dealer list). Since T-0122
+    # the clients name the dealers they choose on every request (release 0.1.29's named dealers), and only
+    # those are invited.
     no-dealer-list: "EVERYONE"
     # A quote is for the size asked.
     quantity-matching: "EXACT"

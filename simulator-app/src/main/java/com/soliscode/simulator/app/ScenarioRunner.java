@@ -124,9 +124,11 @@ public final class ScenarioRunner {
             final RfqTape quotes = tape != null && hasRfq(scenario) ? tape.rfq() : null;
             final MailboxSink sink = finals;
             final List<String> names = options.sessionNames().apply(scenario);
+            final List<@Nullable String> parties = options.parties().apply(scenario);
             final int[] next = {0};
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
                     (population, index) -> {
+                        final @Nullable String party = parties.get(next[0]);
                         final AgentId id = new AgentId(names.get(next[0]++));
                         // The connector reports its state as it opens, before the agent is registered:
                         // the kernel holds that for the agent until after its onStart (T-0067).
@@ -134,9 +136,13 @@ public final class ScenarioRunner {
                         final MarketConnector connector = link.open(id, kernel.handleFor(id), sink);
                         connectors.add(connector);
                         final RfqTape.Role role = rfqRole(population.kind());
+                        if (quotes != null && role != null) {
+                            // By dealer and by client (T-0122): who each agent is, and its party id.
+                            quotes.describe(id, population.name(), party);
+                        }
                         return quotes == null || role == null ? connector
                                 : quotes.record(connector, role, scheduler::currentTime);
-                    });
+                    }, parties);
             if (quotes != null) {
                 // The value as the engine last computed it: reading it draws nothing, so the run is the seed's.
                 quotes.valueFrom(local.fundamentals()::lastValue);
@@ -514,10 +520,13 @@ public final class ScenarioRunner {
      *                           scenario's time rate, as that of a market
      *                           {@code up} launches does; an {@code
      *                           ACCELERATED} scenario needs it (T-0081)
+     * @param parties            gives each agent's party id, in the
+     *                           scenario's order, null for none (T-0122,
+     *                           F-009 R-10), e.g. {@code deployment::partyIds}
      */
     public record Options(Function<Scenario, List<String>> sessionNames, long stepNanos, long stopTimeoutNanos,
                           int kernelThreads, @Nullable ReportSettings report, long unreachableLimitNanos,
-                          boolean marketAtScenarioRate) {
+                          boolean marketAtScenarioRate, Function<Scenario, List<@Nullable String>> parties) {
 
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         public static final long DEFAULT_STEP_NANOS = 50_000_000L;
@@ -526,10 +535,20 @@ public final class ScenarioRunner {
 
         public Options {
             Objects.requireNonNull(sessionNames, "sessionNames");
+            Objects.requireNonNull(parties, "parties");
             if (stepNanos <= 0L || stopTimeoutNanos <= 0L || kernelThreads < 1 || unreachableLimitNanos <= 0L) {
                 throw new IllegalArgumentException(
                         "stepNanos, stopTimeoutNanos, kernelThreads and unreachableLimitNanos must be positive");
             }
+        }
+
+        /** Options as before T-0122: no agent has a party id. */
+        public Options(final Function<Scenario, List<String>> sessionNamesArg, final long stepNanosArg,
+                       final long stopTimeoutNanosArg, final int kernelThreadsArg,
+                       final @Nullable ReportSettings reportArg, final long unreachableLimitNanosArg,
+                       final boolean marketAtScenarioRateArg) {
+            this(sessionNamesArg, stepNanosArg, stopTimeoutNanosArg, kernelThreadsArg, reportArg,
+                    unreachableLimitNanosArg, marketAtScenarioRateArg, Options::noParties);
         }
 
         /**
@@ -549,30 +568,46 @@ public final class ScenarioRunner {
         /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
         public Options withSessionNames(final Function<Scenario, List<String>> names) {
             return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
-                    marketAtScenarioRate);
+                    marketAtScenarioRate, parties);
         }
 
         public Options withStepNanos(final long nanos) {
             return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
-                    marketAtScenarioRate);
+                    marketAtScenarioRate, parties);
         }
 
         /** Report on the instruments as the settings say. */
         public Options withReport(final @Nullable ReportSettings settings) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings,
-                    unreachableLimitNanos, marketAtScenarioRate);
+                    unreachableLimitNanos, marketAtScenarioRate, parties);
         }
 
         /** Fail the run once no agent has held its sessions with the market for this long. */
         public Options withUnreachableLimitNanos(final long nanos) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report, nanos,
-                    marketAtScenarioRate);
+                    marketAtScenarioRate, parties);
         }
 
         /** Say whether the market's clock runs at the scenario's time rate: true for a market up launches. */
         public Options withMarketAtScenarioRate(final boolean atRate) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
-                    unreachableLimitNanos, atRate);
+                    unreachableLimitNanos, atRate, parties);
+        }
+
+        /** Agents' party ids as the function says (T-0122), e.g. {@code deployment::partyIds}. */
+        public Options withParties(final Function<Scenario, List<@Nullable String>> ids) {
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
+                    unreachableLimitNanos, marketAtScenarioRate, ids);
+        }
+
+        private static List<@Nullable String> noParties(final Scenario scenario) {
+            final List<@Nullable String> ids = new ArrayList<>();
+            for (final Scenario.PopulationSpec population : scenario.populations()) {
+                for (int index = 0; index < population.count(); index++) {
+                    ids.add(null);
+                }
+            }
+            return ids;
         }
 
         private static Function<Scenario, List<String>> numbered(final String prefix, final int firstNumber) {

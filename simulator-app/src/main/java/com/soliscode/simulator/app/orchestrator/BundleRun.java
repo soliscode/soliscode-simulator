@@ -107,6 +107,7 @@ public final class BundleRun {
         final String scenarioId = bundle.scenario().id();
         this.runDirectory = RunDirectories.create(runsDirectory, scenarioId, clock);
         this.options = optionsArg.withSessionNames(scenario -> bundle.sessionNames())
+                .withParties(scenario -> bundle.deployment().partyIds(scenario))
                 .withReport(reportSettings(optionsArg.report(), runDirectory, bundle))
                 .withUnreachableLimitNanos(bundle.deployment().unreachableLimitNanos());
         final String runId = runDirectory.getFileName().toString();

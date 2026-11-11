@@ -253,7 +253,8 @@ public final class MarketTape implements MailboxSink {
                 : quotes.report(nowNanos, endsInterval);
         final Report report = new Report(startNanos, intervalStartNanos, nowNanos, returnIntervalNanos, sessionNanos,
                 whole, lately, rfqLines.get(0), rfqLines.get(1), quotes == null ? 0L : quotes.unmatched()[0],
-                quotes == null ? 0L : quotes.unmatched()[1], quotes == null ? RfqLists.NONE : quotes.lists());
+                quotes == null ? 0L : quotes.unmatched()[1], quotes == null ? RfqLists.NONE : quotes.lists(),
+                quotes == null ? RfqDealers.NONE : quotes.dealers());
         if (endsInterval) {
             interval.clear();
             intervalStartNanos = nowNanos;

@@ -25,6 +25,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Bundle;
+import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.connector.VenueClock;
 
@@ -299,7 +300,7 @@ public final class MarketConfiguration {
             final String name = sessionNames.get(i);
             final ObjectNode firm = firms.addObject();
             firm.put("name", name);
-            firm.put("id", i + 1);
+            firm.put("id", Deployment.launchedFirmId(i));
             final ObjectNode orderEntry = session(firm.putArray("sessions").addObject(), name + ".OE")
                     .put("allowed-instruments", "*");
             final String role = roles.get(i);

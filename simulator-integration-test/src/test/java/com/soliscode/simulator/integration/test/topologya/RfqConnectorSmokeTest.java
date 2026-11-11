@@ -87,7 +87,13 @@ final class RfqConnectorSmokeTest {
                 "--market.rfq.quote-type.default-value=TRADEABLE",
                 // With quotes, a request outlives its window until the requester chooses, or this passes.
                 "--market.rfq.selection-timeout-seconds=2",
-                "--market.rfq.done-away-notification=true"));
+                "--market.rfq.dealer-feedback=TRADED_AWAY"));
+        // A test's own disclosure model replaces the default: Spring would join two values of one option.
+        for (final String e : extra) {
+            if (e.startsWith("--market.rfq.anonymization.strategy=")) {
+                args.remove("--market.rfq.anonymization.strategy=ANONYMOUS");
+            }
+        }
         args.addAll(List.of(extra));
         fixture = TopologyAFixture.start(args.toArray(String[]::new));
         requesterConnector = fixture().connector(1);
@@ -352,6 +358,49 @@ final class RfqConnectorSmokeTest {
         assertThat(aboutQuote.offerPriceTicks()).as("the withdrawn quote's price").isEqualTo(OFFER);
         assertThat(answersTo(dealerA, asked)).as("one report each, the invitation and the quote").hasSize(2);
         assertThat(businessRejects()).isEmpty();
+    }
+
+    // ---- named dealers (T-0122, F-003 R-27, AC-63) -----------------------------
+
+    @Test
+    void aRequestInvitesOnlyTheDealersItNamesAndEachQuoteNamesItsDealer() {
+        start(WINDOW_SECONDS, "--market.rfq.anonymization.strategy=FULL_DISCLOSURE",
+                "--market.rfq.list.invitation=WHOLE_LIST", "--market.rfq.list.max-lines=40");
+        fixture().connector(4);
+        final RfqProbeAgent dealerC = probe(4);
+        // The fixture's firms: SIM_AGENTn is firm 9 + n, so dealers A and B are 11 and 12, dealer C 13.
+        final String firmA = Integer.toString(TopologyAFixture.AGENT1_FIRM_ID + 1);
+        final String firmB = Integer.toString(TopologyAFixture.AGENT1_FIRM_ID + 2);
+
+        final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE,
+                List.of(firmA, firmB)));
+        await("the request acknowledged").until(() -> requester.first(QuoteStatusEvent.class,
+                s -> request.equals(s.request()) && s.status() == QuoteStatusEvent.Status.ACCEPTED).isPresent());
+        final QuoteReqId invitation = await("the invitation to dealer A").until(
+                () -> dealerA.first(QuoteRequestEvent.class, q -> BOND.equals(q.instrument())).orElse(null),
+                Objects::nonNull).request();
+        final QuoteReqId toB = await("the invitation to dealer B").until(
+                () -> dealerB.first(QuoteRequestEvent.class, q -> BOND.equals(q.instrument())).orElse(null),
+                Objects::nonNull).request();
+        dealerAConnector.sendQuote(new DealerQuote(invitation, BOND, Side.BUY, OFFER, SIZE));
+        dealerBConnector.sendQuote(new DealerQuote(toB, BOND, Side.BUY, OFFER + 1, SIZE));
+        await("both quotes shown").until(() -> requester.all(QuoteEvent.class).stream()
+                .filter(q -> request.equals(q.request())).count() == 2);
+        assertThat(requester.all(QuoteEvent.class)).filteredOn(q -> request.equals(q.request()))
+                .extracting(QuoteEvent::dealer).containsExactlyInAnyOrder(firmA, firmB);
+        assertThat(dealerC.all(QuoteRequestEvent.class)).as("dealer C, not named, is not invited").isEmpty();
+
+        // A list naming dealer A alone invites only it.
+        final int beforeB = dealerB.all(QuoteRequestEvent.class).size();
+        final QuoteReqId list = requesterConnector.requestQuoteList(List.of(
+                new RfqRequest(SECOND, Side.BUY, SIZE, List.of(firmA)),
+                new RfqRequest(THIRD, Side.SELL, SIZE, List.of(firmA))));
+        await("the list's lines acknowledged").until(() -> requester.all(QuoteStatusEvent.class).stream()
+                .filter(s -> list.equals(s.request()) && s.status() == QuoteStatusEvent.Status.ACCEPTED).count() == 2);
+        await("dealer A invited to the list").until(() -> dealerA.all(QuoteRequestEvent.class).stream()
+                .filter(q -> SECOND.equals(q.instrument()) || THIRD.equals(q.instrument())).count() == 2);
+        assertThat(dealerB.all(QuoteRequestEvent.class)).as("dealer B, not named on the list").hasSize(beforeB);
+        assertThat(dealerC.all(QuoteRequestEvent.class)).isEmpty();
     }
 
     // ---- lists (T-0119, F-003 R-26, AC-60) -------------------------------------

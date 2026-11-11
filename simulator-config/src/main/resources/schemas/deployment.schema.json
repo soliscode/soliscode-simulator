@@ -31,7 +31,8 @@
                 "properties": {
                   "population": { "type": "string", "minLength": 1 },
                   "index": { "type": "integer", "minimum": 0 },
-                  "name": { "type": "string", "minLength": 1 }
+                  "name": { "type": "string", "minLength": 1 },
+                  "party_id": { "type": "string", "minLength": 1 }
                 }
               }
             }

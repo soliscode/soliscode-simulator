@@ -255,8 +255,8 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 
 | Message | Tags written | Notes |
 |---------|--------------|-------|
-| `QuoteRequest` (35=R) | 131 `QuoteReqID`; 146 `NoRelatedSym`=1, holding 55 `Symbol`, 54 `Side` (1 or 2), 38 `OrderQty` and 60 `TransactTime` | One-way only. No 537 `QuoteType` (the market's default, tradeable), 126 `ExpireTime` (the market's window) or 453 `Parties` (every dealer), each of which FIX 4.4 puts in the entry. |
-| `QuoteRequest` (35=R), a list | 131 `QuoteReqID`; 146 `NoRelatedSym`=n, 2 or more, an entry per line in the order given, each holding 55 `Symbol` (first), 54 `Side`, 38 `OrderQty` and 60 `TransactTime` | T-0119 (F-003 R-26). Each line a different instrument. No 126 `ExpireTime`, 644 `RFQReqID` or `Parties`. Each line is then answered, quoted, accepted and passed on as a single request is, told apart by its instrument. |
+| `QuoteRequest` (35=R) | 131 `QuoteReqID`; 146 `NoRelatedSym`=1, holding 55 `Symbol`, 54 `Side` (1 or 2), 38 `OrderQty` and 60 `TransactTime`; when it names dealers (Built, T-0122, F-003 R-27), 453 `NoPartyIDs`=n after 60, each entry 448 `PartyID` (the dealer's party id), 447 `PartyIDSource`=`D`, 452 `PartyRole`=35 | One-way only. No 537 `QuoteType` (the market's default, tradeable) or 126 `ExpireTime` (the market's window), each of which FIX 4.4 puts in the entry. Without `Parties` the market asks whom it asks. |
+| `QuoteRequest` (35=R), a list | 131 `QuoteReqID`; 146 `NoRelatedSym`=n, 2 or more, an entry per line in the order given, each holding 55 `Symbol` (first), 54 `Side`, 38 `OrderQty` and 60 `TransactTime`, and its dealers' `Parties` as a single request's (T-0122) | T-0119 (F-003 R-26). Each line a different instrument; the requester names the same dealers on every line (F-005 R-20). No 126 `ExpireTime` or 644 `RFQReqID`. Each line is then answered, quoted, accepted and passed on as a single request is, told apart by its instrument. |
 | `QuoteResponse` (35=AJ), accept | 693 `QuoteRespID`; 117 `QuoteID` (the market's); 694 `QuoteRespType`=1; 54 `Side`; 38 `OrderQty`; 55 `Symbol`; 60 `TransactTime` | The requester's fill carries the `QuoteRespID` as `ClOrdID`. No 131: FIX 4.4's `QuoteResponse` has none. |
 | `QuoteResponse` (35=AJ), pass | 693 `QuoteRespID`; 117 `QuoteID` (a quote shown); 694 `QuoteRespType`=6; 55 `Symbol`; 60 `TransactTime` | Ends the request. Sent only for a request that has been shown a quote. |
 
@@ -278,8 +278,8 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 
 | Message | Event | Tags read |
 |---------|-------|-----------|
-| `QuoteRequest` (35=R), an invitation | `QuoteRequestEvent`, one an entry, in order (T-0119) | 131 required; from each `NoRelatedSym` entry, 55 required, 54 (absent: two-way), 38 (absent: hidden, 0), 537 (absent or 1: tradeable), 126. `list` is 131 for a message of two entries or more, else none (F-003 R-26). 644, FIX 4.4's id of an `RFQRequest` subscription, is not read |
-| `Quote` (35=S), a quote shown | `QuoteEvent` | 117 and 55 required; 131 (the agent's request; refused if absent, as nothing else names it); 132, 133, 134, 135, at least one of 132 and 133; 537; 62 |
+| `QuoteRequest` (35=R), an invitation | `QuoteRequestEvent`, one an entry, in order (T-0119) | 131 required; from each `NoRelatedSym` entry, 55 required, 54 (absent: two-way), 38 (absent: hidden, 0), 537 (absent or 1: tradeable), 126; its `Parties` (a market may name the requester) are not read. `list` is 131 for a message of two entries or more, else none (F-003 R-26). 644, FIX 4.4's id of an `RFQRequest` subscription, is not read |
+| `Quote` (35=S), a quote shown | `QuoteEvent` | 117 and 55 required; 131 (the agent's request; refused if absent, as nothing else names it); 132, 133, 134, 135, at least one of 132 and 133; 537; 62; T-0122 (F-003 R-27): 453 `Parties`, the 448 of the first entry with 452=35 as `dealer` (none: null); other roles skipped |
 | `QuoteStatusReport` (35=AI) | `QuoteStatusEvent` | 297 required; 131, 117 (required by FIX 4.4, read leniently: a report not about a quote the agent was shown, by 117 absent or naming another, is about the request 131 names), 55, 58; Built (T-0131): 649 (an answer to the agent's `QuoteStatusRequest`; absent on a report sent unasked), 132, 133, 134, 135, in ticks on the instrument's grid, 537 (absent: tradeable) and 62 |
 | `QuoteRequestReject` (35=AG) | `QuoteRequestRejectEvent` | 131 required; 658; every `NoRelatedSym` entry's 55, in order, as `instruments` (T-0119; `instrument()` the first); 58 |
 | `QuoteResponse` (35=AJ), to a dealer | `QuoteResponseEvent` | 694 required; 117 (the dealer's quote), 55, 44, 58. 131, which FIX 4.4 does not give this message, is not read |
@@ -446,7 +446,7 @@ Request records:
 | `CancelRequest` | `origClOrdId`, `instrument`, `side`, `quantity` | `quantity > 0` |
 | `ReplaceRequest` | `origClOrdId`, `instrument`, `side`, `type`, `quantity`, `limitPriceTicks` | `quantity > 0`. `quantity` is the new total. |
 | `MarketDataSubscriptionRequest` | `instruments`, `depth`, `includeTrades`, `incremental` | At least one instrument, `depth >= 0` |
-| `RfqRequest` | `instrument`, `side` (`BUY` or `SELL`), `quantity` | `quantity > 0` |
+| `RfqRequest` | `instrument`, `side` (`BUY` or `SELL`), `quantity`, `dealers` (Built, T-0122: the party ids to name, F-003 R-27; empty for none; a constructor without it names none) | `quantity > 0`; `dealers` none repeated or blank |
 | `QuoteAcceptance` | `quote` (the market's `QuoteId`), `instrument`, `side`, `quantity` | `quantity > 0`; `side` `BUY` or `SELL` |
 | `DealerQuote` | `request` (the market's `QuoteReqId`), `instrument`, `requesterSide` (`BUY` or `SELL`), `priceTicks`, `quantity` | `priceTicks > 0`, `quantity > 0` |
 
@@ -471,7 +471,7 @@ All implement the sealed interface `Event`, which has `long deliveredAt()` and `
 |--------|----------------------------|--------------|
 | `ExecutionReportEvent` | `ClOrdId clOrdId`, `ClOrdId origClOrdId` (nullable), `String instrument`, `Side side`, `ExecType execType`, `long leavesQty`, `long cumQty`, `long lastQty`, `long lastPriceTicks`, `String text` (nullable), `boolean previouslyQuoted` (an RFQ report, T-0087; a constructor without it sets it false) | Yes |
 | `QuoteRequestEvent` (an `RfqEvent`) | `QuoteReqId request` (the market's), `String instrument`, `Side side` (nullable: two-way), `long quantity` (0: hidden), `boolean tradeable`, `Instant expireTime` (nullable, the market's clock), `String list` (nullable; T-0119: the list the line is on, F-003 R-26) | Yes |
-| `QuoteEvent` (an `RfqEvent`) | `QuoteReqId request` (the agent's), `QuoteId quote` (the market's), `String instrument`, `long bidPriceTicks`, `long bidSize`, `long offerPriceTicks`, `long offerSize` (`NO_PRICE` and 0 where absent), `boolean tradeable`, `Instant validUntil` (nullable) | Yes |
+| `QuoteEvent` (an `RfqEvent`) | `QuoteReqId request` (the agent's), `QuoteId quote` (the market's), `String instrument`, `long bidPriceTicks`, `long bidSize`, `long offerPriceTicks`, `long offerSize` (`NO_PRICE` and 0 where absent), `boolean tradeable`, `Instant validUntil` (nullable), `String dealer` (nullable; Built, T-0122: the `PartyID` with `PartyRole` 35, F-003 R-27; a constructor without it gives null) | Yes |
 | `QuoteStatusEvent` (an `RfqEvent`) | `QuoteReqId request` (nullable), `QuoteId quote` (nullable; FIX 4.4 requires it, read leniently, F-003 R-23), `String instrument` (nullable), `Status status`, `int statusCode`, `String text` (nullable); Built (T-0131): `QuoteStatusReqId statusRequest` (nullable: absent on a report sent unasked), `long bidPriceTicks`, `long bidSize`, `long offerPriceTicks`, `long offerSize` (`RfqEvent.NO_PRICE` and 0 when absent), `boolean tradeable`, `Instant validUntil` (nullable). `Status` names 11 `PASS` | Yes |
 | `QuoteRequestRejectEvent` (an `RfqEvent`) | `QuoteReqId request`, `List<String> instruments` (T-0119: every instrument named, in order, perhaps none; `instrument()` the first, nullable), `int reason` (0 if absent), `String text` (nullable) | Yes |
 | `QuoteResponseEvent` (an `RfqEvent`) | `QuoteId quote` (the dealer's, nullable), `String instrument` (nullable), `ResponseType responseType`, `int responseCode`, `long priceTicks` (`NO_PRICE` if absent), `String text` (nullable) | Yes |
@@ -699,6 +699,10 @@ Every instrument a `ValueAgent` population trades must have a `fundamental` bloc
 | `list_lines_min`, `list_lines_max` | | integer 2 to 100 | 5, 15 | T-0119. The bounds of a list's length, drawn uniformly; the minimum at most the maximum. Only with `list_share`. |
 | `list_quote_wait` | | duration | `quote_wait` | T-0119. Time after a list at which it chooses on each line. Shorter than `request_timeout`. Only with `list_share`. |
 | `list_order_size` | `list_order_notional` | integer >= 1 | `order_size` | T-0119. Size of each line of a list, per instrument. At most `max_position` in every instrument. Only with `list_share`. |
+| `panel_size` | | integer >= 1 | none | Built, T-0122 (F-005 R-20, F-007 R-14). Every dealer agent must trade every instrument the population asks about; with lists, `list_lines_max` × (86 + 34 × the most `dealers_per_request_max`) at most 14,336 bytes. The dealers in each client's panel, drawn from the scenario's `RfqDealerAgent` agents; with it each request names the dealers it asks, without it none. At most the dealer agents, at least every `dealers_per_request_max`. Every dealer agent needs a party id (5.2). |
+| `panel_concentration` | | number 0 to 10 | 0 | T-0122. The panel dealer of rank *r* weighs 1 / *r*^this. Only with `panel_size`. |
+| `record_weight` | | number 0 to 10 | 1 | T-0122. A dealer's weight is also its record with the client, (credit + 1) / (invitations + 2), to this power. Only with `panel_size`. |
+| `dealers_per_request_min`, `dealers_per_request_max` | | integer >= 1, per instrument (forms of 4.8, rounded) | 3, 5 | T-0122. How many dealers a request asks, drawn uniformly, at most `panel_size`; a list from the lowest of each over its lines. Only with `panel_size`. |
 
 `RfqDealerAgent` parameters (R-17), with `private_signal` as for `ValueAgent`:
 
@@ -865,7 +869,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `status_request_type` | `subscribe` or `snapshot` | `subscribe` | What those requests ask for: `subscribe` sends `SubscriptionRequestType` (263) `1`, where each instrument stands and every change after; `snapshot` sends `0` every time, for a venue that refuses a subscription ([2.10a](#210a-securitystatus-35f-in)). |
 | | `name_pattern` | text | `SIM_AGENT{n}` | Rule for an agent with no name of its own. |
 | | `first_number` | integer >= 0 | 1 | The first agent's `{n}`. |
-| | `names` | list of `{ population, index, name }` | empty | Names for individual agents. `index` is an integer >= 0. |
+| | `names` | list of `{ population, index, name, party_id }` | empty | Names for individual agents. `index` is an integer >= 0. `party_id` (Built, T-0122, F-009 R-10), optional, at most 16 letters, digits, `_`, `-` and `.`: the id the market knows the agent's firm by, for a market not launched; refused with `launch`. |
 | `deployment.market` | `connect_to` | mapping | | The address of a market already running. Exactly one of `connect_to` and `launch`. |
 | | `launch` | mapping | | How the simulator starts the market itself ([F-010](../features/010-scenario-bundles/requirements.md) R-05). Exactly one of `connect_to` and `launch`. |
 | | `market_data_requests` | `per-instrument` or `combined` | `per-instrument` | See [2.5](#25-marketdatarequest-35v-out). |
@@ -902,6 +906,8 @@ Every agent the scenario asks for gets one name. It is the agent's id and the st
 A name, and a pattern once its placeholders are filled, may contain only letters, digits, `_`, `-`, and `.`.
 
 A deployment is checked against the scenario it is paired with, and refused if `names` mentions a population the scenario lacks or an index beyond its count, if one agent is named twice, or if two agents would end up with the same name.
+
+**Party ids** (Built, T-0122, F-009 R-10). An agent's party id is its `party_id`, if given; else, for a launched market, its position in the scenario's order from 1, the firm id the simulator writes for it (5.5); else none. Two agents with one party id are refused, and so is a scenario whose requesters have a `panel_size` with a dealer agent that has none.
 
 ### 5.3 In a bundle
 
@@ -1137,6 +1143,15 @@ A figure the period gave nothing to measure, and a target the table does not giv
 | `to_value_target_bps`, `quoted_vs_target`, `traded_vs_target` | Half the table's `rfq_spread_bps`, a bid-offer; the two means over it |
 | `rfq_volume` | Quantity traded by RFQ, from the clients' fills |
 | `requests_recovered`, `requests_lost`, `quotes_recovered`, `quotes_lost` | Built (T-0131, F-010 AC-18). At a reconnect of an agent's order-entry session: the clients' requests not yet ended, and the dealers' quotes live, as the tape had them then; recovered and lost as the F-010 design, "Reconnects", defines. `report.txt` gives their totals |
+
+**RFQ by dealer** (Built, T-0122, F-010 R-08; how it is counted is in the F-010 design, "Dealers"). A scenario with an RFQ population also gets two files, rewritten at each report over the whole run:
+
+| File | Columns |
+|------|---------|
+| `report-rfq-dealers.csv` | `dealer` (the agent's id), `population`, `party_id`, `invitations`, `list_lines` (invitations that are a list's lines), `quoted`, `declined`, `won` (invitations it traded on), `quote_ratio` (`quoted` / `invitations`), `hit_ratio` (`won` / `quoted`); a row per dealer agent |
+| `report-rfq-panels.csv` | `client`, `client_population`, `dealer`, `named` (the client's requests and list lines naming the dealer), `client_requests` (its requests and lines sent), `share` (`named` / `client_requests`); a row per client and dealer it named |
+
+`report.txt` adds the mean dealers named a single request and a list, and the dealers' invitations from fewest to most.
 
 ### 6.7 The orchestrator service's HTTP API
 

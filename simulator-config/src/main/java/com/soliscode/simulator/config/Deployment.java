@@ -158,10 +158,77 @@ public record Deployment(
                 ordinal++;
             }
         }
+        partyProblems(scenario, problems);
         if (!problems.isEmpty()) {
             throw new DeploymentException(source, problems);
         }
         return names;
+    }
+
+    /**
+     * The firm id the simulator gives an agent in the configuration of a
+     * market it launches: its position in the scenario's order, from 1
+     * (F-010 R-06). It is the agent's party id there (F-009 R-10).
+     *
+     * @param ordinal the agent's position in the scenario's order, from 0
+     */
+    public static int launchedFirmId(final int ordinal) {
+        return ordinal + 1;
+    }
+
+    /**
+     * Every agent's party id, in the scenario's order (T-0122, F-009
+     * R-10): its {@code party_id} where given; else, for a launched
+     * market, its firm id there ({@link #launchedFirmId}); else null.
+     * The deployment is checked against the scenario by {@link
+     * #sessionNames} first.
+     */
+    public List<@Nullable String> partyIds(final Scenario scenario) {
+        Objects.requireNonNull(scenario, "scenario");
+        final Map<String, String> explicit = new LinkedHashMap<>();
+        for (final SessionName given : naming.names()) {
+            final String id = given.partyId();
+            if (id != null) {
+                explicit.put(key(given.population(), given.index()), id);
+            }
+        }
+        final List<@Nullable String> ids = new ArrayList<>();
+        int ordinal = 0;
+        for (final PopulationSpec population : scenario.populations()) {
+            for (int index = 0; index < population.count(); index++) {
+                final String given = explicit.get(key(population.name(), index));
+                ids.add(given != null ? given : launch != null ? Integer.toString(launchedFirmId(ordinal)) : null);
+                ordinal++;
+            }
+        }
+        return ids;
+    }
+
+    /** Two agents with one party id; a dealer without one where the scenario's requesters choose dealers. */
+    private void partyProblems(final Scenario scenario, final List<Problem> problems) {
+        final List<@Nullable String> ids = partyIds(scenario);
+        final Map<String, String> owners = new LinkedHashMap<>();
+        final boolean choosing = scenario.choosesDealers();
+        int ordinal = 0;
+        for (final PopulationSpec population : scenario.populations()) {
+            for (int index = 0; index < population.count(); index++) {
+                final String agent = population.name() + "[" + index + "]";
+                final String id = ids.get(ordinal++);
+                if (id == null) {
+                    if (choosing && population.kind() == AgentKind.RFQ_DEALER) {
+                        problems.add(new Problem("deployment.sessions.names", "dealer " + agent
+                                + " has no party_id, which the scenario's requesters name it by (panel_size);"
+                                + " give it one, or launch the market"));
+                    }
+                    continue;
+                }
+                final String other = owners.putIfAbsent(id, agent);
+                if (other != null) {
+                    problems.add(new Problem("deployment.sessions.names", "agents " + other + " and " + agent
+                            + " would both have the party id " + id));
+                }
+            }
+        }
     }
 
     private static @Nullable PopulationSpec populationOrNull(final Scenario scenario, final String name) {
@@ -303,12 +370,18 @@ public record Deployment(
      * @param population the agent's population
      * @param index      its index in that population
      * @param name       its name
+     * @param partyId    the id the market knows its firm by (T-0122, F-009 R-10); null for none
      */
-    public record SessionName(String population, int index, String name) {
+    public record SessionName(String population, int index, String name, @Nullable String partyId) {
 
         public SessionName {
             Objects.requireNonNull(population, "population");
             Objects.requireNonNull(name, "name");
+        }
+
+        /** A name with no party id. */
+        public SessionName(final String populationArg, final int indexArg, final String nameArg) {
+            this(populationArg, indexArg, nameArg, null);
         }
     }
 }

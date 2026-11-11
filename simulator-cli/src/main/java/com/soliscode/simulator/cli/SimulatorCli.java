@@ -233,6 +233,7 @@ public final class SimulatorCli {
         try {
             final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
                     .withSessionNames(deployment::sessionNames)
+                    .withParties(deployment::partyIds)
                     .withStepNanos(arguments.stepNanos())
                     .withReport(runReport(arguments, scenario))
                     .withUnreachableLimitNanos(deployment.unreachableLimitNanos());

@@ -350,9 +350,22 @@ final class TopologyAFixture implements AutoCloseable {
         } catch (final IOException e) {
             throw new UncheckedIOException(e);
         }
+        final Scenario scenario = ScenarioLoader.parse(resource, yaml);
+        // Each agent's party id is its firm's in the fixture: SIM_AGENTn's firm is 9 + n (T-0122).
+        final List<@Nullable String> parties = new ArrayList<>();
+        for (final Scenario.PopulationSpec population : scenario.populations()) {
+            for (int index = 0; index < population.count(); index++) {
+                parties.add(Integer.toString(firmOf(parties.size() + 1)));
+            }
+        }
         final int[] next = {0};
-        return LocalScenario.assemble(ScenarioLoader.parse(resource, yaml), clock(), front,
-                (population, index) -> wrap.apply(population, connector(++next[0])));
+        return LocalScenario.assemble(scenario, clock(), front,
+                (population, index) -> wrap.apply(population, connector(++next[0])), parties);
+    }
+
+    /** The id of the firm that owns {@code SIM_AGENTn}'s order-entry session in the fixture YAML. */
+    static int firmOf(final int n) {
+        return AGENT1_FIRM_ID + n - 1;
     }
 
     /**

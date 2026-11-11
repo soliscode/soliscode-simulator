@@ -48,6 +48,13 @@ public final class ReportWriter {
     public static final String RFQ = "report-rfq.csv";
     /** RFQ over each interval. */
     public static final String RFQ_INTERVALS = "report-rfq-intervals.csv";
+    /** RFQ by dealer over the whole run (T-0122). */
+    public static final String RFQ_DEALERS = "report-rfq-dealers.csv";
+    /** RFQ by client and the dealers it named, over the whole run (T-0122). */
+    public static final String RFQ_PANELS = "report-rfq-panels.csv";
+    private static final String RFQ_DEALER_COLUMNS = "dealer,population,party_id,invitations,list_lines,quoted,"
+            + "declined,won,quote_ratio,hit_ratio";
+    private static final String RFQ_PANEL_COLUMNS = "client,client_population,dealer,named,client_requests,share";
 
     private static final Logger LOG = LoggerFactory.getLogger(ReportWriter.class);
     /** The table's typical RFQ bid-offer, in bp of the price; half of it is the target for a spread to value. */
@@ -127,6 +134,7 @@ public final class ReportWriter {
                     Files.write(intervals, rows, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
                             StandardOpenOption.APPEND);
                 }
+                writeDealers(report.rfqDealers());
             }
             replace(directory.resolve(SUMMARY), summary(report));
             return true;
@@ -134,6 +142,27 @@ public final class ReportWriter {
             LOG.warn("Cannot write the report to {}: {}; the run goes on", directory, e.toString());
             return false;
         }
+    }
+
+    /** By dealer, and by client and dealer (T-0122), over the whole run. */
+    private void writeDealers(final RfqDealers dealers) throws IOException {
+        final List<String> rows = new ArrayList<>();
+        rows.add(RFQ_DEALER_COLUMNS);
+        for (final RfqDealers.Dealer d : dealers.dealers()) {
+            final String party = d.partyId();
+            rows.add(String.join(",", d.dealer(), d.population(), party == null ? "" : party,
+                    Long.toString(d.invitations()), Long.toString(d.listLines()), Long.toString(d.quoted()),
+                    Long.toString(d.declined()), Long.toString(d.won()), number(d.quoteRatio(), 3),
+                    number(d.hitRatio(), 3)));
+        }
+        replace(directory.resolve(RFQ_DEALERS), rows);
+        final List<String> panels = new ArrayList<>();
+        panels.add(RFQ_PANEL_COLUMNS);
+        for (final RfqDealers.Panel p : dealers.panels()) {
+            panels.add(String.join(",", p.client(), p.clientPopulation(), p.dealer(), Long.toString(p.named()),
+                    Long.toString(p.clientRequests()), number(p.share(), 3)));
+        }
+        replace(directory.resolve(RFQ_PANELS), panels);
     }
 
     private String row(final InstrumentLine line) {
@@ -250,11 +279,29 @@ public final class ReportWriter {
                 linesRefused, linesTraded, linesPassed, linesExpired, linesForgotten, linesQuoted,
                 linesQuoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) linesTraded / linesQuoted),
                 tradedWith(lists)));
+        final RfqDealers dealers = report.rfqDealers();
+        lines.add(String.format(Locale.ROOT, "  dealers named: %s a request, %s a list; invitations by dealer %s.",
+                Double.isNaN(dealers.meanRequestDealers()) ? "none"
+                        : String.format(Locale.ROOT, "%.2f", dealers.meanRequestDealers()),
+                Double.isNaN(dealers.meanListDealers()) ? "none"
+                        : String.format(Locale.ROOT, "%.2f", dealers.meanListDealers()),
+                invitationRange(dealers)));
         lines.add("  hit ratio by instrument:          " + quantiles(hits));
         lines.add("  quoted to value / half the table's RFQ spread: " + quantiles(quotedRatios));
         lines.add("  traded to value / half the table's RFQ spread: " + quantiles(tradedRatios));
         lines.add(String.format(Locale.ROOT, "  unmatched: %d request record(s), %d report(s) or reject(s)",
                 report.unmatchedRequests(), report.unmatchedFills()));
+    }
+
+    /** The fewest and most invitations a dealer had, or none. */
+    private static String invitationRange(final RfqDealers dealers) {
+        long fewest = Long.MAX_VALUE;
+        long most = Long.MIN_VALUE;
+        for (final RfqDealers.Dealer d : dealers.dealers()) {
+            fewest = Math.min(fewest, d.invitations());
+            most = Math.max(most, d.invitations());
+        }
+        return dealers.dealers().isEmpty() ? "none" : fewest + " to " + most;
     }
 
     /** How many lists traded with 1 to 5 or more dealers, or that the market invited none whole. */

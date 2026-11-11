@@ -257,6 +257,50 @@ final class SimulatorCliTest {
                         SubscriptionRequestMode.PER_INSTRUMENT, SessionMode.SHARED));
     }
 
+    /** T-0122, F-009 AC-14: clients that choose their dealers need each dealer's party id. */
+    @Test
+    void aScenarioWhoseClientsChooseDealersIsRefusedWithoutTheDealersPartyIds() throws IOException {
+        final String signal = "    private_signal: { sigma_n: 0.001, observation_rate_hz: 1 }\n";
+        final Path choosing = Files.writeString(directory.resolve("choosing.yaml"), """
+                schema_version: 1
+                scenario: { id: choosing }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100,
+                      fundamental: { kappa: 0.0001, sigma_s: 0.004 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3,
+                                  panel_size: 2, dealers_per_request_min: 1, dealers_per_request_max: 2 }
+                """ + signal + """
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 2
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000 }
+                """ + signal);
+        final Path half = deployment("""
+                schema_version: 1
+                deployment:
+                  sessions:
+                    names:
+                      - { population: dealers, index: 0, name: D0, party_id: "21" }
+                  market:
+                    connect_to: { host: market.local, port_a: 9876, port_b: 9877 }
+                """);
+
+        assertThat(execute("validate", choosing.toString(), half.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("dealer dealers[1] has no party_id").doesNotContain("dealers[0] has no");
+        err.reset();
+        assertThat(execute("run", choosing.toString(), half.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(execute("run", choosing.toString(), "--host", "h", "--oe-port", "1", "--md-port", "2"))
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("dealer dealers[0] has no party_id");
+        assertThat(dialled).as("refused before dialling").isEmpty();
+    }
+
     @Test
     void runShouldNotDialWhenTheDeploymentDoesNotFit() throws IOException {
         final Path deployment = deployment(DEPLOYMENT.replace("population: noise", "population: traders"));

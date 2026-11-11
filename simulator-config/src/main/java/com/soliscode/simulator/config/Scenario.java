@@ -78,6 +78,16 @@ public record Scenario(
         throw new IllegalArgumentException("scenario " + id + " has no population " + name);
     }
 
+    /** Whether a requester population chooses the dealers it asks (T-0122, F-007 R-14): one with a panel. */
+    public boolean choosesDealers() {
+        for (final PopulationSpec population : populations) {
+            if (population.parameters() instanceof KindParameters.RfqRequester r && r.choosesDealers()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The source of every random stream in a run of this scenario. */
     public SeedSource seeds() {
         return SeedSource.of(seed);

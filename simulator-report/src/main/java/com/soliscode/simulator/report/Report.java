@@ -22,11 +22,12 @@ import java.util.Objects;
  * @param unmatchedFills      RFQ reports and rejects to a client that no
  *                            call claimed
  * @param rfqLists            RFQ lists over the whole run (T-0119)
+ * @param rfqDealers          RFQ by dealer and by client over the whole run (T-0122)
  */
 public record Report(long startNanos, long intervalStartNanos, long atNanos, long returnIntervalNanos,
                      long sessionNanos, List<InstrumentLine> run, List<InstrumentLine> interval,
                      List<RfqLine> rfqRun, List<RfqLine> rfqInterval, long unmatchedRequests,
-                     long unmatchedFills, RfqLists rfqLists) {
+                     long unmatchedFills, RfqLists rfqLists, RfqDealers rfqDealers) {
 
     public Report {
         run = List.copyOf(run);
@@ -34,6 +35,18 @@ public record Report(long startNanos, long intervalStartNanos, long atNanos, lon
         rfqRun = List.copyOf(rfqRun);
         rfqInterval = List.copyOf(rfqInterval);
         Objects.requireNonNull(rfqLists, "rfqLists");
+        Objects.requireNonNull(rfqDealers, "rfqDealers");
+    }
+
+    /** A report with RFQ lists and nothing by dealer (T-0119's fields). */
+    public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
+                  final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
+                  final List<InstrumentLine> intervalArg, final List<RfqLine> rfqRunArg,
+                  final List<RfqLine> rfqIntervalArg, final long unmatchedRequestsArg, final long unmatchedFillsArg,
+                  final RfqLists rfqListsArg) {
+        this(startNanosArg, intervalStartNanosArg, atNanosArg, returnIntervalNanosArg, sessionNanosArg, runArg,
+                intervalArg, rfqRunArg, rfqIntervalArg, unmatchedRequestsArg, unmatchedFillsArg, rfqListsArg,
+                RfqDealers.NONE);
     }
 
     /** A report with RFQ and no list (#116's fields). */
