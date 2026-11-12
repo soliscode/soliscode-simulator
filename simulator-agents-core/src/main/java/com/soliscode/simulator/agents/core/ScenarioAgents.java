@@ -181,8 +181,14 @@ public final class ScenarioAgents {
                     each.put(instrument, new RfqRequesterAgent.Parameters(
                             valueModel(scenario, instrument, r.observationNoiseTicks()), r.orderSize(),
                             r.maxPosition(), r.maxCostTicks(), r.listOrderSize(), r.dealersMin(),
-                            r.dealersMax(), r.bidOfferBps()));
+                            r.dealersMax(), r.bidOfferBps(), r.counterMarginTicks()));
                 }
+                // Counters (T-0121): none unless the population counters.
+                final KindParameters.RfqRequester.Counters c = p.counters();
+                final RfqRequesterAgent.Counters counters = c.counters()
+                        ? new RfqRequesterAgent.Counters(c.share(), c.referenceSize(), c.referenceBidOfferBps(),
+                                c.sizePower(), c.bidOfferPower(), c.fraction())
+                        : RfqRequesterAgent.Counters.NONE;
                 // Two-way (T-0124): none unless the population asks it.
                 final KindParameters.RfqRequester.TwoWay t = p.twoWay();
                 final RfqRequesterAgent.TwoWay twoWay = t.asks()
@@ -196,7 +202,7 @@ public final class ScenarioAgents {
                         : RfqRequesterAgent.Lists.NONE;
                 yield new RfqRequesterAgent(id, connector, instruments, rng, new RfqRequesterAgent.Timing(
                         p.requestRateHz(), p.quoteWaitNanos(), p.quoteGatherNanos(), p.requestTimeoutNanos(),
-                        p.statusWaitNanos()), lists, panel, twoWay, each);
+                        p.statusWaitNanos()), lists, panel, twoWay, counters, each);
             }
             case KindParameters.RfqDealer p -> {
                 final Map<String, RfqDealerAgent.Parameters> each = new LinkedHashMap<>();
@@ -205,13 +211,13 @@ public final class ScenarioAgents {
                     each.put(instrument, new RfqDealerAgent.Parameters(
                             valueModel(scenario, instrument, d.observationNoiseTicks()), d.halfSpreadTicks(),
                             d.referenceSize(), d.inventoryLimit(), d.skewLotSize(), d.skewTicksPerLot(),
-                            d.maxSkewTicks(), d.requoteThresholdTicks()));
+                            d.maxSkewTicks(), d.requoteThresholdTicks(), d.counterMinEdgeTicks()));
                 }
                 yield new RfqDealerAgent(id, connector, instruments, rng, new RfqDealerAgent.Settings(
                         p.sizePremium(), p.passProbability(), p.responseTimeNanos(), p.learningRate(),
                         p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos(),
                         p.statusWaitNanos(), p.listPassProbability(), p.listResponseTimeNanos(), p.quotesTwoWay(),
-                        p.quotesTwoWay() ? p.twoWayPremium() : 0.0), each);
+                        p.quotesTwoWay() ? p.twoWayPremium() : 0.0, p.counterRequoteProbability()), each);
             }
             case KindParameters.Noise p -> {
                 // A noise agent trades one instrument; a population's instruments are dealt out in turn.

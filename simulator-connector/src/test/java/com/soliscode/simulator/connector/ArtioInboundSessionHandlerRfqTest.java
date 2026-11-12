@@ -402,6 +402,60 @@ final class ArtioInboundSessionHandlerRfqTest {
         assertThat(reports.get(0).lastPriceTicks()).isEqualTo(25_472L);
     }
 
+    // ---- AC-68: counters (T-0121, R-29) ------------------------------------
+
+    @Test
+    void aCounterReachesTheDealerWithItsPriceSideSizeAndId() {
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ",
+                "693=V42|117=789|694=2|55=UST10Y|54=1|38=5000000|44=99.5|58=Counter|");
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=V43|117=790|694=2|55=UST10Y|44=99.5|");
+
+        final List<QuoteResponseEvent> counters = all(QuoteResponseEvent.class);
+        assertThat(counters).hasSize(2);
+        final QuoteResponseEvent first = counters.get(0);
+        assertThat(first.responseType()).isEqualTo(QuoteResponseEvent.ResponseType.COUNTER);
+        assertThat(first.quote()).isEqualTo(new QuoteId("789"));
+        assertThat(first.priceTicks()).isEqualTo(25_472L);
+        assertThat(first.side()).isEqualTo(Side.BUY);
+        assertThat(first.quantity()).isEqualTo(5_000_000L);
+        assertThat(first.responseId()).isEqualTo("V42");
+        // Without a side or a size (a hidden size, the quote's whole): none, from this message, not the last.
+        assertThat(counters.get(1).side()).isNull();
+        assertThat(counters.get(1).quantity()).isZero();
+        assertThat(counters.get(1).responseId()).isEqualTo("V43");
+    }
+
+    @Test
+    void aCounterWithASideOrSizeThatCannotBeReadIsDeliveredWithoutIt() {
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=V44|117=789|694=2|55=UST10Y|54=7|38=2.5|44=99.5|");
+
+        final QuoteResponseEvent e = only(QuoteResponseEvent.class);
+        assertThat(e.side()).isNull();
+        assertThat(e.quantity()).isZero();
+        assertThat(e.priceTicks()).isEqualTo(25_472L);
+        assertThat(decodeFailures.get()).isZero();
+    }
+
+    @Test
+    void aReQuoteOfTypeCounterIsTradeableAndNamesTheCounterAndTheNextQuoteDoesNot() {
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q20|693=V42|55=UST10Y|537=3|133=99.5|135=5000000|");
+        deliver(QuoteDecoder.MESSAGE_TYPE, "S", "131=123|117=Q21|55=UST10Y|537=0|133=99.5|135=5000000|");
+
+        final List<QuoteEvent> quotes = all(QuoteEvent.class);
+        assertThat(quotes).extracting(QuoteEvent::counter).containsExactly("V42", null);
+        assertThat(quotes).extracting(QuoteEvent::tradeable).containsExactly(true, false);
+    }
+
+    @Test
+    void aStatusAboutACounterCarriesItsId() {
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI",
+                "131=123|117=Q20|693=V42|55=UST10Y|297=0|58=Counter declined: the quote stands|");
+        deliver(QuoteStatusReportDecoder.MESSAGE_TYPE, "AI", "131=123|117=Q20|55=UST10Y|297=0|");
+
+        assertThat(all(QuoteStatusEvent.class)).extracting(QuoteStatusEvent::responseId)
+                .containsExactly("V42", null);
+    }
+
     private void deliver(final long messageType, final String msgType, final String body) {
         deliverAt(messageType, msgType, body, ++seq, false);
     }

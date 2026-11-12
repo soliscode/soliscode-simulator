@@ -13,6 +13,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -125,6 +126,29 @@ final class RecordingConnector implements MarketConnector {
         final QuoteStatusReqId id = delegate.requestQuoteStatus(instrument);
         tape.statusAsked(agent, id, clock.getAsLong());
         return id;
+    }
+
+    /** A client's counter (T-0121): the tape claims its id for the request, as an acceptance's. */
+    @Override
+    public ClOrdId counterQuote(final QuoteCounter counter) {
+        final ClOrdId id = delegate.counterQuote(counter);
+        tape.countered(agent, counter.quote(), id, clock.getAsLong());
+        return id;
+    }
+
+    /** A dealer's accept of a counter (T-0121). */
+    @Override
+    public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+        final ClOrdId id = delegate.acceptCounter(ownQuote, instrument, priceTicks);
+        tape.counterAnswered(agent, instrument, true, clock.getAsLong());
+        return id;
+    }
+
+    /** A dealer's decline of a counter (T-0121). */
+    @Override
+    public void declineCounter(final QuoteId ownQuote, final String instrument) {
+        delegate.declineCounter(ownQuote, instrument);
+        tape.counterAnswered(agent, instrument, false, clock.getAsLong());
     }
 
     @Override

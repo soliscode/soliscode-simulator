@@ -38,6 +38,7 @@ import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -752,8 +753,45 @@ public final class ArtioMarketConnector implements MarketConnector {
         final QuoteId id = new QuoteId(nextClOrdId().value());
         // Both sides of a two-way quote, or the requester's side alone (T-0124, F-003 R-28).
         sendOrderEntry(new FixOutboundMessage.Quote(quote.request(), id, quote.instrument(), quote.bidPriceTicks(),
-                quote.offerPriceTicks(), quote.quantity()));
+                quote.offerPriceTicks(), quote.quantity(), quote.counter()));
         return id;
+    }
+
+    /** A counter on a quote shown (T-0121, F-003 R-29): 694=2 with the side, size and price. */
+    @Override
+    public ClOrdId counterQuote(final QuoteCounter counter) {
+        Objects.requireNonNull(counter, "counter");
+        ensureReady(null);
+        final ClOrdId quoteRespId = nextClOrdId();
+        sendOrderEntry(new FixOutboundMessage.QuoteResponse(quoteRespId.value(), counter.quote(),
+                FixOutboundMessage.QuoteResponse.COUNTER, counter.instrument(), counter.side(), counter.quantity(),
+                counter.priceTicks()));
+        return quoteRespId;
+    }
+
+    /** A dealer's accept of a counter on its own quote (T-0121): 694=1 at the counter's price, no side or size. */
+    @Override
+    public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+        Objects.requireNonNull(ownQuote, "ownQuote");
+        Objects.requireNonNull(instrument, "instrument");
+        if (priceTicks <= 0) {
+            throw new IllegalArgumentException("priceTicks must be positive, was: " + priceTicks);
+        }
+        ensureReady(null);
+        final ClOrdId quoteRespId = nextClOrdId();
+        sendOrderEntry(new FixOutboundMessage.QuoteResponse(quoteRespId.value(), ownQuote,
+                FixOutboundMessage.QuoteResponse.HIT_LIFT, instrument, null, 0L, priceTicks));
+        return quoteRespId;
+    }
+
+    /** A dealer's decline of a counter on its own quote (T-0121): 694=6, the quote standing. */
+    @Override
+    public void declineCounter(final QuoteId ownQuote, final String instrument) {
+        Objects.requireNonNull(ownQuote, "ownQuote");
+        Objects.requireNonNull(instrument, "instrument");
+        ensureReady(null);
+        sendOrderEntry(new FixOutboundMessage.QuoteResponse(nextClOrdId().value(), ownQuote,
+                FixOutboundMessage.QuoteResponse.PASS, instrument, null, 0L));
     }
 
     @Override

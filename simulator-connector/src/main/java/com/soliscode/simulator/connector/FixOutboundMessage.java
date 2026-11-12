@@ -117,27 +117,48 @@ public sealed interface FixOutboundMessage
     }
 
     /**
-     * A requester's answer to a quote shown (35=AJ, T-0087), naming the
-     * market's quote: {@code QuoteRespType} 1 accepts it, with the side
-     * and quantity; 6 passes on it, with neither. FIX 4.4's {@code
-     * QuoteResponse} has no {@code QuoteReqID}, and none is written.
+     * An answer to a quote (35=AJ, T-0087), naming it: a requester's on a
+     * quote shown, {@code QuoteRespType} 1 accepting it, with the side and
+     * quantity, 6 passing on it, with neither, or 2 countering it, with
+     * the side, quantity and its {@code Price} (T-0121, F-003 R-29); or a
+     * dealer's on its own quote, 1 accepting a counter at its price, 6
+     * declining one. FIX 4.4's {@code QuoteResponse} has no {@code
+     * QuoteReqID}, and none is written.
+     *
+     * @param priceTicks the {@code Price} (44) in ticks, or {@link RfqEvent#NO_PRICE} for none
      */
     record QuoteResponse(String quoteRespId, QuoteId quote, int responseType, String instrument,
-                         @Nullable Side side, long quantity) implements FixOutboundMessage {
+                         @Nullable Side side, long quantity, long priceTicks) implements FixOutboundMessage {
 
         /** FIX {@code QuoteRespType} 1, Hit/Lift. */
         static final int HIT_LIFT = 1;
+        /** FIX {@code QuoteRespType} 2, Counter (T-0121). */
+        static final int COUNTER = 2;
         /** FIX {@code QuoteRespType} 6, Pass. */
         static final int PASS = 6;
+
+        /** An answer without a price: an acceptance or a pass (T-0087's fields). */
+        QuoteResponse(final String quoteRespIdArg, final QuoteId quoteArg, final int responseTypeArg,
+                      final String instrumentArg, final @Nullable Side sideArg, final long quantityArg) {
+            this(quoteRespIdArg, quoteArg, responseTypeArg, instrumentArg, sideArg, quantityArg, RfqEvent.NO_PRICE);
+        }
     }
 
     /**
      * A dealer's quote, or revision (35=S, T-0087): on the side the
      * requester can trade on, or, two-way, both (T-0124, F-003 R-28). A
-     * side without a price, {@link RfqEvent#NO_PRICE}, is not written.
+     * side without a price, {@link RfqEvent#NO_PRICE}, is not written. A
+     * re-quote answering a counter names it ({@code counter}, its {@code
+     * QuoteRespID}) and is written as {@code QuoteType} 3 (T-0121).
      */
     record Quote(QuoteReqId request, QuoteId quote, String instrument, long bidPriceTicks, long offerPriceTicks,
-                 long quantity) implements FixOutboundMessage {
+                 long quantity, @Nullable String counter) implements FixOutboundMessage {
+
+        /** A quote that answers no counter. */
+        Quote(final QuoteReqId requestArg, final QuoteId quoteArg, final String instrumentArg,
+              final long bidPriceTicksArg, final long offerPriceTicksArg, final long quantityArg) {
+            this(requestArg, quoteArg, instrumentArg, bidPriceTicksArg, offerPriceTicksArg, quantityArg, null);
+        }
 
         /** A one-way quote, the price on the requester's side. */
         Quote(final QuoteReqId requestArg, final QuoteId quoteArg, final String instrumentArg,

@@ -76,7 +76,11 @@ public final class ScenarioLoader {
     private static final double MOST_TWO_WAY_POWER = 4.0;
     /** A requester's two-way keys read only with {@code two_way_share} (T-0124, F-007 R-15). */
     private static final List<String> TWO_WAY_REQUESTER_KEYS = List.of("two_way_reference_size",
-            "two_way_reference_bid_offer_bps", "two_way_size_power", "two_way_bid_offer_power", "bid_offer_bps");
+            "two_way_reference_bid_offer_bps", "two_way_size_power", "two_way_bid_offer_power");
+    /** A requester's counter keys read only with {@code counter_share} (T-0121, F-007 R-16). */
+    private static final List<String> COUNTER_REQUESTER_KEYS = List.of("counter_reference_size",
+            "counter_reference_bid_offer_bps", "counter_size_power", "counter_bid_offer_power", "counter_fraction",
+            "counter_margin_ticks", "counter_margin_bps");
     private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
     private static final double NANOS_PER_SECOND = 1e9;
@@ -268,9 +272,13 @@ public final class ScenarioLoader {
         private void checkPanels(final List<PopulationSpec> populations) {
             int dealers = 0;
             boolean twoWayDealers = false;
+            boolean counterDealers = false;
             for (final PopulationSpec population : populations) {
                 if (population.kind() == AgentKind.RFQ_DEALER) {
                     dealers += population.count();
+                }
+                if (population.parameters() instanceof KindParameters.RfqDealer d && d.answersCounters()) {
+                    counterDealers = true;
                 }
                 if (population.parameters() instanceof KindParameters.RfqDealer d && d.quotesTwoWay()) {
                     twoWayDealers = true;
@@ -279,6 +287,12 @@ public final class ScenarioLoader {
             // A two-way request none of the simulated dealers quotes is declined by all (T-0124, F-007 R-15); with
             // no dealer population, the dealers are the market's.
             for (final PopulationSpec population : populations) {
+                if (population.parameters() instanceof KindParameters.RfqRequester r && r.counters().counters()
+                        && dealers > 0 && !counterDealers) {
+                    problem("populations." + population.name() + ".parameters.counter_share", "counters, but no"
+                            + " RfqDealerAgent population gives counter_min_edge_ticks or counter_min_edge_bps, so "
+                            + "every dealer declines its counters");
+                }
                 if (population.parameters() instanceof KindParameters.RfqRequester r && r.twoWay().asks()
                         && dealers > 0 && !twoWayDealers) {
                     problem("populations." + population.name() + ".parameters.two_way_share", "asks two-way, but"
@@ -1200,7 +1214,13 @@ public final class ScenarioLoader {
                 }
             }
             final KindParameters.RfqRequester.TwoWay twoWay = twoWay(p, in);
-            final Map<String, Double> bidOffer = bidOffer(p, in, traded, twoWay.asks());
+            final KindParameters.RfqRequester.Counters counters = counters(p, in);
+            if (!twoWay.asks() && !counters.counters() && Forms.given(p, "bid_offer_bps")) {
+                problem(in + ".bid_offer_bps", "is read only with two_way_share or counter_share, which are 0 or "
+                        + "absent");
+            }
+            final Map<String, Double> bidOffer = bidOffer(p, in, traded, twoWay.asks() || counters.counters());
+            final Map<String, Double> margin = counterMargin(p, in, traded, counters.counters());
             final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
             final List<String> overLimit = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
@@ -1210,7 +1230,7 @@ public final class ScenarioLoader {
                 }
                 each.put(id, new KindParameters.RfqRequester.Requesting(sizing.get(id).orderSize(),
                         sizing.get(id).maxPosition(), cost.get(id), noise.get(id), lineSize.get(id),
-                        dealersMin.get(id), dealersMax.get(id), bidOffer.get(id)));
+                        dealersMin.get(id), dealersMax.get(id), bidOffer.get(id), margin.get(id)));
             }
             if (!overLimit.isEmpty()) {
                 problem(in + ".list_order_size", "must be at most max_position; it is not for "
@@ -1219,7 +1239,89 @@ public final class ScenarioLoader {
             return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
                     statusWait, share, linesMin, linesMax, listWait,
                     positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, twoWay,
-                    each);
+                    counters, each);
+        }
+
+        /**
+         * A requester's counter settings (T-0121, F-007 R-16): only with
+         * {@code counter_share}, which nothing else reads without.
+         */
+        private KindParameters.RfqRequester.Counters counters(final JsonNode p, final String in) {
+            final JsonNode shareNode = p.path("counter_share");
+            final double share = shareNode.asDouble(0.0);
+            if (!shareNode.isMissingNode() && !(shareNode.isNumber() && share >= 0.0 && share <= 1.0)) {
+                problem(in + ".counter_share", "must be a number from 0 to 1, was " + shareNode);
+                return KindParameters.RfqRequester.Counters.NONE;
+            }
+            if (!(share > 0.0)) {
+                for (final String key : COUNTER_REQUESTER_KEYS) {
+                    if (Forms.given(p, key)) {
+                        problem(in + "." + key, "is read only with counter_share, which is 0 or absent");
+                    }
+                }
+                return KindParameters.RfqRequester.Counters.NONE;
+            }
+            final JsonNode sizeNode = p.path("counter_reference_size");
+            long size = 0L;
+            if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
+                problem(in + ".counter_reference_size", "is needed with counter_share, a whole number of at "
+                        + "least 1; was " + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
+            } else {
+                size = sizeNode.asLong();
+            }
+            final JsonNode bidOfferNode = p.path("counter_reference_bid_offer_bps");
+            double bidOffer = 0.0;
+            if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
+                    || Double.isInfinite(bidOfferNode.asDouble())) {
+                problem(in + ".counter_reference_bid_offer_bps", "is needed with counter_share, a number above 0;"
+                        + " was " + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
+            } else {
+                bidOffer = bidOfferNode.asDouble();
+            }
+            final double sizePower = twoWayPower(p, in, "counter_size_power");
+            final double bidOfferPower = twoWayPower(p, in, "counter_bid_offer_power");
+            final JsonNode fractionNode = p.path("counter_fraction");
+            double fraction = KindParameters.RfqRequester.Counters.DEFAULT_FRACTION;
+            if (!fractionNode.isMissingNode()) {
+                if (fractionNode.isNumber() && fractionNode.asDouble() >= 0.0 && fractionNode.asDouble() < 1.0) {
+                    fraction = fractionNode.asDouble();
+                } else {
+                    problem(in + ".counter_fraction", "must be a number from 0, below 1, was " + fractionNode);
+                }
+            }
+            return new KindParameters.RfqRequester.Counters(share, size, bidOffer, sizePower, bidOfferPower,
+                    fraction);
+        }
+
+        /**
+         * Each instrument's {@code counter_margin} in ticks (T-0121): above 0,
+         * needed with counters and refused without (by {@link #counters}); 0
+         * without.
+         */
+        private Map<String, Double> counterMargin(final JsonNode p, final String in,
+                                                  final List<InstrumentSpec> traded, final boolean counters) {
+            if (!counters) {
+                final Map<String, Double> none = new LinkedHashMap<>();
+                traded.forEach(instrument -> none.put(instrument.id(), 0.0));
+                return none;
+            }
+            if (!Forms.given(p, "counter_margin_ticks") && !Forms.given(p, "counter_margin_bps")) {
+                problem(in, "needs counter_margin_ticks or counter_margin_bps with counter_share");
+            }
+            final Map<String, Double> margin = forms.fractionalTicks(p, in, "counter_margin_ticks",
+                    "counter_margin_bps", traded, s -> 0.0);
+            final List<String> notPositive = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (!(margin.get(instrument.id()) > 0.0)) {
+                    notPositive.add(instrument.id());
+                }
+            }
+            if (!notPositive.isEmpty() && (Forms.given(p, "counter_margin_ticks")
+                    || Forms.given(p, "counter_margin_bps"))) {
+                problem(in + ".counter_margin_ticks", "the margin must be above 0; it is not for "
+                        + String.join(", ", notPositive));
+            }
+            return margin;
         }
 
         /**
@@ -1285,7 +1387,7 @@ public final class ScenarioLoader {
             final Map<String, Double> out = new LinkedHashMap<>();
             final Map<String, Double> given = asks ? forms.number(p, in, "bid_offer_bps", traded) : null;
             if (asks && given == null) {
-                problem(in + ".bid_offer_bps", "is needed with two_way_share");
+                problem(in + ".bid_offer_bps", "is needed with two_way_share or counter_share");
             }
             final List<String> notPositive = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
@@ -1364,13 +1466,19 @@ public final class ScenarioLoader {
             }
             final long timeout = duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT);
             final long statusWait = statusWait(p, in, timeout);
+            // Counters (T-0121, F-007 R-16): a least edge answers them; without one the dealer declines each.
+            final boolean answers = Forms.given(p, "counter_min_edge_ticks") || Forms.given(p, "counter_min_edge_bps");
+            final Map<String, Double> edge = answers ? forms.fractionalTicks(p, in, "counter_min_edge_ticks",
+                    "counter_min_edge_bps", traded, s -> 0.0) : null;
             final Map<String, KindParameters.RfqDealer.Dealing> each = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
                 each.put(id, new KindParameters.RfqDealer.Dealing(halfSpread.get(id), reference.get(id),
                         inventory.get(id), skewLot.get(id), skewPerLot.get(id), maxSkew.get(id),
-                        threshold.get(id) > 0.0 ? threshold.get(id) : 1.0, noise.get(id)));
+                        threshold.get(id) > 0.0 ? threshold.get(id) : 1.0, noise.get(id),
+                        edge == null ? Double.NaN : edge.get(id)));
             }
+            final double requote = counterRequote(p, in, answers);
             final double pass = p.path("pass_probability").asDouble(0.0);
             final long response = duration(p, in, "response_time", DEFAULT_RESPONSE_TIME);
             // A list's lines (T-0119, F-007 R-13), as single requests unless set.
@@ -1379,7 +1487,26 @@ public final class ScenarioLoader {
             return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0), pass, response,
                     p.path("learning_rate").asDouble(0.0), min > 0.0 && min <= 1.0 ? min : 1.0,
                     max >= 1.0 ? max : 1.0, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
-                    listResponse, positive(signal.path("observation_rate_hz"), 1.0), twoWayPremium(p, in), each);
+                    listResponse, positive(signal.path("observation_rate_hz"), 1.0), twoWayPremium(p, in), requote,
+                    each);
+        }
+
+        /** A dealer's {@code counter_requote_probability} (T-0121): 0 to 1, default 0.5, only with a least edge. */
+        private double counterRequote(final JsonNode p, final String in, final boolean answers) {
+            final JsonNode node = p.path("counter_requote_probability");
+            if (node.isMissingNode()) {
+                return KindParameters.RfqDealer.DEFAULT_COUNTER_REQUOTE_PROBABILITY;
+            }
+            if (!answers) {
+                problem(in + ".counter_requote_probability", "is read only with counter_min_edge_ticks or "
+                        + "counter_min_edge_bps, which is absent");
+                return KindParameters.RfqDealer.DEFAULT_COUNTER_REQUOTE_PROBABILITY;
+            }
+            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= 1.0)) {
+                problem(in + ".counter_requote_probability", "must be a number from 0 to 1, was " + node);
+                return KindParameters.RfqDealer.DEFAULT_COUNTER_REQUOTE_PROBABILITY;
+            }
+            return node.asDouble();
         }
 
         /** A dealer's {@code two_way_premium} (T-0124, F-007 R-15): 0 or more; {@code NaN}, none, when absent. */

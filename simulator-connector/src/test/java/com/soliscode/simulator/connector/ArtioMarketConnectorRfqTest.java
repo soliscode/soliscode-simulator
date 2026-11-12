@@ -25,6 +25,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -155,6 +156,12 @@ final class ArtioMarketConnectorRfqTest {
         assertThatThrownBy(() -> connector.declineRequest(new QuoteReqId("R"), "UST10Y"))
                 .isInstanceOf(ConnectorNotReadyException.class);
         assertThatThrownBy(() -> connector.requestQuoteStatus("UST10Y"))
+                .isInstanceOf(ConnectorNotReadyException.class);
+        assertThatThrownBy(() -> connector.counterQuote(new QuoteCounter(new QuoteId("Q"), "UST10Y", Side.BUY, 1L,
+                1L))).isInstanceOf(ConnectorNotReadyException.class);
+        assertThatThrownBy(() -> connector.acceptCounter(new QuoteId("Q"), "UST10Y", 1L))
+                .isInstanceOf(ConnectorNotReadyException.class);
+        assertThatThrownBy(() -> connector.declineCounter(new QuoteId("Q"), "UST10Y"))
                 .isInstanceOf(ConnectorNotReadyException.class);
     }
 
@@ -569,6 +576,101 @@ final class ArtioMarketConnectorRfqTest {
         final QuoteResponseEncoder encoder = new QuoteResponseEncoder();
         ArtioSessionSender.populateQuoteResponse(encoder, sent, now());
         assertThat(wire(encoder)).contains("|117=Q11|", "|694=1|", "|54=2|", "|38=2000000|");
+    }
+
+    // ---- AC-67: counters (T-0121, R-29) ------------------------------------
+
+    @Test
+    void aCounterNamesTheQuoteShownWithTheSideSizeAndPriceOnTheTick() {
+        final ClOrdId id = connector.counterQuote(new QuoteCounter(new QuoteId("Q12"), "UST10Y", Side.BUY,
+                5_000_000L, 25_476L));
+        final FixOutboundMessage.QuoteResponse sent = (FixOutboundMessage.QuoteResponse) orderEntry.sent().get(
+                orderEntry.sent().size() - 1);
+        assertThat(sent).isEqualTo(new FixOutboundMessage.QuoteResponse(id.value(), new QuoteId("Q12"),
+                FixOutboundMessage.QuoteResponse.COUNTER, "UST10Y", Side.BUY, 5_000_000L, 25_476L));
+        assertThat(id.value()).hasSize(18).containsOnlyDigits();
+        assertThat(marketData.sent()).isEmpty();
+
+        final QuoteResponseEncoder encoder = new QuoteResponseEncoder();
+        ArtioSessionSender.populateQuoteResponse(encoder, sent, now(), BOND);
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|35=AJ|", "|693=" + id.value() + "|", "|117=Q12|", "|694=2|", "|54=1|",
+                "|38=5000000|", "|44=99.515625|", "|55=UST10Y|", "|60=");
+        assertThat(wire).doesNotContain("|131=", "|132=", "|133=");
+    }
+
+    @Test
+    void aDealerAcceptsACounterOnItsOwnQuoteAtItsPriceWithNoSideOrSize() {
+        final ClOrdId id = connector.acceptCounter(new QuoteId("790"), "UST10Y", 25_474L);
+        final FixOutboundMessage.QuoteResponse sent = (FixOutboundMessage.QuoteResponse) orderEntry.sent().get(
+                orderEntry.sent().size() - 1);
+
+        final QuoteResponseEncoder encoder = new QuoteResponseEncoder();
+        ArtioSessionSender.populateQuoteResponse(encoder, sent, now(), BOND);
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|693=" + id.value() + "|", "|117=790|", "|694=1|", "|44=99.5078125|",
+                "|55=UST10Y|");
+        assertThat(wire).doesNotContain("|54=", "|38=", "|131=");
+    }
+
+    @Test
+    void aDealerDeclinesACounterByPassingOnItsOwnQuote() {
+        connector.declineCounter(new QuoteId("790"), "UST10Y");
+        final FixOutboundMessage.QuoteResponse sent = (FixOutboundMessage.QuoteResponse) orderEntry.sent().get(
+                orderEntry.sent().size() - 1);
+
+        final QuoteResponseEncoder encoder = new QuoteResponseEncoder();
+        ArtioSessionSender.populateQuoteResponse(encoder, sent, now(), BOND);
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|117=790|", "|694=6|", "|55=UST10Y|");
+        assertThat(wire).doesNotContain("|44=", "|54=", "|38=");
+    }
+
+    @Test
+    void aReQuoteNamesTheCounterAndIsQuoteTypeCounterAndTheNextQuoteDoesNot() {
+        final DealerQuote reQuote = new DealerQuote(new QuoteReqId("R9"), "UST10Y", Side.BUY, 25_475L, 5_000_000L)
+                .answering("V42");
+        connector.sendQuote(reQuote);
+        connector.sendQuote(new DealerQuote(new QuoteReqId("R9"), "UST10Y", Side.BUY, 25_476L, 5_000_000L));
+        final List<FixOutboundMessage> sent = orderEntry.sent();
+        final FixOutboundMessage.Quote first = (FixOutboundMessage.Quote) sent.get(sent.size() - 2);
+        final FixOutboundMessage.Quote second = (FixOutboundMessage.Quote) sent.get(sent.size() - 1);
+        assertThat(first.counter()).isEqualTo("V42");
+        assertThat(second.counter()).isNull();
+
+        // One encoder for both, as the sender has: the second must carry nothing of the first's counter.
+        final QuoteEncoder encoder = new QuoteEncoder();
+        ArtioSessionSender.populateQuote(encoder, first, now(), BOND);
+        assertThat(wire(encoder)).contains("|537=3|", "|693=V42|", "|133=99.51171875|");
+        ArtioSessionSender.populateQuote(encoder, second, now(), BOND);
+        assertThat(wire(encoder)).contains("|537=1|").doesNotContain("|693=");
+    }
+
+    @Test
+    void aCounterOrAnAcceptOfOneForAnInstrumentWithoutATickIsRefusedAndAPassIsNot() {
+        assertThatThrownBy(() -> ArtioSessionSender.populateQuoteResponse(new QuoteResponseEncoder(),
+                new FixOutboundMessage.QuoteResponse("1", new QuoteId("Q"), FixOutboundMessage.QuoteResponse.COUNTER,
+                        "IBM", Side.BUY, 1L, 100L), now(), BOND))
+                .isInstanceOf(PriceGrid.UnpricedException.class);
+        final QuoteResponseEncoder encoder = new QuoteResponseEncoder();
+        ArtioSessionSender.populateQuoteResponse(encoder, new FixOutboundMessage.QuoteResponse("2", new QuoteId("Q"),
+                FixOutboundMessage.QuoteResponse.PASS, "IBM", null, 0L), now(), BOND);
+        assertThat(wire(encoder)).contains("|694=6|", "|55=IBM|");
+    }
+
+    @Test
+    void aCounterIsCheckedWhenMade() {
+        final QuoteId q = new QuoteId("Q");
+        assertThatThrownBy(() -> new QuoteCounter(q, "UST10Y", Side.SELL_SHORT, 1L, 1L))
+                .as("a side other than buy or sell").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteCounter(q, "UST10Y", Side.BUY, 0L, 1L))
+                .as("no size").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteCounter(q, "UST10Y", Side.BUY, 1L, 0L))
+                .as("a price below a tick").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> connector.acceptCounter(q, "UST10Y", 0L))
+                .as("an accept below a tick").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DealerQuote(new QuoteReqId("R"), "UST10Y", Side.BUY, 1L, 1L).answering(" "))
+                .as("a blank counter id").isInstanceOf(IllegalArgumentException.class);
     }
 
     private static byte[] now() {

@@ -14,15 +14,20 @@ import org.jspecify.annotations.Nullable;
  * side, has no requester side and both prices, the bid below the offer,
  * for one size.
  *
+ * <p>A re-quote answering a requester's counter (T-0121, F-003 R-29)
+ * names the counter: it is sent with {@code QuoteType} 3 and the
+ * counter's {@code QuoteRespID}.
+ *
  * @param request         the market's id of the request, from the invitation
  * @param instrument      the instrument's symbol
  * @param requesterSide   the requester's side, {@link Side#BUY} or {@link Side#SELL}; null for a two-way quote
  * @param bidPriceTicks   the bid, in whole ticks, at least 1; {@link RfqEvent#NO_PRICE} on a quote to a buyer
  * @param offerPriceTicks the offer, in whole ticks, at least 1; {@link RfqEvent#NO_PRICE} on a quote to a seller
  * @param quantity        the size quoted, for each side quoted; positive
+ * @param counter         the market's {@code QuoteRespID} of the counter a re-quote answers; null on any other
  */
 public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side requesterSide, long bidPriceTicks,
-                          long offerPriceTicks, long quantity) {
+                          long offerPriceTicks, long quantity, @Nullable String counter) {
 
     public DealerQuote {
         Objects.requireNonNull(request, "request");
@@ -45,6 +50,15 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
         if (quantity <= 0) {
             throw new IllegalArgumentException("quantity must be positive, was: " + quantity);
         }
+        if (counter != null && counter.isBlank()) {
+            throw new IllegalArgumentException("a counter's id must not be blank");
+        }
+    }
+
+    /** A quote that answers no counter. */
+    public DealerQuote(final QuoteReqId requestArg, final String instrumentArg, final @Nullable Side requesterSideArg,
+                       final long bidPriceTicksArg, final long offerPriceTicksArg, final long quantityArg) {
+        this(requestArg, instrumentArg, requesterSideArg, bidPriceTicksArg, offerPriceTicksArg, quantityArg, null);
     }
 
     /** A one-way quote: the price on the side the requester trades on. */
@@ -59,6 +73,13 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
     public static DealerQuote twoWay(final QuoteReqId request, final String instrument, final long bidPriceTicks,
                                      final long offerPriceTicks, final long quantity) {
         return new DealerQuote(request, instrument, null, bidPriceTicks, offerPriceTicks, quantity);
+    }
+
+    /** The same quote as a re-quote answering the counter whose {@code QuoteRespID} is {@code counterId} (T-0121). */
+    public DealerQuote answering(final String counterId) {
+        Objects.requireNonNull(counterId, "counterId");
+        return new DealerQuote(request, instrument, requesterSide, bidPriceTicks, offerPriceTicks, quantity,
+                counterId);
     }
 
     /** Whether it quotes both sides. */

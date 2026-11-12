@@ -51,6 +51,8 @@ import com.soliscode.simulator.agent.api.WakeupContext;
 public class RfqDealerAgent extends TradingAgent {
 
     static final String QUOTE_TAG_PREFIX = "rfq-quote:";
+    /** The wakeup at which a counter on a response is answered (T-0121). */
+    static final String COUNTER_TAG_PREFIX = "rfq-counter:";
     static final String SWEEP_TAG = "rfq-sweep";
     /** Simulated time between sweeps for invitations the market has not ended. */
     static final long SWEEP_INTERVAL_NANOS = 10_000_000_000L;
@@ -93,6 +95,12 @@ public class RfqDealerAgent extends TradingAgent {
     private long listLinesWon;
     private long twoWayInvited;
     private long twoWayQuoted;
+    private long countersReceived;
+    private long countersAccepted;
+    private long countersRequoted;
+    private long countersDeclined;
+    private long countersExpired;
+    private long counterAnswersRefused;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -247,6 +255,36 @@ public class RfqDealerAgent extends TradingAgent {
         return twoWayQuoted;
     }
 
+    /** Counters on quotes of its (T-0121, F-005 R-22). */
+    public final long countersReceived() {
+        return countersReceived;
+    }
+
+    /** Counters it accepted. */
+    public final long countersAccepted() {
+        return countersAccepted;
+    }
+
+    /** Counters it answered with a re-quote. */
+    public final long countersRequoted() {
+        return countersRequoted;
+    }
+
+    /** Counters it declined: at once, after its delay, or a re-quote that would not be a tick better. */
+    public final long countersDeclined() {
+        return countersDeclined;
+    }
+
+    /** Counters the market's window ended before it answered. */
+    public final long countersExpired() {
+        return countersExpired;
+    }
+
+    /** Its answers to counters the market refused. */
+    public final long counterAnswersRefused() {
+        return counterAnswersRefused;
+    }
+
     /** Invitations held: waiting to be quoted, or quoted and not ended. */
     public final int openResponses() {
         return byRequest.size();
@@ -357,6 +395,11 @@ public class RfqDealerAgent extends TradingAgent {
                     due.add(new ClOrdId(s.quote.value()));
                 }
             }
+            // A counter it accepted is owed its fill, under the countered quote's id (T-0121).
+            final Counter c = r.counter;
+            if (c != null && c.accepted && !c.sent.withdrawn) {
+                due.add(new ClOrdId(c.sent.quote.value()));
+            }
         }
         return due;
     }
@@ -388,6 +431,13 @@ public class RfqDealerAgent extends TradingAgent {
             // One the recovery holds is quoted once settled.
             if (r != null && r.dueToQuote && !isHeld(r)) {
                 quote(r);
+            }
+            return;
+        }
+        if (tag.startsWith(COUNTER_TAG_PREFIX)) {
+            final Response r = byRequest.get(tag.substring(COUNTER_TAG_PREFIX.length()));
+            if (r != null) {
+                answerCounter(r);
             }
             return;
         }
@@ -485,6 +535,12 @@ public class RfqDealerAgent extends TradingAgent {
         final RfqRecovery recovering = new RfqRecovery();
         for (final Response r : byRequest.values()) {
             recovering.hold(r.key, r.instrument);
+            final Counter c = r.counter;
+            if (c != null && !c.accepted) {
+                // The venue may still hold it, and would take a revision for its answer: revise the quote no more.
+                r.counter = null;
+                r.noRevisions = true;
+            }
         }
         recovery = null;
         if (recovering.isEmpty()) {
@@ -633,7 +689,13 @@ public class RfqDealerAgent extends TradingAgent {
                 if (withdrawQuote(r.request, live.quote, r.instrument)) {
                     live.withdrawn = true;
                     withdrawn++;
+                    // The withdrawal ends a counter on it.
+                    r.counter = null;
                 }
+                continue;
+            }
+            if (r.counter != null || r.noRevisions) {
+                // The market would take a revision of a countered quote for the answer (T-0121, F-005 R-22).
                 continue;
             }
             if (r.revisionsRefused) {
@@ -657,6 +719,29 @@ public class RfqDealerAgent extends TradingAgent {
         final Response r = quote == null ? null : byQuote.get(quote.value());
         if (r == null) {
             return;
+        }
+        if (s.status() == QuoteStatusEvent.Status.REJECTED && quote != null && quote.equals(r.declined)) {
+            // Its decline refused (the counter already over at the market), not its quote, which stands.
+            LOG.debug("Agent {}: decline of a counter on quote {} refused: {}", id(), quote, s.text());
+            counterAnswersRefused++;
+            r.declined = null;
+            return;
+        }
+        final Counter c = r.counter;
+        if (c != null && c.sent.quote.equals(quote)) {
+            if (s.status() == QuoteStatusEvent.Status.ACCEPTED && !c.answered) {
+                // The market's window for its answer passed: the counter is over, its quote standing.
+                countersExpired++;
+                r.counter = null;
+                return;
+            }
+            if (s.status() == QuoteStatusEvent.Status.REJECTED && c.answered) {
+                // Its answer refused, not its quote, which stands.
+                LOG.debug("Agent {}: answer to counter on quote {} refused: {}", id(), quote, s.text());
+                counterAnswersRefused++;
+                r.counter = null;
+                return;
+            }
         }
         switch (s.status()) {
             case REJECTED -> refused(r, quote);
@@ -705,6 +790,10 @@ public class RfqDealerAgent extends TradingAgent {
             // A request it was invited to and had not quoted: its quote, when it comes, is refused.
             return;
         }
+        if (a.responseType() == QuoteResponseEvent.ResponseType.COUNTER) {
+            onCounter(r, a);
+            return;
+        }
         switch (a.responseType()) {
             case DONE_AWAY, COVER -> {
                 if (r.live() != null) {
@@ -717,6 +806,142 @@ public class RfqDealerAgent extends TradingAgent {
             default -> endedWithoutOutcome++;
         }
         end(r);
+    }
+
+    /**
+     * A counter on a quote of its (T-0121, F-005 R-22): declined at once if
+     * it cannot be answered, else answered after its response delay.
+     */
+    private void onCounter(final Response r, final QuoteResponseEvent a) {
+        countersReceived++;
+        if (r.counter != null) {
+            // A second counter on one response, which the market does not send: the first stands.
+            LOG.debug("Agent {}: a second counter on {}; ignored", id(), a.quote());
+            return;
+        }
+        final Sent live = r.live();
+        final QuoteId quote = a.quote();
+        final Side eventSide = a.side();
+        final Side side = eventSide != null ? eventSide : r.side;
+        final long size = a.quantity() > 0L ? a.quantity() : r.size;
+        final double edge = parameters[r.instrument].counterMinEdgeTicks();
+        // A counter without its QuoteRespID, which FIX 4.4 requires, could not be named by a re-quote: declined.
+        if (live == null || quote == null || !live.quote.equals(quote) || a.priceTicks() == RfqEvent.NO_PRICE
+                || a.responseId() == null || side == null || Double.isNaN(edge)
+                || values.observations(r.instrument) == 0L || wouldBreach(r.instrument, side, size)) {
+            if (quote != null) {
+                decline(r, quote);
+            }
+            return;
+        }
+        r.counter = new Counter(live, Objects.requireNonNull(a.responseId(), "responseId"), a.priceTicks(), side,
+                size);
+        final long mean = r.list != null ? settings.listResponseTimeNanos() : settings.responseTimeNanos();
+        final double seconds = -Math.log(1.0 - rng.nextDouble()) * mean / NANOS_PER_SECOND;
+        kernel().scheduleWakeup(Math.max(1L, (long) (seconds * NANOS_PER_SECOND)), COUNTER_TAG_PREFIX + r.key);
+    }
+
+    /**
+     * Answer a counter after its delay (T-0121, F-005 R-22): decline if a
+     * trade since would take it past its inventory limit; accept at or
+     * beyond its price limit; else re-quote at that limit with its re-quote
+     * chance, if a tick better than its quote; else decline.
+     */
+    private void answerCounter(final Response r) {
+        final Counter c = r.counter;
+        if (c == null || c.answered) {
+            return;
+        }
+        if (r.live() != c.sent) {
+            // Its quote is no longer the live one (withdrawn, revised): the counter went with it.
+            r.counter = null;
+            return;
+        }
+        c.answered = true;
+        final int i = r.instrument;
+        if (wouldBreach(i, c.side, c.size)) {
+            decline(r, c.sent.quote);
+            return;
+        }
+        final double limit = counterLimit(r, c.side);
+        final boolean dealerSells = c.side == Side.BUY;
+        if (dealerSells ? c.priceTicks >= limit : c.priceTicks <= limit) {
+            if (acceptCounter(c.sent.quote, i, c.priceTicks) != null) {
+                countersAccepted++;
+                c.accepted = true;
+            } else {
+                // Not sent: the market's window ends it, the quote standing.
+                r.counter = null;
+            }
+            return;
+        }
+        if (rng.nextDouble() < settings.counterRequoteProbability() && requote(r, c, limit)) {
+            return;
+        }
+        decline(r, c.sent.quote);
+    }
+
+    /**
+     * Its price limit for a counter on {@code requesterSide}: its estimate
+     * plus its least edge when it sells, less it when it buys, shifted by
+     * the inventory skew its quote has (R-17, R-19's lots for a line).
+     */
+    private double counterLimit(final Response r, final Side requesterSide) {
+        final double estimate = values.estimate(r.instrument);
+        final double edge = parameters[r.instrument].counterMinEdgeTicks();
+        final double skew = skew(r.instrument, lots(r));
+        return requesterSide == Side.BUY ? estimate + edge - skew : estimate - edge - skew;
+    }
+
+    /**
+     * Re-quote at its limit, a tick or more better for the requester than
+     * its quote. Returns false, for a decline, only when no such price is.
+     */
+    private boolean requote(final Response r, final Counter c, final double limit) {
+        final boolean dealerSells = c.side == Side.BUY;
+        final long at = Math.max(1L, dealerSells ? (long) Math.ceil(limit) : (long) Math.floor(limit));
+        final long quotedPrice = dealerSells ? c.sent.price.offer() : c.sent.price.bid();
+        if (quotedPrice == RfqEvent.NO_PRICE || (dealerSells ? at > quotedPrice - 1L : at < quotedPrice + 1L)) {
+            return false;
+        }
+        final Priced price;
+        if (r.side == null) {
+            // Two-way: the other side as it would quote it now, the bid kept below the offer.
+            final TwoWayPrice both = twoWayPrice(r.instrument, r.size, lots(r));
+            price = dealerSells ? new Priced(Math.min(both.bidTicks(), at - 1L), at)
+                    : new Priced(at, Math.max(both.offerTicks(), at + 1L));
+            if (price.bid() < 1L) {
+                return false;
+            }
+        } else {
+            price = dealerSells ? new Priced(RfqEvent.NO_PRICE, at) : new Priced(at, RfqEvent.NO_PRICE);
+        }
+        final QuoteId id = sendReQuote(r.request, r.instrument, r.side, price.bid(), price.offer(), r.size,
+                c.responseId);
+        if (id == null) {
+            // Not sent (counted a send failure): the market's window ends the counter, the quote standing.
+            r.counter = null;
+            return true;
+        }
+        countersRequoted++;
+        revised++;
+        r.add(id, price);
+        byQuote.put(id.value(), r);
+        r.counter = null;
+        return true;
+    }
+
+    /**
+     * Decline a counter on its quote, which stands. The quote is noted, so
+     * that a refusal of the decline (a 5 about the quote) is not taken for
+     * a refusal of the quote.
+     */
+    private void decline(final Response r, final QuoteId quote) {
+        if (declineCounter(quote, r.instrument)) {
+            countersDeclined++;
+            r.declined = quote;
+        }
+        r.counter = null;
     }
 
     private void learn(final int instrument, final boolean win) {
@@ -785,6 +1010,11 @@ public class RfqDealerAgent extends TradingAgent {
     /** The wakeup tag at which a response is due to be quoted. */
     static String quoteTag(final QuoteReqId request, final String instrument) {
         return QUOTE_TAG_PREFIX + key(request, instrument);
+    }
+
+    /** The wakeup tag at which a counter on a response is answered (T-0121). */
+    static String counterTag(final QuoteReqId request, final String instrument) {
+        return COUNTER_TAG_PREFIX + key(request, instrument);
     }
 
     /**
@@ -989,6 +1219,12 @@ public class RfqDealerAgent extends TradingAgent {
         private boolean reanswer;
         /** The market has refused a quote of this request's: it is not revised again. */
         private boolean revisionsRefused;
+        /** A counter on its quote, while unanswered, or accepted and not yet filled (T-0121). */
+        private @Nullable Counter counter;
+        /** Countered and unanswered at a reconnect: not revised again, only withdrawn (T-0121). */
+        private boolean noRevisions;
+        /** The quote it last declined a counter on, until a refusal of the decline or a new quote (T-0121). */
+        private @Nullable QuoteId declined;
 
         private Response(final QuoteReqId requestArg, final String keyArg, final @Nullable String listArg,
                          final int instrumentArg, final @Nullable Side sideArg, final long sizeArg,
@@ -1004,6 +1240,7 @@ public class RfqDealerAgent extends TradingAgent {
 
         private void add(final QuoteId quote, final Priced price) {
             quotes.add(new Sent(quote, price));
+            declined = null;
         }
 
         /** The quote it means to be live: the latest neither refused nor withdrawn, nor gone at a reconnect. */
@@ -1030,6 +1267,27 @@ public class RfqDealerAgent extends TradingAgent {
                 }
             }
             return null;
+        }
+    }
+
+    /** A requester's counter on one of its quotes (T-0121, F-005 R-22). */
+    private static final class Counter {
+        private final Sent sent;
+        private final String responseId;
+        private final long priceTicks;
+        /** The side the counter trades: the requester's. */
+        private final Side side;
+        private final long size;
+        private boolean answered;
+        private boolean accepted;
+
+        private Counter(final Sent sentArg, final String responseIdArg, final long priceTicksArg,
+                        final Side sideArg, final long sizeArg) {
+            this.sent = sentArg;
+            this.responseId = responseIdArg;
+            this.priceTicks = priceTicksArg;
+            this.side = sideArg;
+            this.size = sizeArg;
         }
     }
 
@@ -1092,11 +1350,29 @@ public class RfqDealerAgent extends TradingAgent {
      * @param quotesTwoWay        whether it quotes a two-way invitation (T-0124, F-005 R-21); else it declines one
      * @param twoWayPremium       how much wider each side of a two-way quote is than its one-way quote, as a share
      *                            of the half spread; 0 or more
+     * @param counterRequoteProbability chance it re-quotes at its limit a counter it does not accept (T-0121,
+     *                            F-005 R-22), rather than declining it; 0 to 1
      */
     public record Settings(double sizePremium, double passProbability, long responseTimeNanos, double learningRate,
                            double spreadMultiplierMin, double spreadMultiplierMax, long requestTimeoutNanos,
                            long statusWaitNanos, double listPassProbability, long listResponseTimeNanos,
-                           boolean quotesTwoWay, double twoWayPremium) {
+                           boolean quotesTwoWay, double twoWayPremium, double counterRequoteProbability) {
+
+        /** {@code counter_requote_probability} when none is given. */
+        public static final double DEFAULT_COUNTER_REQUOTE_PROBABILITY = 0.5;
+
+        /** Settings without counters' re-quote chance (T-0124's fields): the default. */
+        public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
+                        final double learningRateArg, final double spreadMultiplierMinArg,
+                        final double spreadMultiplierMaxArg, final long requestTimeoutNanosArg,
+                        final long statusWaitNanosArg, final double listPassProbabilityArg,
+                        final long listResponseTimeNanosArg, final boolean quotesTwoWayArg,
+                        final double twoWayPremiumArg) {
+            this(sizePremiumArg, passProbabilityArg, responseTimeNanosArg, learningRateArg, spreadMultiplierMinArg,
+                    spreadMultiplierMaxArg, requestTimeoutNanosArg, statusWaitNanosArg, listPassProbabilityArg,
+                    listResponseTimeNanosArg, quotesTwoWayArg, twoWayPremiumArg,
+                    DEFAULT_COUNTER_REQUOTE_PROBABILITY);
+        }
 
         /** Settings that decline two-way invitations (T-0119's fields). */
         public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
@@ -1148,6 +1424,10 @@ public class RfqDealerAgent extends TradingAgent {
             if (!(twoWayPremium >= 0.0) || Double.isInfinite(twoWayPremium)) {
                 throw new IllegalArgumentException("twoWayPremium must be zero or positive, was: " + twoWayPremium);
             }
+            if (!(counterRequoteProbability >= 0.0 && counterRequoteProbability <= 1.0)) {
+                throw new IllegalArgumentException("counterRequoteProbability must be 0 to 1, was: "
+                        + counterRequoteProbability);
+            }
         }
     }
 
@@ -1162,10 +1442,20 @@ public class RfqDealerAgent extends TradingAgent {
      * @param skewTicksPerLot       skew per lot
      * @param maxSkewTicks          cap on the skew
      * @param requoteThresholdTicks how far its price must move before it revises a live quote
+     * @param counterMinEdgeTicks   the least distance from its estimate, shifted by its skew, at which it accepts a
+     *                              counter (T-0121, F-005 R-22); 0 or more, or {@code NaN}: it declines every counter
      */
     public record Parameters(ValueModel value, double halfSpreadTicks, long referenceSize, long inventoryLimit,
                              long skewLotSize, double skewTicksPerLot, double maxSkewTicks,
-                             double requoteThresholdTicks) {
+                             double requoteThresholdTicks, double counterMinEdgeTicks) {
+
+        /** Settings that decline every counter (T-0124's fields). */
+        public Parameters(final ValueModel valueArg, final double halfSpreadTicksArg, final long referenceSizeArg,
+                          final long inventoryLimitArg, final long skewLotSizeArg, final double skewTicksPerLotArg,
+                          final double maxSkewTicksArg, final double requoteThresholdTicksArg) {
+            this(valueArg, halfSpreadTicksArg, referenceSizeArg, inventoryLimitArg, skewLotSizeArg,
+                    skewTicksPerLotArg, maxSkewTicksArg, requoteThresholdTicksArg, Double.NaN);
+        }
 
         public Parameters {
             Objects.requireNonNull(value, "value");
@@ -1179,6 +1469,11 @@ public class RfqDealerAgent extends TradingAgent {
             if (!(skewTicksPerLot >= 0.0) || !(maxSkewTicks >= 0.0) || !(requoteThresholdTicks > 0.0)) {
                 throw new IllegalArgumentException(
                         "skewTicksPerLot and maxSkewTicks must be zero or positive, requoteThresholdTicks positive");
+            }
+            if (!Double.isNaN(counterMinEdgeTicks) && (!(counterMinEdgeTicks >= 0.0)
+                    || Double.isInfinite(counterMinEdgeTicks))) {
+                throw new IllegalArgumentException("counterMinEdgeTicks must be zero or positive, or NaN, was: "
+                        + counterMinEdgeTicks);
             }
         }
     }

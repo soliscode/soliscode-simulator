@@ -92,6 +92,17 @@
     "two_way_premium": {
       "type": "number",
       "minimum": 0
+    },
+    "counter_min_edge_ticks": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "counter_min_edge_bps": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "counter_requote_probability": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
     }
   }
 }

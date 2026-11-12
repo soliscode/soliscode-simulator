@@ -13,6 +13,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -132,6 +133,31 @@ final class FakeConnector implements MarketConnector {
         rfq.add(new RfqSent(id.value(), "a", instrument));
         return id;
     }
+
+    /** A counter (T-0121), recorded as "COUNTER" with the {@link QuoteCounter}. */
+    @Override
+    public ClOrdId counterQuote(final QuoteCounter counter) {
+        final ClOrdId id = nextId();
+        rfq.add(new RfqSent(id.value(), "COUNTER", counter));
+        return id;
+    }
+
+    /** A dealer's accept of a counter (T-0121), recorded as "ACCEPT_COUNTER" with an {@link AcceptedCounter}. */
+    @Override
+    public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+        final ClOrdId id = nextId();
+        rfq.add(new RfqSent(id.value(), "ACCEPT_COUNTER", new AcceptedCounter(ownQuote, priceTicks)));
+        return id;
+    }
+
+    /** A dealer's decline of a counter (T-0121), recorded as "DECLINE_COUNTER" with its quote. */
+    @Override
+    public void declineCounter(final QuoteId ownQuote, final String instrument) {
+        rfq.add(new RfqSent(nextId().value(), "DECLINE_COUNTER", ownQuote));
+    }
+
+    /** What a dealer's accept of a counter names. */
+    record AcceptedCounter(QuoteId quote, long priceTicks) { }
 
     /** The RFQ messages sent, in order. */
     List<RfqSent> rfq() {

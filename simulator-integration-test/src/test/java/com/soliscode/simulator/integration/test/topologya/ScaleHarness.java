@@ -44,6 +44,7 @@ import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -599,6 +600,21 @@ final class ScaleHarness {
         @Override
         public QuoteStatusReqId requestQuoteStatus(final String instrument) {
             return delegate.requestQuoteStatus(instrument);
+        }
+
+        @Override
+        public ClOrdId counterQuote(final QuoteCounter counter) {
+            return delegate.counterQuote(counter);
+        }
+
+        @Override
+        public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+            return delegate.acceptCounter(ownQuote, instrument, priceTicks);
+        }
+
+        @Override
+        public void declineCounter(final QuoteId ownQuote, final String instrument) {
+            delegate.declineCounter(ownQuote, instrument);
         }
 
         @Override

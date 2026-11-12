@@ -240,6 +240,18 @@ public final class ScenarioWriter {
                     p.put("two_way_reference_bid_offer_bps", r.twoWay().referenceBidOfferBps());
                     p.put("two_way_size_power", r.twoWay().sizePower());
                     p.put("two_way_bid_offer_power", r.twoWay().bidOfferPower());
+                }
+                // Counters only where the population counters (T-0121, F-007 R-16).
+                if (r.counters().counters()) {
+                    p.put("counter_share", r.counters().share());
+                    p.put("counter_reference_size", r.counters().referenceSize());
+                    p.put("counter_reference_bid_offer_bps", r.counters().referenceBidOfferBps());
+                    p.put("counter_size_power", r.counters().sizePower());
+                    p.put("counter_bid_offer_power", r.counters().bidOfferPower());
+                    p.put("counter_fraction", r.counters().fraction());
+                    put(p, "counter_margin_ticks", symbols, s -> r.instrument(s).counterMarginTicks());
+                }
+                if (r.twoWay().asks() || r.counters().counters()) {
                     put(p, "bid_offer_bps", symbols, s -> r.instrument(s).bidOfferBps());
                 }
                 signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
@@ -269,6 +281,10 @@ public final class ScenarioWriter {
                 }
                 if (d.quotesTwoWay()) {
                     p.put("two_way_premium", d.twoWayPremium());
+                }
+                if (d.answersCounters()) {
+                    put(p, "counter_min_edge_ticks", symbols, s -> d.instrument(s).counterMinEdgeTicks());
+                    p.put("counter_requote_probability", d.counterRequoteProbability());
                 }
                 signal(node, scenario, symbols, s -> d.instrument(s).observationNoiseTicks(), d.observationRateHz());
             }

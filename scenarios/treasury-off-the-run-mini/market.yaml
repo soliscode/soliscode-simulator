@@ -245,7 +245,9 @@ market:
     enabled: true
     # A dealer may revise its quote; the client is told the old one was removed.
     allow-dealer-quote-update: true
-    allow-negotiation: false
+    # Counters (release 0.1.32, T-0357; the simulator's T-0121): a client may counter a quote it was shown, and
+    # the dealer accepts, re-quotes or declines (negotiation-timeout-seconds, below).
+    allow-negotiation: true
     # Both sides named (release 0.1.31, soliscode/soliscode-market#313; T-0122): each quote shown to a client
     # names its dealer, which the client's record of its dealers needs, and each invitation names the client,
     # as the dealer-to-client platforms disclose both. Until T-0122 ANONYMOUS, the only model built then.
@@ -289,7 +291,11 @@ market:
     # The smallest size a quote may be for below the size asked (release 0.1.32, T-0358): 0, none, the
     # release's default; read only under DEALER_QUANTITY or MINIMUM.
     min-quote-size: 0
-    negotiation-timeout-seconds: 0
+    # A dealer has 10 s of the market's clock to answer a counter, the window Tradeweb's patent on electronic
+    # negotiation suggests (US 8,533,099); the market's clock runs at the scenario's rate, so 10 s of simulated
+    # time, against the dealers' 500 ms mean delay (T-0121). 0, the release's default, would take the
+    # selection timeout's 5 s.
+    negotiation-timeout-seconds: 10
     # A request naming no dealer would ask every logged-on one (no instrument has a dealer list). Since T-0122
     # the clients name the dealers they choose on every request (release 0.1.29's named dealers), and only
     # those are invited.

@@ -1,0 +1,57 @@
+# RFQ counters (T-0121, F-005 AC-36): two clients and three dealers on the fixture market's UST10Y
+# (application-topology-a.yml), quoted in 1/256ths of a point at about par; sizes are face value in dollars.
+# The dealers quote two ticks from their estimate and the clients take a quote within one tick of theirs, so
+# most best quotes fall a tick or two past a client's limit, within its margin of four: the client counters
+# each, halfway between its limit and the quote. A dealer accepts a counter a tick and a half from its
+# estimate or more, and otherwise re-quotes at that limit half the time and declines the rest, so that every
+# answer comes in a short run.
+schema_version: 1
+scenario:
+  id: rfq-counters
+  description: "Two clients that counter, three dealers that accept, re-quote or decline"
+  seed: 20261121
+
+instruments:
+  - id: UST10Y
+    tick_size: 0.00390625
+    starting_price: 100
+    price_basis: PERCENT_OF_PAR
+    asset_class: GOVERNMENT_BOND
+    fundamental: { kappa: 0.0001, sigma_s: 0.004 }
+
+populations:
+  clients:
+    kind: RfqRequesterAgent
+    count: 2
+    instruments: ALL
+    parameters:
+      # A request every two seconds or so each, chosen on a second after it is sent, inside the market's window.
+      request_rate_hz: 0.5
+      order_size: 5000000
+      max_position: 500000000
+      max_cost_ticks: 1
+      quote_wait: 1s
+      request_timeout: 1m
+      # Every best quote within the margin is countered: the chance is 1 at the reference size and bid-offer.
+      counter_share: 1
+      counter_reference_size: 5000000
+      counter_reference_bid_offer_bps: 2
+      counter_margin_ticks: 4
+      counter_fraction: 0.5
+      bid_offer_bps: 2
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  dealers:
+    kind: RfqDealerAgent
+    count: 3
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 2
+      reference_size: 5000000
+      inventory_limit: 1000000000
+      requote_threshold_ticks: 2
+      response_time: 200ms
+      request_timeout: 1m
+      counter_min_edge_ticks: 1.5
+      counter_requote_probability: 0.5
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }

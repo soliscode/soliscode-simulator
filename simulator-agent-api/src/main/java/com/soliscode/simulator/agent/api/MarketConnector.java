@@ -171,6 +171,43 @@ public interface MarketConnector {
      */
     QuoteStatusReqId requestQuoteStatus(String instrument);
 
+    /**
+     * Counter a quote shown (T-0121, F-003 R-29): a FIX {@code
+     * QuoteResponse} (35=AJ), {@code QuoteRespType} 2, naming the market's
+     * quote, with the side, the size and the counter's {@code Price}. A
+     * connector that takes no counters throws {@link
+     * UnsupportedOperationException}; the default does.
+     *
+     * @return the counter's {@code QuoteRespID}, under which its fill comes as {@code ClOrdID} if it is accepted
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    default ClOrdId counterQuote(final QuoteCounter counter) {
+        throw new UnsupportedOperationException("this connector sends no counter");
+    }
+
+    /**
+     * Accept a counter on one of the dealer's own quotes (T-0121): a FIX
+     * {@code QuoteResponse} (35=AJ), {@code QuoteRespType} 1, naming its
+     * quote, at the counter's price. The fill comes under the quote's id.
+     *
+     * @return the accept's {@code QuoteRespID}
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    default ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+        throw new UnsupportedOperationException("this connector answers no counter");
+    }
+
+    /**
+     * Decline a counter on one of the dealer's own quotes (T-0121): a FIX
+     * {@code QuoteResponse} (35=AJ), {@code QuoteRespType} 6, Pass, naming
+     * its quote, which stands.
+     *
+     * @throws ConnectorNotReadyException if not {@link MarketConnectorState#READY}, or under back-pressure
+     */
+    default void declineCounter(final QuoteId ownQuote, final String instrument) {
+        throw new UnsupportedOperationException("this connector answers no counter");
+    }
+
     /** Current aggregate state. */
     MarketConnectorState state();
 

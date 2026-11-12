@@ -113,6 +113,40 @@
     },
     "bid_offer_bps": {
       "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "counter_share": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "counter_reference_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "counter_reference_bid_offer_bps": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "counter_size_power": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "counter_bid_offer_power": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "counter_margin_ticks": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "counter_margin_bps": {
+      "$ref": "forms.schema.json#/$defs/nonNegative"
+    },
+    "counter_fraction": {
+      "type": "number",
+      "minimum": 0,
+      "exclusiveMaximum": 1
     }
   }
 }

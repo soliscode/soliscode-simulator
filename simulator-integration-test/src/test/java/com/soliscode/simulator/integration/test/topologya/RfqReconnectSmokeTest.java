@@ -194,7 +194,13 @@ final class RfqReconnectSmokeTest {
         final ExecutionReportEvent fill = await("the requester trades the new quote").until(() -> seen.after(
                 shownAt, client, ExecutionReportEvent.class, r -> r.execType() == ExecType.TRADE).orElse(null),
                 Objects::nonNull);
-        assertThat(fill.lastPriceTicks()).as("at the new quote's price").isEqualTo(requoted.priceFor(fill.side()));
+        // At the new quote's price, or a revision's of it: the dealer may revise again at its next observation
+        // before the requester chooses, and under load it sometimes does (found in T-0121's verify).
+        final int filledAt = seen.indexOf(fill);
+        final List<Long> newPrices = seen.between(shownAt, filledAt, client, QuoteEvent.class,
+                q -> request.equals(q.request())).stream().map(q -> q.priceFor(fill.side())).toList();
+        assertThat(newPrices).as("the new quotes shown before the trade").contains(requoted.priceFor(fill.side()));
+        assertThat(fill.lastPriceTicks()).as("at a new quote's price").isIn(newPrices);
         await("the tight dealer wins it").until(() -> run.tight.won() > won);
         // Nothing ended the request between the drop and the trade: no report about it but the withdrawal.
         final Optional<QuoteStatusEvent> ended = seen.after(mark, client, QuoteStatusEvent.class,
@@ -376,6 +382,19 @@ final class RfqReconnectSmokeTest {
 
         <T extends Event> Optional<T> last(final AgentId to, final Class<T> type, final Predicate<T> matching) {
             return matches(0, to, type, matching).reduce((a, b) -> b);
+        }
+
+        /** Every match delivered from {@code from} up to, not including, {@code to}'s index {@code until}. */
+        <T extends Event> List<T> between(final int from, final int until, final AgentId to, final Class<T> type,
+                                          final Predicate<T> matching) {
+            final List<Delivered> all = List.copyOf(delivered);
+            return all.subList(Math.min(from, all.size()), Math.min(until, all.size())).stream()
+                    .filter(d -> to.equals(d.to()))
+                    .map(Delivered::event)
+                    .filter(type::isInstance)
+                    .map(type::cast)
+                    .filter(matching)
+                    .toList();
         }
 
         /** The first match delivered at or after {@code from}; to anyone if {@code to} is null. */

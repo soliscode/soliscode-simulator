@@ -68,7 +68,9 @@ public final class ReportWriter {
             + "list_lines_forgotten,list_quotes_shown,list_accepted,list_acceptances_refused,list_quotes_per_line,"
             + "list_hit_ratio,list_quoted_edge_bps,list_traded_edge_bps,dealer_list_lines,two_way_sent,"
             + "two_way_refused,two_way_quoted,two_way_traded,two_way_hit_ratio,two_way_quotes_shown,"
-            + "two_way_dealer_quoted,two_way_width_bps,two_way_traded_to_value_bps,one_way_spread_bps";
+            + "two_way_dealer_quoted,two_way_width_bps,two_way_traded_to_value_bps,one_way_spread_bps,"
+            + "counters_sent,counters_accepted,counters_requoted,counters_declined,counters_unanswered,"
+            + "countered_share,counter_improvement_bps,requote_improvement_bps";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -120,7 +122,8 @@ public final class ReportWriter {
                 final List<String> rfqWhole = new ArrayList<>();
                 rfqWhole.add("from_s,to_s," + RFQ_COLUMNS);
                 for (final RfqLine line : report.rfqRun()) {
-                    rfqWhole.add(seconds(report.startNanos()) + "," + seconds(report.atNanos()) + "," + rfqRow(line));
+                    rfqWhole.add(seconds(report.startNanos()) + "," + seconds(report.atNanos()) + ","
+                            + rfqRow(line, true));
                 }
                 replace(directory.resolve(RFQ), rfqWhole);
                 if (endsInterval) {
@@ -131,7 +134,7 @@ public final class ReportWriter {
                     }
                     for (final RfqLine line : report.rfqInterval()) {
                         rows.add(seconds(report.intervalStartNanos()) + "," + seconds(report.atNanos()) + ","
-                                + rfqRow(line));
+                                + rfqRow(line, false));
                     }
                     Files.write(intervals, rows, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
                             StandardOpenOption.APPEND);
@@ -182,7 +185,12 @@ public final class ReportWriter {
                 Long.toString(line.returns()));
     }
 
-    private String rfqRow(final RfqLine line) {
+    /**
+     * One instrument's RFQ row; {@code whole} for the whole run's file, which
+     * alone has {@code counters_unanswered} (T-0121): over an interval a
+     * counter sent in one and answered in the next would count wrong in both.
+     */
+    private String rfqRow(final RfqLine line, final boolean whole) {
         final Double spread = InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN);
         final double target = spread == null ? Double.NaN : spread / 2.0;
         final List<String> cells = new ArrayList<>(List.of(line.symbol(), Long.toString(line.sent()),
@@ -214,6 +222,11 @@ public final class ReportWriter {
                 Long.toString(two.traded()), number(two.hitRatio(), 3), Long.toString(two.quotesShown()),
                 Long.toString(two.dealerQuoted()), number(two.widthBps(), 3), number(two.tradedToValueBps(), 3),
                 number(2.0 * line.quotedToValueBps(), 3)));
+        final RfqLine.Counters counters = line.counters();
+        cells.addAll(List.of(Long.toString(counters.sent()), Long.toString(counters.accepted()),
+                Long.toString(counters.requoted()), Long.toString(counters.declined()),
+                whole ? Long.toString(counters.unanswered()) : "", number(line.counteredShare(), 4),
+                number(counters.improvementBps(), 3), number(counters.requoteImprovementBps(), 3)));
         return String.join(",", cells);
     }
 
@@ -249,7 +262,26 @@ public final class ReportWriter {
         long twoWayTraded = 0L;
         final List<Double> widths = new ArrayList<>();
         final List<Double> widthRatios = new ArrayList<>();
+        long countersSent = 0L;
+        long countersAccepted = 0L;
+        long countersRequoted = 0L;
+        long countersDeclined = 0L;
+        long countersUnanswered = 0L;
+        long linesSent = 0L;
+        final List<Double> counterShares = new ArrayList<>();
+        final List<Double> improvements = new ArrayList<>();
+        final List<Double> requoteImprovements = new ArrayList<>();
         for (final RfqLine line : report.rfqRun()) {
+            final RfqLine.Counters counters = line.counters();
+            countersSent += counters.sent();
+            countersAccepted += counters.accepted();
+            countersRequoted += counters.requoted();
+            countersDeclined += counters.declined();
+            countersUnanswered += counters.unanswered();
+            linesSent += line.lists().linesSent();
+            add(counterShares, line.counteredShare());
+            add(improvements, counters.improvementBps());
+            add(requoteImprovements, counters.requoteImprovementBps());
             twoWaySent += line.twoWay().sent();
             twoWayQuoted += line.twoWay().quoted();
             twoWayTraded += line.twoWay().traded();
@@ -307,6 +339,15 @@ public final class ReportWriter {
                         : String.format(Locale.ROOT, "%.3f", (double) (traded - twoWayTraded) / oneWayQuoted)));
         lines.add("  two-way width, bp of value:       " + quantiles(widths));
         lines.add("  two-way width / one-way spread:   " + quantiles(widthRatios));
+        // Counters (T-0121): how many, their share of requests and lines, the dealers' answers.
+        final long asked = sent + linesSent;
+        lines.add(String.format(Locale.ROOT, "  counters: %d of %d request(s) and line(s) (%s); %d accepted, "
+                        + "%d re-quoted, %d declined, %d unanswered.", countersSent, asked,
+                asked == 0L ? "none" : String.format(Locale.ROOT, "%.2f%%", PERCENT * countersSent / asked),
+                countersAccepted, countersRequoted, countersDeclined, countersUnanswered));
+        lines.add("  countered share by instrument:    " + quantiles(counterShares));
+        lines.add("  counter improvement, bp of value: " + quantiles(improvements));
+        lines.add("  re-quote improvement, bp:         " + quantiles(requoteImprovements));
         final RfqDealers dealers = report.rfqDealers();
         lines.add(String.format(Locale.ROOT, "  dealers named: %s a request, %s a list; invitations by dealer %s.",
                 Double.isNaN(dealers.meanRequestDealers()) ? "none"

@@ -52,13 +52,15 @@ import java.util.Objects;
  *                           counted above (T-0124); from T-0124 {@code
  *                           quotedToValueBps} and {@code tradedToValueBps}
  *                           are of one-way requests only
+ * @param counters           the clients' counters on the instrument's single
+ *                           requests and lines, and the dealers' answers (T-0121)
  */
 public record RfqLine(String symbol, long sent, long refused, long traded, long passed, long expired,
                       long forgotten, long open, long quoted, long quotesShown, List<Long> drew, long drawnQuotes,
                       long accepted, long acceptancesRefused, long invitations, long dealerQuoted,
                       long dealerDeclined, long revisions, long withdrawals, double quotedToValueBps,
                       double tradedToValueBps, long rfqVolume, long requestsRecovered, long requestsLost,
-                      long quotesRecovered, long quotesLost, Lists lists, TwoWay twoWay) {
+                      long quotesRecovered, long quotesLost, Lists lists, TwoWay twoWay, Counters counters) {
 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;
@@ -67,10 +69,28 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         Objects.requireNonNull(symbol, "symbol");
         Objects.requireNonNull(lists, "lists");
         Objects.requireNonNull(twoWay, "twoWay");
+        Objects.requireNonNull(counters, "counters");
         drew = List.copyOf(drew);
         if (drew.size() != DREW_BUCKETS) {
             throw new IllegalArgumentException("drew needs " + DREW_BUCKETS + " counts, had " + drew.size());
         }
+    }
+
+    /** An instrument's figures with no counter among them (T-0124's fields). */
+    public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
+                   final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
+                   final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
+                   final long drawnQuotesArg, final long acceptedArg, final long acceptancesRefusedArg,
+                   final long invitationsArg, final long dealerQuotedArg, final long dealerDeclinedArg,
+                   final long revisionsArg, final long withdrawalsArg, final double quotedToValueBpsArg,
+                   final double tradedToValueBpsArg, final long rfqVolumeArg, final long requestsRecoveredArg,
+                   final long requestsLostArg, final long quotesRecoveredArg, final long quotesLostArg,
+                   final Lists listsArg, final TwoWay twoWayArg) {
+        this(symbolArg, sentArg, refusedArg, tradedArg, passedArg, expiredArg, forgottenArg, openArg, quotedArg,
+                quotesShownArg, drewArg, drawnQuotesArg, acceptedArg, acceptancesRefusedArg, invitationsArg,
+                dealerQuotedArg, dealerDeclinedArg, revisionsArg, withdrawalsArg, quotedToValueBpsArg,
+                tradedToValueBpsArg, rfqVolumeArg, requestsRecoveredArg, requestsLostArg, quotesRecoveredArg,
+                quotesLostArg, listsArg, twoWayArg, Counters.NONE);
     }
 
     /** An instrument's figures with no two-way request among them (T-0119's fields). */
@@ -147,6 +167,38 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         public double hitRatio() {
             return quoted == 0L ? Double.NaN : (double) traded / quoted;
         }
+    }
+
+    /**
+     * One instrument's counters over the period (T-0121, F-010 design, "The
+     * report: counters"): the clients' on single requests and lines alike,
+     * counted when sent, and the dealers' answers, counted when sent. A mean
+     * the period gave nothing to measure is {@code NaN}.
+     *
+     * @param sent                  counters the clients sent
+     * @param accepted              counters a dealer accepted
+     * @param requoted              counters a dealer answered with a re-quote
+     * @param declined              counters a dealer declined
+     * @param improvementBps        the mean improvement of a fill at an accepted counter over the quote it
+     *                              countered, in bp of the value, in the client's favour
+     * @param requoteImprovementBps the same for a fill on a re-quote
+     */
+    public record Counters(long sent, long accepted, long requoted, long declined, double improvementBps,
+                           double requoteImprovementBps) {
+
+        /** No counter. */
+        public static final Counters NONE = new Counters(0L, 0L, 0L, 0L, Double.NaN, Double.NaN);
+
+        /** Counters with none of the three answers: expired, refused, their quote gone; at least 0. */
+        public long unanswered() {
+            return Math.max(0L, sent - accepted - requoted - declined);
+        }
+    }
+
+    /** Counters over the requests and lines sent (T-0121); {@code NaN} if none was sent. */
+    public double counteredShare() {
+        final long requests = sent + lists.linesSent();
+        return requests == 0L ? Double.NaN : (double) counters.sent() / requests;
     }
 
     /**

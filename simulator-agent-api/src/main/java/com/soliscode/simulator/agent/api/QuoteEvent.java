@@ -22,6 +22,8 @@ import org.jspecify.annotations.Nullable;
  * @param validUntil      when it expires, on the market's clock; null if not sent
  * @param dealer          the dealer's party id, the {@code PartyID} the market gave with {@code PartyRole} 35
  *                        (T-0122, F-003 R-27); null if the market named none
+ * @param counter         tag 693, the {@code QuoteRespID} a re-quote carries: the requester's own counter it
+ *                        answers (T-0121, F-003 R-29); null on any other quote
  */
 public record QuoteEvent(
         long deliveredAt,
@@ -34,7 +36,8 @@ public record QuoteEvent(
         long offerSize,
         boolean tradeable,
         @Nullable Instant validUntil,
-        @Nullable String dealer
+        @Nullable String dealer,
+        @Nullable String counter
 ) implements RfqEvent {
 
     public QuoteEvent {
@@ -43,13 +46,22 @@ public record QuoteEvent(
         Objects.requireNonNull(instrument, "instrument");
     }
 
+    /** A quote that answers no counter (T-0122's fields). */
+    public QuoteEvent(final long deliveredAtArg, final QuoteReqId requestArg, final QuoteId quoteArg,
+                      final String instrumentArg, final long bidPriceTicksArg, final long bidSizeArg,
+                      final long offerPriceTicksArg, final long offerSizeArg, final boolean tradeableArg,
+                      final @Nullable Instant validUntilArg, final @Nullable String dealerArg) {
+        this(deliveredAtArg, requestArg, quoteArg, instrumentArg, bidPriceTicksArg, bidSizeArg, offerPriceTicksArg,
+                offerSizeArg, tradeableArg, validUntilArg, dealerArg, null);
+    }
+
     /** A quote whose dealer the market did not name. */
     public QuoteEvent(final long deliveredAtArg, final QuoteReqId requestArg, final QuoteId quoteArg,
                       final String instrumentArg, final long bidPriceTicksArg, final long bidSizeArg,
                       final long offerPriceTicksArg, final long offerSizeArg, final boolean tradeableArg,
                       final @Nullable Instant validUntilArg) {
         this(deliveredAtArg, requestArg, quoteArg, instrumentArg, bidPriceTicksArg, bidSizeArg, offerPriceTicksArg,
-                offerSizeArg, tradeableArg, validUntilArg, null);
+                offerSizeArg, tradeableArg, validUntilArg, null, null);
     }
 
     /** The price a requester on {@code side} can trade at: the offer to a buyer, the bid to a seller. */

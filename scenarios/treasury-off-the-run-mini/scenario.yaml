@@ -6,7 +6,10 @@
 # six asks for both sides, more for larger sizes and wider bid-offers, and the dealers quote it a quarter wider
 # (T-0124). Quotes are shown as they
 # come (LIVE), each naming its dealer (full disclosure), and the client accepts the best within its limit or
-# passes; the dealers that lose are told it was done away. No dealer hedges: each skews its quotes by its inventory. No agent sends an order, so the securities' order books stand empty.
+# passes; the dealers that lose are told it was done away. A client whose best quote is just past its limit
+# sometimes counters it instead, more in wider securities and larger sizes, and the dealer accepts, re-quotes
+# or declines (T-0121). No dealer hedges: each skews its quotes by its inventory. No agent sends an order, so
+# the securities' order books stand empty.
 #
 # Prices are in percent of par to 1/256 of a point, sizes in face value, as Treasury OTR's. Every figure that
 # belongs to one security comes from instruments.csv, which is real securities with approximate figures;
@@ -99,6 +102,18 @@ populations:
       two_way_size_power: 0.5
       two_way_bid_offer_power: 0.5
       bid_offer_bps: { column: rfq_spread_bps }
+      # Counters (T-0121, F-005 R-22): where its best quote is past its limit by no more than 0.3 of the table's
+      # bid-offer, it counters 30% of the way from its limit to the quote with chance 0.4 at $5 million and the
+      # median bid-offer, rising as the square root of the size and in proportion to the bid-offer: 16% (the
+      # shortest note) to 100% (the widest bonds), 54% on average over the table. Otherwise it passes, as before.
+      # Estimates: no public figure for how often clients counter was found (the F-010 design, "Counters").
+      counter_share: 0.4
+      counter_reference_size: 5000000
+      counter_reference_bid_offer_bps: 2.72
+      counter_size_power: 0.5
+      counter_bid_offer_power: 1
+      counter_margin_bps: { column: rfq_spread_bps, times: 0.3 }
+      counter_fraction: 0.3
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
   # The dealers, by appetite: four keen, passing on a tenth of the requests they could answer; four that pass
@@ -126,6 +141,11 @@ populations:
       # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
       # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
       two_way_premium: 0.25
+      # A counter (T-0121): accepted if it leaves 0.35 of the table's bid-offer from its estimate, skewed
+      # by its inventory, just inside the half spread the dealers learn to quote (about 0.4 of it at the wide end);
+      # else re-quoted at that limit half the time, declined the rest (estimates, F-010 design, "Counters").
+      counter_min_edge_bps: { column: rfq_spread_bps, times: 0.35 }
+      counter_requote_probability: 0.5
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
@@ -150,6 +170,11 @@ populations:
       # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
       # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
       two_way_premium: 0.25
+      # A counter (T-0121): accepted if it leaves 0.35 of the table's bid-offer from its estimate, skewed
+      # by its inventory, just inside the half spread the dealers learn to quote (about 0.4 of it at the wide end);
+      # else re-quoted at that limit half the time, declined the rest (estimates, F-010 design, "Counters").
+      counter_min_edge_bps: { column: rfq_spread_bps, times: 0.35 }
+      counter_requote_probability: 0.5
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
@@ -174,5 +199,10 @@ populations:
       # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
       # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
       two_way_premium: 0.25
+      # A counter (T-0121): accepted if it leaves 0.35 of the table's bid-offer from its estimate, skewed
+      # by its inventory, just inside the half spread the dealers learn to quote (about 0.4 of it at the wide end);
+      # else re-quoted at that limit half the time, declined the rest (estimates, F-010 design, "Counters").
+      counter_min_edge_bps: { column: rfq_spread_bps, times: 0.35 }
+      counter_requote_probability: 0.5
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }

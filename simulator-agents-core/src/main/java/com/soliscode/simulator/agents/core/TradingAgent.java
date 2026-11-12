@@ -30,6 +30,7 @@ import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -799,6 +800,75 @@ public abstract class TradingAgent extends Agent {
             sendFailures++;
             return null;
         }
+    }
+
+    /**
+     * Counter a quote shown at the agent's own price (T-0121, F-005 R-22).
+     * A connector that takes no counters is counted as a send failure, as
+     * one not ready is.
+     *
+     * @return the counter's id, under which its fill comes if the dealer accepts, or {@code null} if not sent
+     */
+    protected final @Nullable ClOrdId counterQuote(final QuoteId quote, final int instrument, final Side side,
+                                                  final long quantity, final long priceTicks) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        try {
+            final ClOrdId id = connector.counterQuote(new QuoteCounter(quote, instruments[instrument], side, quantity,
+                    priceTicks));
+            rfqIds.expect(id.value());
+            return id;
+        } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /**
+     * Accept a counter on one of the agent's own quotes (T-0121): its fill
+     * comes under the quote's id, already expected. Allowed while stopping.
+     *
+     * @return the accept's id, or {@code null} if it was not sent
+     */
+    protected final @Nullable ClOrdId acceptCounter(final QuoteId ownQuote, final int instrument,
+                                                   final long priceTicks) {
+        try {
+            return connector.acceptCounter(ownQuote, instruments[instrument], priceTicks);
+        } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
+            sendFailures++;
+            return null;
+        }
+    }
+
+    /** Decline a counter on one of the agent's own quotes (T-0121). Allowed while stopping. Returns whether sent. */
+    protected final boolean declineCounter(final QuoteId ownQuote, final int instrument) {
+        try {
+            connector.declineCounter(ownQuote, instruments[instrument]);
+            return true;
+        } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
+            sendFailures++;
+            return false;
+        }
+    }
+
+    /**
+     * Re-quote in answer to a counter (T-0121): a revision naming the
+     * counter, one-way on the requester's side or, with a null side, two-way.
+     *
+     * @return the quote's id, or {@code null} if it was not sent
+     */
+    protected final @Nullable QuoteId sendReQuote(final QuoteReqId request, final int instrument,
+                                                  final @Nullable Side requesterSide, final long bidPriceTicks,
+                                                  final long offerPriceTicks, final long quantity,
+                                                  final String counterId) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        return send(new DealerQuote(request, instruments[instrument], requesterSide, bidPriceTicks, offerPriceTicks,
+                quantity, counterId));
     }
 
     /** Pass on a quote shown, ending its request. Allowed while stopping. Returns whether it was sent. */

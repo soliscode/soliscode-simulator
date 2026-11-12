@@ -182,6 +182,7 @@ public sealed interface KindParameters
      * @param panelConcentration  the panel dealer of rank r weighs 1 / r to this power
      * @param recordWeight        the power of a dealer's record in its weight
      * @param twoWay              how often it asks two-way (T-0124, F-005 R-21); {@link TwoWay#NONE} for never
+     * @param counters            how often it counters (T-0121, F-005 R-22); {@link Counters#NONE} for never
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
     record RfqRequester(
@@ -199,6 +200,7 @@ public sealed interface KindParameters
             double panelConcentration,
             double recordWeight,
             TwoWay twoWay,
+            Counters counters,
             Map<String, Requesting> byInstrument) implements KindParameters {
 
         /** Without a panel (T-0122): the population names no dealer. */
@@ -237,11 +239,21 @@ public sealed interface KindParameters
          * @param dealersMin            fewest dealers a request asks (T-0122); read only with a panel
          * @param dealersMax            most dealers a request asks
          * @param bidOfferBps           the instrument's typical bid-offer to a client, bp of price (T-0124); 0
-         *                              without two-way
+         *                              without two-way or counters
+         * @param counterMarginTicks    how far past its limit a best quote may be for it to counter (T-0121); 0
+         *                              without counters
          */
         public record Requesting(long orderSize, long maxPosition, double maxCostTicks,
                                  double observationNoiseTicks, long listOrderSize, int dealersMin,
-                                 int dealersMax, double bidOfferBps) {
+                                 int dealersMax, double bidOfferBps, double counterMarginTicks) {
+
+            /** Settings without counters' margin (T-0124's fields). */
+            public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
+                              final double observationNoiseTicksArg, final long listOrderSizeArg,
+                              final int dealersMinArg, final int dealersMaxArg, final double bidOfferBpsArg) {
+                this(orderSizeArg, maxPositionArg, maxCostTicksArg, observationNoiseTicksArg, listOrderSizeArg,
+                        dealersMinArg, dealersMaxArg, bidOfferBpsArg, 0.0);
+            }
 
             /** Settings without two-way's bid-offer (T-0122's fields). */
             public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
@@ -281,6 +293,31 @@ public sealed interface KindParameters
                 return share > 0.0;
             }
         }
+
+        /**
+         * How often a requester counters (T-0121, F-005 R-22, F-007 R-16).
+         *
+         * @param share                chance a best quote within the margin is countered at the references; 0 for none
+         * @param referenceSize        the size the share is for; 0 without counters
+         * @param referenceBidOfferBps the bid-offer, bp of price, the share is for; 0 without counters
+         * @param sizePower            how steeply the chance rises with size
+         * @param bidOfferPower        how steeply it rises with the bid-offer
+         * @param fraction             where its counter's price lies, from its limit towards the quote
+         */
+        public record Counters(double share, long referenceSize, double referenceBidOfferBps, double sizePower,
+                               double bidOfferPower, double fraction) {
+
+            /** {@code counter_fraction} when none is given: halfway. */
+            public static final double DEFAULT_FRACTION = 0.5;
+            /** No counter. */
+            public static final Counters NONE = new Counters(0.0, 0L, 0.0, TwoWay.DEFAULT_POWER,
+                    TwoWay.DEFAULT_POWER, DEFAULT_FRACTION);
+
+            /** Whether it counters at all. */
+            public boolean counters() {
+                return share > 0.0;
+            }
+        }
     }
 
     /**
@@ -300,6 +337,7 @@ public sealed interface KindParameters
      * @param observationRateHz   observations of the value per simulated second
      * @param twoWayPremium       how much wider each side of a two-way quote is (T-0124, F-005 R-21); {@code NaN}
      *                            when not given, and its dealers then decline two-way invitations
+     * @param counterRequoteProbability chance it re-quotes a counter it does not accept (T-0121, F-005 R-22)
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
     record RfqDealer(
@@ -315,7 +353,11 @@ public sealed interface KindParameters
             long listResponseTimeNanos,
             double observationRateHz,
             double twoWayPremium,
+            double counterRequoteProbability,
             Map<String, Dealing> byInstrument) implements KindParameters {
+
+        /** {@code counter_requote_probability} when none is given (T-0121). */
+        public static final double DEFAULT_COUNTER_REQUOTE_PROBABILITY = 0.5;
 
         public RfqDealer {
             byInstrument = Map.copyOf(byInstrument);
@@ -331,6 +373,11 @@ public sealed interface KindParameters
             return KindParameters.of(byInstrument, symbol);
         }
 
+        /** Whether its dealers answer counters (T-0121): a least edge was given, for every instrument alike. */
+        public boolean answersCounters() {
+            return byInstrument.values().stream().anyMatch(d -> !Double.isNaN(d.counterMinEdgeTicks()));
+        }
+
         /**
          * How a dealer quotes one instrument, in ticks.
          *
@@ -342,10 +389,21 @@ public sealed interface KindParameters
          * @param maxSkewTicks          cap on the skew
          * @param requoteThresholdTicks how far its price must move before it revises a live quote
          * @param observationNoiseTicks standard deviation of the noise on its observations
+         * @param counterMinEdgeTicks   its least edge from its estimate to accept a counter (T-0121); {@code NaN}
+         *                              when not given, when it declines every counter
          */
         public record Dealing(double halfSpreadTicks, long referenceSize, long inventoryLimit, long skewLotSize,
                               double skewTicksPerLot, double maxSkewTicks, double requoteThresholdTicks,
-                              double observationNoiseTicks) { }
+                              double observationNoiseTicks, double counterMinEdgeTicks) {
+
+            /** Settings that answer no counter (T-0124's fields). */
+            public Dealing(final double halfSpreadTicksArg, final long referenceSizeArg, final long inventoryLimitArg,
+                           final long skewLotSizeArg, final double skewTicksPerLotArg, final double maxSkewTicksArg,
+                           final double requoteThresholdTicksArg, final double observationNoiseTicksArg) {
+                this(halfSpreadTicksArg, referenceSizeArg, inventoryLimitArg, skewLotSizeArg, skewTicksPerLotArg,
+                        maxSkewTicksArg, requoteThresholdTicksArg, observationNoiseTicksArg, Double.NaN);
+            }
+        }
     }
 
     /**

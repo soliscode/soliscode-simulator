@@ -17,6 +17,10 @@ import org.jspecify.annotations.Nullable;
  * @param responseCode {@code QuoteRespType} as sent
  * @param priceTicks   tag 44 in ticks, if sent; {@link RfqEvent#NO_PRICE} otherwise
  * @param text         tag 58, if sent
+ * @param side         tag 54, buy or sell, if sent: on a counter, the side the requester would trade (T-0121,
+ *                     F-003 R-29)
+ * @param quantity     tag 38, a whole number, if sent; 0 otherwise
+ * @param responseId   tag 693, the market's {@code QuoteRespID}, if sent: a counter's, which a re-quote names
  */
 public record QuoteResponseEvent(
         long deliveredAt,
@@ -25,11 +29,22 @@ public record QuoteResponseEvent(
         ResponseType responseType,
         int responseCode,
         long priceTicks,
-        @Nullable String text
+        @Nullable String text,
+        @Nullable Side side,
+        long quantity,
+        @Nullable String responseId
 ) implements RfqEvent {
 
     public QuoteResponseEvent {
         Objects.requireNonNull(responseType, "responseType");
+    }
+
+    /** A response without a counter's fields (T-0087's). */
+    public QuoteResponseEvent(final long deliveredAtArg, final @Nullable QuoteId quoteArg,
+                              final @Nullable String instrumentArg, final ResponseType responseTypeArg,
+                              final int responseCodeArg, final long priceTicksArg, final @Nullable String textArg) {
+        this(deliveredAtArg, quoteArg, instrumentArg, responseTypeArg, responseCodeArg, priceTicksArg, textArg, null,
+                0L, null);
     }
 
     /** FIX 4.4's {@code QuoteRespType} values; any other is {@link #OTHER}. */

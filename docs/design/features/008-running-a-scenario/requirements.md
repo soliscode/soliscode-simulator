@@ -48,7 +48,7 @@ However it ends, a run that started:
 
 1. stops the fundamental engine's observations;
 2. asks every agent to stop, and waits for each to do so — an agent cancels its working orders as it stops;
-3. waits for the market's final report of each order the agents cancelled (T-0077), and for the answer to each RFQ message they are owed one for, an execution report, a status, a response or a business reject naming it: an acceptance sent, a quote withdrawn (T-0087, [F-005](../005-agent-behaviours/requirements.md) R-15);
+3. waits for the market's final report of each order the agents cancelled (T-0077), and for the answer to each RFQ message they are owed one for, an execution report, a status, a response or a business reject naming it: an acceptance sent, a quote withdrawn (T-0087, [F-005](../005-agent-behaviours/requirements.md) R-15); a counter sent, answered also by a status naming it as its `QuoteRespID` or a re-quote naming it, and a counter accepted, answered by the accepted quote's fill (T-0121, F-005 R-22);
 4. logs out every session, and waits until each has closed;
 5. releases the FIX runtime.
 

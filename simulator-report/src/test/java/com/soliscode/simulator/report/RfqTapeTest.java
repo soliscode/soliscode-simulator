@@ -24,6 +24,7 @@ import com.soliscode.simulator.agent.api.MarketConnectorState;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteEvent;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
@@ -337,6 +338,129 @@ final class RfqTapeTest {
         assertThat(line.twoWay().hitRatio()).isNaN();
         assertThat(line.twoWay().widthBps()).isNaN();
         assertThat(line.twoWay().tradedToValueBps()).isNaN();
+    }
+
+    // ---- F-010 AC-23: counters (T-0121) ------------------------------------
+
+    @Test
+    void aCounterAcceptedOnABuyEndsTheRequestTradedAndAddsItsImprovement() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_020L, SECOND / 10);
+        final ClOrdId counter = client.counterQuote(new QuoteCounter(new QuoteId("Q1"), SYMBOL, Side.BUY, 5L,
+                1_012L));
+        fill(counter, 1_012L, SECOND);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.traded()).as("the fill under the counter's id is the request's trade").isEqualTo(1L);
+        assertThat(line.rfqVolume()).isEqualTo(5L);
+        assertThat(line.counters().sent()).isEqualTo(1L);
+        // 8 ticks below the quote of 1,020, a value of 1,000: 80 bp in the client's favour.
+        assertThat(line.counters().improvementBps()).isCloseTo(80.0, within(1e-9));
+        assertThat(line.counters().requoteImprovementBps()).isNaN();
+        assertThat(line.counteredShare()).isEqualTo(1.0);
+    }
+
+    @Test
+    void aCounterRefusedByBusinessRejectOrExecutionReportEndsNothingAndTheClientsPassCounts() {
+        // A venue without counters refuses them by business reject: the client chooses again, and passes.
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_020L, SECOND / 10);
+        final ClOrdId counter = client.counterQuote(new QuoteCounter(new QuoteId("Q1"), SYMBOL, Side.BUY, 5L,
+                1_012L));
+        inbound(CLIENT, new BusinessRejectEvent(SECOND / 5, "AJ", counter.value(), 0,
+                "Negotiation is not enabled for this venue"));
+        client.passQuote(new QuoteId("Q1"), SYMBOL);
+
+        // One refused as an acceptance would be, by execution report: the same.
+        final QuoteReqId second = request(Side.BUY);
+        quote(second, "Q2", 1_020L, SECOND);
+        final ClOrdId counter2 = client.counterQuote(new QuoteCounter(new QuoteId("Q2"), SYMBOL, Side.BUY, 5L,
+                1_012L));
+        inbound(CLIENT, new ExecutionReportEvent(SECOND, counter2, null, SYMBOL, Side.BUY, ExecType.REJECTED, 0L,
+                0L, 0L, 0L, "refused", true));
+        client.passQuote(new QuoteId("Q2"), SYMBOL);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.passed()).as("the client's passes, not refusals").isEqualTo(2L);
+        assertThat(line.refused()).isZero();
+        assertThat(line.acceptancesRefused()).isZero();
+        assertThat(line.counters().sent()).isEqualTo(2L);
+        assertThat(line.counters().unanswered()).isEqualTo(2L);
+    }
+
+    @Test
+    void aCounterAcceptedOnASellImprovesUpward() {
+        final QuoteReqId id = request(Side.SELL);
+        inbound(CLIENT, new QuoteEvent(SECOND / 10, id, new QuoteId("Q1"), SYMBOL, 990L, 5L, RfqEvent.NO_PRICE,
+                0L, true, null));
+        final ClOrdId counter = client.counterQuote(new QuoteCounter(new QuoteId("Q1"), SYMBOL, Side.SELL, 5L,
+                996L));
+        inbound(CLIENT, new ExecutionReportEvent(SECOND, counter, null, SYMBOL, Side.SELL, ExecType.TRADE, 0L, 5L,
+                5L, 996L, null, true));
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.traded()).isEqualTo(1L);
+        assertThat(line.counters().improvementBps()).isCloseTo(60.0, within(1e-9));
+    }
+
+    @Test
+    void aFillOnAReQuoteNamingTheCounterAddsToTheReQuotesImprovement() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_020L, SECOND / 10);
+        final ClOrdId counter = client.counterQuote(new QuoteCounter(new QuoteId("Q1"), SYMBOL, Side.BUY, 5L,
+                1_010L));
+        quoteStatus(id, "Q1", QuoteStatusEvent.Status.REMOVED_FROM_MARKET, SECOND / 2);
+        inbound(CLIENT, new QuoteEvent(SECOND / 2, id, new QuoteId("Q2"), SYMBOL, RfqEvent.NO_PRICE, 0L, 1_015L, 5L,
+                true, null, null, counter.value()));
+        fill(accept("Q2"), 1_015L, SECOND);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.traded()).isEqualTo(1L);
+        assertThat(line.counters().requoteImprovementBps()).isCloseTo(50.0, within(1e-9));
+        assertThat(line.counters().improvementBps()).as("not filled at the counter").isNaN();
+    }
+
+    @Test
+    void theDealersAnswersAreCountedByTheInstrumentTheyName() {
+        final QuoteReqId invitation = new QuoteReqId("M7");
+        inbound(DEALER, new QuoteRequestEvent(SECOND / 10, invitation, SYMBOL, Side.BUY, 5L, true, null));
+        dealer.sendQuote(new DealerQuote(invitation, SYMBOL, Side.BUY, 1_020L, 5L));
+        dealer.acceptCounter(new QuoteId("D1-Q1"), SYMBOL, 1_012L);
+        dealer.declineCounter(new QuoteId("D1-Q1"), SECOND_SYMBOL);
+        dealer.sendQuote(new DealerQuote(invitation, SYMBOL, Side.BUY, 1_015L, 5L).answering("V1"));
+        // A client's call to answer a counter is no dealer's answer.
+        client.declineCounter(new QuoteId("X"), SYMBOL);
+
+        final Report report = tape.report(10 * SECOND, false);
+        final RfqLine first = line(report, SYMBOL);
+        assertThat(first.counters().accepted()).isEqualTo(1L);
+        assertThat(first.counters().requoted()).isEqualTo(1L);
+        assertThat(first.counters().declined()).isZero();
+        assertThat(first.revisions()).as("a re-quote is a revision too").isEqualTo(1L);
+        assertThat(line(report, SECOND_SYMBOL).counters().declined()).isEqualTo(1L);
+        assertThat(first.counters().unanswered()).as("never below 0").isZero();
+    }
+
+    @Test
+    void aListsLinesCounterIsCountedForItsSecurityAndTheShareTakesInLines() {
+        request(Side.BUY);
+        request(Side.BUY);
+        final QuoteReqId list = list(SYMBOL, SECOND_SYMBOL);
+        listQuote(list, "QL2", SECOND_SYMBOL, 1_020L, SECOND / 10);
+        client.counterQuote(new QuoteCounter(new QuoteId("QL2"), SECOND_SYMBOL, Side.BUY, 5L, 1_012L));
+        listQuote(list, "QL1", SYMBOL, 1_020L, SECOND / 10);
+        client.counterQuote(new QuoteCounter(new QuoteId("QL1"), SYMBOL, Side.BUY, 5L, 1_012L));
+
+        final Report report = tape.report(10 * SECOND, false);
+        final RfqLine first = line(report, SYMBOL);
+        assertThat(first.counters().sent()).isEqualTo(1L);
+        // One counter over two single requests and one line.
+        assertThat(first.counteredShare()).isCloseTo(1.0 / 3.0, within(1e-12));
+        assertThat(first.counters().unanswered()).isEqualTo(1L);
+        assertThat(line(report, SECOND_SYMBOL).counters().sent()).isEqualTo(1L);
+        assertThat(line(report, SECOND_SYMBOL).counteredShare()).isEqualTo(1.0);
+        assertThat(line(report, THIRD_SYMBOL).counteredShare()).as("nothing sent").isNaN();
+        assertThat(line(report, THIRD_SYMBOL).counters().improvementBps()).isNaN();
     }
 
     @Test
@@ -1258,6 +1382,20 @@ final class RfqTapeTest {
 
         @Override
         public void declineRequest(final QuoteReqId request, final String instrument) {
+        }
+
+        @Override
+        public ClOrdId counterQuote(final QuoteCounter counter) {
+            return new ClOrdId(id.value() + "-K" + ++next);
+        }
+
+        @Override
+        public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+            return new ClOrdId(id.value() + "-KA" + ++next);
+        }
+
+        @Override
+        public void declineCounter(final QuoteId ownQuote, final String instrument) {
         }
 
         @Override

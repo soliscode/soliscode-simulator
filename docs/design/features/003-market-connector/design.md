@@ -187,6 +187,25 @@ The five RFQ events implement a sealed `RfqEvent`, itself permitted by `Event`, 
 - **In.** Nothing changes: `toQuoteRequest` leaves `side` null without `Side` (since T-0087), `toQuote` reads both prices and sizes, and a fill's side is the report's.
 - **The recorder.** Unchanged: the tape takes a two-way request's traded side from the client's fill, as the market reports it (F-010, "The report: two-way").
 
+**Counters** (Built, T-0121, R-29).
+- **The agent API.** `QuoteCounter(quote, instrument, side, quantity, priceTicks)`, a record in `simulator-agent-api`: the side `BUY` or `SELL`, the quantity above 0, the price at least a tick. `MarketConnector` gains three methods, each a default that throws `UnsupportedOperationException` as `requestQuoteList` does, so the test connectors that send none need not change:
+  - `ClOrdId counterQuote(QuoteCounter)`;
+  - `ClOrdId acceptCounter(QuoteId ownQuote, String instrument, long priceTicks)`;
+  - `void declineCounter(QuoteId ownQuote, String instrument)`.
+  `ArtioMarketConnector`, the report's `RecordingConnector` (which tells the tape, F-010) and `FakeConnector` override them, and so does every connector that forwards to another: `ScaleHarness.CountingConnector` (through which `ScaleMeasurementTest` runs a bundle), `ClOrdIdsNeverRepeatTest.RecordingConnector` and `RfqTwoWaySmokeTest.Accepting`, each passing the three on, so that an agent behind them counters as it would behind the connector alone. `DealerQuote` gains `@Nullable String counter`, last, with a constructor without it kept, and `answering(String counterId)`, a copy naming the counter.
+- **Out.** `FixOutboundMessage.QuoteResponse` gains `priceTicks` (`RfqEvent.NO_PRICE` for none). `populateQuoteResponse` takes the `PriceGrid` and writes `Price` (44) when there is one; it asks the grid for the instrument's tick only then, so a counter or a dealer's accept for an instrument without a tick throws `UnpricedException` before anything is sent, and `acceptQuote` and `passQuote`, which carry no price, are unchanged for one.
+  - `counterQuote` sends `QuoteResponse(id, quote, 2, instrument, side, quantity, price)`.
+  - `acceptCounter` sends `(id, ownQuote, 1, instrument, null, 0, price)`; with no side, no `Side` or `OrderQty` is written, as for a pass.
+  - `declineCounter` sends `(id, ownQuote, 6, instrument, null, 0, NO_PRICE)`, the same message as `passQuote`'s: FIX 4.4 has one pass, and which quote it names (one shown, or one's own) says what it passes on.
+  - `FixOutboundMessage.Quote` gains `@Nullable String counter`. `populateQuote` writes `QuoteType` 3 and `QuoteRespID` (693) with it, and 1 without it, as before.
+  - Each id is from `ClOrdIdSource` (R-19), and each is sent by `sendOrderEntry` under the lock rule, as every RFQ message is.
+- **In.**
+  - `toQuoteResponse` reads `Side` (54, as `Side.fromWire`, kept only when `BUY` or `SELL`), `OrderQty` (38, through `FixDecimals.wholeNumber`, caught and taken as absent) and `QuoteRespID` (693). `QuoteResponseEvent` gains `@Nullable Side side`, `long quantity` and `@Nullable String responseId`, with the constructor without them kept.
+  - `toQuote` reads 693 into `QuoteEvent.counter`. `toQuoteStatus` reads 693 into `QuoteStatusEvent.responseId`. Each event's constructor without the field is kept.
+  - On the `Quote` and the `QuoteStatusReport`, the `QUOTE_TYPE_TRADEABLE` check becomes `isTradeable(type)`: absent, 1 or 3. An invitation's `QuoteType` (35=R) asks for a kind of quote, and 3 there has no FIX meaning; it stays absent or 1.
+  - Each new read is guarded by the decoder's `has…()`, and each optional string by its length, so a field left over from an earlier message (Artio reuses decoders after `reset`) is never read.
+- **Why the dealer's accept carries the price and no side.** The market project's contract reads the accept's `Price` as optional and checks it against the counter, and reads no `Side` or `OrderQty` (the counter gives them). FIX 4.4's `QuoteResponse` makes both optional. Writing the price makes the accept say what it accepts, which a venue that checks it can refuse cleanly. Leaving out the side avoids a dealer's `Side` that a venue could read as its own side rather than the requester's.
+
 **Execution reports.** `toEvent` reads `OrdType` (40) when present, and sets `previouslyQuoted` when it is `D`; a market that leaves `OrdType` off is still followed, as the agents know their own RFQ ids (F-005 R-15). `ExecutionReportEvent` gains the field, last; its constructor without it, kept for the many places that make an order's report, sets it false. The fill tally, the market tape and the integration tests' ledger, which already see every execution report, therefore count RFQ trades with no change: a requester's fill is a buy or a sell like any other, and so is the dealer's.
 
 **Status after a reconnect** (Built, T-0131; R-24, R-25).

@@ -112,6 +112,11 @@ public final class RfqTape {
     private final Map<String, ClientList> lists = new HashMap<>();
     private final Map<String, Request> byQuote = new HashMap<>();
     private final Map<String, Request> byAcceptance = new HashMap<>();
+    /**
+     * Each client's counter, by client and the counter's id (T-0121): its fill is the request's trade, as an
+     * acceptance's is; its refusal ends nothing, as the client then chooses again.
+     */
+    private final Map<String, Request> byCounter = new HashMap<>();
     /** Each client's open request in each instrument, by client and instrument. */
     private final Map<String, Request> openIn = new HashMap<>();
     private final ArrayDeque<Request> ending = new ArrayDeque<>();
@@ -338,8 +343,15 @@ public final class RfqTape {
             case BusinessRejectEvent b -> businessReject(target, b, value);
             case ExecutionReportEvent e -> {
                 final Request r = byAcceptance.get(key(target, e.clOrdId().value()));
-                final ClientList list = r == null ? lists.get(key(target, e.clOrdId().value())) : null;
-                if (r != null) {
+                final Request countered = r == null ? byCounter.get(key(target, e.clOrdId().value())) : null;
+                final ClientList list = r == null && countered == null ? lists.get(key(target, e.clOrdId().value()))
+                        : null;
+                if (countered != null) {
+                    // A fill at the client's counter is its request's trade; a refusal of it ends nothing (T-0121).
+                    if (e.execType() != ExecType.REJECTED) {
+                        acceptance(countered, e, value);
+                    }
+                } else if (r != null) {
                     acceptance(r, e, value);
                 } else if (list != null) {
                     // Under the list's id (a market that executes the best quote itself): the line of its instrument.
@@ -446,6 +458,10 @@ public final class RfqTape {
             end(r, Outcome.REFUSED, b.deliveredAt());
             return;
         }
+        if (byCounter.containsKey(key(target, ref))) {
+            // A counter refused (a venue without counters): the client chooses again, and the request goes on.
+            return;
+        }
         final Request accepted = byAcceptance.get(key(target, ref));
         if (accepted != null) {
             count(accepted.list == null ? Count.ACCEPTANCES_REFUSED : Count.LIST_ACCEPTANCES_REFUSED,
@@ -484,6 +500,7 @@ public final class RfqTape {
             return;
         }
         count(Count.RFQ_VOLUME, r.instrument, e.lastQty());
+        improvement(r, e, value);
         final Side side = r.side;
         if (r.twoWay) {
             // On the side the client's fill reports, which is what moved its position (T-0124).
@@ -492,6 +509,29 @@ public final class RfqTape {
             edge(line ? Sum.LIST_TRADED_EDGE : Sum.TRADED_EDGE, r.instrument, side, e.lastPriceTicks(), value);
         }
         end(r, Outcome.TRADED, e.deliveredAt());
+    }
+
+    /**
+     * A fill at the client's counter, or on a re-quote answering it, adds
+     * its improvement over the countered quote, on the side the fill
+     * reports, in bp of the value, in the client's favour (T-0121).
+     */
+    private void improvement(final Request r, final ExecutionReportEvent e, final double value) {
+        final long[] before = r.countered;
+        if (before == null || r.instrument < 0 || !(value > 0.0)) {
+            return;
+        }
+        final boolean atCounter = e.clOrdId().value().equals(r.counter);
+        if (!atCounter && !r.acceptedRequote) {
+            return;
+        }
+        final boolean buying = e.side() == Side.BUY;
+        final long quoted = buying ? before[1] : before[0];
+        if (quoted == RfqEvent.NO_PRICE) {
+            return;
+        }
+        final double bps = (buying ? quoted - e.lastPriceTicks() : e.lastPriceTicks() - quoted) / value * BASIS_POINTS;
+        add(atCounter ? Sum.COUNTER_IMPROVEMENT : Sum.REQUOTE_IMPROVEMENT, r.instrument, bps);
     }
 
     private static boolean isFill(final ExecutionReportEvent e) {
@@ -518,6 +558,7 @@ public final class RfqTape {
         final String key = key(r.agent, q.quote().value());
         byQuote.put(key, r);
         r.keys.add(key);
+        noteShown(r, q, key);
         final boolean line = r.list != null;
         count(line ? Count.LIST_QUOTES_SHOWN : Count.QUOTES_SHOWN, r.instrument, 1L);
         edge(line ? Sum.LIST_QUOTED_EDGE : Sum.QUOTED_EDGE, r.instrument, side, price, value);
@@ -537,10 +578,20 @@ public final class RfqTape {
         final String key = key(r.agent, q.quote().value());
         byQuote.put(key, r);
         r.keys.add(key);
+        noteShown(r, q, key);
         count(Count.QUOTES_SHOWN, r.instrument, 1L);
         count(Count.TWO_WAY_QUOTES_SHOWN, r.instrument, 1L);
         if (r.instrument >= 0 && value > 0.0) {
             add(Sum.TWO_WAY_WIDTH, r.instrument, (q.offerPriceTicks() - q.bidPriceTicks()) / value * BASIS_POINTS);
+        }
+    }
+
+    /** A quote shown's prices, and whether it is a re-quote answering the client's counter (T-0121). */
+    private static void noteShown(final Request r, final QuoteEvent q, final String key) {
+        r.prices.put(key, new long[] {q.bidPriceTicks(), q.offerPriceTicks()});
+        final String counter = r.counter;
+        if (counter != null && counter.equals(q.counter())) {
+            r.requotes.add(key);
         }
     }
 
@@ -693,6 +744,7 @@ public final class RfqTape {
                 return;
             }
             count(r.list == null ? Count.ACCEPTED : Count.LIST_ACCEPTED, r.instrument, 1L);
+            r.acceptedRequote = r.requotes.contains(key(client, quote.value()));
             final String key = key(client, acceptance.value());
             byAcceptance.put(key, r);
             r.keys.add(key);
@@ -713,6 +765,45 @@ public final class RfqTape {
         }
     }
 
+    /**
+     * A client countered a quote shown under this id (T-0121): counted for
+     * the request's security, and the id claimed for the request, under
+     * which the fill comes if the dealer accepts. A refusal of it, by
+     * business reject or execution report, ends nothing.
+     */
+    void countered(final AgentId client, final QuoteId quote, final ClOrdId counter, final long at) {
+        synchronized (lock) {
+            advance(at);
+            final String quoteKey = key(client, quote.value());
+            final Request r = byQuote.get(quoteKey);
+            if (r == null) {
+                sweep();
+                return;
+            }
+            count(Count.COUNTERS_SENT, r.instrument, 1L);
+            r.counter = counter.value();
+            r.countered = r.prices.get(quoteKey);
+            final String key = key(client, counter.value());
+            byCounter.put(key, r);
+            r.keys.add(key);
+            replayHeld(client, counter.value());
+            sweep();
+        }
+    }
+
+    /** A dealer accepted ({@code accepted}) or declined a counter on its quote in this instrument (T-0121). */
+    void counterAnswered(final AgentId dealer, final String instrument, final boolean accepted, final long at) {
+        synchronized (lock) {
+            final Integer i = index.get(instrument);
+            if (roles.get(dealer) != Role.DEALER || i == null) {
+                return;
+            }
+            advance(at);
+            count(accepted ? Count.COUNTERS_ACCEPTED : Count.COUNTERS_DECLINED, i, 1L);
+            sweep();
+        }
+    }
+
     /** A dealer quoted, or revised its quote, under this id. */
     void quoted(final AgentId dealer, final DealerQuote quote, final QuoteId id, final long at) {
         synchronized (lock) {
@@ -727,6 +818,10 @@ public final class RfqTape {
             if (invitation == null) {
                 invitation = new Invitation(at, null);
                 invitations.put(key, invitation);
+            }
+            if (quote.counter() != null) {
+                // A re-quote answering a counter (T-0121): a revision, and the dealer's answer.
+                count(Count.COUNTERS_REQUOTED, i, 1L);
             }
             if (invitation.quoted) {
                 count(Count.REVISIONS, i, 1L);
@@ -1258,6 +1353,7 @@ public final class RfqTape {
         for (final String key : r.keys) {
             byQuote.remove(key, r);
             byAcceptance.remove(key, r);
+            byCounter.remove(key, r);
         }
         openIn.remove(key(r.agent, Integer.toString(i)), r);
         settled.put(r.key, now);
@@ -1397,11 +1493,13 @@ public final class RfqTape {
         LIST_LINES_SENT, LIST_LINES_REFUSED, LIST_LINES_QUOTED, LIST_LINES_TRADED, LIST_LINES_PASSED,
         LIST_LINES_EXPIRED, LIST_LINES_FORGOTTEN, LIST_QUOTES_SHOWN, LIST_DRAWN_QUOTES, LIST_ACCEPTED,
         LIST_ACCEPTANCES_REFUSED, DEALER_LIST_LINES,
-        TWO_WAY_SENT, TWO_WAY_REFUSED, TWO_WAY_QUOTED, TWO_WAY_TRADED, TWO_WAY_QUOTES_SHOWN, TWO_WAY_DEALER_QUOTED
+        TWO_WAY_SENT, TWO_WAY_REFUSED, TWO_WAY_QUOTED, TWO_WAY_TRADED, TWO_WAY_QUOTES_SHOWN, TWO_WAY_DEALER_QUOTED,
+        COUNTERS_SENT, COUNTERS_ACCEPTED, COUNTERS_REQUOTED, COUNTERS_DECLINED
     }
 
     private enum Sum {
-        QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE, TWO_WAY_WIDTH, TWO_WAY_TRADED_EDGE
+        QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE, TWO_WAY_WIDTH, TWO_WAY_TRADED_EDGE,
+        COUNTER_IMPROVEMENT, REQUOTE_IMPROVEMENT
     }
 
     /** One client's request. */
@@ -1431,6 +1529,16 @@ public final class RfqTape {
         private @Nullable ClientList list;
         /** Settled. */
         private boolean done;
+        /** Each quote shown's bid and offer, by its key, for a counter's improvement (T-0121). */
+        private final Map<String, long[]> prices = new HashMap<>(4);
+        /** The client's counter's id, once it countered (T-0121). */
+        private @Nullable String counter;
+        /** The bid and offer of the quote it countered. */
+        private long @Nullable [] countered;
+        /** The keys of the quotes shown that answer its counter. */
+        private final Set<String> requotes = new HashSet<>(2);
+        /** Whether its acceptance named a re-quote. */
+        private boolean acceptedRequote;
 
         Request(final AgentId agentArg, final String keyArg, final long seenAtArg) {
             this.agent = agentArg;
@@ -1594,7 +1702,10 @@ public final class RfqTape {
                     new RfqLine.TwoWay(c(Count.TWO_WAY_SENT, i), c(Count.TWO_WAY_REFUSED, i),
                             c(Count.TWO_WAY_QUOTED, i), c(Count.TWO_WAY_TRADED, i), c(Count.TWO_WAY_QUOTES_SHOWN, i),
                             c(Count.TWO_WAY_DEALER_QUOTED, i), mean(Sum.TWO_WAY_WIDTH, i),
-                            mean(Sum.TWO_WAY_TRADED_EDGE, i)));
+                            mean(Sum.TWO_WAY_TRADED_EDGE, i)),
+                    new RfqLine.Counters(c(Count.COUNTERS_SENT, i), c(Count.COUNTERS_ACCEPTED, i),
+                            c(Count.COUNTERS_REQUOTED, i), c(Count.COUNTERS_DECLINED, i),
+                            mean(Sum.COUNTER_IMPROVEMENT, i), mean(Sum.REQUOTE_IMPROVEMENT, i)));
         }
 
         /** The count's figures, by instrument; every count has them from the start. */

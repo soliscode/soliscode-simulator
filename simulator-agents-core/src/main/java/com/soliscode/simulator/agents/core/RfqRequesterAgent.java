@@ -100,6 +100,22 @@ public class RfqRequesterAgent extends TradingAgent {
     /** Whether the instrument's open request was asked two-way. */
     private final boolean[] askedTwoWay;
 
+    // Counters (T-0121, F-005 R-22).
+    private final Counters counters;
+    /** Each instrument's chance a single request's best quote within the margin is countered. */
+    private final double[] counterChance;
+    /** The same, for a list's line, at its line size. */
+    private final double[] lineCounterChance;
+    /** The instrument's request's counter while it is unanswered: its id, the request's fill if accepted. */
+    private final @Nullable ClOrdId[] counter;
+    /** The quote the counter names. */
+    private final @Nullable QuoteId[] countered;
+    /** Whether the request has countered: it counters at most once. */
+    private final boolean[] counterUsed;
+    /** When the countered quote was reported removed or expired, while no re-quote has come; NONE otherwise. */
+    private final long[] counterGoneAt;
+    private final Object2IntHashMap<String> byCounter = new Object2IntHashMap<>(MISSING);
+
     // One request per instrument, at most.
     private final @Nullable QuoteReqId[] request;
     private final Side[] side;
@@ -149,6 +165,13 @@ public class RfqRequesterAgent extends TradingAgent {
     private long listDealersNamed;
     private long twoWaySent;
     private long twoWayTraded;
+    private long countersSent;
+    private long listCountersSent;
+    private long countersAccepted;
+    private long countersRequoted;
+    private long countersDeclined;
+    private long countersRefused;
+    private long requotesTraded;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -215,7 +238,28 @@ public class RfqRequesterAgent extends TradingAgent {
                              final Panel panelArg,
                              final TwoWay twoWayArg,
                              final Map<String, Parameters> parametersByInstrument) {
+        this(idArg, connectorArg, instrumentsArg, rngArg, timingArg, listsArg, panelArg, twoWayArg, Counters.NONE,
+                parametersByInstrument);
+    }
+
+    /**
+     * A requester that sometimes counters a quote (T-0121, F-005 R-22).
+     *
+     * @param countersArg how often it counters; {@link Counters#NONE} for never. With a share, every instrument's
+     *                    {@code bidOfferBps} and {@code counterMarginTicks} must be above 0
+     */
+    public RfqRequesterAgent(final AgentId idArg,
+                             final MarketConnector connectorArg,
+                             final List<String> instrumentsArg,
+                             final Random rngArg,
+                             final Timing timingArg,
+                             final Lists listsArg,
+                             final Panel panelArg,
+                             final TwoWay twoWayArg,
+                             final Counters countersArg,
+                             final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg);
+        this.counters = Objects.requireNonNull(countersArg, "counters");
         this.panel = Objects.requireNonNull(panelArg, "panel");
         this.twoWay = Objects.requireNonNull(twoWayArg, "twoWay");
         this.rng = Objects.requireNonNull(rngArg, "rng");
@@ -269,6 +313,22 @@ public class RfqRequesterAgent extends TradingAgent {
                         + instrumentsArg.get(i));
             }
             twoWayChance[i] = twoWay.chance(parameters[i].orderSize(), parameters[i].bidOfferBps());
+        }
+        this.counterChance = new double[n];
+        this.lineCounterChance = new double[n];
+        this.counter = new ClOrdId[n];
+        this.countered = new QuoteId[n];
+        this.counterUsed = new boolean[n];
+        this.counterGoneAt = new long[n];
+        for (int i = 0; i < n; i++) {
+            counterGoneAt[i] = NONE;
+            if (counters.share() > 0.0 && !(parameters[i].bidOfferBps() > 0.0
+                    && parameters[i].counterMarginTicks() > 0.0)) {
+                throw new IllegalArgumentException("countering needs a bid-offer and a margin above 0 for "
+                        + instrumentsArg.get(i));
+            }
+            counterChance[i] = counters.chance(parameters[i].orderSize(), parameters[i].bidOfferBps());
+            lineCounterChance[i] = counters.chance(parameters[i].listOrderSize(), parameters[i].bidOfferBps());
         }
     }
 
@@ -424,6 +484,46 @@ public class RfqRequesterAgent extends TradingAgent {
         return twoWayTraded;
     }
 
+    /** Counters sent (T-0121, F-005 R-22), on single requests and lines. */
+    public final long countersSent() {
+        return countersSent;
+    }
+
+    /** Counters sent on lines, among {@link #countersSent()}. */
+    public final long listCountersSent() {
+        return listCountersSent;
+    }
+
+    /** Counters the dealer accepted: filled at the counter's price. */
+    public final long countersAccepted() {
+        return countersAccepted;
+    }
+
+    /** Counters the dealer answered with a new quote. */
+    public final long countersRequoted() {
+        return countersRequoted;
+    }
+
+    /** Counters ended with the quote standing: declined, or the dealer's window passed. */
+    public final long countersDeclined() {
+        return countersDeclined;
+    }
+
+    /** Counters refused by the market, or whose quote went without a re-quote. */
+    public final long countersRefused() {
+        return countersRefused;
+    }
+
+    /** Re-quotes it traded. */
+    public final long requotesTraded() {
+        return requotesTraded;
+    }
+
+    /** The chance a single request's best quote within the margin is countered (T-0121). */
+    public final double counterChance(final int instrument) {
+        return counterChance[instrument];
+    }
+
     /** The chance a single request in the instrument is two-way (T-0124, F-005 R-21). */
     public final double twoWayChance(final int instrument) {
         return twoWayChance[instrument];
@@ -457,6 +557,12 @@ public class RfqRequesterAgent extends TradingAgent {
     public List<ClOrdId> rfqAnswersDue() {
         final List<ClOrdId> due = new ArrayList<>();
         for (final ClOrdId id : acceptance) {
+            if (id != null) {
+                due.add(id);
+            }
+        }
+        // A counter is owed its answer, as an acceptance is (T-0121, F-005 R-22).
+        for (final ClOrdId id : counter) {
             if (id != null) {
                 due.add(id);
             }
@@ -553,6 +659,14 @@ public class RfqRequesterAgent extends TradingAgent {
     protected void onRfqFill(final int instrument, final Side fillSide, final long quantity, final long priceTicks,
                              final ClOrdId clOrdId) {
         int i = byAcceptance.getValue(clOrdId.value());
+        final int byItsCounter = i == MISSING ? byCounter.getValue(clOrdId.value()) : MISSING;
+        if (byItsCounter != MISSING) {
+            // The dealer accepted its counter: traded at the counter's price (T-0121, F-005 R-22).
+            countersAccepted++;
+            i = byItsCounter;
+        } else if (i != MISSING && acceptedRequote(i)) {
+            requotesTraded++;
+        }
         if (i == MISSING) {
             // A venue that executes the best quote itself fills under the request's id, a list's in the line's
             // instrument.
@@ -580,6 +694,11 @@ public class RfqRequesterAgent extends TradingAgent {
         }
         final int i = byAcceptance.getValue(e.clOrdId().value());
         if (i == MISSING) {
+            final int byItsCounter = byCounter.getValue(e.clOrdId().value());
+            if (byItsCounter != MISSING) {
+                // A venue that refuses a counter as it refuses an acceptance (T-0121, F-005 R-22).
+                counterRefused(byItsCounter, e.text());
+            }
             return;
         }
         if (inList[i]) {
@@ -608,6 +727,11 @@ public class RfqRequesterAgent extends TradingAgent {
             LOG.debug("Agent {}: status request {} refused by the market ({}): {}", id(), ref, e.reason(),
                     e.text());
             refusedAsk(r, r.instrumentAskedUnder(ref));
+            return;
+        }
+        final int byItsCounter = byCounter.getValue(ref);
+        if (byItsCounter != MISSING) {
+            counterRefused(byItsCounter, e.text());
             return;
         }
         // A request's id names every line it holds; an acceptance's, its one line.
@@ -676,8 +800,8 @@ public class RfqRequesterAgent extends TradingAgent {
         recovery = null;
         super.onStop(ctx);
         for (int i = 0; i < instrumentCount(); i++) {
-            // An acceptance in flight is left to its answer, which the run waits for.
-            if (request[i] != null && acceptance[i] == null) {
+            // An acceptance or a counter in flight is left to its answer, which the run waits for.
+            if (request[i] != null && acceptance[i] == null && counter[i] == null) {
                 final QuoteId quote = quoteToPass(i);
                 if (quote != null && passQuote(quote, i)) {
                     countPassed(i);
@@ -997,12 +1121,23 @@ public class RfqRequesterAgent extends TradingAgent {
 
     private void onQuote(final QuoteEvent q) {
         final int i = slot(q.request(), q.instrument());
-        if (i == MISSING || !q.tradeable()) {
+        if (i == MISSING) {
             return;
         }
+        // A re-quote answering its counter (T-0121, F-005 R-22): the counter is answered, usable quote or not.
+        final ClOrdId mine = counter[i];
+        final boolean requote = mine != null && mine.value().equals(q.counter());
+        if (requote) {
+            countersRequoted++;
+            clearCounter(i);
+        }
         final long price = q.priceFor(side[i]);
-        if (price == RfqEvent.NO_PRICE || (askedTwoWay[i] && !bothSides(q.bidPriceTicks(), q.offerPriceTicks()))) {
+        if (!q.tradeable() || price == RfqEvent.NO_PRICE
+                || (askedTwoWay[i] && !bothSides(q.bidPriceTicks(), q.offerPriceTicks()))) {
             // A request for market asks for both sides: a one-sided answer to it is ignored (T-0124, F-005 R-21).
+            if (requote) {
+                choose(i);
+            }
             return;
         }
         final List<Shown> quotes = shown.get(i);
@@ -1014,14 +1149,21 @@ public class RfqRequesterAgent extends TradingAgent {
             }
         }
         final String dealer = q.dealer();
-        quotes.add(new Shown(q.quote(), price, dealer == null ? MISSING : byParty.getValue(dealer)));
+        final Shown added = new Shown(q.quote(), price, dealer == null ? MISSING : byParty.getValue(dealer));
+        added.requote = requote;
+        quotes.add(added);
         if (inList[i]) {
             listQuotesShown++;
         } else {
             quotesShown++;
         }
         byQuote.put(q.quote().value(), i);
-        if (chooseAt[i] == NONE && acceptance[i] == null) {
+        if (requote) {
+            // It chooses at once among what is live, the re-quote with them.
+            choose(i);
+            return;
+        }
+        if (chooseAt[i] == NONE && acceptance[i] == null && counter[i] == null) {
             // Its wait had passed with nothing to choose from: gather what comes with this one, then choose.
             chooseAt[i] = kernel().currentTime() + timing.quoteGatherNanos();
             kernel().scheduleWakeup(timing.quoteGatherNanos(), CHOOSE_TAG);
@@ -1030,6 +1172,9 @@ public class RfqRequesterAgent extends TradingAgent {
 
     private void onQuoteStatus(final QuoteStatusEvent s) {
         final QuoteId quote = s.quote();
+        if (counterStatus(s)) {
+            return;
+        }
         final int byItsQuote = quote == null ? MISSING : byQuote.getValue(quote.value());
         if (byItsQuote != MISSING) {
             // About a quote it was shown: one revised, withdrawn or expired is no longer live.
@@ -1071,6 +1216,52 @@ public class RfqRequesterAgent extends TradingAgent {
         }
     }
 
+    /**
+     * A report about a counter (T-0121, F-005 R-22): 0 ends it, the quote
+     * standing; 5 refuses it; 6 or 7 on its quote waits for a re-quote.
+     * Returns whether nothing else is to be made of the report.
+     */
+    private boolean counterStatus(final QuoteStatusEvent s) {
+        final String responseId = s.responseId();
+        int i = responseId == null ? MISSING : byCounter.getValue(responseId);
+        final QuoteId quote = s.quote();
+        if (i == MISSING && responseId == null && quote != null) {
+            final int byItsQuote = byQuote.getValue(quote.value());
+            i = byItsQuote != MISSING && quote.equals(countered[byItsQuote]) ? byItsQuote : MISSING;
+        }
+        if (i == MISSING || counter[i] == null) {
+            return false;
+        }
+        switch (s.status()) {
+            case ACCEPTED -> {
+                LOG.debug("Agent {}: counter {} ended, the quote standing: {}", id(), counter[i], s.text());
+                countersDeclined++;
+                clearCounter(i);
+                choose(i);
+                return true;
+            }
+            case REJECTED -> {
+                counterRefused(i, s.text());
+                return true;
+            }
+            case REMOVED_FROM_MARKET, EXPIRED -> {
+                if (quote != null && quote.equals(countered[i])) {
+                    // A re-quote comes as this, then the new quote; a withdrawal as this alone.
+                    markNotLive(i, quote);
+                    if (counterGoneAt[i] == NONE) {
+                        counterGoneAt[i] = kernel().currentTime();
+                        kernel().scheduleWakeup(timing.quoteGatherNanos(), CHOOSE_TAG);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
     private void endedByTheMarket(final int i, final QuoteStatusEvent.Status status) {
         switch (status) {
             case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> {
@@ -1085,7 +1276,15 @@ public class RfqRequesterAgent extends TradingAgent {
 
     private void chooseDue(final long now) {
         for (int i = 0; i < instrumentCount(); i++) {
-            if (request[i] != null && acceptance[i] == null && chooseAt[i] != NONE && chooseAt[i] <= now) {
+            if (counter[i] != null && counterGoneAt[i] != NONE && now - counterGoneAt[i] >= timing.quoteGatherNanos()) {
+                // Its countered quote went, and no re-quote has come since: the dealer withdrew it, or it expired.
+                countersRefused++;
+                clearCounter(i);
+                choose(i);
+                continue;
+            }
+            if (request[i] != null && acceptance[i] == null && counter[i] == null && chooseAt[i] != NONE
+                    && chooseAt[i] <= now) {
                 choose(i);
             }
         }
@@ -1106,30 +1305,114 @@ public class RfqRequesterAgent extends TradingAgent {
             return;
         }
         final Shown best = best(i);
-        final double estimate = values.estimate(i);
-        final double cost = parameters[i].maxCostTicks();
-        if (best != null && (side[i] == Side.BUY ? best.price <= estimate + cost : best.price >= estimate - cost)) {
-            final ClOrdId id = acceptQuote(best.quote, i, side[i], size[i]);
-            if (id == null) {
-                // Not sent: chosen for again at the next arrival.
+        if (best != null) {
+            final double past = pastLimit(i, best.price);
+            final double margin = parameters[i].counterMarginTicks();
+            // Within its limit; or, after a re-quote, the re-quote within the reach it countered within (R-22).
+            if (past <= 0.0 || (counterUsed[i] && best.requote && past <= margin)) {
+                accept(i, best);
                 return;
             }
-            if (inList[i]) {
-                listAcceptancesSent++;
-            } else {
-                acceptancesSent++;
+            if (counters.share() > 0.0 && !counterUsed[i] && past <= margin) {
+                final double chance = inList[i] ? lineCounterChance[i] : counterChance[i];
+                // A draw only for a quote within its margin, so that a scenario without counters draws as before.
+                final long price = counterPrice(i, best.price);
+                if (price >= 1L && rng.nextDouble() < chance) {
+                    // Sent, or refused by the connector and chosen for again at the next arrival, as an acceptance.
+                    sendCounter(i, best, price);
+                    return;
+                }
             }
-            acceptance[i] = id;
-            accepted[i] = best.quote;
-            byAcceptance.put(id.value(), i);
-            chooseAt[i] = NONE;
-            return;
         }
         final QuoteId quote = best != null ? best.quote : quotes.get(quotes.size() - 1).quote;
         if (passQuote(quote, i)) {
             countPassed(i);
             end(i);
         }
+    }
+
+    /** Accept a quote: sent, or refused by the connector and chosen for again at the next arrival. */
+    private void accept(final int i, final Shown best) {
+        final ClOrdId id = acceptQuote(best.quote, i, side[i], size[i]);
+        if (id == null) {
+            return;
+        }
+        if (inList[i]) {
+            listAcceptancesSent++;
+        } else {
+            acceptancesSent++;
+        }
+        acceptance[i] = id;
+        accepted[i] = best.quote;
+        byAcceptance.put(id.value(), i);
+        chooseAt[i] = NONE;
+    }
+
+    /** How far, in ticks, a price is past the request's limit: above it buying, below it selling; 0 or less within. */
+    private double pastLimit(final int i, final long price) {
+        final double estimate = values.estimate(i);
+        final double cost = parameters[i].maxCostTicks();
+        return side[i] == Side.BUY ? price - (estimate + cost) : (estimate - cost) - price;
+    }
+
+    /** A counter's price (F-005 R-22), rounded in its own favour, a tick better than the quote; 0 for none. */
+    private long counterPrice(final int i, final long quotePrice) {
+        final boolean buying = side[i] == Side.BUY;
+        final double limit = buying ? values.estimate(i) + parameters[i].maxCostTicks()
+                : values.estimate(i) - parameters[i].maxCostTicks();
+        final double target = limit + counters.fraction() * (quotePrice - limit);
+        final long price = buying ? Math.min((long) Math.floor(target), quotePrice - 1L)
+                : Math.max((long) Math.ceil(target), quotePrice + 1L);
+        return Math.max(0L, price);
+    }
+
+    /** Counter the best quote at {@code price}; a send the connector refuses leaves the request as it was. */
+    private void sendCounter(final int i, final Shown best, final long price) {
+        final ClOrdId id = counterQuote(best.quote, i, side[i], size[i], price);
+        if (id == null) {
+            return;
+        }
+        countersSent++;
+        if (inList[i]) {
+            listCountersSent++;
+        }
+        counter[i] = id;
+        countered[i] = best.quote;
+        counterUsed[i] = true;
+        byCounter.put(id.value(), i);
+        chooseAt[i] = NONE;
+    }
+
+    /** The counter is over, refused or its quote gone; it chooses at once. */
+    private void counterRefused(final int i, final @Nullable String text) {
+        LOG.debug("Agent {}: counter {} refused: {}", id(), counter[i], text);
+        countersRefused++;
+        clearCounter(i);
+        choose(i);
+    }
+
+    private void clearCounter(final int i) {
+        final ClOrdId id = counter[i];
+        if (id != null) {
+            byCounter.removeKey(id.value());
+        }
+        counter[i] = null;
+        countered[i] = null;
+        counterGoneAt[i] = NONE;
+    }
+
+    /** Whether the quote the request's acceptance names was a re-quote. */
+    private boolean acceptedRequote(final int i) {
+        final QuoteId quote = accepted[i];
+        if (quote == null) {
+            return false;
+        }
+        for (final Shown s : shown.get(i)) {
+            if (s.quote.equals(quote)) {
+                return s.requote;
+            }
+        }
+        return false;
     }
 
     /** The best live quote for the request's side, the earliest of equals; null if none is live. */
@@ -1280,7 +1563,7 @@ public class RfqRequesterAgent extends TradingAgent {
 
     /** Once a request is taken up: choose at once if its time has passed and a quote is live, else at its time. */
     private void chooseIfDue(final int i) {
-        if (request[i] == null || acceptance[i] != null || isHeld(i)) {
+        if (request[i] == null || acceptance[i] != null || counter[i] != null || isHeld(i)) {
             return;
         }
         final long now = kernel().currentTime();
@@ -1397,6 +1680,8 @@ public class RfqRequesterAgent extends TradingAgent {
         }
         shown.get(i).clear();
         clearAcceptance(i);
+        clearCounter(i);
+        counterUsed[i] = false;
         request[i] = null;
         chooseAt[i] = NONE;
         inList[i] = false;
@@ -1422,6 +1707,8 @@ public class RfqRequesterAgent extends TradingAgent {
         /** Its dealer's index in the panel; {@link #MISSING} for none named, or one outside the panel. */
         private final int dealer;
         private boolean live = true;
+        /** A re-quote answering its counter (T-0121). */
+        private boolean requote;
 
         private Shown(final QuoteId quoteArg, final long priceArg, final int dealerArg) {
             this.quote = quoteArg;
@@ -1522,9 +1809,20 @@ public class RfqRequesterAgent extends TradingAgent {
      * @param dealersMax   most dealers a request asks, at least {@code dealersMin}
      * @param bidOfferBps  the instrument's typical bid-offer to a client, in bp of its price, which its chance of
      *                     asking two-way rises with (T-0124, F-005 R-21); 0 or more, and above 0 for two-way
+     * @param counterMarginTicks how far past its limit a best quote may be for it to counter (T-0121, F-005 R-22);
+     *                     0 or more, and above 0 for counters
      */
     public record Parameters(ValueModel value, long orderSize, long maxPosition, double maxCostTicks,
-                             long listOrderSize, int dealersMin, int dealersMax, double bidOfferBps) {
+                             long listOrderSize, int dealersMin, int dealersMax, double bidOfferBps,
+                             double counterMarginTicks) {
+
+        /** Settings without counters' margin (T-0124's fields). */
+        public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
+                          final double maxCostTicksArg, final long listOrderSizeArg, final int dealersMinArg,
+                          final int dealersMaxArg, final double bidOfferBpsArg) {
+            this(valueArg, orderSizeArg, maxPositionArg, maxCostTicksArg, listOrderSizeArg, dealersMinArg,
+                    dealersMaxArg, bidOfferBpsArg, 0.0);
+        }
 
         /** Settings without two-way's bid-offer (T-0122's fields). */
         public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
@@ -1551,6 +1849,10 @@ public class RfqRequesterAgent extends TradingAgent {
             }
             if (!(bidOfferBps >= 0.0) || Double.isInfinite(bidOfferBps)) {
                 throw new IllegalArgumentException("bidOfferBps must be zero or positive, was: " + bidOfferBps);
+            }
+            if (!(counterMarginTicks >= 0.0) || Double.isInfinite(counterMarginTicks)) {
+                throw new IllegalArgumentException("counterMarginTicks must be zero or positive, was: "
+                        + counterMarginTicks);
             }
         }
 
@@ -1603,6 +1905,53 @@ public class RfqRequesterAgent extends TradingAgent {
         }
 
         /** The chance a request of {@code size} in an instrument of {@code bidOfferBps} is two-way. */
+        public double chance(final long size, final double bidOfferBps) {
+            if (share <= 0.0) {
+                return 0.0;
+            }
+            final double p = share * Math.pow((double) size / referenceSize, sizePower)
+                    * Math.pow(bidOfferBps / referenceBidOfferBps, bidOfferPower);
+            return Math.min(1.0, p);
+        }
+    }
+
+    /**
+     * How often it counters, and where (T-0121, F-005 R-22): the chance has
+     * {@link TwoWay#chance}'s form, the size the request's or the line's.
+     *
+     * @param share                the chance at the reference size and bid-offer, 0 to 1; 0 counters none
+     * @param referenceSize        the size {@code share} is for; positive
+     * @param referenceBidOfferBps the bid-offer, bp of price, {@code share} is for; positive
+     * @param sizePower            how steeply the chance rises with size, 0 to {@link TwoWay#MOST_POWER}
+     * @param bidOfferPower        how steeply it rises with the bid-offer, 0 to {@link TwoWay#MOST_POWER}
+     * @param fraction             where the counter's price lies, from its limit (0) towards the quote; below 1
+     */
+    public record Counters(double share, long referenceSize, double referenceBidOfferBps, double sizePower,
+                           double bidOfferPower, double fraction) {
+
+        /** {@code counter_fraction} when none is given: halfway. */
+        public static final double DEFAULT_FRACTION = 0.5;
+        /** No counter. */
+        public static final Counters NONE = new Counters(0.0, 1L, 1.0, 1.0, 1.0, DEFAULT_FRACTION);
+
+        public Counters {
+            if (!(share >= 0.0 && share <= 1.0)) {
+                throw new IllegalArgumentException("share must be from 0 to 1, was: " + share);
+            }
+            if (referenceSize <= 0L || !(referenceBidOfferBps > 0.0) || Double.isInfinite(referenceBidOfferBps)) {
+                throw new IllegalArgumentException("the reference size and bid-offer must be positive");
+            }
+            if (!(sizePower >= 0.0 && sizePower <= TwoWay.MOST_POWER && bidOfferPower >= 0.0
+                    && bidOfferPower <= TwoWay.MOST_POWER)) {
+                throw new IllegalArgumentException("the powers must be from 0 to " + TwoWay.MOST_POWER + ", were: "
+                        + sizePower + " and " + bidOfferPower);
+            }
+            if (!(fraction >= 0.0 && fraction < 1.0)) {
+                throw new IllegalArgumentException("fraction must be from 0, below 1, was: " + fraction);
+            }
+        }
+
+        /** The chance a best quote within the margin, on a request of {@code size} at that bid-offer, is countered. */
         public double chance(final long size, final double bidOfferBps) {
             if (share <= 0.0) {
                 return 0.0;

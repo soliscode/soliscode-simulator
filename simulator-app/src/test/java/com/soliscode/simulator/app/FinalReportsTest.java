@@ -13,6 +13,7 @@ import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.OrderCancelRejectEvent;
+import com.soliscode.simulator.agent.api.QuoteEvent;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
@@ -99,6 +100,31 @@ final class FinalReportsTest {
         assertThat(finals.isAnswered(id("A3"))).as("a message refused").isTrue();
         assertThat(finals.isAnswered(id("R1"))).as("a status of a request names no message owed").isFalse();
         assertThat(finals.isAnswered(id("Q3"))).as("an acknowledgement: a withdrawal may still be due").isFalse();
+    }
+
+    /** T-0121, F-005 R-22: what answers a counter at stop, beside a fill or a business reject under its id. */
+    @Test
+    void shouldTakeTheAnswerToACounter() {
+        finals.arm();
+        finals.enqueue(AGENT, new QuoteStatusEvent(0L, new QuoteReqId("R2"), new QuoteId("Q4"), "AAPL",
+                QuoteStatusEvent.Status.ACCEPTED, 0, "Counter declined: the quote stands", null,
+                RfqEvent.NO_PRICE, 0L, RfqEvent.NO_PRICE, 0L, true, null, "K1"));
+        finals.enqueue(AGENT, new QuoteStatusEvent(0L, null, new QuoteId("R3"), "AAPL",
+                QuoteStatusEvent.Status.REJECTED, 5, null, null, RfqEvent.NO_PRICE, 0L, RfqEvent.NO_PRICE, 0L, true,
+                null, "K2"));
+        finals.enqueue(AGENT, new QuoteEvent(0L, new QuoteReqId("R4"), new QuoteId("Q5"), "AAPL", RfqEvent.NO_PRICE,
+                0L, 100L, 10L, true, null, null, "K3"));
+        finals.enqueue(AGENT, new QuoteEvent(0L, new QuoteReqId("R4"), new QuoteId("Q6"), "AAPL", RfqEvent.NO_PRICE,
+                0L, 100L, 10L, true, null, null));
+        finals.enqueue(AGENT, new QuoteStatusEvent(0L, new QuoteReqId("R5"), new QuoteId("Q7"), "AAPL",
+                QuoteStatusEvent.Status.ACCEPTED, 0, null));
+
+        assertThat(finals.isAnswered(id("K1"))).as("a decline, by its QuoteRespID, at status 0").isTrue();
+        assertThat(finals.isAnswered(id("Q4"))).as("the countered quote is not ended by it").isFalse();
+        assertThat(finals.isAnswered(id("K2"))).as("a counter refused").isTrue();
+        assertThat(finals.isAnswered(id("K3"))).as("a re-quote naming the counter").isTrue();
+        assertThat(finals.isAnswered(id("Q6"))).as("a quote that answers no counter").isFalse();
+        assertThat(finals.isAnswered(id("Q7"))).as("a 0 naming no counter").isFalse();
     }
 
     private static ClOrdId id(final String value) {

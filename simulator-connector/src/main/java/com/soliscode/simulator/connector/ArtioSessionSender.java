@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.Lock;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -75,6 +76,8 @@ public final class ArtioSessionSender implements SessionSender {
     private static final Logger LOG = LoggerFactory.getLogger(ArtioSessionSender.class);
     /** FIX {@code QuoteType} 1, Tradeable. */
     private static final int QUOTE_TYPE_TRADEABLE = 1;
+    /** FIX {@code QuoteType} 3, Counter: a re-quote answering a counter (T-0121). */
+    private static final int QUOTE_TYPE_COUNTER = 3;
     /** FIX {@code QuoteCancelType} 1, Cancel for Symbol: the quote named. */
     private static final int QUOTE_CANCEL_FOR_SYMBOL = 1;
     /** FIX {@code QuoteRequestRejectReason} 10, Pass. */
@@ -204,7 +207,7 @@ public final class ArtioSessionSender implements SessionSender {
                 yield quoteRequestEncoder;
             }
             case FixOutboundMessage.QuoteResponse r -> {
-                populateQuoteResponse(quoteResponseEncoder, r, nowFixTimestamp());
+                populateQuoteResponse(quoteResponseEncoder, r, nowFixTimestamp(), prices);
                 yield quoteResponseEncoder;
             }
             case FixOutboundMessage.Quote q -> {
@@ -409,9 +412,22 @@ public final class ArtioSessionSender implements SessionSender {
         }
     }
 
-    /** An acceptance or a pass (T-0087), naming the market's quote; no {@code QuoteReqID}, as FIX 4.4 has none. */
+    /** An acceptance or a pass (T-0087), with no price; as the four-argument form otherwise. */
     static void populateQuoteResponse(final QuoteResponseEncoder encoder, final FixOutboundMessage.QuoteResponse r,
                                       final byte[] transactTime) {
+        populateQuoteResponse(encoder, r, transactTime, PriceGrid.NONE);
+    }
+
+    /**
+     * An acceptance, a pass or a counter (T-0087, T-0121), naming a quote;
+     * no {@code QuoteReqID}, as FIX 4.4 has none. {@code Price} (44) is
+     * written when the answer has one, on the instrument's tick, which the
+     * grid is asked for only then (F-003 R-29).
+     */
+    static void populateQuoteResponse(final QuoteResponseEncoder encoder, final FixOutboundMessage.QuoteResponse r,
+                                      final byte[] transactTime, final PriceGrid prices) {
+        final PriceGrid.@Nullable Tick tick = r.priceTicks() == RfqEvent.NO_PRICE ? null
+                : prices.require(r.instrument());
         encoder.reset();
         encoder.quoteRespID(r.quoteRespId())
                 .quoteID(r.quote().value())
@@ -422,6 +438,9 @@ public final class ArtioSessionSender implements SessionSender {
         if (side != null) {
             encoder.side(side.wireValue());
             encoder.orderQtyData().orderQty(r.quantity(), 0);
+        }
+        if (tick != null) {
+            encoder.price(tick.priceDigits(r.priceTicks()), tick.scale());
         }
     }
 
@@ -436,8 +455,13 @@ public final class ArtioSessionSender implements SessionSender {
         encoder.reset();
         encoder.quoteReqID(q.request().value())
                 .quoteID(q.quote().value())
-                .quoteType(QUOTE_TYPE_TRADEABLE)
+                .quoteType(q.counter() == null ? QUOTE_TYPE_TRADEABLE : QUOTE_TYPE_COUNTER)
                 .transactTime(transactTime);
+        final String counter = q.counter();
+        if (counter != null) {
+            // A re-quote answering a counter names it (T-0121, F-003 R-29).
+            encoder.quoteRespID(counter);
+        }
         encoder.instrument().symbol(q.instrument());
         if (q.bidPriceTicks() != RfqEvent.NO_PRICE) {
             encoder.bidPx(tick.priceDigits(q.bidPriceTicks()), tick.scale()).bidSize(q.quantity(), 0);

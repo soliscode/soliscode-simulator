@@ -39,6 +39,7 @@ import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
+import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
@@ -318,6 +319,21 @@ final class ClOrdIdsNeverRepeatTest {
         @Override
         public QuoteStatusReqId requestQuoteStatus(final String instrument) {
             return connector.requestQuoteStatus(instrument);
+        }
+
+        @Override
+        public ClOrdId counterQuote(final QuoteCounter counter) {
+            return connector.counterQuote(counter);
+        }
+
+        @Override
+        public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
+            return connector.acceptCounter(ownQuote, instrument, priceTicks);
+        }
+
+        @Override
+        public void declineCounter(final QuoteId ownQuote, final String instrument) {
+            connector.declineCounter(ownQuote, instrument);
         }
 
         @Override

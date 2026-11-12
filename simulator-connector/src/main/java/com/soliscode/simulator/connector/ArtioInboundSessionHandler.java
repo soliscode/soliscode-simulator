@@ -97,6 +97,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static final Logger LOG = LoggerFactory.getLogger(ArtioInboundSessionHandler.class);
     /** FIX {@code QuoteType} 1, Tradeable. */
     private static final int QUOTE_TYPE_TRADEABLE = 1;
+    /** FIX {@code QuoteType} 3, Counter: a re-quote answering a counter, tradeable (T-0121). */
+    private static final int QUOTE_TYPE_COUNTER = 3;
     /** FIX {@code PartyRole} 35, Liquidity Provider: the dealer of a quote (T-0122). */
     private static final int PARTY_ROLE_LIQUIDITY_PROVIDER = 35;
     /** FIX {@code OrdType} D, Previously Quoted: an RFQ report (T-0087). */
@@ -349,11 +351,14 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final long offer = d.hasOfferPx() ? priceTicks(d.offerPx(), instrument, "OfferPx (133)") : RfqEvent.NO_PRICE;
         final long bidSize = d.hasBidSize() ? FixDecimals.wholeNumber(d.bidSize(), "BidSize (134)") : 0L;
         final long offerSize = d.hasOfferSize() ? FixDecimals.wholeNumber(d.offerSize(), "OfferSize (135)") : 0L;
-        final boolean tradeable = !d.hasQuoteType() || d.quoteType() == QUOTE_TYPE_TRADEABLE;
+        final boolean tradeable = !d.hasQuoteType() || isTradeable(d.quoteType());
         final @Nullable Instant validUntil = d.hasValidUntilTime()
                 ? timestamp(d.validUntilTime(), d.validUntilTimeLength()) : null;
+        // A re-quote names the requester's counter it answers (T-0121, F-003 R-29).
+        final @Nullable String counter = d.hasQuoteRespID() && d.quoteRespIDLength() > 0
+                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
         return new QuoteEvent(now, request, quote, instrument, bid, bidSize, offer, offerSize, tradeable, validUntil,
-                dealerOf(d));
+                dealerOf(d), counter);
     }
 
     /**
@@ -402,7 +407,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 ? lenientPrice(d.offerPx(), instrument, "OfferPx (133)") : RfqEvent.NO_PRICE;
         final long bidSize = d.hasBidSize() ? lenientSize(d.bidSize(), "BidSize (134)") : 0L;
         final long offerSize = d.hasOfferSize() ? lenientSize(d.offerSize(), "OfferSize (135)") : 0L;
-        final boolean tradeable = !d.hasQuoteType() || d.quoteType() == QUOTE_TYPE_TRADEABLE;
+        final boolean tradeable = !d.hasQuoteType() || isTradeable(d.quoteType());
         @Nullable Instant validUntil = null;
         if (d.hasValidUntilTime()) {
             validUntil = timestamp(d.validUntilTime(), d.validUntilTimeLength());
@@ -410,8 +415,11 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 LOG.warn("QuoteStatusReport: ValidUntilTime (62) cannot be read; taken as absent");
             }
         }
+        // The counter a report is about (T-0121, F-003 R-29).
+        final @Nullable String responseId = d.hasQuoteRespID() && d.quoteRespIDLength() > 0
+                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
         return new QuoteStatusEvent(now, request, quote, instrument, QuoteStatusEvent.Status.fromWire(code), code,
-                text, statusRequest, bid, bidSize, offer, offerSize, tradeable, validUntil);
+                text, statusRequest, bid, bidSize, offer, offerSize, tradeable, validUntil, responseId);
     }
 
     private static QuoteRequestRejectEvent toQuoteRequestReject(final QuoteRequestRejectDecoder d, final long now) {
@@ -445,8 +453,30 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         if (code == MISSING_INT) {
             throw new IllegalArgumentException("QuoteRespType (694) missing");
         }
+        // A counter's side, size and id (T-0121, F-003 R-29), read leniently: each is optional in FIX 4.4.
+        @Nullable Side side = null;
+        if (d.hasSide()) {
+            if (d.side() == Side.BUY.wireValue()) {
+                side = Side.BUY;
+            } else if (d.side() == Side.SELL.wireValue()) {
+                side = Side.SELL;
+            } else {
+                LOG.warn("QuoteResponse: Side (54) {} is not buy or sell; taken as absent", d.side());
+            }
+        }
+        long quantity = 0L;
+        if (d.hasOrderQty()) {
+            quantity = lenientSize(d.orderQty(), "OrderQty (38)");
+        }
+        final @Nullable String responseId = d.quoteRespIDLength() > 0
+                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
         return new QuoteResponseEvent(now, quote, instrument, QuoteResponseEvent.ResponseType.fromWire(code), code,
-                price, text);
+                price, text, side, quantity, responseId);
+    }
+
+    /** {@code QuoteType} 1, Tradeable, or 3, Counter, which FIX 4.4 has as a tradeable counter quote (T-0121). */
+    private static boolean isTradeable(final int quoteType) {
+        return quoteType == QUOTE_TYPE_TRADEABLE || quoteType == QUOTE_TYPE_COUNTER;
     }
 
     private static BusinessRejectEvent toBusinessReject(final BusinessMessageRejectDecoder d, final long now) {
@@ -480,7 +510,10 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         }
     }
 
-    /** A size on a QuoteStatusReport (T-0131): one that cannot be read is absent (0), and logged. */
+    /**
+     * A size on a QuoteStatusReport (T-0131) or a QuoteResponse (T-0121):
+     * one that cannot be read is absent (0), and logged.
+     */
     private static long lenientSize(final DecimalFloat size, final String field) {
         try {
             return FixDecimals.wholeNumber(size, field);

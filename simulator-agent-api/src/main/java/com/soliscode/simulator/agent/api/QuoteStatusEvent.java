@@ -27,6 +27,8 @@ import org.jspecify.annotations.Nullable;
  * @param offerSize       tag 135, or 0
  * @param tradeable       tag 537 absent or 1
  * @param validUntil      tag 62 on the market's clock, or null
+ * @param responseId      tag 693, the {@code QuoteRespID} of the counter the report is about (T-0121, F-003 R-29);
+ *                        null if not sent
  */
 public record QuoteStatusEvent(
         long deliveredAt,
@@ -42,7 +44,8 @@ public record QuoteStatusEvent(
         long offerPriceTicks,
         long offerSize,
         boolean tradeable,
-        @Nullable Instant validUntil
+        @Nullable Instant validUntil,
+        @Nullable String responseId
 ) implements RfqEvent {
 
     /** A report sent unasked, with no prices (T-0087's fields). */
@@ -50,7 +53,19 @@ public record QuoteStatusEvent(
                             final @Nullable QuoteId quoteArg, final @Nullable String instrumentArg,
                             final Status statusArg, final int statusCodeArg, final @Nullable String textArg) {
         this(deliveredAtArg, requestArg, quoteArg, instrumentArg, statusArg, statusCodeArg, textArg, null,
-                NO_PRICE, 0, NO_PRICE, 0, true, null);
+                NO_PRICE, 0, NO_PRICE, 0, true, null, null);
+    }
+
+    /** A report about no counter (T-0131's fields). */
+    public QuoteStatusEvent(final long deliveredAtArg, final @Nullable QuoteReqId requestArg,
+                            final @Nullable QuoteId quoteArg, final @Nullable String instrumentArg,
+                            final Status statusArg, final int statusCodeArg, final @Nullable String textArg,
+                            final @Nullable QuoteStatusReqId statusRequestArg, final long bidPriceTicksArg,
+                            final long bidSizeArg, final long offerPriceTicksArg, final long offerSizeArg,
+                            final boolean tradeableArg, final @Nullable Instant validUntilArg) {
+        this(deliveredAtArg, requestArg, quoteArg, instrumentArg, statusArg, statusCodeArg, textArg,
+                statusRequestArg, bidPriceTicksArg, bidSizeArg, offerPriceTicksArg, offerSizeArg, tradeableArg,
+                validUntilArg, null);
     }
 
     /** Whether the report carries a price on either side. */
