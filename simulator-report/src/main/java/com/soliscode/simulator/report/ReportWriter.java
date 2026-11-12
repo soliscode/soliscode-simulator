@@ -66,7 +66,9 @@ public final class ReportWriter {
             + "rfq_volume,requests_recovered,requests_lost,quotes_recovered,quotes_lost,list_lines_sent,"
             + "list_lines_refused,list_lines_quoted,list_lines_traded,list_lines_passed,list_lines_expired,"
             + "list_lines_forgotten,list_quotes_shown,list_accepted,list_acceptances_refused,list_quotes_per_line,"
-            + "list_hit_ratio,list_quoted_edge_bps,list_traded_edge_bps,dealer_list_lines";
+            + "list_hit_ratio,list_quoted_edge_bps,list_traded_edge_bps,dealer_list_lines,two_way_sent,"
+            + "two_way_refused,two_way_quoted,two_way_traded,two_way_hit_ratio,two_way_quotes_shown,"
+            + "two_way_dealer_quoted,two_way_width_bps,two_way_traded_to_value_bps,one_way_spread_bps";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -207,6 +209,11 @@ public final class ReportWriter {
                 Long.toString(lists.accepted()), Long.toString(lists.acceptancesRefused()),
                 number(lists.quotesPerLine(), 3), number(lists.hitRatio(), 3), number(lists.quotedToValueBps(), 3),
                 number(lists.tradedToValueBps(), 3), Long.toString(lists.dealerListLines())));
+        final RfqLine.TwoWay two = line.twoWay();
+        cells.addAll(List.of(Long.toString(two.sent()), Long.toString(two.refused()), Long.toString(two.quoted()),
+                Long.toString(two.traded()), number(two.hitRatio(), 3), Long.toString(two.quotesShown()),
+                Long.toString(two.dealerQuoted()), number(two.widthBps(), 3), number(two.tradedToValueBps(), 3),
+                number(2.0 * line.quotedToValueBps(), 3)));
         return String.join(",", cells);
     }
 
@@ -237,7 +244,17 @@ public final class ReportWriter {
         final List<Double> hits = new ArrayList<>();
         final List<Double> quotedRatios = new ArrayList<>();
         final List<Double> tradedRatios = new ArrayList<>();
+        long twoWaySent = 0L;
+        long twoWayQuoted = 0L;
+        long twoWayTraded = 0L;
+        final List<Double> widths = new ArrayList<>();
+        final List<Double> widthRatios = new ArrayList<>();
         for (final RfqLine line : report.rfqRun()) {
+            twoWaySent += line.twoWay().sent();
+            twoWayQuoted += line.twoWay().quoted();
+            twoWayTraded += line.twoWay().traded();
+            add(widths, line.twoWay().widthBps());
+            add(widthRatios, line.twoWay().widthBps() / (2.0 * line.quotedToValueBps()));
             sent += line.sent();
             refused += line.refused();
             traded += line.traded();
@@ -279,6 +296,17 @@ public final class ReportWriter {
                 linesRefused, linesTraded, linesPassed, linesExpired, linesForgotten, linesQuoted,
                 linesQuoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) linesTraded / linesQuoted),
                 tradedWith(lists)));
+        // Two-way (T-0124): its share of single requests, and its hit ratio against the one-way requests'.
+        final long oneWayQuoted = quoted - twoWayQuoted;
+        lines.add(String.format(Locale.ROOT, "  two-way: %d of %d single request(s) (%s); hit ratio %s, one-way %s.",
+                twoWaySent, sent,
+                sent == 0L ? "none" : String.format(Locale.ROOT, "%.1f%%", PERCENT * twoWaySent / sent),
+                twoWayQuoted == 0L ? "none"
+                        : String.format(Locale.ROOT, "%.3f", (double) twoWayTraded / twoWayQuoted),
+                oneWayQuoted == 0L ? "none"
+                        : String.format(Locale.ROOT, "%.3f", (double) (traded - twoWayTraded) / oneWayQuoted)));
+        lines.add("  two-way width, bp of value:       " + quantiles(widths));
+        lines.add("  two-way width / one-way spread:   " + quantiles(widthRatios));
         final RfqDealers dealers = report.rfqDealers();
         lines.add(String.format(Locale.ROOT, "  dealers named: %s a request, %s a list; invitations by dealer %s.",
                 Double.isNaN(dealers.meanRequestDealers()) ? "none"

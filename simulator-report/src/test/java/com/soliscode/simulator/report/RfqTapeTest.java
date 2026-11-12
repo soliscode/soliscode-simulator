@@ -250,6 +250,95 @@ final class RfqTapeTest {
         assertThat(line.open()).isEqualTo(1L);
     }
 
+    // ---- two-way (T-0124, F-010 AC-21) --------------------------------------
+
+    @Test
+    void twoWayRequestsAreCountedApartAndTheSpreadsToValueStayTheOneWayRequests() {
+        // A one-way request bought at 1,010: 100 bp quoted and traded.
+        final QuoteReqId oneWay = request(Side.BUY);
+        quote(oneWay, "Q0", 1_010L, SECOND / 10);
+        fill(accept("Q0"), 1_010L, SECOND / 5);
+        // Refused.
+        final QuoteReqId refused = twoWayRequest(SECOND);
+        inbound(CLIENT, new QuoteRequestRejectEvent(SECOND + 1, refused, SYMBOL, 2, "closed"));
+        // Quoted, a one-sided answer not counted, and passed.
+        final QuoteReqId passed = twoWayRequest(2 * SECOND);
+        twoWayQuote(passed, "Q1", 990L, 1_010L, 2 * SECOND + 1);
+        inbound(CLIENT, new QuoteEvent(2 * SECOND + 2, passed, new QuoteId("Q1B"), SYMBOL, RfqEvent.NO_PRICE, 0L,
+                1_005L, 5L, true, null));
+        client.passQuote(new QuoteId("Q1"), SYMBOL);
+        // Sold at the bid, 990: 100 bp to the dealer, the side the fill reports.
+        final QuoteReqId sold = twoWayRequest(3 * SECOND);
+        twoWayQuote(sold, "Q2", 990L, 1_010L, 3 * SECOND + 1);
+        twoWayFill(client.acceptQuote(new QuoteAcceptance(new QuoteId("Q2"), SYMBOL, Side.SELL, 5L)), Side.SELL,
+                990L, 3 * SECOND + 2);
+        // Bought at the offer, 1,012: 120 bp.
+        final QuoteReqId bought = twoWayRequest(4 * SECOND);
+        twoWayQuote(bought, "Q3", 988L, 1_012L, 4 * SECOND + 1);
+        twoWayFill(client.acceptQuote(new QuoteAcceptance(new QuoteId("Q3"), SYMBOL, Side.BUY, 5L)), Side.BUY,
+                1_012L, 4 * SECOND + 2);
+
+        final RfqLine line = line(20 * SECOND);
+        assertThat(line.sent()).isEqualTo(5L);
+        assertThat(line.refused()).isEqualTo(1L);
+        assertThat(line.traded()).isEqualTo(3L);
+        assertThat(line.quoted()).isEqualTo(4L);
+        assertThat(line.quotesShown()).as("the one-sided answer not among them").isEqualTo(4L);
+        final RfqLine.TwoWay two = line.twoWay();
+        assertThat(two.sent()).isEqualTo(4L);
+        assertThat(two.refused()).isEqualTo(1L);
+        assertThat(two.quoted()).isEqualTo(3L);
+        assertThat(two.traded()).isEqualTo(2L);
+        assertThat(two.hitRatio()).isCloseTo(2.0 / 3.0, within(1e-12));
+        assertThat(two.quotesShown()).isEqualTo(3L);
+        // Widths of 200, 200 and 240 bp.
+        assertThat(two.widthBps()).isCloseTo(640.0 / 3.0, within(1e-9));
+        assertThat(two.tradedToValueBps()).isCloseTo(110.0, within(1e-9));
+        assertThat(line.quotedToValueBps()).as("the one-way quote alone").isCloseTo(100.0, within(1e-9));
+        assertThat(line.tradedToValueBps()).as("the one-way fill alone").isCloseTo(100.0, within(1e-9));
+    }
+
+    @Test
+    void anAnswerAfterAReconnectShowsATwoWayRequestsQuoteAgainOnlyWithBothPrices() {
+        final QuoteReqId id = twoWayRequest(0L);
+        reconnect(CLIENT, SECOND);
+        // One-sided: not a quote of a two-way request, so its acceptance is not one either.
+        answer(CLIENT, id, "Q8", QuoteStatusEvent.Status.ACCEPTED, 2 * SECOND, 1_020L);
+        clock = 3 * SECOND;
+        client.acceptQuote(new QuoteAcceptance(new QuoteId("Q8"), SYMBOL, Side.BUY, 5L));
+        // Both prices: taken as the market showing it again.
+        inbound(CLIENT, new QuoteStatusEvent(4 * SECOND, id, new QuoteId("Q9"), SYMBOL,
+                QuoteStatusEvent.Status.ACCEPTED, QuoteStatusEvent.Status.ACCEPTED.code(), null,
+                new QuoteStatusReqId("S-" + CLIENT.value()), 1_000L, 5L, 1_020L, 5L, true, null));
+        clock = 5 * SECOND;
+        twoWayFill(client.acceptQuote(new QuoteAcceptance(new QuoteId("Q9"), SYMBOL, Side.BUY, 5L)), Side.BUY,
+                1_020L, 5 * SECOND);
+
+        final RfqLine line = line(60 * SECOND);
+        assertThat(line.requestsRecovered()).isEqualTo(1L);
+        assertThat(line.quotesShown()).isZero();
+        assertThat(line.accepted()).as("the one-sided quote's acceptance not counted").isEqualTo(1L);
+        assertThat(line.twoWay().traded()).isEqualTo(1L);
+    }
+
+    @Test
+    void aDealersFirstTwoWayQuoteIsCountedOnceAndNothingTwoWayLeavesTheMeansEmpty() {
+        final QuoteReqId invitation = new QuoteReqId("M9");
+        inbound(DEALER, new QuoteRequestEvent(SECOND / 10, invitation, SYMBOL, null, 5L, true, null));
+        dealer.sendQuote(DealerQuote.twoWay(invitation, SYMBOL, 990L, 1_010L, 5L));
+        dealer.sendQuote(DealerQuote.twoWay(invitation, SYMBOL, 991L, 1_011L, 5L));
+        dealer.sendQuote(new DealerQuote(new QuoteReqId("M10"), SYMBOL, Side.BUY, 1_010L, 5L));
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.dealerQuoted()).isEqualTo(2L);
+        assertThat(line.revisions()).isEqualTo(1L);
+        assertThat(line.twoWay().dealerQuoted()).isEqualTo(1L);
+        assertThat(line.twoWay().sent()).isZero();
+        assertThat(line.twoWay().hitRatio()).isNaN();
+        assertThat(line.twoWay().widthBps()).isNaN();
+        assertThat(line.twoWay().tradedToValueBps()).isNaN();
+    }
+
     @Test
     void theDealersSideIsCountedFromTheirInvitationsAndCalls() {
         final QuoteReqId invitation = new QuoteReqId("M1");
@@ -1017,6 +1106,21 @@ final class RfqTapeTest {
 
     private QuoteReqId request(final Side side) {
         return client.requestQuote(new RfqRequest(SYMBOL, side, 5L));
+    }
+
+    private QuoteReqId twoWayRequest(final long at) {
+        clock = at;
+        return client.requestQuote(RfqRequest.twoWay(SYMBOL, 5L, List.of()));
+    }
+
+    private void twoWayQuote(final QuoteReqId request, final String quote, final long bid, final long offer,
+                             final long at) {
+        inbound(CLIENT, new QuoteEvent(at, request, new QuoteId(quote), SYMBOL, bid, 5L, offer, 5L, true, null));
+    }
+
+    private void twoWayFill(final ClOrdId acceptance, final Side side, final long price, final long at) {
+        inbound(CLIENT, new ExecutionReportEvent(at, acceptance, null, SYMBOL, side, ExecType.TRADE, 0L, 5L, 5L,
+                price, null, true));
     }
 
     private ClOrdId accept(final String quote) {

@@ -255,16 +255,16 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 
 | Message | Tags written | Notes |
 |---------|--------------|-------|
-| `QuoteRequest` (35=R) | 131 `QuoteReqID`; 146 `NoRelatedSym`=1, holding 55 `Symbol`, 54 `Side` (1 or 2), 38 `OrderQty` and 60 `TransactTime`; when it names dealers (Built, T-0122, F-003 R-27), 453 `NoPartyIDs`=n after 60, each entry 448 `PartyID` (the dealer's party id), 447 `PartyIDSource`=`D`, 452 `PartyRole`=35 | One-way only. No 537 `QuoteType` (the market's default, tradeable) or 126 `ExpireTime` (the market's window), each of which FIX 4.4 puts in the entry. Without `Parties` the market asks whom it asks. |
-| `QuoteRequest` (35=R), a list | 131 `QuoteReqID`; 146 `NoRelatedSym`=n, 2 or more, an entry per line in the order given, each holding 55 `Symbol` (first), 54 `Side`, 38 `OrderQty` and 60 `TransactTime`, and its dealers' `Parties` as a single request's (T-0122) | T-0119 (F-003 R-26). Each line a different instrument; the requester names the same dealers on every line (F-005 R-20). No 126 `ExpireTime` or 644 `RFQReqID`. Each line is then answered, quoted, accepted and passed on as a single request is, told apart by its instrument. |
-| `QuoteResponse` (35=AJ), accept | 693 `QuoteRespID`; 117 `QuoteID` (the market's); 694 `QuoteRespType`=1; 54 `Side`; 38 `OrderQty`; 55 `Symbol`; 60 `TransactTime` | The requester's fill carries the `QuoteRespID` as `ClOrdID`. No 131: FIX 4.4's `QuoteResponse` has none. |
+| `QuoteRequest` (35=R) | 131 `QuoteReqID`; 146 `NoRelatedSym`=1, holding 55 `Symbol`, 54 `Side` (1 or 2; absent for a two-way request, Built, T-0124, F-003 R-28), 38 `OrderQty` and 60 `TransactTime`; when it names dealers (Built, T-0122, F-003 R-27), 453 `NoPartyIDs`=n after 60, each entry 448 `PartyID` (the dealer's party id), 447 `PartyIDSource`=`D`, 452 `PartyRole`=35 | No 537 `QuoteType` (the market's default, tradeable) or 126 `ExpireTime` (the market's window), each of which FIX 4.4 puts in the entry. Without `Parties` the market asks whom it asks. |
+| `QuoteRequest` (35=R), a list | 131 `QuoteReqID`; 146 `NoRelatedSym`=n, 2 or more, an entry per line in the order given, each holding 55 `Symbol` (first), 54 `Side` (absent on a two-way line, T-0124), 38 `OrderQty` and 60 `TransactTime`, and its dealers' `Parties` as a single request's (T-0122) | T-0119 (F-003 R-26). Each line a different instrument; the requester names the same dealers on every line (F-005 R-20). No 126 `ExpireTime` or 644 `RFQReqID`. Each line is then answered, quoted, accepted and passed on as a single request is, told apart by its instrument. |
+| `QuoteResponse` (35=AJ), accept | 693 `QuoteRespID`; 117 `QuoteID` (the market's); 694 `QuoteRespType`=1; 54 `Side`; 38 `OrderQty`; 55 `Symbol`; 60 `TransactTime` | On a two-way quote 54 is the side the requester takes, 1 lifting the offer, 2 hitting the bid (T-0124, F-003 R-28). The requester's fill carries the `QuoteRespID` as `ClOrdID`. No 131: FIX 4.4's `QuoteResponse` has none. |
 | `QuoteResponse` (35=AJ), pass | 693 `QuoteRespID`; 117 `QuoteID` (a quote shown); 694 `QuoteRespType`=6; 55 `Symbol`; 60 `TransactTime` | Ends the request. Sent only for a request that has been shown a quote. |
 
 **Out, a dealer's.**
 
 | Message | Tags written | Notes |
 |---------|--------------|-------|
-| `Quote` (35=S) | 131 `QuoteReqID` (the market's); 117 `QuoteID` (new for each revision); 55 `Symbol`; 537 `QuoteType`=1; 133 `OfferPx` and 135 `OfferSize` when the requester buys, or 132 `BidPx` and 134 `BidSize` when it sells; 60 `TransactTime` | No 62 `ValidUntilTime`: the quote lives until the request ends. |
+| `Quote` (35=S) | 131 `QuoteReqID` (the market's); 117 `QuoteID` (new for each revision); 55 `Symbol`; 537 `QuoteType`=1; 133 `OfferPx` and 135 `OfferSize` when the requester buys, or 132 `BidPx` and 134 `BidSize` when it sells, or all four on a two-way quote (Built, T-0124, F-003 R-28), no 54; 60 `TransactTime` | No 62 `ValidUntilTime`: the quote lives until the request ends. |
 | `QuoteCancel` (35=Z) | 131 `QuoteReqID`; 117 `QuoteID`; 298 `QuoteCancelType`=1 (Cancel for Symbol); 295 `NoQuoteEntries`=1 holding 55 `Symbol` | Withdraws that quote. FIX 4.4 names the symbol in the entry; it has no QuoteCancelType for one quote by its id (5.0's 5), and the market project's contract takes the `QuoteID`. |
 | `QuoteRequestReject` (35=AG) | 131 `QuoteReqID`; 658 `QuoteRequestRejectReason`=10 (Pass); 146 `NoRelatedSym`=1 holding 55 `Symbol` | Declines the invitation. |
 
@@ -315,7 +315,7 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 
 ### 2.12 Messages the simulator does not use
 
-`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `RFQRequest` (35=AH), `QuoteResponse` counters (`QuoteRespType`=2), two-way and indicative requests, and every other application message.
+`MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `RFQRequest` (35=AH), `QuoteResponse` counters (`QuoteRespType`=2), indicative requests, and every other application message. Two-way requests are sent since T-0124 (F-003 R-28).
 
 ## 3. Agent-facing Java API
 
@@ -446,9 +446,9 @@ Request records:
 | `CancelRequest` | `origClOrdId`, `instrument`, `side`, `quantity` | `quantity > 0` |
 | `ReplaceRequest` | `origClOrdId`, `instrument`, `side`, `type`, `quantity`, `limitPriceTicks` | `quantity > 0`. `quantity` is the new total. |
 | `MarketDataSubscriptionRequest` | `instruments`, `depth`, `includeTrades`, `incremental` | At least one instrument, `depth >= 0` |
-| `RfqRequest` | `instrument`, `side` (`BUY` or `SELL`), `quantity`, `dealers` (Built, T-0122: the party ids to name, F-003 R-27; empty for none; a constructor without it names none) | `quantity > 0`; `dealers` none repeated or blank |
+| `RfqRequest` | `instrument`, `side` (`BUY` or `SELL`; null for a two-way request, Built, T-0124, F-003 R-28: `RfqRequest.twoWay`, `twoWay()`), `quantity`, `dealers` (Built, T-0122: the party ids to name, F-003 R-27; empty for none; a constructor without it names none) | `quantity > 0`; `dealers` none repeated or blank |
 | `QuoteAcceptance` | `quote` (the market's `QuoteId`), `instrument`, `side`, `quantity` | `quantity > 0`; `side` `BUY` or `SELL` |
-| `DealerQuote` | `request` (the market's `QuoteReqId`), `instrument`, `requesterSide` (`BUY` or `SELL`), `priceTicks`, `quantity` | `priceTicks > 0`, `quantity > 0` |
+| `DealerQuote` | `request` (the market's `QuoteReqId`), `instrument`, `requesterSide` (`BUY` or `SELL`; null for a two-way quote, T-0124), `bidPriceTicks`, `offerPriceTicks` (`NO_PRICE` on the side a one-way quote leaves out), `quantity`; a constructor with one price puts it on the requester's side, `DealerQuote.twoWay` makes a two-way one, `priceFor(side)` | one-way: a price of at least 1 on the requester's side only, the other `NO_PRICE` (the offer to a buyer, the bid to a seller); two-way: both at least 1, the bid below the offer; `quantity > 0` |
 
 `QuoteReqId` and `QuoteId` hold an id as text, not empty, as `ClOrdId` does.
 
@@ -504,7 +504,7 @@ Module `simulator-agents-core`. Every built-in kind extends it, and a new kind t
 |-------|---------|
 | Construction | `TradingAgent(AgentId id, MarketConnector connector, List<String> instruments)`. Instruments are fixed, at least one, no duplicates. `indexOf(String)` gives an instrument's index. |
 | Sending | `submit(instrument, side, type, timeInForce, quantity, priceTicks)` returns an `OpenOrder` or null. `cancel(OpenOrder)`, `replace(OpenOrder, newQuantity, newPriceTicks)`, `subscribe(request)`, `subscribeToInstruments(depth, includeTrades, incremental)` return whether the request was sent. `cancelAllOpenOrders()` returns the number sent. None of them throws `ConnectorNotReadyException`: a refused send returns null or false and is counted in `sendFailures()`. |
-| Sending RFQ (T-0087) | `requestQuote(instrument, side, quantity)` returns a `QuoteReqId` or null, as does `requestQuoteList(lines)` (T-0119); `acceptQuote(quote, instrument, side, quantity)` a `ClOrdId` or null; `sendQuote(request, instrument, requesterSide, priceTicks, quantity)` a `QuoteId` or null; `passQuote`, `withdrawQuote`, `declineRequest` whether sent; Built (T-0131): `requestQuoteStatus(instrument)` its `QuoteStatusReqId` or null. Refusals are counted in `sendFailures()`. Each remembers the ids a fill may come under, the latest 4,096. |
+| Sending RFQ (T-0087) | `requestQuote(instrument, side, quantity)` returns a `QuoteReqId` or null, as does `requestQuoteList(lines)` (T-0119); `acceptQuote(quote, instrument, side, quantity)` a `ClOrdId` or null; `sendQuote(request, instrument, requesterSide, priceTicks, quantity)` a `QuoteId` or null, as does `sendTwoWayQuote(request, instrument, bidPriceTicks, offerPriceTicks, quantity)` (Built, T-0124, F-005 R-21); `requestQuote` takes a null side for a two-way request (T-0124); `passQuote`, `withdrawQuote`, `declineRequest` whether sent; Built (T-0131): `requestQuoteStatus(instrument)` its `QuoteStatusReqId` or null. Refusals are counted in `sendFailures()`. Each remembers the ids a fill may come under, the latest 4,096. |
 | Hooks | `onFill`, `onRfqFill` (T-0087), `onOrderClosed`, `onReconnected`, `afterExecutionReport`, `afterOrderCancelReject`, `afterMarketData`, `afterSessionState`, `afterTradingPhase` (only for an agent aware of phases) |
 | Trading phases (T-0088) | `setPhaseBehaviour(PhaseBehaviour)` before it starts, `phaseBehaviour()`; `phase(i)`, continuous trading until the market says otherwise and always for an agent unaware of phases; `inClosingCall(i)`, `inReopeningCall(i)`; `phaseKnown(i)`, false for an aware agent until the market has said the phase or `PHASE_WAIT_NANOS` (two simulated seconds) has passed, before which it sends nothing for the instrument. `LiquidityTakerAgent.actsInContinuousTrading(i)`. [F-005](../features/005-agent-behaviours/requirements.md) R-14 |
 | Orders | `openOrderCount()`, `openOrder(int)`, `workingQuantity`, `workingQuantityAt`, `bestWorkingPrice`, `isStranded`, `strandedOrderCount()` |
@@ -703,6 +703,11 @@ Every instrument a `ValueAgent` population trades must have a `fundamental` bloc
 | `panel_concentration` | | number 0 to 10 | 0 | T-0122. The panel dealer of rank *r* weighs 1 / *r*^this. Only with `panel_size`. |
 | `record_weight` | | number 0 to 10 | 1 | T-0122. A dealer's weight is also its record with the client, (credit + 1) / (invitations + 2), to this power. Only with `panel_size`. |
 | `dealers_per_request_min`, `dealers_per_request_max` | | integer >= 1, per instrument (forms of 4.8, rounded) | 3, 5 | T-0122. How many dealers a request asks, drawn uniformly, at most `panel_size`; a list from the lowest of each over its lines. Only with `panel_size`. |
+| `two_way_share` | | 0 to 1 | 0 | Built, T-0124 (F-005 R-21, F-007 R-15). Chance a single request is two-way at the reference size and bid-offer. 0 asks none. |
+| `two_way_reference_size` | | integer >= 1 | | T-0124. The size, in the instruments' units, `two_way_share` is for, the same for every instrument: so a population's instruments should share a unit, as one asset class's do. Required where `two_way_share` is above 0. |
+| `two_way_reference_bid_offer_bps` | | number > 0 | | T-0124. The bid-offer, bp of price, `two_way_share` is for. Required where `two_way_share` is above 0. |
+| `two_way_size_power`, `two_way_bid_offer_power` | | number 0 to 4 | 1, 1 | T-0124. The chance rises as (size / reference) and (bid-offer / reference) to these powers, capped at 1. Only where `two_way_share` is above 0. |
+| `bid_offer_bps` | | number > 0, per instrument (forms of 4.8) | | T-0124. The instrument's typical bid-offer to a client, bp of price, from the table. Required where `two_way_share` is above 0, refused otherwise. |
 
 `RfqDealerAgent` parameters (R-17), with `private_signal` as for `ValueAgent`:
 
@@ -724,6 +729,7 @@ Every instrument a `ValueAgent` population trades must have a `fundamental` bloc
 | `status_wait` | | duration | `5s` | Built (T-0131). As the requester's (F-005 R-18). Shorter than `request_timeout`. |
 | `list_pass_probability` | | 0 to 1 | `pass_probability` | T-0119 (F-005 R-19). Chance it passes on a list's line it could answer. |
 | `list_response_time` | | duration | `response_time` | T-0119. Mean of the exponential delay before it quotes a list's line. |
+| `two_way_premium` | | number >= 0 | none | Built, T-0124 (F-005 R-21, F-007 R-15). With it, it quotes a two-way invitation on both sides, each side's half spread wider than its one-way quote's by this share; without it, it declines one. |
 
 Every instrument an RFQ population trades must have a `fundamental` block. An RFQ agent subscribes to no market data, so `market_data` is refused for it.
 
@@ -1133,16 +1139,17 @@ A figure the period gave nothing to measure, and a target the table does not giv
 | `refused`, `traded`, `passed`, `expired`, `forgotten` | Requests that ended so, each counted when it is settled (2 s of simulated time after its first end, or at the final report): refused by the market (`QuoteRequestReject`, or `BusinessMessageReject` naming it); traded on the client's acceptance; passed by the client; ended by the market without a trade; still open when the same client asked again in the instrument |
 | `open` | Requests sent and not yet settled |
 | `quoted` | Settled requests, other than refused, shown at least one quote |
-| `quotes_shown` | Quotes shown to the clients, revisions included: tradeable, with a price on the client's side |
+| `quotes_shown` | Quotes shown to the clients, revisions included: tradeable, with a price on the client's side; for a two-way request (T-0124), with both prices |
 | `quotes_per_request` | The mean of the quotes each settled request, other than refused, drew: quotes shown, less those the market said, while it was open, were removed from it |
 | `drew_0` … `drew_4`, `drew_5_plus` | Those requests by how many quotes they drew |
 | `hit_ratio` | `traded` / `quoted` |
 | `accepted`, `acceptances_refused` | Acceptances the clients sent, and those the market refused (`ExecutionReport` `ExecType` 8 under the acceptance's id, or `BusinessMessageReject` naming it) |
 | `invitations`, `dealer_quoted`, `dealer_declined`, `revisions`, `withdrawals` | Invitations to dealers; those a dealer quoted, and declined; quotes sent for an invitation already quoted; quotes withdrawn |
-| `quoted_to_value_bps`, `traded_to_value_bps` | The mean distance of a quote shown, and of an RFQ fill to a client, from the fundamental value at that moment, on the dealer's side ((price − value) / value for a client buying, the reverse selling), in bp of the value |
+| `quoted_to_value_bps`, `traded_to_value_bps` | The mean distance of a quote shown, and of an RFQ fill to a client, from the fundamental value at that moment, on the dealer's side ((price − value) / value for a client buying, the reverse selling), in bp of the value; of one-way requests only from T-0124 (two-way fills: `two_way_traded_to_value_bps`) |
 | `to_value_target_bps`, `quoted_vs_target`, `traded_vs_target` | Half the table's `rfq_spread_bps`, a bid-offer; the two means over it |
 | `rfq_volume` | Quantity traded by RFQ, from the clients' fills |
 | `requests_recovered`, `requests_lost`, `quotes_recovered`, `quotes_lost` | Built (T-0131, F-010 AC-18). At a reconnect of an agent's order-entry session: the clients' requests not yet ended, and the dealers' quotes live, as the tape had them then; recovered and lost as the F-010 design, "Reconnects", defines. `report.txt` gives their totals |
+| `two_way_sent`, `two_way_refused`, `two_way_quoted`, `two_way_traded`, `two_way_hit_ratio`, `two_way_quotes_shown`, `two_way_dealer_quoted`, `two_way_width_bps`, `two_way_traded_to_value_bps`, `one_way_spread_bps` | Built (T-0124, F-010 AC-21), appended after the columns before them. Single requests asked two-way (also in `sent`), those refused, quoted (settled and shown a quote) and traded (each also in the single requests' column), and `two_way_traded` over `two_way_quoted`; the quotes shown for them (also in `quotes_shown`); the dealers' two-way invitations quoted (also in `dealer_quoted`); the mean of a two-way quote's offer less its bid, and of a two-way fill's distance from value on the dealer's side, each in bp of the value; and twice `quoted_to_value_bps`. `quoted_to_value_bps` and `traded_to_value_bps` are of one-way requests only from T-0124. `report.txt` gives the share of single requests asked two-way, the two-way and one-way hit ratios, and the medians of the width and of its ratio to the one-way spread |
 
 **RFQ by dealer** (Built, T-0122, F-010 R-08; how it is counted is in the F-010 design, "Dealers"). A scenario with an RFQ population also gets two files, rewritten at each report over the whole run:
 

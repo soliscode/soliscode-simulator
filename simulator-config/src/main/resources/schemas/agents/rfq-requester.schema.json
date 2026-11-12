@@ -87,6 +87,32 @@
     },
     "dealers_per_request_max": {
       "$ref": "forms.schema.json#/$defs/positive"
+    },
+    "two_way_share": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "two_way_reference_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "two_way_reference_bid_offer_bps": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "two_way_size_power": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "two_way_bid_offer_power": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "bid_offer_bps": {
+      "$ref": "forms.schema.json#/$defs/positive"
     }
   }
 }

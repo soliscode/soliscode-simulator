@@ -2,7 +2,9 @@
 # request for quote, as the client platforms run it, but no particular venue. 20 clients ask 10 dealers for a
 # price: each client has a panel of 6 and asks 3 to 5 of them a request, by relationship and by how each has
 # answered and priced for it (T-0122), and each dealer passes on some by its own appetite. One request in ten
-# is a list of 5 to 15 securities, each line quoted and traded on its own (T-0119). Quotes are shown as they
+# is a list of 5 to 15 securities, each line quoted and traded on its own (T-0119). About one single request in
+# six asks for both sides, more for larger sizes and wider bid-offers, and the dealers quote it a quarter wider
+# (T-0124). Quotes are shown as they
 # come (LIVE), each naming its dealer (full disclosure), and the client accepts the best within its limit or
 # passes; the dealers that lose are told it was done away. No dealer hedges: each skews its quotes by its inventory. No agent sends an order, so the securities' order books stand empty.
 #
@@ -85,6 +87,18 @@ populations:
       record_weight: 1
       dealers_per_request_min: 3
       dealers_per_request_max: 5
+      # Two-way requests (T-0124, F-005 R-21): a single request asks for both sides, so as not to show which
+      # way the client trades, 15% of the time at $5 million in a security of the table's median bid-offer
+      # (2.72 bp), rising as the square root of the size and of the bid-offer: from 11% (the shortest note) to
+      # 34%, about 17% of single requests over the table. Lists stay one-way. Estimates: Tradeweb's
+      # request-for-market is about 45% of its European rates flow, mostly swaps, and growing in government
+      # bonds; no Treasury figure was found (the F-010 design, "Two-way").
+      two_way_share: 0.15
+      two_way_reference_size: 5000000
+      two_way_reference_bid_offer_bps: 2.72
+      two_way_size_power: 0.5
+      two_way_bid_offer_power: 0.5
+      bid_offer_bps: { column: rfq_spread_bps }
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
   # The dealers, by appetite: four keen, passing on a tenth of the requests they could answer; four that pass
@@ -109,6 +123,9 @@ populations:
       list_pass_probability: 0.2
       list_response_time: 3s
       learning_rate: 0.02
+      # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
+      # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
+      two_way_premium: 0.25
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
@@ -130,6 +147,9 @@ populations:
       list_pass_probability: 0.4
       list_response_time: 3s
       learning_rate: 0.02
+      # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
+      # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
+      two_way_premium: 0.25
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }
 
@@ -151,5 +171,8 @@ populations:
       list_pass_probability: 0.6
       list_response_time: 3s
       learning_rate: 0.02
+      # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
+      # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
+      two_way_premium: 0.25
       request_timeout: 2m
     private_signal: { sigma_n_bps: 0.5, observation_rate_hz: 1 }

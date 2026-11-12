@@ -485,7 +485,10 @@ public final class RfqTape {
         }
         count(Count.RFQ_VOLUME, r.instrument, e.lastQty());
         final Side side = r.side;
-        if (side != null) {
+        if (r.twoWay) {
+            // On the side the client's fill reports, which is what moved its position (T-0124).
+            edge(Sum.TWO_WAY_TRADED_EDGE, r.instrument, e.side(), e.lastPriceTicks(), value);
+        } else if (side != null) {
             edge(line ? Sum.LIST_TRADED_EDGE : Sum.TRADED_EDGE, r.instrument, side, e.lastPriceTicks(), value);
         }
         end(r, Outcome.TRADED, e.deliveredAt());
@@ -498,6 +501,10 @@ public final class RfqTape {
     }
 
     private void shown(final Request r, final QuoteEvent q, final double value) {
+        if (r.twoWay) {
+            shownTwoWay(r, q, value);
+            return;
+        }
         final Side side = r.side;
         // As the requester agent counts them: tradeable, a price on its side, and before the request ended.
         if (side == null || !q.tradeable() || r.end != null) {
@@ -514,6 +521,27 @@ public final class RfqTape {
         final boolean line = r.list != null;
         count(line ? Count.LIST_QUOTES_SHOWN : Count.QUOTES_SHOWN, r.instrument, 1L);
         edge(line ? Sum.LIST_QUOTED_EDGE : Sum.QUOTED_EDGE, r.instrument, side, price, value);
+    }
+
+    /**
+     * A quote shown for a two-way request (T-0124): counted when tradeable
+     * and with both prices, as the tape cannot know the client's side, and
+     * its width measured; not in the one-way quotes' distance from value.
+     */
+    private void shownTwoWay(final Request r, final QuoteEvent q, final double value) {
+        if (!q.tradeable() || r.end != null || q.bidPriceTicks() == RfqEvent.NO_PRICE
+                || q.offerPriceTicks() == RfqEvent.NO_PRICE) {
+            return;
+        }
+        r.shown++;
+        final String key = key(r.agent, q.quote().value());
+        byQuote.put(key, r);
+        r.keys.add(key);
+        count(Count.QUOTES_SHOWN, r.instrument, 1L);
+        count(Count.TWO_WAY_QUOTES_SHOWN, r.instrument, 1L);
+        if (r.instrument >= 0 && value > 0.0) {
+            add(Sum.TWO_WAY_WIDTH, r.instrument, (q.offerPriceTicks() - q.bidPriceTicks()) / value * BASIS_POINTS);
+        }
     }
 
     private void invited(final AgentId dealer, final QuoteRequestEvent invitation) {
@@ -552,7 +580,11 @@ public final class RfqTape {
             r.known = true;
             r.instrument = instrument;
             r.side = request.side();
+            r.twoWay = request.twoWay();
             count(Count.SENT, instrument, 1L);
+            if (r.twoWay) {
+                count(Count.TWO_WAY_SENT, instrument, 1L);
+            }
             named(client, request.dealers());
             requestsNaming++;
             requestDealers += request.dealers().size();
@@ -701,6 +733,9 @@ public final class RfqTape {
             } else {
                 invitation.quoted = true;
                 count(Count.DEALER_QUOTED, i, 1L);
+                if (quote.twoWay()) {
+                    count(Count.TWO_WAY_DEALER_QUOTED, i, 1L);
+                }
                 dealerCounts(dealer).quoted++;
             }
             final String quoteKey = key(dealer, id.value());
@@ -842,8 +877,11 @@ public final class RfqTape {
             return;
         }
         final Side side = r.side;
-        final boolean aboutUnshown = !aboutShown && quote != null && side != null
-                && priceOn(s, side) != RfqEvent.NO_PRICE;
+        // A two-way request's quote has both prices (T-0124); a one-way one's, a price on its side.
+        final boolean priced = r.twoWay
+                ? s.bidPriceTicks() != RfqEvent.NO_PRICE && s.offerPriceTicks() != RfqEvent.NO_PRICE
+                : side != null && priceOn(s, side) != RfqEvent.NO_PRICE;
+        final boolean aboutUnshown = !aboutShown && quote != null && priced;
         final boolean accepted = s.status() == QuoteStatusEvent.Status.ACCEPTED;
         if (r.undecided && accepted) {
             r.undecided = false;
@@ -1193,6 +1231,11 @@ public final class RfqTape {
         final ClientList list = r.list;
         if (list == null) {
             count(end.count, i, 1L);
+            if (r.twoWay && end == Outcome.REFUSED) {
+                count(Count.TWO_WAY_REFUSED, i, 1L);
+            } else if (r.twoWay && end == Outcome.TRADED) {
+                count(Count.TWO_WAY_TRADED, i, 1L);
+            }
         } else {
             count(end.lineCount, i, 1L);
         }
@@ -1207,6 +1250,9 @@ public final class RfqTape {
             }
             if (r.shown > 0) {
                 count(list == null ? Count.QUOTED : Count.LIST_LINES_QUOTED, i, 1L);
+                if (r.twoWay) {
+                    count(Count.TWO_WAY_QUOTED, i, 1L);
+                }
             }
         }
         for (final String key : r.keys) {
@@ -1308,7 +1354,10 @@ public final class RfqTape {
         if (i < 0 || !(value > 0.0)) {
             return;
         }
-        final double bps = (side == Side.BUY ? priceTicks - value : value - priceTicks) / value * BASIS_POINTS;
+        add(sum, i, (side == Side.BUY ? priceTicks - value : value - priceTicks) / value * BASIS_POINTS);
+    }
+
+    private void add(final Sum sum, final int i, final double bps) {
         run.sumRow(sum)[i] += bps;
         run.sumCountRow(sum)[i]++;
         interval.sumRow(sum)[i] += bps;
@@ -1347,11 +1396,12 @@ public final class RfqTape {
         REQUESTS_RECOVERED, REQUESTS_LOST, QUOTES_RECOVERED, QUOTES_LOST,
         LIST_LINES_SENT, LIST_LINES_REFUSED, LIST_LINES_QUOTED, LIST_LINES_TRADED, LIST_LINES_PASSED,
         LIST_LINES_EXPIRED, LIST_LINES_FORGOTTEN, LIST_QUOTES_SHOWN, LIST_DRAWN_QUOTES, LIST_ACCEPTED,
-        LIST_ACCEPTANCES_REFUSED, DEALER_LIST_LINES
+        LIST_ACCEPTANCES_REFUSED, DEALER_LIST_LINES,
+        TWO_WAY_SENT, TWO_WAY_REFUSED, TWO_WAY_QUOTED, TWO_WAY_TRADED, TWO_WAY_QUOTES_SHOWN, TWO_WAY_DEALER_QUOTED
     }
 
     private enum Sum {
-        QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE
+        QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE, TWO_WAY_WIDTH, TWO_WAY_TRADED_EDGE
     }
 
     /** One client's request. */
@@ -1363,6 +1413,8 @@ public final class RfqTape {
         private final List<String> keys = new ArrayList<>(4);
         private int instrument;
         private @Nullable Side side;
+        /** A single request asked two-way (T-0124): side is null, and its quotes have both prices. */
+        private boolean twoWay;
         private boolean known;
         private int shown;
         private int removed;
@@ -1538,7 +1590,11 @@ public final class RfqTape {
                     c(Count.LIST_LINES_PASSED, i), c(Count.LIST_LINES_EXPIRED, i), c(Count.LIST_LINES_FORGOTTEN, i),
                     c(Count.LIST_QUOTES_SHOWN, i), c(Count.LIST_DRAWN_QUOTES, i), c(Count.LIST_ACCEPTED, i),
                     c(Count.LIST_ACCEPTANCES_REFUSED, i), mean(Sum.LIST_QUOTED_EDGE, i),
-                    mean(Sum.LIST_TRADED_EDGE, i), c(Count.DEALER_LIST_LINES, i)));
+                    mean(Sum.LIST_TRADED_EDGE, i), c(Count.DEALER_LIST_LINES, i)),
+                    new RfqLine.TwoWay(c(Count.TWO_WAY_SENT, i), c(Count.TWO_WAY_REFUSED, i),
+                            c(Count.TWO_WAY_QUOTED, i), c(Count.TWO_WAY_TRADED, i), c(Count.TWO_WAY_QUOTES_SHOWN, i),
+                            c(Count.TWO_WAY_DEALER_QUOTED, i), mean(Sum.TWO_WAY_WIDTH, i),
+                            mean(Sum.TWO_WAY_TRADED_EDGE, i)));
         }
 
         /** The count's figures, by instrument; every count has them from the start. */

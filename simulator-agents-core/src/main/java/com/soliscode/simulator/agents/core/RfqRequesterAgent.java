@@ -93,6 +93,13 @@ public class RfqRequesterAgent extends TradingAgent {
     /** Whether the market refused the instrument's request, which leaves the record as it was. */
     private final boolean[] refusedByMarket;
 
+    // Two-way (T-0124, F-005 R-21).
+    private final TwoWay twoWay;
+    /** Each instrument's chance a single request is two-way: its size and bid-offer are fixed. */
+    private final double[] twoWayChance;
+    /** Whether the instrument's open request was asked two-way. */
+    private final boolean[] askedTwoWay;
+
     // One request per instrument, at most.
     private final @Nullable QuoteReqId[] request;
     private final Side[] side;
@@ -140,6 +147,8 @@ public class RfqRequesterAgent extends TradingAgent {
     private long listLinesForgotten;
     private long dealersNamed;
     private long listDealersNamed;
+    private long twoWaySent;
+    private long twoWayTraded;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -187,8 +196,28 @@ public class RfqRequesterAgent extends TradingAgent {
                              final Lists listsArg,
                              final Panel panelArg,
                              final Map<String, Parameters> parametersByInstrument) {
+        this(idArg, connectorArg, instrumentsArg, rngArg, timingArg, listsArg, panelArg, TwoWay.NONE,
+                parametersByInstrument);
+    }
+
+    /**
+     * A requester that sometimes asks two-way (T-0124, F-005 R-21).
+     *
+     * @param twoWayArg how often it asks two-way; {@link TwoWay#NONE} for never. With a share, every
+     *                  instrument's {@code bidOfferBps} must be above 0
+     */
+    public RfqRequesterAgent(final AgentId idArg,
+                             final MarketConnector connectorArg,
+                             final List<String> instrumentsArg,
+                             final Random rngArg,
+                             final Timing timingArg,
+                             final Lists listsArg,
+                             final Panel panelArg,
+                             final TwoWay twoWayArg,
+                             final Map<String, Parameters> parametersByInstrument) {
         super(idArg, connectorArg, instrumentsArg);
         this.panel = Objects.requireNonNull(panelArg, "panel");
+        this.twoWay = Objects.requireNonNull(twoWayArg, "twoWay");
         this.rng = Objects.requireNonNull(rngArg, "rng");
         this.timing = Objects.requireNonNull(timingArg, "timing");
         this.lists = Objects.requireNonNull(listsArg, "lists");
@@ -232,6 +261,15 @@ public class RfqRequesterAgent extends TradingAgent {
             namedDealers.add(new IntArrayList());
         }
         this.refusedByMarket = new boolean[n];
+        this.twoWayChance = new double[n];
+        this.askedTwoWay = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            if (twoWay.share() > 0.0 && !(parameters[i].bidOfferBps() > 0.0)) {
+                throw new IllegalArgumentException("asking two-way needs a bid-offer above 0 for "
+                        + instrumentsArg.get(i));
+            }
+            twoWayChance[i] = twoWay.chance(parameters[i].orderSize(), parameters[i].bidOfferBps());
+        }
     }
 
     // ---- counts -------------------------------------------------------------
@@ -376,6 +414,21 @@ public class RfqRequesterAgent extends TradingAgent {
         return listDealersNamed;
     }
 
+    /** Single requests it asked two-way (T-0124): among {@link #requestsSent()}. */
+    public final long twoWaySent() {
+        return twoWaySent;
+    }
+
+    /** Two-way requests that traded: among {@link #traded()}. */
+    public final long twoWayTraded() {
+        return twoWayTraded;
+    }
+
+    /** The chance a single request in the instrument is two-way (T-0124, F-005 R-21). */
+    public final double twoWayChance(final int instrument) {
+        return twoWayChance[instrument];
+    }
+
     /** Its panel (T-0122), in rank order; empty without one. */
     public final Panel panel() {
         return panel;
@@ -511,6 +564,9 @@ public class RfqRequesterAgent extends TradingAgent {
                 listLinesTraded++;
             } else {
                 traded++;
+                if (askedTwoWay[i]) {
+                    twoWayTraded++;
+                }
             }
             end(i);
         }
@@ -676,14 +732,21 @@ public class RfqRequesterAgent extends TradingAgent {
             }
         }
         final IntArrayList dealers = chooseDealers(p.dealersMin(), p.dealersMax());
-        final QuoteReqId id = requestQuote(instrument, want, p.orderSize(), partyIds(dealers));
+        // Two-way (T-0124, F-005 R-21): a draw only when it asks any, so that a scenario without draws as before.
+        final boolean both = twoWay.share() > 0.0 && rng.nextDouble() < twoWayChance[instrument];
+        final QuoteReqId id = requestQuote(instrument, both ? null : want, p.orderSize(), partyIds(dealers));
         if (id == null) {
             return;
         }
         requestsSent++;
+        if (both) {
+            twoWaySent++;
+        }
         dealersNamed += dealers.size();
         countNamed(dealers);
         open(instrument, id, want, p.orderSize(), now, timing.quoteWaitNanos(), false);
+        // Its side is its own still: it chooses, and accepts, on it.
+        askedTwoWay[instrument] = both;
         namedDealers.get(instrument).addAll(dealers);
         kernel().scheduleWakeup(timing.quoteWaitNanos(), CHOOSE_TAG);
     }
@@ -938,7 +1001,8 @@ public class RfqRequesterAgent extends TradingAgent {
             return;
         }
         final long price = q.priceFor(side[i]);
-        if (price == RfqEvent.NO_PRICE) {
+        if (price == RfqEvent.NO_PRICE || (askedTwoWay[i] && !bothSides(q.bidPriceTicks(), q.offerPriceTicks()))) {
+            // A request for market asks for both sides: a one-sided answer to it is ignored (T-0124, F-005 R-21).
             return;
         }
         final List<Shown> quotes = shown.get(i);
@@ -1159,7 +1223,8 @@ public class RfqRequesterAgent extends TradingAgent {
                 }
                 return;
             }
-            aboutQuote = quote != null && priceOn(s, side[i]) != RfqEvent.NO_PRICE;
+            aboutQuote = quote != null && priceOn(s, side[i]) != RfqEvent.NO_PRICE
+                    && (!askedTwoWay[i] || bothSides(s.bidPriceTicks(), s.offerPriceTicks()));
             notShown = aboutQuote;
         }
         final QuoteReqId held = request[i];
@@ -1285,6 +1350,10 @@ public class RfqRequesterAgent extends TradingAgent {
         }
     }
 
+    private static boolean bothSides(final long bidPriceTicks, final long offerPriceTicks) {
+        return bidPriceTicks != RfqEvent.NO_PRICE && offerPriceTicks != RfqEvent.NO_PRICE;
+    }
+
     /** The answer's price on the requester's side: a buyer takes the offer, a seller the bid. */
     private static long priceOn(final QuoteStatusEvent s, final Side requesterSide) {
         return requesterSide == Side.BUY ? s.offerPriceTicks() : s.bidPriceTicks();
@@ -1331,6 +1400,7 @@ public class RfqRequesterAgent extends TradingAgent {
         request[i] = null;
         chooseAt[i] = NONE;
         inList[i] = false;
+        askedTwoWay[i] = false;
     }
 
     /** The recovery's key for the instrument's request: a list's lines share an id, so the slot is part of it. */
@@ -1450,9 +1520,19 @@ public class RfqRequesterAgent extends TradingAgent {
      * @param listOrderSize size of each line of a list (T-0119)
      * @param dealersMin   fewest dealers a request asks, with a panel (T-0122)
      * @param dealersMax   most dealers a request asks, at least {@code dealersMin}
+     * @param bidOfferBps  the instrument's typical bid-offer to a client, in bp of its price, which its chance of
+     *                     asking two-way rises with (T-0124, F-005 R-21); 0 or more, and above 0 for two-way
      */
     public record Parameters(ValueModel value, long orderSize, long maxPosition, double maxCostTicks,
-                             long listOrderSize, int dealersMin, int dealersMax) {
+                             long listOrderSize, int dealersMin, int dealersMax, double bidOfferBps) {
+
+        /** Settings without two-way's bid-offer (T-0122's fields). */
+        public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
+                          final double maxCostTicksArg, final long listOrderSizeArg, final int dealersMinArg,
+                          final int dealersMaxArg) {
+            this(valueArg, orderSizeArg, maxPositionArg, maxCostTicksArg, listOrderSizeArg, dealersMinArg,
+                    dealersMaxArg, 0.0);
+        }
 
         public Parameters {
             Objects.requireNonNull(value, "value");
@@ -1469,6 +1549,9 @@ public class RfqRequesterAgent extends TradingAgent {
                 throw new IllegalArgumentException("dealersMin must be at least 1 and at most dealersMax, were: "
                         + dealersMin + " and " + dealersMax);
             }
+            if (!(bidOfferBps >= 0.0) || Double.isInfinite(bidOfferBps)) {
+                throw new IllegalArgumentException("bidOfferBps must be zero or positive, was: " + bidOfferBps);
+            }
         }
 
         /** Settings with T-0119's fields and dealer selection's defaults, 3 to 5 dealers. */
@@ -1482,6 +1565,51 @@ public class RfqRequesterAgent extends TradingAgent {
         public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
                           final double maxCostTicksArg) {
             this(valueArg, orderSizeArg, maxPositionArg, maxCostTicksArg, orderSizeArg);
+        }
+    }
+
+    /**
+     * How often it asks two-way (T-0124, F-005 R-21): a single request is
+     * two-way with chance min(1, share × (size / referenceSize)^sizePower ×
+     * (bid-offer / referenceBidOfferBps)^bidOfferPower), the size the
+     * request's and the bid-offer the instrument's.
+     *
+     * @param share                the chance at the reference size and bid-offer, 0 to 1; 0 asks none
+     * @param referenceSize        the size {@code share} is for; positive with a share
+     * @param referenceBidOfferBps the bid-offer, bp of price, {@code share} is for; positive with a share
+     * @param sizePower            how steeply the chance rises with size, 0 to {@link #MOST_POWER}
+     * @param bidOfferPower        how steeply it rises with the bid-offer, 0 to {@link #MOST_POWER}
+     */
+    public record TwoWay(double share, long referenceSize, double referenceBidOfferBps, double sizePower,
+                         double bidOfferPower) {
+
+        /** The steepest either power may be. */
+        public static final double MOST_POWER = 4.0;
+        /** No two-way request. */
+        public static final TwoWay NONE = new TwoWay(0.0, 1L, 1.0, 1.0, 1.0);
+
+        public TwoWay {
+            if (!(share >= 0.0 && share <= 1.0)) {
+                throw new IllegalArgumentException("share must be from 0 to 1, was: " + share);
+            }
+            if (referenceSize <= 0L || !(referenceBidOfferBps > 0.0) || Double.isInfinite(referenceBidOfferBps)) {
+                throw new IllegalArgumentException("the reference size and bid-offer must be positive");
+            }
+            if (!(sizePower >= 0.0 && sizePower <= MOST_POWER && bidOfferPower >= 0.0
+                    && bidOfferPower <= MOST_POWER)) {
+                throw new IllegalArgumentException("the powers must be from 0 to " + MOST_POWER + ", were: "
+                        + sizePower + " and " + bidOfferPower);
+            }
+        }
+
+        /** The chance a request of {@code size} in an instrument of {@code bidOfferBps} is two-way. */
+        public double chance(final long size, final double bidOfferBps) {
+            if (share <= 0.0) {
+                return 0.0;
+            }
+            final double p = share * Math.pow((double) size / referenceSize, sizePower)
+                    * Math.pow(bidOfferBps / referenceBidOfferBps, bidOfferPower);
+            return Math.min(1.0, p);
         }
     }
 

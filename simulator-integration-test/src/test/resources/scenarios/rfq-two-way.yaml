@@ -1,0 +1,52 @@
+# RFQ two-way requests (T-0124, F-005 AC-33, F-010 AC-21): two clients asking two-way half the time, three
+# dealers quoting both sides of a two-way request a half wider than one-way. Every logged-on dealer is invited
+# (no panel). The security is the fixture market's UST10Y (application-topology-a.yml), quoted in 1/256ths of
+# a point at about par; sizes are face value in dollars, and the market's lot is 1.
+schema_version: 1
+scenario:
+  id: rfq-two-way
+  description: "Two clients asking two-way half the time, three dealers quoting both sides"
+  seed: 20261124
+
+instruments:
+  - id: UST10Y
+    tick_size: 0.00390625
+    starting_price: 100
+    price_basis: PERCENT_OF_PAR
+    asset_class: GOVERNMENT_BOND
+    fundamental: { kappa: 0.0001, sigma_s: 0.004 }
+
+populations:
+  clients:
+    kind: RfqRequesterAgent
+    count: 2
+    instruments: ALL
+    parameters:
+      # A request every two seconds or so each, chosen on a second after it is sent, inside the market's window.
+      request_rate_hz: 0.5
+      order_size: 5000000
+      max_position: 500000000
+      max_cost_ticks: 3
+      quote_wait: 1s
+      request_timeout: 1m
+      # At the reference size and bid-offer: half the requests two-way.
+      two_way_share: 0.5
+      two_way_reference_size: 5000000
+      two_way_reference_bid_offer_bps: 2
+      bid_offer_bps: 2
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }
+
+  dealers:
+    kind: RfqDealerAgent
+    count: 3
+    instruments: ALL
+    parameters:
+      half_spread_ticks: 1
+      reference_size: 5000000
+      inventory_limit: 1000000000
+      requote_threshold_ticks: 1
+      response_time: 200ms
+      request_timeout: 1m
+      # A two-way side 1.5 ticks from its estimate, within the clients' 3.
+      two_way_premium: 0.5
+    private_signal: { sigma_n: 0.001, observation_rate_hz: 4 }

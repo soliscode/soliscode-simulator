@@ -91,6 +91,8 @@ public class RfqDealerAgent extends TradingAgent {
     private long listLinesQuoted;
     private long listLinesPassed;
     private long listLinesWon;
+    private long twoWayInvited;
+    private long twoWayQuoted;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -139,7 +141,10 @@ public class RfqDealerAgent extends TradingAgent {
         return passed;
     }
 
-    /** Invitations it declined at once: two-way, indicative, or in an instrument it does not trade. */
+    /**
+     * Invitations it declined at once: two-way when it quotes none, indicative, or in an instrument it does not
+     * trade.
+     */
     public final long declined() {
         return declined;
     }
@@ -232,6 +237,16 @@ public class RfqDealerAgent extends TradingAgent {
         return listLinesWon;
     }
 
+    /** Two-way invitations it took up to answer (T-0124): among {@link #invited()}. */
+    public final long twoWayInvited() {
+        return twoWayInvited;
+    }
+
+    /** Two-way invitations it quoted (T-0124): among {@link #quoted()}. */
+    public final long twoWayQuoted() {
+        return twoWayQuoted;
+    }
+
     /** Invitations held: waiting to be quoted, or quoted and not ended. */
     public final int openResponses() {
         return byRequest.size();
@@ -262,28 +277,70 @@ public class RfqDealerAgent extends TradingAgent {
      * would add if it won it, in that line's security's lots (T-0119, F-005
      * R-19).
      */
-    private long priceFor(final Response r) {
+    private Priced priceFor(final Response r) {
+        final double lots = lots(r);
+        final Side side = r.side;
+        if (side == null) {
+            final TwoWayPrice both = twoWayPrice(r.instrument, r.size, lots);
+            return new Priced(both.bidTicks(), both.offerTicks());
+        }
+        final long price = price(r.instrument, side, r.size, lots);
+        return side == Side.BUY ? new Priced(RfqEvent.NO_PRICE, price) : new Priced(price, RfqEvent.NO_PRICE);
+    }
+
+    /** The lots a response's price skews by: its position, and a list's other lines it is answering (T-0119). */
+    private double lots(final Response r) {
         double lots = (double) position(r.instrument) / parameters[r.instrument].skewLotSize();
         final @Nullable String list = r.list;
         final List<Response> lines = list == null ? null : byList.get(list);
         if (lines != null) {
             for (final Response other : lines) {
-                if (other != r && (other.dueToQuote || other.live() != null)) {
+                final Side otherSide = other.side;
+                // A two-way line may trade either way, so it adds nothing (T-0124, F-005 R-21).
+                if (other != r && otherSide != null && (other.dueToQuote || other.live() != null)) {
                     // Selling to a buyer leaves it short.
-                    final double added = other.side == Side.BUY ? -other.size : other.size;
+                    final double added = otherSide == Side.BUY ? -other.size : other.size;
                     lots += added / parameters[other.instrument].skewLotSize();
                 }
             }
         }
-        return price(r.instrument, r.side, r.size, lots);
+        return lots;
+    }
+
+    /**
+     * The bid and offer it would quote now on a two-way request for {@code
+     * quantity} (T-0124, F-005 R-21): its one-way half spread for the size
+     * widened by its premium, both sides skewed alike by its inventory.
+     */
+    public final TwoWayPrice twoWayPriceFor(final int instrument, final long quantity) {
+        return twoWayPrice(instrument, quantity,
+                (double) position(instrument) / parameters[instrument].skewLotSize());
+    }
+
+    private TwoWayPrice twoWayPrice(final int instrument, final long quantity, final double lots) {
+        final double halfSpread = halfSpread(instrument, quantity) * (1.0 + settings.twoWayPremium());
+        final double skew = skew(instrument, lots);
+        final double estimate = values.estimate(instrument);
+        final long bid = Math.max(1L, (long) Math.floor(estimate - halfSpread - skew));
+        final long offer = Math.max(bid + 1L, (long) Math.ceil(estimate + halfSpread - skew));
+        return new TwoWayPrice(bid, offer);
+    }
+
+    private double halfSpread(final int instrument, final long quantity) {
+        final Parameters p = parameters[instrument];
+        final double sizeRatio = (double) quantity / p.referenceSize();
+        return p.halfSpreadTicks() * (1.0 + settings.sizePremium() * Math.max(0.0, sizeRatio - 1.0))
+                * spreadMultiplier[instrument];
+    }
+
+    private double skew(final int instrument, final double lots) {
+        final Parameters p = parameters[instrument];
+        return Math.signum(lots) * Math.min(p.maxSkewTicks(), Math.abs(lots) * p.skewTicksPerLot());
     }
 
     private long price(final int instrument, final Side requesterSide, final long quantity, final double lots) {
-        final Parameters p = parameters[instrument];
-        final double sizeRatio = (double) quantity / p.referenceSize();
-        final double halfSpread = p.halfSpreadTicks()
-                * (1.0 + settings.sizePremium() * Math.max(0.0, sizeRatio - 1.0)) * spreadMultiplier[instrument];
-        final double skew = Math.signum(lots) * Math.min(p.maxSkewTicks(), Math.abs(lots) * p.skewTicksPerLot());
+        final double halfSpread = halfSpread(instrument, quantity);
+        final double skew = skew(instrument, lots);
         final double estimate = values.estimate(instrument);
         final long price = requesterSide == Side.BUY
                 ? (long) Math.ceil(estimate + halfSpread - skew)
@@ -479,12 +536,16 @@ public class RfqDealerAgent extends TradingAgent {
         }
         final int i = indexOf(q.instrument());
         final Side requesterSide = q.side();
-        if (i < 0 || requesterSide == null || !q.tradeable()) {
+        // A two-way invitation is answered only by a dealer that quotes two-way (T-0124, F-005 R-21).
+        if (i < 0 || (requesterSide == null && !settings.quotesTwoWay()) || !q.tradeable()) {
             declined++;
             declineRequest(q.request(), q.instrument());
             return;
         }
         invited++;
+        if (requesterSide == null) {
+            twoWayInvited++;
+        }
         final long quantity = q.quantity() > 0L ? q.quantity() : parameters[i].referenceSize();
         final double passing = line ? settings.listPassProbability() : settings.passProbability();
         if (values.observations(i) == 0L || rng.nextDouble() < passing || wouldBreach(i, requesterSide, quantity)) {
@@ -527,8 +588,8 @@ public class RfqDealerAgent extends TradingAgent {
             end(r);
             return;
         }
-        final long price = priceFor(r);
-        final QuoteId id = sendQuote(r.request, r.instrument, r.side, price, r.size);
+        final Priced price = priceFor(r);
+        final QuoteId id = send(r, price);
         if (id == null) {
             end(r);
             return;
@@ -541,9 +602,21 @@ public class RfqDealerAgent extends TradingAgent {
             if (r.list != null) {
                 listLinesQuoted++;
             }
+            if (r.side == null) {
+                twoWayQuoted++;
+            }
         }
         r.add(id, price);
         byQuote.put(id.value(), r);
+    }
+
+    /** Send the quote: on the requester's side, or both on a two-way request (T-0124). */
+    private @Nullable QuoteId send(final Response r, final Priced price) {
+        final Side side = r.side;
+        if (side == null) {
+            return sendTwoWayQuote(r.request, r.instrument, price.bid(), price.offer(), r.size);
+        }
+        return sendQuote(r.request, r.instrument, side, side == Side.BUY ? price.offer() : price.bid(), r.size);
     }
 
     /** At a new observation of the value: revise each live quote it moves far enough, withdraw one now too large. */
@@ -567,9 +640,9 @@ public class RfqDealerAgent extends TradingAgent {
                 // The market has refused a revision: quoting has closed, or it takes none. Ask no more.
                 continue;
             }
-            final long price = priceFor(r);
-            if (Math.abs(price - live.price) >= parameters[instrument].requoteThresholdTicks()) {
-                final QuoteId id = sendQuote(r.request, instrument, r.side, price, r.size);
+            final Priced price = priceFor(r);
+            if (price.movedFrom(live.price) >= parameters[instrument].requoteThresholdTicks()) {
+                final QuoteId id = send(r, price);
                 if (id != null) {
                     revised++;
                     r.add(id, price);
@@ -656,8 +729,15 @@ public class RfqDealerAgent extends TradingAgent {
                 Math.min(settings.spreadMultiplierMax(), next));
     }
 
-    /** Whether trading {@code quantity} with a requester on {@code requesterSide} takes it past its limit. */
-    private boolean wouldBreach(final int instrument, final Side requesterSide, final long quantity) {
+    /**
+     * Whether trading {@code quantity} with a requester on {@code
+     * requesterSide} takes it past its limit; on a two-way request (null),
+     * whether a trade on either side would (T-0124, F-005 R-21).
+     */
+    private boolean wouldBreach(final int instrument, final @Nullable Side requesterSide, final long quantity) {
+        if (requesterSide == null) {
+            return wouldBreach(instrument, Side.BUY, quantity) || wouldBreach(instrument, Side.SELL, quantity);
+        }
         final long after = position(instrument) + (requesterSide == Side.BUY ? -quantity : quantity);
         return Math.abs(after) > parameters[instrument].inventoryLimit();
     }
@@ -897,7 +977,8 @@ public class RfqDealerAgent extends TradingAgent {
         /** The list it is a line of, or null (F-003 R-26). */
         private final @Nullable String list;
         private final int instrument;
-        private final Side side;
+        /** The requester's side; null for a two-way request (T-0124). */
+        private final @Nullable Side side;
         private final long size;
         private final long invitedAt;
         private final List<Sent> quotes = new ArrayList<>(2);
@@ -910,7 +991,8 @@ public class RfqDealerAgent extends TradingAgent {
         private boolean revisionsRefused;
 
         private Response(final QuoteReqId requestArg, final String keyArg, final @Nullable String listArg,
-                         final int instrumentArg, final Side sideArg, final long sizeArg, final long invitedAtArg) {
+                         final int instrumentArg, final @Nullable Side sideArg, final long sizeArg,
+                         final long invitedAtArg) {
             this.request = requestArg;
             this.key = keyArg;
             this.list = listArg;
@@ -920,7 +1002,7 @@ public class RfqDealerAgent extends TradingAgent {
             this.invitedAt = invitedAtArg;
         }
 
-        private void add(final QuoteId quote, final long price) {
+        private void add(final QuoteId quote, final Priced price) {
             quotes.add(new Sent(quote, price));
         }
 
@@ -954,17 +1036,44 @@ public class RfqDealerAgent extends TradingAgent {
     /** One quote sent for an invitation. */
     private static final class Sent {
         private final QuoteId quote;
-        private final long price;
+        private final Priced price;
         private boolean withdrawn;
         private boolean refused;
         /** Not reported live after a reconnect: the venue no longer holds it, and nothing is owed for it. */
         private boolean gone;
 
-        private Sent(final QuoteId quoteArg, final long priceArg) {
+        private Sent(final QuoteId quoteArg, final Priced priceArg) {
             this.quote = quoteArg;
             this.price = priceArg;
         }
     }
+
+    /**
+     * A quote's prices, in ticks: one side's, the other {@link
+     * RfqEvent#NO_PRICE}, or both on a two-way quote (T-0124).
+     */
+    private record Priced(long bid, long offer) {
+
+        /** How far either side has moved from {@code before}'s, in ticks. */
+        double movedFrom(final Priced before) {
+            double moved = 0.0;
+            if (bid != RfqEvent.NO_PRICE && before.bid != RfqEvent.NO_PRICE) {
+                moved = Math.abs(bid - before.bid);
+            }
+            if (offer != RfqEvent.NO_PRICE && before.offer != RfqEvent.NO_PRICE) {
+                moved = Math.max(moved, Math.abs(offer - before.offer));
+            }
+            return moved;
+        }
+    }
+
+    /**
+     * A two-way quote's prices (T-0124, F-005 R-21).
+     *
+     * @param bidTicks   the bid, at least 1
+     * @param offerTicks the offer, above the bid
+     */
+    public record TwoWayPrice(long bidTicks, long offerTicks) { }
 
     /**
      * The dealer's settings, the same for all its instruments.
@@ -980,10 +1089,25 @@ public class RfqDealerAgent extends TradingAgent {
      *                            status requests before ending what was not reported open (F-005 R-18)
      * @param listPassProbability chance it passes on a list's line it could answer (T-0119)
      * @param listResponseTimeNanos mean of the exponential delay before it quotes a list's line
+     * @param quotesTwoWay        whether it quotes a two-way invitation (T-0124, F-005 R-21); else it declines one
+     * @param twoWayPremium       how much wider each side of a two-way quote is than its one-way quote, as a share
+     *                            of the half spread; 0 or more
      */
     public record Settings(double sizePremium, double passProbability, long responseTimeNanos, double learningRate,
                            double spreadMultiplierMin, double spreadMultiplierMax, long requestTimeoutNanos,
-                           long statusWaitNanos, double listPassProbability, long listResponseTimeNanos) {
+                           long statusWaitNanos, double listPassProbability, long listResponseTimeNanos,
+                           boolean quotesTwoWay, double twoWayPremium) {
+
+        /** Settings that decline two-way invitations (T-0119's fields). */
+        public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
+                        final double learningRateArg, final double spreadMultiplierMinArg,
+                        final double spreadMultiplierMaxArg, final long requestTimeoutNanosArg,
+                        final long statusWaitNanosArg, final double listPassProbabilityArg,
+                        final long listResponseTimeNanosArg) {
+            this(sizePremiumArg, passProbabilityArg, responseTimeNanosArg, learningRateArg, spreadMultiplierMinArg,
+                    spreadMultiplierMaxArg, requestTimeoutNanosArg, statusWaitNanosArg, listPassProbabilityArg,
+                    listResponseTimeNanosArg, false, 0.0);
+        }
 
         /** Settings that answer a list's lines as single requests (T-0087's fields). */
         public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
@@ -1020,6 +1144,9 @@ public class RfqDealerAgent extends TradingAgent {
             }
             if (listResponseTimeNanos <= 0L) {
                 throw new IllegalArgumentException("listResponseTime must be positive");
+            }
+            if (!(twoWayPremium >= 0.0) || Double.isInfinite(twoWayPremium)) {
+                throw new IllegalArgumentException("twoWayPremium must be zero or positive, was: " + twoWayPremium);
             }
         }
     }

@@ -72,6 +72,11 @@ public final class ScenarioLoader {
     private static final long MOST_LIST_BYTES = 14_336L;
     /** The largest {@code panel_concentration} and {@code record_weight}. */
     private static final double MOST_POWER = 10.0;
+    /** The largest {@code two_way_size_power} and {@code two_way_bid_offer_power} (T-0124). */
+    private static final double MOST_TWO_WAY_POWER = 4.0;
+    /** A requester's two-way keys read only with {@code two_way_share} (T-0124, F-007 R-15). */
+    private static final List<String> TWO_WAY_REQUESTER_KEYS = List.of("two_way_reference_size",
+            "two_way_reference_bid_offer_bps", "two_way_size_power", "two_way_bid_offer_power", "bid_offer_bps");
     private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
     private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
     private static final double NANOS_PER_SECOND = 1e9;
@@ -262,9 +267,22 @@ public final class ScenarioLoader {
          */
         private void checkPanels(final List<PopulationSpec> populations) {
             int dealers = 0;
+            boolean twoWayDealers = false;
             for (final PopulationSpec population : populations) {
                 if (population.kind() == AgentKind.RFQ_DEALER) {
                     dealers += population.count();
+                }
+                if (population.parameters() instanceof KindParameters.RfqDealer d && d.quotesTwoWay()) {
+                    twoWayDealers = true;
+                }
+            }
+            // A two-way request none of the simulated dealers quotes is declined by all (T-0124, F-007 R-15); with
+            // no dealer population, the dealers are the market's.
+            for (final PopulationSpec population : populations) {
+                if (population.parameters() instanceof KindParameters.RfqRequester r && r.twoWay().asks()
+                        && dealers > 0 && !twoWayDealers) {
+                    problem("populations." + population.name() + ".parameters.two_way_share", "asks two-way, but"
+                            + " no RfqDealerAgent population gives two_way_premium, so every dealer declines it");
                 }
             }
             for (final PopulationSpec population : populations) {
@@ -1181,6 +1199,8 @@ public final class ScenarioLoader {
                     }
                 }
             }
+            final KindParameters.RfqRequester.TwoWay twoWay = twoWay(p, in);
+            final Map<String, Double> bidOffer = bidOffer(p, in, traded, twoWay.asks());
             final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
             final List<String> overLimit = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
@@ -1190,7 +1210,7 @@ public final class ScenarioLoader {
                 }
                 each.put(id, new KindParameters.RfqRequester.Requesting(sizing.get(id).orderSize(),
                         sizing.get(id).maxPosition(), cost.get(id), noise.get(id), lineSize.get(id),
-                        dealersMin.get(id), dealersMax.get(id)));
+                        dealersMin.get(id), dealersMax.get(id), bidOffer.get(id)));
             }
             if (!overLimit.isEmpty()) {
                 problem(in + ".list_order_size", "must be at most max_position; it is not for "
@@ -1198,7 +1218,87 @@ public final class ScenarioLoader {
             }
             return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
                     statusWait, share, linesMin, linesMax, listWait,
-                    positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, each);
+                    positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, twoWay,
+                    each);
+        }
+
+        /**
+         * A requester's two-way settings (T-0124, F-007 R-15): only with
+         * {@code two_way_share}, which nothing else reads without.
+         */
+        private KindParameters.RfqRequester.TwoWay twoWay(final JsonNode p, final String in) {
+            final JsonNode shareNode = p.path("two_way_share");
+            final double share = shareNode.asDouble(0.0);
+            if (!shareNode.isMissingNode() && !(shareNode.isNumber() && share >= 0.0 && share <= 1.0)) {
+                problem(in + ".two_way_share", "must be a number from 0 to 1, was " + shareNode);
+                return KindParameters.RfqRequester.TwoWay.NONE;
+            }
+            if (!(share > 0.0)) {
+                for (final String key : TWO_WAY_REQUESTER_KEYS) {
+                    if (Forms.given(p, key)) {
+                        problem(in + "." + key, "is read only with two_way_share, which is 0 or absent");
+                    }
+                }
+                return KindParameters.RfqRequester.TwoWay.NONE;
+            }
+            final JsonNode sizeNode = p.path("two_way_reference_size");
+            long size = 0L;
+            if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
+                problem(in + ".two_way_reference_size", "is needed with two_way_share, a whole number of at "
+                        + "least 1; was " + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
+            } else {
+                size = sizeNode.asLong();
+            }
+            final JsonNode bidOfferNode = p.path("two_way_reference_bid_offer_bps");
+            double bidOffer = 0.0;
+            if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
+                    || Double.isInfinite(bidOfferNode.asDouble())) {
+                problem(in + ".two_way_reference_bid_offer_bps", "is needed with two_way_share, a number above 0;"
+                        + " was " + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
+            } else {
+                bidOffer = bidOfferNode.asDouble();
+            }
+            final double sizePower = twoWayPower(p, in, "two_way_size_power");
+            final double bidOfferPower = twoWayPower(p, in, "two_way_bid_offer_power");
+            return new KindParameters.RfqRequester.TwoWay(share, size, bidOffer, sizePower, bidOfferPower);
+        }
+
+        /** A two-way power from 0 to {@link #MOST_TWO_WAY_POWER}, 1 when absent. */
+        private double twoWayPower(final JsonNode p, final String in, final String key) {
+            final JsonNode node = p.path(key);
+            if (node.isMissingNode()) {
+                return KindParameters.RfqRequester.TwoWay.DEFAULT_POWER;
+            }
+            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= MOST_TWO_WAY_POWER)) {
+                problem(in + "." + key, "must be a number from 0 to " + MOST_TWO_WAY_POWER + ", was " + node);
+                return KindParameters.RfqRequester.TwoWay.DEFAULT_POWER;
+            }
+            return node.asDouble();
+        }
+
+        /**
+         * Each instrument's {@code bid_offer_bps} (T-0124): above 0, needed
+         * with two-way and refused without (by {@link #twoWay}); 0 without.
+         */
+        private Map<String, Double> bidOffer(final JsonNode p, final String in, final List<InstrumentSpec> traded,
+                                             final boolean asks) {
+            final Map<String, Double> out = new LinkedHashMap<>();
+            final Map<String, Double> given = asks ? forms.number(p, in, "bid_offer_bps", traded) : null;
+            if (asks && given == null) {
+                problem(in + ".bid_offer_bps", "is needed with two_way_share");
+            }
+            final List<String> notPositive = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                final Double value = given == null ? null : given.get(instrument.id());
+                if (given != null && (value == null || !(value > 0.0) || Double.isInfinite(value))) {
+                    notPositive.add(instrument.id() + " (" + value + ")");
+                }
+                out.put(instrument.id(), value == null || !(value > 0.0) ? 0.0 : value);
+            }
+            if (!notPositive.isEmpty()) {
+                problem(in + ".bid_offer_bps", "must be above 0; it is not for " + String.join(", ", notPositive));
+            }
+            return out;
         }
 
         /** {@code RfqDealerAgent}'s settings (T-0087, F-005 R-17). */
@@ -1279,7 +1379,20 @@ public final class ScenarioLoader {
             return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0), pass, response,
                     p.path("learning_rate").asDouble(0.0), min > 0.0 && min <= 1.0 ? min : 1.0,
                     max >= 1.0 ? max : 1.0, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
-                    listResponse, positive(signal.path("observation_rate_hz"), 1.0), each);
+                    listResponse, positive(signal.path("observation_rate_hz"), 1.0), twoWayPremium(p, in), each);
+        }
+
+        /** A dealer's {@code two_way_premium} (T-0124, F-007 R-15): 0 or more; {@code NaN}, none, when absent. */
+        private double twoWayPremium(final JsonNode p, final String in) {
+            final JsonNode node = p.path("two_way_premium");
+            if (node.isMissingNode()) {
+                return Double.NaN;
+            }
+            if (!node.isNumber() || !(node.asDouble() >= 0.0) || Double.isInfinite(node.asDouble())) {
+                problem(in + ".two_way_premium", "must be a number, 0 or more, was " + node);
+                return Double.NaN;
+            }
+            return node.asDouble();
         }
 
         private void requireFundamentals(final List<InstrumentSpec> traded, final String who, final String at) {

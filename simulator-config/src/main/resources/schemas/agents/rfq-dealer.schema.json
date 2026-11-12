@@ -88,6 +88,10 @@
     "list_response_time": {
       "type": "string",
       "minLength": 1
+    },
+    "two_way_premium": {
+      "type": "number",
+      "minimum": 0
     }
   }
 }

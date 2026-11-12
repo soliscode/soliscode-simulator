@@ -181,6 +181,7 @@ public sealed interface KindParameters
      *                            no dealer
      * @param panelConcentration  the panel dealer of rank r weighs 1 / r to this power
      * @param recordWeight        the power of a dealer's record in its weight
+     * @param twoWay              how often it asks two-way (T-0124, F-005 R-21); {@link TwoWay#NONE} for never
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
     record RfqRequester(
@@ -197,6 +198,7 @@ public sealed interface KindParameters
             int panelSize,
             double panelConcentration,
             double recordWeight,
+            TwoWay twoWay,
             Map<String, Requesting> byInstrument) implements KindParameters {
 
         /** Without a panel (T-0122): the population names no dealer. */
@@ -234,16 +236,49 @@ public sealed interface KindParameters
          * @param listOrderSize         size of each line of a list (T-0119); {@code orderSize} without lists
          * @param dealersMin            fewest dealers a request asks (T-0122); read only with a panel
          * @param dealersMax            most dealers a request asks
+         * @param bidOfferBps           the instrument's typical bid-offer to a client, bp of price (T-0124); 0
+         *                              without two-way
          */
         public record Requesting(long orderSize, long maxPosition, double maxCostTicks,
                                  double observationNoiseTicks, long listOrderSize, int dealersMin,
-                                 int dealersMax) {
+                                 int dealersMax, double bidOfferBps) {
+
+            /** Settings without two-way's bid-offer (T-0122's fields). */
+            public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
+                              final double observationNoiseTicksArg, final long listOrderSizeArg,
+                              final int dealersMinArg, final int dealersMaxArg) {
+                this(orderSizeArg, maxPositionArg, maxCostTicksArg, observationNoiseTicksArg, listOrderSizeArg,
+                        dealersMinArg, dealersMaxArg, 0.0);
+            }
 
             /** Settings without dealer selection's bounds: the defaults. */
             public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
                               final double observationNoiseTicksArg, final long listOrderSizeArg) {
                 this(orderSizeArg, maxPositionArg, maxCostTicksArg, observationNoiseTicksArg, listOrderSizeArg,
                         DEFAULT_DEALERS_MIN, DEFAULT_DEALERS_MAX);
+            }
+        }
+
+        /**
+         * How often a requester asks two-way (T-0124, F-005 R-21, F-007 R-15).
+         *
+         * @param share                chance a single request is two-way at the references; 0 for none
+         * @param referenceSize        the size the share is for; 0 without two-way
+         * @param referenceBidOfferBps the bid-offer, bp of price, the share is for; 0 without two-way
+         * @param sizePower            how steeply the chance rises with size
+         * @param bidOfferPower        how steeply it rises with the bid-offer
+         */
+        public record TwoWay(double share, long referenceSize, double referenceBidOfferBps, double sizePower,
+                             double bidOfferPower) {
+
+            /** {@code two_way_size_power} and {@code two_way_bid_offer_power} when none is given. */
+            public static final double DEFAULT_POWER = 1.0;
+            /** No two-way request. */
+            public static final TwoWay NONE = new TwoWay(0.0, 0L, 0.0, DEFAULT_POWER, DEFAULT_POWER);
+
+            /** Whether it asks any. */
+            public boolean asks() {
+                return share > 0.0;
             }
         }
     }
@@ -263,6 +298,8 @@ public sealed interface KindParameters
      * @param listPassProbability chance it passes on a list's line it could answer (T-0119, F-005 R-19)
      * @param listResponseTimeNanos mean delay before it quotes a list's line
      * @param observationRateHz   observations of the value per simulated second
+     * @param twoWayPremium       how much wider each side of a two-way quote is (T-0124, F-005 R-21); {@code NaN}
+     *                            when not given, and its dealers then decline two-way invitations
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
     record RfqDealer(
@@ -277,10 +314,16 @@ public sealed interface KindParameters
             double listPassProbability,
             long listResponseTimeNanos,
             double observationRateHz,
+            double twoWayPremium,
             Map<String, Dealing> byInstrument) implements KindParameters {
 
         public RfqDealer {
             byInstrument = Map.copyOf(byInstrument);
+        }
+
+        /** Whether its dealers quote two-way invitations (T-0124): {@code two_way_premium} was given. */
+        public boolean quotesTwoWay() {
+            return !Double.isNaN(twoWayPremium);
         }
 
         /** The settings for one instrument the population trades. */

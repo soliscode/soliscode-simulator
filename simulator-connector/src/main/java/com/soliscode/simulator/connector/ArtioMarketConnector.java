@@ -750,8 +750,9 @@ public final class ArtioMarketConnector implements MarketConnector {
         Objects.requireNonNull(quote, "quote");
         ensureReady(null);
         final QuoteId id = new QuoteId(nextClOrdId().value());
-        sendOrderEntry(new FixOutboundMessage.Quote(quote.request(), id, quote.instrument(), quote.requesterSide(),
-                quote.priceTicks(), quote.quantity()));
+        // Both sides of a two-way quote, or the requester's side alone (T-0124, F-003 R-28).
+        sendOrderEntry(new FixOutboundMessage.Quote(quote.request(), id, quote.instrument(), quote.bidPriceTicks(),
+                quote.offerPriceTicks(), quote.quantity()));
         return id;
     }
 

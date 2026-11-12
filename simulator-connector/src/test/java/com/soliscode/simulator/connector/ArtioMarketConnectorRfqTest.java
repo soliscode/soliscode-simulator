@@ -28,6 +28,7 @@ import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
+import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
@@ -498,6 +499,76 @@ final class ArtioMarketConnectorRfqTest {
                 new QuoteReqId("R6"), "UST10Y"), now());
 
         assertThat(wire(encoder)).contains("|35=AG|", "|131=R6|", "|658=10|", "|146=1|55=UST10Y|");
+    }
+
+    // ---- AC-64, AC-65: two-way (T-0124, R-28) -------------------------------
+
+    @Test
+    void aTwoWayRequestHasNoSideAndIsOtherwiseAsAOneWayOne() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("130"),
+                List.of(RfqRequest.twoWay("UST10Y", 2_000_000L, List.of("12")))), now());
+
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|35=R|", "|131=130|", "|146=1|55=UST10Y|", "|38=2000000|", "|60=",
+                "|453=1|448=12|447=D|452=35|");
+        assertThat(wire).doesNotContain("|54=");
+    }
+
+    @Test
+    void aListMayHoldATwoWayLineBesideAOneWayOne() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("131"),
+                List.of(RfqRequest.twoWay("UST10Y", 2_000_000L, List.of()),
+                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L))), now());
+
+        final String wire = wire(encoder);
+        final int second = wire.indexOf("|55=UST2Y|");
+        assertThat(wire.substring(0, second)).contains("|55=UST10Y|", "|38=2000000|").doesNotContain("|54=");
+        assertThat(wire.substring(second)).contains("|54=2|", "|38=1000000|");
+    }
+
+    @Test
+    void aTwoWayQuoteHasBothSidesOnTheTickAndNoSide() {
+        connector.sendQuote(DealerQuote.twoWay(new QuoteReqId("R7"), "UST10Y", 25_472L, 25_476L, 2_000_000L));
+        final FixOutboundMessage.Quote sent = (FixOutboundMessage.Quote) orderEntry.sent().get(
+                orderEntry.sent().size() - 1);
+        assertThat(sent.bidPriceTicks()).isEqualTo(25_472L);
+        assertThat(sent.offerPriceTicks()).isEqualTo(25_476L);
+
+        final QuoteEncoder encoder = new QuoteEncoder();
+        ArtioSessionSender.populateQuote(encoder, sent, now(), BOND);
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|35=S|", "|131=R7|", "|55=UST10Y|", "|537=1|", "|132=99.5|", "|134=2000000|",
+                "|133=99.515625|", "|135=2000000|");
+        assertThat(wire).doesNotContain("|54=");
+    }
+
+    @Test
+    void aDealerQuoteIsCheckedForItsSides() {
+        final QuoteReqId r = new QuoteReqId("R8");
+        assertThatThrownBy(() -> DealerQuote.twoWay(r, "UST10Y", 25_476L, 25_476L, 1L))
+                .as("the bid at the offer").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DealerQuote.twoWay(r, "UST10Y", 0L, 25_476L, 1L))
+                .as("a bid below a tick").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DealerQuote(r, "UST10Y", Side.BUY, 25_472L, 25_476L, 1L))
+                .as("a one-way quote with a price on the other side").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DealerQuote(r, "UST10Y", Side.SELL, RfqEvent.NO_PRICE, 25_476L, 1L))
+                .as("a one-way quote with none on its own").isInstanceOf(IllegalArgumentException.class);
+        assertThat(new DealerQuote(r, "UST10Y", Side.SELL, 25_472L, 1L).priceFor(Side.SELL)).isEqualTo(25_472L);
+        assertThatThrownBy(() -> DealerQuote.twoWay(r, "UST10Y", 1L, 2L, 1L).priceTicks())
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void anAcceptanceOfATwoWayQuoteNamesTheSideTakenAndTheSize() {
+        connector.acceptQuote(new QuoteAcceptance(new QuoteId("Q11"), "UST10Y", Side.SELL, 2_000_000L));
+        final FixOutboundMessage.QuoteResponse sent = (FixOutboundMessage.QuoteResponse) orderEntry.sent().get(
+                orderEntry.sent().size() - 1);
+
+        final QuoteResponseEncoder encoder = new QuoteResponseEncoder();
+        ArtioSessionSender.populateQuoteResponse(encoder, sent, now());
+        assertThat(wire(encoder)).contains("|117=Q11|", "|694=1|", "|54=2|", "|38=2000000|");
     }
 
     private static byte[] now() {

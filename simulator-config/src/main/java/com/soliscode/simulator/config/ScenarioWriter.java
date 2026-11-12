@@ -233,6 +233,15 @@ public final class ScenarioWriter {
                     put(p, "dealers_per_request_min", symbols, s -> (long) r.instrument(s).dealersMin());
                     put(p, "dealers_per_request_max", symbols, s -> (long) r.instrument(s).dealersMax());
                 }
+                // Two-way only where the population asks it, so one without loads back as before (R-15).
+                if (r.twoWay().asks()) {
+                    p.put("two_way_share", r.twoWay().share());
+                    p.put("two_way_reference_size", r.twoWay().referenceSize());
+                    p.put("two_way_reference_bid_offer_bps", r.twoWay().referenceBidOfferBps());
+                    p.put("two_way_size_power", r.twoWay().sizePower());
+                    p.put("two_way_bid_offer_power", r.twoWay().bidOfferPower());
+                    put(p, "bid_offer_bps", symbols, s -> r.instrument(s).bidOfferBps());
+                }
                 signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
             }
             case KindParameters.RfqDealer d -> {
@@ -257,6 +266,9 @@ public final class ScenarioWriter {
                 }
                 if (d.listResponseTimeNanos() != d.responseTimeNanos()) {
                     p.put("list_response_time", Durations.format(d.listResponseTimeNanos()));
+                }
+                if (d.quotesTwoWay()) {
+                    p.put("two_way_premium", d.twoWayPremium());
                 }
                 signal(node, scenario, symbols, s -> d.instrument(s).observationNoiseTicks(), d.observationRateHz());
             }

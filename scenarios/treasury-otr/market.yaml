@@ -1,5 +1,5 @@
 # Settings for the market Treasury OTR runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.31),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.32),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
@@ -268,9 +268,15 @@ market:
     max-concurrent-rfqs: 0
     max-concurrent-rfqs-per-requester-instrument: 1
     max-dealers: 64
+    # The smallest size a quote may be for below the size asked (release 0.1.32, T-0358): 0, none, the
+    # release's default; read only under DEALER_QUANTITY or MINIMUM.
+    min-quote-size: 0
     negotiation-timeout-seconds: 0
     no-dealer-list: "EVERYONE"
     quantity-matching: "EXACT"
+    # Whether a dealer's ValidUntilTime may fall after quoting closes (release 0.1.32, T-0361): PAST_CLOSE,
+    # the release's default; the dealers send none.
+    quote-life: "PAST_CLOSE"
     quote-presentation: "LIVE"
     quote-selection:
       strategy: "BEST_PRICE"
@@ -284,6 +290,9 @@ market:
       default-type: "TIMER"
       max-timer-seconds: 300
       min-dealers: 1
+      # The shortest window a request's ExpireTime may give (release 0.1.32, T-0361): 0, none, the
+      # release's default; the clients send no ExpireTime.
+      min-timer-seconds: 0
       timer-seconds: 15
     # What a restart does with an RFQ that was open (release 0.1.28, T-0306): END, the release's
     # default; it has no effect without persistence, as in Topology A.
@@ -296,6 +305,9 @@ market:
     # Kept at 10, 0.1.24's default; 0.1.25 makes 0 (no limit) the default and arms this timer, which
     # matters only once RFQ is on (T-0087).
     selection-timeout-seconds: 10
+    # Whether invitations carry the requested size (release 0.1.32, T-0312): true, the release's default,
+    # as the dealer-to-client platforms show it.
+    show-size-to-dealers: true
     timer-batch-size: 50
   # Off (0, the release's default): the limits are not part of the scenario. (Release 0.1.24 also
   # refused a market order before the first trade while one was set, its T-0323, fixed in 0.1.25.)

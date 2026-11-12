@@ -244,6 +244,74 @@ final class RfqConnectorSmokeTest {
         assertThat(businessRejects()).isEmpty();
     }
 
+    /**
+     * AC-66 (T-0124, F-003 R-28): against release 0.1.32, a request without a side reaches the dealers without
+     * one; a two-way quote is shown with both prices, a one-way quote to it refused; a hit trades at the bid as
+     * a sell, and a second request lifted trades at the offer as a buy, each side's fill its own.
+     */
+    @Test
+    void aTwoWayRequestIsQuotedOnBothSidesAndTradesOnTheSideTheRequesterTakes() {
+        start(WINDOW_SECONDS);
+        final QuoteReqId request = requesterConnector.requestQuote(RfqRequest.twoWay(BOND, SIZE, List.of()));
+        final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
+                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+        final QuoteRequestEvent toB = await("the invitation to B").until(() -> dealerB.first(
+                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+        assertThat(toA.side()).as("a two-way invitation has no side").isNull();
+        assertThat(toA.quantity()).isEqualTo(SIZE);
+
+        final QuoteId quoteA = dealerAConnector.sendQuote(DealerQuote.twoWay(toA.request(), BOND, BID, OFFER, SIZE));
+        final QuoteId oneSided = dealerBConnector.sendQuote(new DealerQuote(toB.request(), BOND, Side.BUY, OFFER - 1,
+                SIZE));
+        await("dealer B's one-way quote refused").until(() -> dealerB.first(QuoteStatusEvent.class,
+                s -> oneSided.equals(s.quote()) && s.status() == QuoteStatusEvent.Status.REJECTED).isPresent());
+        final QuoteEvent shown = await("dealer A's quote shown").until(() -> requester.first(QuoteEvent.class,
+                q -> request.equals(q.request())).orElse(null), Objects::nonNull);
+        assertThat(shown.bidPriceTicks()).isEqualTo(BID);
+        assertThat(shown.offerPriceTicks()).isEqualTo(OFFER);
+
+        final String hit = requesterConnector.acceptQuote(new QuoteAcceptance(shown.quote(), BOND, Side.SELL, SIZE))
+                .value();
+        final ExecutionReportEvent sold = await("the requester's fill").until(() -> requester.first(
+                ExecutionReportEvent.class, r -> hit.equals(r.clOrdId().value()) && r.execType() == ExecType.TRADE)
+                .orElse(null), Objects::nonNull);
+        assertThat(sold.side()).isEqualTo(Side.SELL);
+        assertThat(sold.lastPriceTicks()).as("hitting the bid").isEqualTo(BID);
+        final ExecutionReportEvent bought = await("dealer A's fill").until(() -> dealerA.first(
+                ExecutionReportEvent.class, r -> quoteA.value().equals(r.clOrdId().value())
+                        && r.execType() == ExecType.TRADE).orElse(null), Objects::nonNull);
+        assertThat(bought.side()).isEqualTo(Side.BUY);
+        assertThat(bought.lastPriceTicks()).isEqualTo(BID);
+
+        // A second request, lifted.
+        final QuoteReqId again = await("the next request").until(() -> {
+            try {
+                return requesterConnector.requestQuote(RfqRequest.twoWay(BOND, SIZE, List.of()));
+            } catch (final RuntimeException e) {
+                return null;
+            }
+        }, Objects::nonNull);
+        final QuoteRequestEvent next = await("the second invitation to A").until(() -> dealerA.all(
+                QuoteRequestEvent.class).stream().filter(q -> !q.request().equals(toA.request())).findFirst()
+                .orElse(null), Objects::nonNull);
+        final QuoteId quoteA2 = dealerAConnector.sendQuote(DealerQuote.twoWay(next.request(), BOND, BID, OFFER,
+                SIZE));
+        final QuoteEvent shownAgain = await("the second quote shown").until(() -> requester.first(QuoteEvent.class,
+                q -> again.equals(q.request())).orElse(null), Objects::nonNull);
+        final String lift = requesterConnector.acceptQuote(new QuoteAcceptance(shownAgain.quote(), BOND, Side.BUY,
+                SIZE)).value();
+        final ExecutionReportEvent lifted = await("the requester's second fill").until(() -> requester.first(
+                ExecutionReportEvent.class, r -> lift.equals(r.clOrdId().value()) && r.execType() == ExecType.TRADE)
+                .orElse(null), Objects::nonNull);
+        assertThat(lifted.side()).isEqualTo(Side.BUY);
+        assertThat(lifted.lastPriceTicks()).as("lifting the offer").isEqualTo(OFFER);
+        final ExecutionReportEvent soldByA = await("dealer A's second fill").until(() -> dealerA.first(
+                ExecutionReportEvent.class, r -> quoteA2.value().equals(r.clOrdId().value())
+                        && r.execType() == ExecType.TRADE).orElse(null), Objects::nonNull);
+        assertThat(soldByA.side()).isEqualTo(Side.SELL);
+        assertThat(businessRejects()).isEmpty();
+    }
+
     /** A pass sent as FIX 4.4 has it, naming a quote shown (release 0.1.27). */
     @Test
     void aPassEndsTheRequestAndTheDealerIsToldSo() {

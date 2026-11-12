@@ -48,13 +48,17 @@ import java.util.Objects;
  *                           from {@code sent} to {@code tradedToValueBps}
  *                           are of (T-0119); {@code rfqVolume}, the recoveries
  *                           and the dealers' counts take in lines too
+ * @param twoWay             the single requests asked two-way, among those
+ *                           counted above (T-0124); from T-0124 {@code
+ *                           quotedToValueBps} and {@code tradedToValueBps}
+ *                           are of one-way requests only
  */
 public record RfqLine(String symbol, long sent, long refused, long traded, long passed, long expired,
                       long forgotten, long open, long quoted, long quotesShown, List<Long> drew, long drawnQuotes,
                       long accepted, long acceptancesRefused, long invitations, long dealerQuoted,
                       long dealerDeclined, long revisions, long withdrawals, double quotedToValueBps,
                       double tradedToValueBps, long rfqVolume, long requestsRecovered, long requestsLost,
-                      long quotesRecovered, long quotesLost, Lists lists) {
+                      long quotesRecovered, long quotesLost, Lists lists, TwoWay twoWay) {
 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;
@@ -62,10 +66,28 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
     public RfqLine {
         Objects.requireNonNull(symbol, "symbol");
         Objects.requireNonNull(lists, "lists");
+        Objects.requireNonNull(twoWay, "twoWay");
         drew = List.copyOf(drew);
         if (drew.size() != DREW_BUCKETS) {
             throw new IllegalArgumentException("drew needs " + DREW_BUCKETS + " counts, had " + drew.size());
         }
+    }
+
+    /** An instrument's figures with no two-way request among them (T-0119's fields). */
+    public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
+                   final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
+                   final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
+                   final long drawnQuotesArg, final long acceptedArg, final long acceptancesRefusedArg,
+                   final long invitationsArg, final long dealerQuotedArg, final long dealerDeclinedArg,
+                   final long revisionsArg, final long withdrawalsArg, final double quotedToValueBpsArg,
+                   final double tradedToValueBpsArg, final long rfqVolumeArg, final long requestsRecoveredArg,
+                   final long requestsLostArg, final long quotesRecoveredArg, final long quotesLostArg,
+                   final Lists listsArg) {
+        this(symbolArg, sentArg, refusedArg, tradedArg, passedArg, expiredArg, forgottenArg, openArg, quotedArg,
+                quotesShownArg, drewArg, drawnQuotesArg, acceptedArg, acceptancesRefusedArg, invitationsArg,
+                dealerQuotedArg, dealerDeclinedArg, revisionsArg, withdrawalsArg, quotedToValueBpsArg,
+                tradedToValueBpsArg, rfqVolumeArg, requestsRecoveredArg, requestsLostArg, quotesRecoveredArg,
+                quotesLostArg, listsArg, TwoWay.NONE);
     }
 
     /** An instrument's figures with no list's line among them (#116's and T-0131's fields). */
@@ -81,7 +103,7 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                 quotesShownArg, drewArg, drawnQuotesArg, acceptedArg, acceptancesRefusedArg, invitationsArg,
                 dealerQuotedArg, dealerDeclinedArg, revisionsArg, withdrawalsArg, quotedToValueBpsArg,
                 tradedToValueBpsArg, rfqVolumeArg, requestsRecoveredArg, requestsLostArg, quotesRecoveredArg,
-                quotesLostArg, Lists.NONE);
+                quotesLostArg, Lists.NONE, TwoWay.NONE);
     }
 
     /** Settled requests other than refused: those {@link #drew} counts. */
@@ -98,6 +120,33 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
     /** Traded over quoted; {@code NaN} if none was quoted. */
     public double hitRatio() {
         return quoted == 0L ? Double.NaN : (double) traded / quoted;
+    }
+
+    /**
+     * One instrument's two-way requests over the period (T-0124, F-010
+     * design, "The report: two-way"): single requests, each also counted
+     * in the instrument's single requests. A mean the period gave nothing
+     * to measure is {@code NaN}.
+     *
+     * @param sent             two-way requests the clients sent
+     * @param refused          those refused by the market
+     * @param quoted           settled ones, other than refused, shown at least one quote
+     * @param traded           those traded on the client's acceptance
+     * @param quotesShown      quotes shown for them: tradeable, with both prices
+     * @param dealerQuoted     two-way invitations a dealer quoted, at its first quote
+     * @param widthBps         the mean of a two-way quote shown's offer less its bid, in bp of the value
+     * @param tradedToValueBps the mean distance of a two-way fill from value, on the dealer's side, in bp
+     */
+    public record TwoWay(long sent, long refused, long quoted, long traded, long quotesShown, long dealerQuoted,
+                         double widthBps, double tradedToValueBps) {
+
+        /** No two-way request. */
+        public static final TwoWay NONE = new TwoWay(0L, 0L, 0L, 0L, 0L, 0L, Double.NaN, Double.NaN);
+
+        /** Traded over quoted; {@code NaN} if none was quoted. */
+        public double hitRatio() {
+            return quoted == 0L ? Double.NaN : (double) traded / quoted;
+        }
     }
 
     /**

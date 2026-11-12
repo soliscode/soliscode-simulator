@@ -9,6 +9,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.QuoteId;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
+import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
@@ -130,9 +131,22 @@ public sealed interface FixOutboundMessage
         static final int PASS = 6;
     }
 
-    /** A dealer's quote, or revision, on the side the requester can trade on (35=S, T-0087). */
-    record Quote(QuoteReqId request, QuoteId quote, String instrument, Side requesterSide, long priceTicks,
-                 long quantity) implements FixOutboundMessage { }
+    /**
+     * A dealer's quote, or revision (35=S, T-0087): on the side the
+     * requester can trade on, or, two-way, both (T-0124, F-003 R-28). A
+     * side without a price, {@link RfqEvent#NO_PRICE}, is not written.
+     */
+    record Quote(QuoteReqId request, QuoteId quote, String instrument, long bidPriceTicks, long offerPriceTicks,
+                 long quantity) implements FixOutboundMessage {
+
+        /** A one-way quote, the price on the requester's side. */
+        Quote(final QuoteReqId requestArg, final QuoteId quoteArg, final String instrumentArg,
+              final Side requesterSideArg, final long priceTicksArg, final long quantityArg) {
+            this(requestArg, quoteArg, instrumentArg,
+                    requesterSideArg == Side.SELL ? priceTicksArg : RfqEvent.NO_PRICE,
+                    requesterSideArg == Side.SELL ? RfqEvent.NO_PRICE : priceTicksArg, quantityArg);
+        }
+    }
 
     /** A dealer's withdrawal of one quote (35=Z, {@code QuoteCancelType} 1, Cancel for Symbol, T-0087). */
     record QuoteCancel(QuoteReqId request, QuoteId quote, String instrument) implements FixOutboundMessage { }

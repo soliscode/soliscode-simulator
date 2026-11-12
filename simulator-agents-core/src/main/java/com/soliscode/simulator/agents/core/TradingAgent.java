@@ -730,9 +730,10 @@ public abstract class TradingAgent extends Agent {
     /**
      * Ask for quotes, naming the dealers to ask (T-0122, F-005 R-20); none
      * asks whom the market asks. As {@link #requestQuote(int, Side, long)}
-     * otherwise.
+     * otherwise. A null side asks two-way (T-0124, F-005 R-21).
      */
-    protected final @Nullable QuoteReqId requestQuote(final int instrument, final Side side, final long quantity,
+    protected final @Nullable QuoteReqId requestQuote(final int instrument, final @Nullable Side side,
+                                                      final long quantity,
                                                       final List<String> dealers) {
         if (isWindingDown()) {
             sendsRefusedWhileStopping++;
@@ -823,9 +824,28 @@ public abstract class TradingAgent extends Agent {
             sendsRefusedWhileStopping++;
             return null;
         }
+        return send(new DealerQuote(request, instruments[instrument], requesterSide, priceTicks, quantity));
+    }
+
+    /**
+     * Quote, or revise a quote, on both sides, in answer to a two-way
+     * invitation (T-0124, F-005 R-21).
+     *
+     * @return the quote's id, under which a fill of it comes, or {@code null} if it was not sent
+     */
+    protected final @Nullable QuoteId sendTwoWayQuote(final QuoteReqId request, final int instrument,
+                                                      final long bidPriceTicks, final long offerPriceTicks,
+                                                      final long quantity) {
+        if (isWindingDown()) {
+            sendsRefusedWhileStopping++;
+            return null;
+        }
+        return send(DealerQuote.twoWay(request, instruments[instrument], bidPriceTicks, offerPriceTicks, quantity));
+    }
+
+    private @Nullable QuoteId send(final DealerQuote quote) {
         try {
-            final QuoteId id = connector.sendQuote(new DealerQuote(request, instruments[instrument], requesterSide,
-                    priceTicks, quantity));
+            final QuoteId id = connector.sendQuote(quote);
             rfqIds.expect(id.value());
             return id;
         } catch (final ConnectorNotReadyException e) {

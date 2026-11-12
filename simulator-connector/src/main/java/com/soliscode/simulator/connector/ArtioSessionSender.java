@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.OrderType;
+import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.connector.codec.PartyIDSource;
@@ -382,7 +383,11 @@ public final class ArtioSessionSender implements SessionSender {
         for (int i = 0; i < count; i++) {
             final RfqRequest line = q.lines().get(i);
             entry.instrument().symbol(line.instrument());
-            entry.side(line.side().wireValue());
+            final Side side = line.side();
+            if (side != null) {
+                // A two-way request has no Side (T-0124, F-003 R-28).
+                entry.side(side.wireValue());
+            }
             entry.orderQtyData().orderQty(line.quantity(), 0);
             entry.transactTime(transactTime);
             final List<String> dealers = line.dealers();
@@ -420,7 +425,11 @@ public final class ArtioSessionSender implements SessionSender {
         }
     }
 
-    /** A dealer's firm quote on the requester's side (T-0087): an offer to a buyer, a bid to a seller. */
+    /**
+     * A dealer's firm quote (T-0087): an offer to a buyer, a bid to a
+     * seller, or both on a two-way quote (T-0124, F-003 R-28), each with
+     * the size.
+     */
     static void populateQuote(final QuoteEncoder encoder, final FixOutboundMessage.Quote q, final byte[] transactTime,
                               final PriceGrid prices) {
         final PriceGrid.Tick tick = prices.require(q.instrument());
@@ -430,10 +439,11 @@ public final class ArtioSessionSender implements SessionSender {
                 .quoteType(QUOTE_TYPE_TRADEABLE)
                 .transactTime(transactTime);
         encoder.instrument().symbol(q.instrument());
-        if (q.requesterSide() == Side.BUY) {
-            encoder.offerPx(tick.priceDigits(q.priceTicks()), tick.scale()).offerSize(q.quantity(), 0);
-        } else {
-            encoder.bidPx(tick.priceDigits(q.priceTicks()), tick.scale()).bidSize(q.quantity(), 0);
+        if (q.bidPriceTicks() != RfqEvent.NO_PRICE) {
+            encoder.bidPx(tick.priceDigits(q.bidPriceTicks()), tick.scale()).bidSize(q.quantity(), 0);
+        }
+        if (q.offerPriceTicks() != RfqEvent.NO_PRICE) {
+            encoder.offerPx(tick.priceDigits(q.offerPriceTicks()), tick.scale()).offerSize(q.quantity(), 0);
         }
     }
 
