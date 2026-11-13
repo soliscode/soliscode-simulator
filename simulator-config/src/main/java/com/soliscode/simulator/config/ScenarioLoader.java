@@ -1479,16 +1479,44 @@ public final class ScenarioLoader {
                         edge == null ? Double.NaN : edge.get(id)));
             }
             final double requote = counterRequote(p, in, answers);
+            // What a dealer learns (T-0123, F-007 R-17): read only where it learns.
+            final double learning = p.path("learning_rate").asDouble(0.0);
+            final double coverWeight = learningWeight(p, in, "cover_weight",
+                    KindParameters.RfqDealer.DEFAULT_COVER_WEIGHT, learning);
+            final double priceWeight = learningWeight(p, in, "price_weight",
+                    KindParameters.RfqDealer.DEFAULT_PRICE_WEIGHT, learning);
             final double pass = p.path("pass_probability").asDouble(0.0);
             final long response = duration(p, in, "response_time", DEFAULT_RESPONSE_TIME);
             // A list's lines (T-0119, F-007 R-13), as single requests unless set.
             final long listResponse = Forms.given(p, "list_response_time")
                     ? duration(p, in, "list_response_time", DEFAULT_RESPONSE_TIME) : response;
             return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0), pass, response,
-                    p.path("learning_rate").asDouble(0.0), min > 0.0 && min <= 1.0 ? min : 1.0,
+                    learning, min > 0.0 && min <= 1.0 ? min : 1.0,
                     max >= 1.0 ? max : 1.0, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
                     listResponse, positive(signal.path("observation_rate_hz"), 1.0), twoWayPremium(p, in), requote,
-                    each);
+                    coverWeight, priceWeight, each);
+        }
+
+        /**
+         * A dealer's {@code cover_weight} or {@code price_weight} (T-0123, F-007 R-17): 0 to 1, {@code
+         * absent} when not given, and read only with a {@code learning_rate} above 0, which nothing else reads.
+         */
+        private double learningWeight(final JsonNode p, final String in, final String key, final double absent,
+                                      final double learning) {
+            final JsonNode node = p.path(key);
+            if (node.isMissingNode()) {
+                return absent;
+            }
+            if (!(learning > 0.0)) {
+                problem(in + "." + key, "is read only with a learning_rate above 0, which is "
+                        + (Forms.given(p, "learning_rate") ? "0" : "absent"));
+                return absent;
+            }
+            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= 1.0)) {
+                problem(in + "." + key, "must be a number from 0 to 1, was " + node);
+                return absent;
+            }
+            return node.asDouble();
         }
 
         /** A dealer's {@code counter_requote_probability} (T-0121): 0 to 1, default 0.5, only with a least edge. */

@@ -40,7 +40,9 @@ import com.soliscode.simulator.agent.api.WakeupContext;
  * trade would take it past its inventory limit. While its quote is live
  * it revises it when the value moves the price far enough, and withdraws
  * it when a trade since has made it too large. A win widens its spread,
- * a loss narrows it, at its learning rate. It does not hedge, reads no
+ * a loss narrows it, at its learning rate: being the cover by its cover
+ * weight of the rate, and a loss told the price traded towards the
+ * spread that would have won (T-0123, F-005 R-23). It does not hedge, reads no
  * market data and acts on no trading phase.
  *
  * <p>After its order-entry session comes back it asks the market where
@@ -101,6 +103,9 @@ public class RfqDealerAgent extends TradingAgent {
     private long countersDeclined;
     private long countersExpired;
     private long counterAnswersRefused;
+    private long covered;
+    private long tradedAway;
+    private long pricedLosses;
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -285,9 +290,29 @@ public class RfqDealerAgent extends TradingAgent {
         return counterAnswersRefused;
     }
 
+    /** Losses told it was the cover, {@code QuoteResponse} 4 (T-0123, F-005 R-23); also in {@link #lost()}. */
+    public final long covered() {
+        return covered;
+    }
+
+    /** Losses told the request was traded away, {@code QuoteResponse} 5 (T-0123); also in {@link #lost()}. */
+    public final long tradedAway() {
+        return tradedAway;
+    }
+
+    /** Losses learnt from the price traded (T-0123). */
+    public final long pricedLosses() {
+        return pricedLosses;
+    }
+
     /** Invitations held: waiting to be quoted, or quoted and not ended. */
     public final int openResponses() {
         return byRequest.size();
+    }
+
+    /** Its settings, as built (T-0123: for the tests of what a scenario gives it). */
+    final Settings settings() {
+        return settings;
     }
 
     /** Its spread multiplier in the instrument, which starts at 1. */
@@ -318,12 +343,16 @@ public class RfqDealerAgent extends TradingAgent {
     private Priced priceFor(final Response r) {
         final double lots = lots(r);
         final Side side = r.side;
+        final double multiplier = spreadMultiplier[r.instrument];
         if (side == null) {
             final TwoWayPrice both = twoWayPrice(r.instrument, r.size, lots);
-            return new Priced(both.bidTicks(), both.offerTicks());
+            return new Priced(both.bidTicks(), both.offerTicks(),
+                    halfSpread(r.instrument, r.size) * (1.0 + settings.twoWayPremium()), multiplier);
         }
         final long price = price(r.instrument, side, r.size, lots);
-        return side == Side.BUY ? new Priced(RfqEvent.NO_PRICE, price) : new Priced(price, RfqEvent.NO_PRICE);
+        final double half = halfSpread(r.instrument, r.size);
+        return side == Side.BUY ? new Priced(RfqEvent.NO_PRICE, price, half, multiplier)
+                : new Priced(price, RfqEvent.NO_PRICE, half, multiplier);
     }
 
     /** The lots a response's price skews by: its position, and a list's other lines it is answering (T-0119). */
@@ -796,9 +825,18 @@ public class RfqDealerAgent extends TradingAgent {
         }
         switch (a.responseType()) {
             case DONE_AWAY, COVER -> {
-                if (r.live() != null) {
+                // The quote named, its latest or an earlier one a revision in flight had not yet replaced at the
+                // market, unless withdrawn or gone (T-0123, F-005 R-23).
+                final Sent named = r.find(quote);
+                if (named != null && !named.withdrawn && !named.gone) {
                     lost++;
-                    learn(r.instrument, false);
+                    final boolean cover = a.responseType() == QuoteResponseEvent.ResponseType.COVER;
+                    if (cover) {
+                        covered++;
+                    } else {
+                        tradedAway++;
+                    }
+                    learnLoss(r, named, a, cover);
                 } else {
                     endedWithoutOutcome++;
                 }
@@ -806,6 +844,48 @@ public class RfqDealerAgent extends TradingAgent {
             default -> endedWithoutOutcome++;
         }
         end(r);
+    }
+
+    /**
+     * A loss on {@code named} (T-0123, F-005 R-23): by the price traded,
+     * where the response gives one a tick or more better for the requester
+     * than its quote and it weighs prices; else a cover narrows its spread
+     * by {@code coverWeight} of its rate, and traded away by the whole rate.
+     */
+    private void learnLoss(final Response r, final Sent named, final QuoteResponseEvent a, final boolean cover) {
+        final double rate = settings.learningRate();
+        if (rate <= 0.0) {
+            return;
+        }
+        if (settings.priceWeight() > 0.0 && a.priceTicks() != RfqEvent.NO_PRICE && learnFromPrice(r, named, a)) {
+            pricedLosses++;
+            return;
+        }
+        narrow(r.instrument, cover ? rate * settings.coverWeight() : rate);
+    }
+
+    /** Move the multiplier towards the one that would have quoted a tick inside the price; false if it cannot. */
+    private boolean learnFromPrice(final Response r, final Sent named, final QuoteResponseEvent a) {
+        final Side requested = a.side();
+        final Side side = requested != null ? requested : r.side;
+        final double h = named.price.halfSpread();
+        if (side == null || !(h > 0.0)) {
+            return false;
+        }
+        final long quotedAt = side == Side.BUY ? named.price.offer() : named.price.bid();
+        if (quotedAt == RfqEvent.NO_PRICE) {
+            return false;
+        }
+        final long gap = side == Side.BUY ? quotedAt - a.priceTicks() : a.priceTicks() - quotedAt;
+        if (gap < 1L) {
+            // At or worse than its quote for the requester: it says nothing of how far off it was.
+            return false;
+        }
+        final double target = named.price.multiplier() * Math.max(0.0, h - gap - 1.0) / h;
+        final double m = spreadMultiplier[r.instrument];
+        // A loss never widens it: a target above it (other losses since) leaves it.
+        set(r.instrument, Math.min(m, m + settings.priceWeight() * (target - m)));
+        return true;
     }
 
     /**
@@ -949,7 +1029,18 @@ public class RfqDealerAgent extends TradingAgent {
         if (rate <= 0.0) {
             return;
         }
-        final double next = spreadMultiplier[instrument] * (win ? 1.0 + rate : 1.0 - rate);
+        if (win) {
+            set(instrument, spreadMultiplier[instrument] * (1.0 + rate));
+        } else {
+            narrow(instrument, rate);
+        }
+    }
+
+    private void narrow(final int instrument, final double by) {
+        set(instrument, spreadMultiplier[instrument] * (1.0 - by));
+    }
+
+    private void set(final int instrument, final double next) {
         spreadMultiplier[instrument] = Math.max(settings.spreadMultiplierMin(),
                 Math.min(settings.spreadMultiplierMax(), next));
     }
@@ -1310,7 +1401,15 @@ public class RfqDealerAgent extends TradingAgent {
      * A quote's prices, in ticks: one side's, the other {@link
      * RfqEvent#NO_PRICE}, or both on a two-way quote (T-0124).
      */
-    private record Priced(long bid, long offer) {
+    private record Priced(long bid, long offer, double halfSpread, double multiplier) {
+
+        /**
+         * Prices not drawn from its half spread (a re-quote at a counter's
+         * limit, T-0121): no half spread to learn from a price by (T-0123).
+         */
+        Priced(final long bidArg, final long offerArg) {
+            this(bidArg, offerArg, Double.NaN, Double.NaN);
+        }
 
         /** How far either side has moved from {@code before}'s, in ticks. */
         double movedFrom(final Priced before) {
@@ -1352,14 +1451,37 @@ public class RfqDealerAgent extends TradingAgent {
      *                            of the half spread; 0 or more
      * @param counterRequoteProbability chance it re-quotes at its limit a counter it does not accept (T-0121,
      *                            F-005 R-22), rather than declining it; 0 to 1
+     * @param coverWeight         share of the learning rate by which being the cover narrows its spread (T-0123,
+     *                            F-005 R-23); 0 to 1, 1 a cover as any loss
+     * @param priceWeight         share of the way a loss with the price traded moves its multiplier towards the
+     *                            one that would have won (T-0123); 0 to 1, 0 the price unused
      */
     public record Settings(double sizePremium, double passProbability, long responseTimeNanos, double learningRate,
                            double spreadMultiplierMin, double spreadMultiplierMax, long requestTimeoutNanos,
                            long statusWaitNanos, double listPassProbability, long listResponseTimeNanos,
-                           boolean quotesTwoWay, double twoWayPremium, double counterRequoteProbability) {
+                           boolean quotesTwoWay, double twoWayPremium, double counterRequoteProbability,
+                           double coverWeight, double priceWeight) {
+
+        /** {@code cover_weight} when none is given: a cover is a loss as any other (T-0123). */
+        public static final double DEFAULT_COVER_WEIGHT = 1.0;
+        /** {@code price_weight} when none is given: a price is not used (T-0123). */
+        public static final double DEFAULT_PRICE_WEIGHT = 0.0;
 
         /** {@code counter_requote_probability} when none is given. */
         public static final double DEFAULT_COUNTER_REQUOTE_PROBABILITY = 0.5;
+
+        /** Settings that learn from a loss as T-0087 did (T-0121's fields): the defaults. */
+        public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
+                        final double learningRateArg, final double spreadMultiplierMinArg,
+                        final double spreadMultiplierMaxArg, final long requestTimeoutNanosArg,
+                        final long statusWaitNanosArg, final double listPassProbabilityArg,
+                        final long listResponseTimeNanosArg, final boolean quotesTwoWayArg,
+                        final double twoWayPremiumArg, final double counterRequoteProbabilityArg) {
+            this(sizePremiumArg, passProbabilityArg, responseTimeNanosArg, learningRateArg, spreadMultiplierMinArg,
+                    spreadMultiplierMaxArg, requestTimeoutNanosArg, statusWaitNanosArg, listPassProbabilityArg,
+                    listResponseTimeNanosArg, quotesTwoWayArg, twoWayPremiumArg, counterRequoteProbabilityArg,
+                    DEFAULT_COVER_WEIGHT, DEFAULT_PRICE_WEIGHT);
+        }
 
         /** Settings without counters' re-quote chance (T-0124's fields): the default. */
         public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
@@ -1427,6 +1549,12 @@ public class RfqDealerAgent extends TradingAgent {
             if (!(counterRequoteProbability >= 0.0 && counterRequoteProbability <= 1.0)) {
                 throw new IllegalArgumentException("counterRequoteProbability must be 0 to 1, was: "
                         + counterRequoteProbability);
+            }
+            if (!(coverWeight >= 0.0 && coverWeight <= 1.0)) {
+                throw new IllegalArgumentException("coverWeight must be 0 to 1, was: " + coverWeight);
+            }
+            if (!(priceWeight >= 0.0 && priceWeight <= 1.0)) {
+                throw new IllegalArgumentException("priceWeight must be 0 to 1, was: " + priceWeight);
             }
         }
     }

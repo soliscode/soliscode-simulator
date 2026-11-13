@@ -265,10 +265,10 @@ market:
       # max-dealers, the release's defaults.
       max: 64
       min: 1
-    # The dealers that lose are told the request was done away (release 0.1.31, T-0314; before it,
-    # done-away-notification: true); not the cover or the best price, which the release can tell (COVER, BEST)
-    # and the bundle does not.
-    dealer-feedback: "TRADED_AWAY"
+    # What the dealers that lose are told (release 0.1.31, T-0314), as the platforms tell them (T-0123, the
+    # user's, 2026-11-12): the second-best that it was the cover, the others that the request was traded away,
+    # and no price. Until T-0123 TRADED_AWAY, every loser told it was done away.
+    dealer-feedback: "COVER"
     # The client accepts a quote; the market does not choose for it.
     execution-mode: "EXPLICIT"
     expiry-batch-size: 50

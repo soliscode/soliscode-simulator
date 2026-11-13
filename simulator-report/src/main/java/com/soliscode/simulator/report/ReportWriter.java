@@ -52,8 +52,12 @@ public final class ReportWriter {
     public static final String RFQ_DEALERS = "report-rfq-dealers.csv";
     /** RFQ by client and the dealers it named, over the whole run (T-0122). */
     public static final String RFQ_PANELS = "report-rfq-panels.csv";
+    /** RFQ by dealer over each interval (T-0123). */
+    public static final String RFQ_DEALER_INTERVALS = "report-rfq-dealer-intervals.csv";
     private static final String RFQ_DEALER_COLUMNS = "dealer,population,party_id,invitations,list_lines,quoted,"
-            + "declined,won,quote_ratio,hit_ratio";
+            + "declined,won,quote_ratio,hit_ratio,covered,traded_away,spread_to_value_bps";
+    private static final String RFQ_DEALER_INTERVAL_COLUMNS = "from_s,to_s,dealer,population,quotes,won,covered,"
+            + "traded_away,spread_to_value_bps";
     private static final String RFQ_PANEL_COLUMNS = "client,client_population,dealer,named,client_requests,share";
 
     private static final Logger LOG = LoggerFactory.getLogger(ReportWriter.class);
@@ -70,7 +74,7 @@ public final class ReportWriter {
             + "two_way_refused,two_way_quoted,two_way_traded,two_way_hit_ratio,two_way_quotes_shown,"
             + "two_way_dealer_quoted,two_way_width_bps,two_way_traded_to_value_bps,one_way_spread_bps,"
             + "counters_sent,counters_accepted,counters_requoted,counters_declined,counters_unanswered,"
-            + "countered_share,counter_improvement_bps,requote_improvement_bps";
+            + "countered_share,counter_improvement_bps,requote_improvement_bps,covered_trades,cover_distance_bps";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -140,6 +144,9 @@ public final class ReportWriter {
                             StandardOpenOption.APPEND);
                 }
                 writeDealers(report.rfqDealers());
+                if (endsInterval) {
+                    writeDealerInterval(report);
+                }
             }
             replace(directory.resolve(SUMMARY), summary(report));
             return true;
@@ -158,7 +165,8 @@ public final class ReportWriter {
             rows.add(String.join(",", d.dealer(), d.population(), party == null ? "" : party,
                     Long.toString(d.invitations()), Long.toString(d.listLines()), Long.toString(d.quoted()),
                     Long.toString(d.declined()), Long.toString(d.won()), number(d.quoteRatio(), 3),
-                    number(d.hitRatio(), 3)));
+                    number(d.hitRatio(), 3), Long.toString(d.covered()), Long.toString(d.tradedAway()),
+                    number(d.spreadToValueBps(), 3)));
         }
         replace(directory.resolve(RFQ_DEALERS), rows);
         final List<String> panels = new ArrayList<>();
@@ -168,6 +176,21 @@ public final class ReportWriter {
                     Long.toString(p.clientRequests()), number(p.share(), 3)));
         }
         replace(directory.resolve(RFQ_PANELS), panels);
+    }
+
+    /** Each dealer's quotes, outcomes and spread to value over the interval just ended (T-0123), appended. */
+    private void writeDealerInterval(final Report report) throws IOException {
+        final Path intervals = directory.resolve(RFQ_DEALER_INTERVALS);
+        final List<String> rows = new ArrayList<>();
+        if (!Files.exists(intervals)) {
+            rows.add(RFQ_DEALER_INTERVAL_COLUMNS);
+        }
+        for (final RfqDealers.Dealer d : report.rfqDealers().interval()) {
+            rows.add(String.join(",", seconds(report.intervalStartNanos()), seconds(report.atNanos()), d.dealer(),
+                    d.population(), Long.toString(d.quotes()), Long.toString(d.won()), Long.toString(d.covered()),
+                    Long.toString(d.tradedAway()), number(d.spreadToValueBps(), 3)));
+        }
+        Files.write(intervals, rows, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     private String row(final InstrumentLine line) {
@@ -227,6 +250,8 @@ public final class ReportWriter {
                 Long.toString(counters.requoted()), Long.toString(counters.declined()),
                 whole ? Long.toString(counters.unanswered()) : "", number(line.counteredShare(), 4),
                 number(counters.improvementBps(), 3), number(counters.requoteImprovementBps(), 3)));
+        final RfqLine.Covers covers = line.covers();
+        cells.addAll(List.of(Long.toString(covers.trades()), number(covers.distanceBps(), 3)));
         return String.join(",", cells);
     }
 
@@ -271,7 +296,11 @@ public final class ReportWriter {
         final List<Double> counterShares = new ArrayList<>();
         final List<Double> improvements = new ArrayList<>();
         final List<Double> requoteImprovements = new ArrayList<>();
+        long coveredTrades = 0L;
+        final List<Double> coverDistances = new ArrayList<>();
         for (final RfqLine line : report.rfqRun()) {
+            coveredTrades += line.covers().trades();
+            add(coverDistances, line.covers().distanceBps());
             final RfqLine.Counters counters = line.counters();
             countersSent += counters.sent();
             countersAccepted += counters.accepted();
@@ -349,6 +378,24 @@ public final class ReportWriter {
         lines.add("  counter improvement, bp of value: " + quantiles(improvements));
         lines.add("  re-quote improvement, bp:         " + quantiles(requoteImprovements));
         final RfqDealers dealers = report.rfqDealers();
+        // Covers (T-0123): the clients' trades with one, and what the dealers were told.
+        long dealersCovered = 0L;
+        long dealersTradedAway = 0L;
+        final List<Double> dealerSpreads = new ArrayList<>();
+        for (final RfqDealers.Dealer d : dealers.dealers()) {
+            dealersCovered += d.covered();
+            dealersTradedAway += d.tradedAway();
+            add(dealerSpreads, d.spreadToValueBps());
+        }
+        final List<Double> lastSpreads = new ArrayList<>();
+        for (final RfqDealers.Dealer d : dealers.quotedInterval()) {
+            add(lastSpreads, d.spreadToValueBps());
+        }
+        lines.add(String.format(Locale.ROOT, "  covers: %d trade(s) with a cover; dealers told %d cover(s) and %d "
+                + "traded away.", coveredTrades, dealersCovered, dealersTradedAway));
+        lines.add("  cover distance by instrument, bp: " + quantiles(coverDistances));
+        lines.add("  dealer spread to value, bp, run:  " + quantiles(dealerSpreads));
+        lines.add("  the same, last interval quoted:   " + quantiles(lastSpreads));
         lines.add(String.format(Locale.ROOT, "  dealers named: %s a request, %s a list; invitations by dealer %s.",
                 Double.isNaN(dealers.meanRequestDealers()) ? "none"
                         : String.format(Locale.ROOT, "%.2f", dealers.meanRequestDealers()),

@@ -40,6 +40,7 @@ import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.assertj.core.api.Assertions.within;
 
 /**
@@ -1170,9 +1171,11 @@ final class RfqTapeTest {
 
         final RfqDealers dealers = tape.report(10 * SECOND, false).rfqDealers();
 
-        assertThat(dealers.dealers()).containsExactly(
-                new RfqDealers.Dealer("D1", "keen", "11", 2L, 1L, 2L, 0L, 1L),
-                new RfqDealers.Dealer("D2", "steady", "12", 1L, 0L, 0L, 1L, 0L));
+        // T-0122's fields; T-0123's are checked by the cover tests.
+        assertThat(dealers.dealers()).extracting(RfqDealers.Dealer::dealer, RfqDealers.Dealer::population,
+                RfqDealers.Dealer::partyId, RfqDealers.Dealer::invitations, RfqDealers.Dealer::listLines,
+                RfqDealers.Dealer::quoted, RfqDealers.Dealer::declined, RfqDealers.Dealer::won).containsExactly(
+                tuple("D1", "keen", "11", 2L, 1L, 2L, 0L, 1L), tuple("D2", "steady", "12", 1L, 0L, 0L, 1L, 0L));
         assertThat(dealers.dealers().get(0).hitRatio()).isEqualTo(0.5);
         assertThat(dealers.dealers().get(0).quoteRatio()).isEqualTo(1.0);
         assertThat(dealers.panels()).containsExactly(
@@ -1185,13 +1188,189 @@ final class RfqTapeTest {
         final ReportWriter writer = new ReportWriter(out, Map.of());
         assertThat(writer.write(tape.report(10 * SECOND, false), false)).isTrue();
         assertThat(Files.readAllLines(out.resolve(ReportWriter.RFQ_DEALERS))).containsExactly(
-                "dealer,population,party_id,invitations,list_lines,quoted,declined,won,quote_ratio,hit_ratio",
-                "D1,keen,11,2,1,2,0,1,1.000,0.500", "D2,steady,12,1,0,0,1,0,0.000,");
+                "dealer,population,party_id,invitations,list_lines,quoted,declined,won,quote_ratio,hit_ratio,"
+                        + "covered,traded_away,spread_to_value_bps",
+                // From T-0123 its covers, traded-aways and spread: D1's quotes 10 ticks over value, 100 bp.
+                "D1,keen,11,2,1,2,0,1,1.000,0.500,0,0,100.000", "D2,steady,12,1,0,0,1,0,0.000,,0,0,");
         assertThat(Files.readAllLines(out.resolve(ReportWriter.RFQ_PANELS))).containsExactly(
                 "client,client_population,dealer,named,client_requests,share", "C1,clients,D1,3,3,1.000",
                 "C1,clients,D2,1,3,0.333", "C1,clients,99,2,3,0.667");
         assertThat(Files.readString(out.resolve(ReportWriter.SUMMARY)))
                 .contains("dealers named: 2.00 a request, 2.00 a list; invitations by dealer 1 to 2.");
+    }
+
+    // ---- covers and the dealers' spreads (T-0123, F-010 AC-25) ------------------
+
+    @Test
+    void aBuyersCoverIsTheBestOtherLiveOfferAndItsDistanceIsInBpOfTheValue() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_010L, SECOND / 10);
+        quote(id, "Q2", 1_012L, SECOND / 10);
+        quote(id, "Q3", 1_011L, SECOND / 10);
+        quote(id, "Q4", 1_011L, SECOND / 10);
+        // Q3 removed and Q4 expired: no longer covers.
+        quoteStatus(id, "Q3", QuoteStatusEvent.Status.REMOVED_FROM_MARKET, SECOND / 5);
+        quoteStatus(id, "Q4", QuoteStatusEvent.Status.EXPIRED, SECOND / 5);
+        final ClOrdId acceptance = accept("Q1");
+        // In two parts: the cover counted once.
+        inbound(CLIENT, report(acceptance, ExecType.PARTIAL_FILL, 2L, 1_010L, SECOND));
+        fill(acceptance, 1_010L, SECOND);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.covers().trades()).isEqualTo(1L);
+        // Two ticks of 1,000.
+        assertThat(line.covers().distanceBps()).isCloseTo(20.0, within(1e-9));
+    }
+
+    @Test
+    void aSellersCoverIsTheBestOtherBidAndAWorseQuoteTakenGivesANegativeDistance() {
+        final QuoteReqId sold = request(Side.SELL);
+        bid(sold, "B1", 995L);
+        bid(sold, "B2", 990L);
+        inbound(CLIENT, new ExecutionReportEvent(SECOND, accept("B1"), null, SYMBOL, Side.SELL, ExecType.TRADE, 0L,
+                5L, 5L, 995L, null, true));
+        assertThat(line(2 * SECOND).covers().distanceBps()).isCloseTo(50.0, within(1e-9));
+
+        // A buyer taking the worse of two: the better is its cover, a tick behind it.
+        final QuoteReqId bought = request(Side.BUY);
+        quote(bought, "Q1", 1_010L, 3 * SECOND);
+        quote(bought, "Q2", 1_011L, 3 * SECOND);
+        fill(accept("Q2"), 1_011L, 4 * SECOND);
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.covers().trades()).isEqualTo(2L);
+        assertThat(line.covers().distanceBps()).isCloseTo((50.0 - 10.0) / 2.0, within(1e-9));
+    }
+
+    @Test
+    void aTradeWithNoOtherLiveQuoteHasNoCover() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_010L, SECOND / 10);
+        quote(id, "Q2", 1_012L, SECOND / 10);
+        quoteStatus(id, "Q2", QuoteStatusEvent.Status.REMOVED_FROM_MARKET, SECOND / 5);
+        fill(accept("Q1"), 1_010L, SECOND);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.traded()).isEqualTo(1L);
+        assertThat(line.covers().trades()).isZero();
+        assertThat(line.covers().distanceBps()).isNaN();
+    }
+
+    @Test
+    void aTwoWayRequestsCoverIsOnTheSideTraded() {
+        final QuoteReqId id = twoWayRequest(0L);
+        twoWayQuote(id, "T1", 990L, 1_010L, SECOND / 10);
+        twoWayQuote(id, "T2", 988L, 1_008L, SECOND / 10);
+        // Sold at T1's bid: T2's bid, 988, is the cover, though its offer is the better.
+        twoWayFill(client.acceptQuote(new QuoteAcceptance(new QuoteId("T1"), SYMBOL, Side.SELL, 5L)), Side.SELL,
+                990L, SECOND);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.covers().trades()).isEqualTo(1L);
+        assertThat(line.covers().distanceBps()).isCloseTo(20.0, within(1e-9));
+    }
+
+    @Test
+    void aCounterFillsCoverIsTheBestQuoteOtherThanTheOneCountered() {
+        final QuoteReqId id = request(Side.BUY);
+        quote(id, "Q1", 1_012L, SECOND / 10);
+        quote(id, "Q2", 1_014L, SECOND / 10);
+        final ClOrdId counter = client.counterQuote(new QuoteCounter(new QuoteId("Q1"), SYMBOL, Side.BUY, 5L,
+                1_011L));
+        fill(counter, 1_011L, SECOND);
+
+        final RfqLine line = line(10 * SECOND);
+        assertThat(line.covers().trades()).isEqualTo(1L);
+        assertThat(line.covers().distanceBps()).isCloseTo(30.0, within(1e-9));
+    }
+
+    @Test
+    void aListLinesCoverIsTheBestOtherQuoteOnItsLineAndAFillUnderTheListsIdIsTakenForTheQuoteAtItsPrice() {
+        final QuoteReqId id = list(SYMBOL, SECOND_SYMBOL);
+        listQuote(id, "L1", SYMBOL, 1_010L, SECOND / 10);
+        listQuote(id, "L2", SYMBOL, 1_013L, SECOND / 10);
+        // A better quote on the other line is not this line's cover.
+        listQuote(id, "L3", SECOND_SYMBOL, 1_001L, SECOND / 10);
+        // A market that executes the best quote itself: the fill under the list's id, at L1's price.
+        inbound(CLIENT, new ExecutionReportEvent(SECOND, new ClOrdId(id.value()), null, SYMBOL, Side.BUY,
+                ExecType.TRADE, 0L, 5L, 5L, 1_010L, null, true));
+
+        final Report report = tape.report(10 * SECOND, false);
+        assertThat(line(report, SYMBOL).lists().linesTraded()).isEqualTo(1L);
+        assertThat(line(report, SYMBOL).covers().trades()).isEqualTo(1L);
+        // L2, three ticks behind: the traded quote is not taken for its own cover.
+        assertThat(line(report, SYMBOL).covers().distanceBps()).isCloseTo(30.0, within(1e-9));
+        assertThat(line(report, SECOND_SYMBOL).covers().trades()).isZero();
+    }
+
+    @Test
+    void aCoverNamingTheEarlierQuoteWhileItsRevisionIsUnacknowledgedIsCounted() {
+        rfq.describe(DEALER, "keen", "11");
+        final QuoteId first = dealerQuote("I1", SECOND);
+        dealerStatus(first, QuoteStatusEvent.Status.ACCEPTED, SECOND);
+        // Revised; the revision not yet acknowledged when the request trades on the first.
+        final QuoteId revision = dealerQuote("I1", 2 * SECOND);
+        inbound(DEALER, outcome(first, QuoteResponseEvent.ResponseType.COVER, 2 * SECOND));
+
+        final RfqDealers.Dealer row = tape.report(3 * SECOND, false).rfqDealers().dealers().get(0);
+        assertThat(revision).isNotEqualTo(first);
+        assertThat(row.covered()).isEqualTo(1L);
+        assertThat(row.quotes()).isEqualTo(2L);
+    }
+
+    @Test
+    void eachDealersCoversTradedAwaysAndSpreadAreCountedOverTheRunAndTheInterval() {
+        rfq.describe(DEALER, "keen", "11");
+        rfq.describe(OTHER_DEALER, "steady", "12");
+        // Covered, on a quote 10 ticks over value: 100 bp.
+        final QuoteId covered = dealerQuote("I1", SECOND);
+        inbound(DEALER, outcome(covered, QuoteResponseEvent.ResponseType.COVER, 2 * SECOND));
+        // Countered, which leaves the quote live, then traded away.
+        final QuoteId countered = dealerQuote("I2", 2 * SECOND);
+        inbound(DEALER, outcome(countered, QuoteResponseEvent.ResponseType.COUNTER, 3 * SECOND));
+        inbound(DEALER, outcome(countered, QuoteResponseEvent.ResponseType.DONE_AWAY, 3 * SECOND));
+        // Withdrawn, then traded away: not counted, as the agent does not.
+        final QuoteId withdrawn = dealerQuote("I3", 3 * SECOND);
+        dealer.withdrawQuote(new QuoteReqId("I3"), withdrawn, SYMBOL);
+        inbound(DEALER, outcome(withdrawn, QuoteResponseEvent.ResponseType.DONE_AWAY, 4 * SECOND));
+        // The other dealer: a two-way quote, 15 ticks under and 5 over value, then a win.
+        final QuoteReqId two = new QuoteReqId("I4");
+        inbound(OTHER_DEALER, new QuoteRequestEvent(4 * SECOND, two, SYMBOL, null, 5L, true, null));
+        clock = 4 * SECOND;
+        final QuoteId both = otherDealer.sendQuote(new DealerQuote(two, SYMBOL, null, 985L, 1_005L, 5L, null));
+        inbound(OTHER_DEALER, new ExecutionReportEvent(5 * SECOND, new ClOrdId(both.value()), null, SYMBOL,
+                Side.BUY, ExecType.TRADE, 0L, 5L, 5L, 985L, null, true));
+
+        final RfqDealers first = tape.report(6 * SECOND, true).rfqDealers();
+        assertThat(first.dealers()).extracting(RfqDealers.Dealer::dealer, RfqDealers.Dealer::covered,
+                RfqDealers.Dealer::tradedAway, RfqDealers.Dealer::quotes, RfqDealers.Dealer::won)
+                .containsExactly(tuple("D1", 1L, 1L, 3L, 0L), tuple("D2", 0L, 0L, 1L, 1L));
+        assertThat(first.dealers().get(0).spreadToValueBps()).isCloseTo(100.0, within(1e-9));
+        assertThat(first.dealers().get(1).spreadToValueBps()).isCloseTo(100.0, within(1e-9));
+        assertThat(first.interval()).extracting(RfqDealers.Dealer::dealer, RfqDealers.Dealer::covered,
+                RfqDealers.Dealer::tradedAway, RfqDealers.Dealer::quotes, RfqDealers.Dealer::won)
+                .containsExactly(tuple("D1", 1L, 1L, 3L, 0L), tuple("D2", 0L, 0L, 1L, 1L));
+
+        // A quiet interval: no row; the run's stand.
+        final QuoteId later = dealerQuote("I5", 7 * SECOND);
+        final RfqDealers second = tape.report(8 * SECOND, true).rfqDealers();
+        assertThat(second.interval()).extracting(RfqDealers.Dealer::dealer, RfqDealers.Dealer::quotes)
+                .containsExactly(tuple("D1", 1L));
+        assertThat(later).isNotNull();
+        final RfqDealers quiet = tape.report(9 * SECOND, true).rfqDealers();
+        assertThat(quiet.interval()).isEmpty();
+        assertThat(quiet.quotedInterval()).as("the last interval quoted in, for the summary")
+                .extracting(RfqDealers.Dealer::dealer, RfqDealers.Dealer::quotes).containsExactly(tuple("D1", 1L));
+        assertThat(tape.report(9 * SECOND, false).rfqDealers().dealers().get(0).quotes()).isEqualTo(4L);
+    }
+
+    private void bid(final QuoteReqId request, final String quote, final long bid) {
+        inbound(CLIENT, new QuoteEvent(SECOND / 10, request, new QuoteId(quote), SYMBOL, bid, 5L, RfqEvent.NO_PRICE,
+                0L, true, null));
+    }
+
+    private static QuoteResponseEvent outcome(final QuoteId quote, final QuoteResponseEvent.ResponseType type,
+                                              final long at) {
+        return new QuoteResponseEvent(at, quote, SYMBOL, type, type.code(), RfqEvent.NO_PRICE, null);
     }
 
     // ---- helpers ------------------------------------------------------------

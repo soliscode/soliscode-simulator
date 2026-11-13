@@ -77,6 +77,8 @@ RFQ two-way (Built, T-0124, R-15): `KindParameters.RfqRequester` gains `twoWaySh
 
 RFQ counters (Built, T-0121, R-16): `KindParameters.RfqRequester` gains `Counters counters` (`share`, `referenceSize`, `referenceBidOfferBps`, `sizePower`, `bidOfferPower`, `fraction`; `Counters.NONE` without), and `Requesting` gains `counterMarginTicks` (0 without), read as `max_cost` is, by `Forms` in ticks or bp of the price, a literal, `per_instrument` or a table column with `times`. `bid_offer_bps` is read where `two_way_share` or `counter_share` is above 0. `KindParameters.RfqDealer` gains `counterRequoteProbability`, and `Dealing` gains `counterMinEdgeTicks`, `NaN` when not given, which `ScenarioAgents` passes on as it is: the dealer declines every counter then. The schemas list the keys; the loader's checks refuse them as R-16 says, and the scenario-wide pass that checks panels and two-way checks that some dealer population answers counters where a requester sends them.
 
+What a dealer learns (Built, T-0123, R-17): `KindParameters.RfqDealer` gains `coverWeight` and `priceWeight`, read by `ScenarioLoader` beside `learning_rate` with the refusals R-17 lists, passed to `RfqDealerAgent.Settings` by `ScenarioAgents`, and written by `ScenarioWriter` where they differ from 1 and 0; `rfq-dealer.schema.json` gains both, 0 to 1.
+
 `LocalScenario.assemble` calls both and keeps the result. `agents(population)` and `agent(population, index, type)` give a test the agents it wants to watch; `startObservations` subscribes the value traders.
 
 ### The smokes

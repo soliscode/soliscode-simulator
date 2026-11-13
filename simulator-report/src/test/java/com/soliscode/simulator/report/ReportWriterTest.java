@@ -57,7 +57,8 @@ final class ReportWriterTest {
         final RfqLine aaa = new RfqLine("AAA", 10, 1, 4, 3, 1, 0, 1, 7, 20, List.of(1L, 1L, 2L, 3L, 1L, 0L), 18,
                 5, 1, 45, 20, 25, 2, 1, 6.0, 5.0, 40, 3, 2, 4, 1,
                 new RfqLine.Lists(6, 1, 3, 2, 1, 1, 0, 9, 7, 3, 1, 4.0, 3.0, 12),
-                new RfqLine.TwoWay(3, 1, 2, 1, 4, 5, 3.0, 4.0), new RfqLine.Counters(4, 2, 1, 0, 8.0, 5.0));
+                new RfqLine.TwoWay(3, 1, 2, 1, 4, 5, 3.0, 4.0), new RfqLine.Counters(4, 2, 1, 0, 8.0, 5.0),
+                new RfqLine.Covers(6, 0.4));
         final RfqLine bbb = new RfqLine("BBB", 0, 0, 0, 0, 0, 0, 0, 0, 0, List.of(0L, 0L, 0L, 0L, 0L, 0L), 0,
                 0, 0, 0, 0, 0, 0, 0, Double.NaN, Double.NaN, 0, 0, 1, 0, 0);
         final Report base = report(SECOND, 3 * SECOND);
@@ -79,7 +80,7 @@ final class ReportWriterTest {
                 + "two_way_sent,two_way_refused,two_way_quoted,two_way_traded,two_way_hit_ratio,two_way_quotes_shown,"
                 + "two_way_dealer_quoted,two_way_width_bps,two_way_traded_to_value_bps,one_way_spread_bps,"
                 + "counters_sent,counters_accepted,counters_requoted,counters_declined,counters_unanswered,"
-                + "countered_share,counter_improvement_bps,requote_improvement_bps");
+                + "countered_share,counter_improvement_bps,requote_improvement_bps,covered_trades,cover_distance_bps");
         // 18 quotes over 8 settled requests; 4 traded of 7 quoted; 6 and 5 bp against half of 10.
         // The lines: 7 quotes over 4 settled lines; 2 traded of 3 quoted.
         // Two-way: 1 traded of 2 quoted; the one-way spread twice the 6 bp quoted to value.
@@ -87,12 +88,14 @@ final class ReportWriterTest {
                 + "2,1,6.000,5.000,5.000,1.200,1.000,40,3,2,4,1,6,1,3,2,1,1,0,9,3,1,1.750,0.667,4.000,3.000,12,"
                 + "3,1,2,1,0.500,4,5,3.000,4.000,12.000,"
                 // Counters (T-0121): 4 sent, 1 without an answer, over 10 requests and 6 lines.
-                + "4,2,1,0,1,0.2500,8.000,5.000");
+                + "4,2,1,0,1,0.2500,8.000,5.000,"
+                // Covers (T-0123): 6 trades with one, 0.4 bp behind.
+                + "6,0.400");
         assertThat(rfq.get(2)).isEqualTo("0.000,3.000,BBB,0,0,0,0,0,0,0,0,0,,0,0,0,0,0,0,,0,0,0,0,0,0,0,,,,,,0,"
-                + "0,1,0,0,0,0,0,0,0,0,0,0,0,0,,,,,0,0,0,0,0,,0,0,,,,0,0,0,0,0,,,");
+                + "0,1,0,0,0,0,0,0,0,0,0,0,0,0,,,,,0,0,0,0,0,,0,0,,,,0,0,0,0,0,,,,0,");
         assertThat(Files.readAllLines(directory.resolve(ReportWriter.RFQ_INTERVALS))).hasSize(3)
                 .element(1).asString().startsWith("1.000,3.000,AAA,10,")
-                .as("counters_unanswered left empty in an interval").endsWith(",4,2,1,0,,0.2500,8.000,5.000");
+                .as("counters_unanswered left empty in an interval").endsWith(",4,2,1,0,,0.2500,8.000,5.000,6,0.400");
         assertThat(Files.readString(directory.resolve(ReportWriter.SUMMARY)))
                 .contains("RFQ: 10 request(s) sent; 1 refused, 4 traded, 3 passed, 1 expired, 0 forgotten, 1 open; "
                         + "7 quoted, 2.25 quote(s) a request, hit ratio 0.571. At reconnects: 3 request(s) recovered, "
@@ -108,7 +111,50 @@ final class ReportWriterTest {
                         + "1 unanswered.")
                 .contains("  counter improvement, bp of value: min 8.00, median 8.00")
                 .contains("  re-quote improvement, bp:         min 5.00, median 5.00")
+                .contains("  covers: 6 trade(s) with a cover; dealers told 0 cover(s) and 0 traded away.")
+                .contains("  cover distance by instrument, bp: min 0.40, median 0.40")
                 .contains("unmatched: 2 request record(s), 3 report(s) or reject(s)");
+    }
+
+    @Test
+    void eachDealersCoversTradedAwaysAndSpreadAreWrittenOverTheRunAndEachIntervalAppended() throws IOException {
+        final ReportWriter writer = new ReportWriter(directory, Map.of());
+        final RfqLine aaa = new RfqLine("AAA", 1, 0, 1, 0, 0, 0, 0, 1, 2, List.of(0L, 0L, 1L, 0L, 0L, 0L), 2,
+                1, 0, 2, 2, 0, 0, 0, 1.0, 1.0, 5, 0, 0, 0, 0);
+        final RfqDealers.Dealer run = new RfqDealers.Dealer("D1", "keen", "11", 9, 0, 8, 1, 3, 2, 3, 10, 1.25);
+        final RfqDealers.Dealer lately = new RfqDealers.Dealer("D1", "keen", "11", 0, 0, 0, 0, 1, 1, 0, 4, 0.75);
+        final Report base = report(SECOND, 3 * SECOND);
+
+        for (int k = 0; k < 2; k++) {
+            assertThat(writer.write(new Report(base.startNanos(), base.intervalStartNanos(), base.atNanos(),
+                    base.returnIntervalNanos(), base.sessionNanos(), base.run(), base.interval(), List.of(aaa),
+                    List.of(aaa), 0, 0, RfqLists.NONE, new RfqDealers(List.of(run), List.of(), 1, 2, 0, 0,
+                    List.of(lately))), true)).isTrue();
+        }
+        // The run's last report: an interval in which nobody quoted. Its file rows are its own (none), and the
+        // summary gives the last interval quoted in.
+        assertThat(writer.write(new Report(base.startNanos(), base.intervalStartNanos(), base.atNanos(),
+                base.returnIntervalNanos(), base.sessionNanos(), base.run(), base.interval(), List.of(aaa),
+                List.of(aaa), 0, 0, RfqLists.NONE, new RfqDealers(List.of(run), List.of(), 1, 2, 0, 0, List.of(),
+                List.of(lately))), true)).isTrue();
+        // An interval not ended appends nothing.
+        assertThat(writer.write(new Report(base.startNanos(), base.intervalStartNanos(), base.atNanos(),
+                base.returnIntervalNanos(), base.sessionNanos(), base.run(), base.interval(), List.of(aaa),
+                List.of(aaa), 0, 0, RfqLists.NONE, new RfqDealers(List.of(run), List.of(), 1, 2, 0, 0,
+                List.of(lately))), false)).isTrue();
+
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.RFQ_DEALERS))).containsExactly(
+                "dealer,population,party_id,invitations,list_lines,quoted,declined,won,quote_ratio,hit_ratio,"
+                        + "covered,traded_away,spread_to_value_bps",
+                "D1,keen,11,9,0,8,1,3,0.889,0.375,2,3,1.250");
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.RFQ_DEALER_INTERVALS))).containsExactly(
+                "from_s,to_s,dealer,population,quotes,won,covered,traded_away,spread_to_value_bps",
+                "1.000,3.000,D1,keen,4,1,1,0,0.750",
+                "1.000,3.000,D1,keen,4,1,1,0,0.750");
+        assertThat(Files.readString(directory.resolve(ReportWriter.SUMMARY)))
+                .contains("  covers: 0 trade(s) with a cover; dealers told 2 cover(s) and 3 traded away.")
+                .contains("  dealer spread to value, bp, run:  min 1.25, median 1.25")
+                .contains("  the same, last interval quoted:   min 0.75, median 0.75");
     }
 
     @Test

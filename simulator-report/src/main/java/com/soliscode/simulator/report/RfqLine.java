@@ -54,13 +54,16 @@ import java.util.Objects;
  *                           are of one-way requests only
  * @param counters           the clients' counters on the instrument's single
  *                           requests and lines, and the dealers' answers (T-0121)
+ * @param covers             the clients' trades that had a cover, and its
+ *                           distance from the trade (T-0123)
  */
 public record RfqLine(String symbol, long sent, long refused, long traded, long passed, long expired,
                       long forgotten, long open, long quoted, long quotesShown, List<Long> drew, long drawnQuotes,
                       long accepted, long acceptancesRefused, long invitations, long dealerQuoted,
                       long dealerDeclined, long revisions, long withdrawals, double quotedToValueBps,
                       double tradedToValueBps, long rfqVolume, long requestsRecovered, long requestsLost,
-                      long quotesRecovered, long quotesLost, Lists lists, TwoWay twoWay, Counters counters) {
+                      long quotesRecovered, long quotesLost, Lists lists, TwoWay twoWay, Counters counters,
+                      Covers covers) {
 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;
@@ -70,10 +73,28 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         Objects.requireNonNull(lists, "lists");
         Objects.requireNonNull(twoWay, "twoWay");
         Objects.requireNonNull(counters, "counters");
+        Objects.requireNonNull(covers, "covers");
         drew = List.copyOf(drew);
         if (drew.size() != DREW_BUCKETS) {
             throw new IllegalArgumentException("drew needs " + DREW_BUCKETS + " counts, had " + drew.size());
         }
+    }
+
+    /** An instrument's figures with no cover measured (T-0121's fields). */
+    public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
+                   final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
+                   final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
+                   final long drawnQuotesArg, final long acceptedArg, final long acceptancesRefusedArg,
+                   final long invitationsArg, final long dealerQuotedArg, final long dealerDeclinedArg,
+                   final long revisionsArg, final long withdrawalsArg, final double quotedToValueBpsArg,
+                   final double tradedToValueBpsArg, final long rfqVolumeArg, final long requestsRecoveredArg,
+                   final long requestsLostArg, final long quotesRecoveredArg, final long quotesLostArg,
+                   final Lists listsArg, final TwoWay twoWayArg, final Counters countersArg) {
+        this(symbolArg, sentArg, refusedArg, tradedArg, passedArg, expiredArg, forgottenArg, openArg, quotedArg,
+                quotesShownArg, drewArg, drawnQuotesArg, acceptedArg, acceptancesRefusedArg, invitationsArg,
+                dealerQuotedArg, dealerDeclinedArg, revisionsArg, withdrawalsArg, quotedToValueBpsArg,
+                tradedToValueBpsArg, rfqVolumeArg, requestsRecoveredArg, requestsLostArg, quotesRecoveredArg,
+                quotesLostArg, listsArg, twoWayArg, countersArg, Covers.NONE);
     }
 
     /** An instrument's figures with no counter among them (T-0124's fields). */
@@ -193,6 +214,22 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         public long unanswered() {
             return Math.max(0L, sent - accepted - requoted - declined);
         }
+    }
+
+    /**
+     * The clients' trades that had a cover (T-0123, F-010 design, "The
+     * report: covers"): another quote shown and still live on the side
+     * traded at the fill, single requests' and lines'.
+     *
+     * @param trades     trades with a cover
+     * @param distanceBps the mean distance from the fill to the cover, in bp of
+     *                   the value, in the client's favour: 0 or more when it
+     *                   took the best quote
+     */
+    public record Covers(long trades, double distanceBps) {
+
+        /** None measured. */
+        public static final Covers NONE = new Covers(0L, Double.NaN);
     }
 
     /** Counters over the requests and lines sent (T-0121); {@code NaN} if none was sent. */

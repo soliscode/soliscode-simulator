@@ -268,6 +268,13 @@ public final class ScenarioWriter {
                 p.put("pass_probability", d.passProbability());
                 p.put("response_time", Durations.format(d.responseTimeNanos()));
                 p.put("learning_rate", d.learningRate());
+                // What a dealer learns (T-0123, F-007 R-17), only where it differs from the default.
+                if (d.coverWeight() != KindParameters.RfqDealer.DEFAULT_COVER_WEIGHT) {
+                    p.put("cover_weight", d.coverWeight());
+                }
+                if (d.priceWeight() != KindParameters.RfqDealer.DEFAULT_PRICE_WEIGHT) {
+                    p.put("price_weight", d.priceWeight());
+                }
                 p.put("spread_multiplier_min", d.spreadMultiplierMin());
                 p.put("spread_multiplier_max", d.spreadMultiplierMax());
                 p.put("request_timeout", Durations.format(d.requestTimeoutNanos()));

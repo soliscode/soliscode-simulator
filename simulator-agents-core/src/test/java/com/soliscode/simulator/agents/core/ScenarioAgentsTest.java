@@ -422,6 +422,30 @@ final class ScenarioAgentsTest {
         assertThat(dealer.priceFor(0, Side.BUY, 1000L)).isEqualTo(25_602L);
     }
 
+    /** T-0123, F-007 AC-21: a dealer population's cover and price weights reach its agents, each as given. */
+    @Test
+    void shouldGiveTheDealersTheirCoverAndPriceWeights() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", """
+                schema_version: 1
+                scenario: { id: rfq }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                populations:
+                  dealers:
+                    kind: RfqDealerAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000,
+                                  learning_rate: 0.05, cover_weight: 0.25, price_weight: 0.75 }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                """);
+
+        final RfqDealerAgent.Settings settings = ((RfqDealerAgent) build(scenario).get(0).agent()).settings();
+        assertThat(settings.learningRate()).isEqualTo(0.05);
+        assertThat(settings.coverWeight()).isEqualTo(0.25);
+        assertThat(settings.priceWeight()).isEqualTo(0.75);
+    }
+
     /** T-0122, F-005 AC-29: a requester's panel, drawn from the dealers by a stream of its own. */
     @Test
     void shouldDrawEachRequestersPanelFromTheDealersTheSameFromTheSameSeed() {

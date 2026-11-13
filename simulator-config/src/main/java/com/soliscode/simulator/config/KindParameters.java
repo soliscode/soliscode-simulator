@@ -338,6 +338,10 @@ public sealed interface KindParameters
      * @param twoWayPremium       how much wider each side of a two-way quote is (T-0124, F-005 R-21); {@code NaN}
      *                            when not given, and its dealers then decline two-way invitations
      * @param counterRequoteProbability chance it re-quotes a counter it does not accept (T-0121, F-005 R-22)
+     * @param coverWeight         share of the learning rate by which being the cover narrows its spread (T-0123,
+     *                            F-005 R-23); 1 when not given
+     * @param priceWeight         share of the way a loss with the price traded moves its multiplier (T-0123); 0
+     *                            when not given
      * @param byInstrument        the settings of each instrument the population trades, by symbol
      */
     record RfqDealer(
@@ -354,7 +358,14 @@ public sealed interface KindParameters
             double observationRateHz,
             double twoWayPremium,
             double counterRequoteProbability,
+            double coverWeight,
+            double priceWeight,
             Map<String, Dealing> byInstrument) implements KindParameters {
+
+        /** {@code cover_weight} when none is given: a cover is a loss as any other (T-0123). */
+        public static final double DEFAULT_COVER_WEIGHT = 1.0;
+        /** {@code price_weight} when none is given: a price is not used (T-0123). */
+        public static final double DEFAULT_PRICE_WEIGHT = 0.0;
 
         /** {@code counter_requote_probability} when none is given (T-0121). */
         public static final double DEFAULT_COUNTER_REQUOTE_PROBABILITY = 0.5;

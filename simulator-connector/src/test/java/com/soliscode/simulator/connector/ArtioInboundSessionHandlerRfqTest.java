@@ -456,6 +456,32 @@ final class ArtioInboundSessionHandlerRfqTest {
                 .containsExactly("V42", null);
     }
 
+    // ---- AC-70: what a losing dealer is told (T-0123, R-30) -----------------
+
+    @Test
+    void aCoverWithThePriceTradedAndATradedAwayWithoutReachTheDealerAsSent() {
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=V50|117=789|694=4|55=UST10Y|54=1|44=99.5|58=Cover|");
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=V51|117=790|694=5|55=UST10Y|58=Done away|");
+        // BidPx and OfferPx, FIX 4.4 fields of the message that no venue sends on a notice, are not taken for it.
+        deliver(QuoteResponseDecoder.MESSAGE_TYPE, "AJ", "693=V52|117=791|694=5|55=UST10Y|132=99.5|133=99.75|");
+
+        final List<QuoteResponseEvent> notices = all(QuoteResponseEvent.class);
+        assertThat(notices).hasSize(3);
+        final QuoteResponseEvent cover = notices.get(0);
+        assertThat(cover.responseType()).isEqualTo(QuoteResponseEvent.ResponseType.COVER);
+        assertThat(cover.responseCode()).isEqualTo(4);
+        assertThat(cover.quote()).isEqualTo(new QuoteId("789"));
+        assertThat(cover.priceTicks()).isEqualTo(25_472L);
+        assertThat(cover.side()).isEqualTo(Side.BUY);
+        final QuoteResponseEvent away = notices.get(1);
+        assertThat(away.responseType()).isEqualTo(QuoteResponseEvent.ResponseType.DONE_AWAY);
+        assertThat(away.quote()).isEqualTo(new QuoteId("790"));
+        assertThat(away.priceTicks()).isEqualTo(RfqEvent.NO_PRICE);
+        assertThat(away.side()).isNull();
+        assertThat(notices.get(2).priceTicks()).isEqualTo(RfqEvent.NO_PRICE);
+        assertThat(decodeFailures.get()).isZero();
+    }
+
     private void deliver(final long messageType, final String msgType, final String body) {
         deliverAt(messageType, msgType, body, ++seq, false);
     }

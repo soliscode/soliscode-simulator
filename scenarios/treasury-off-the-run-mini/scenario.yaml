@@ -138,6 +138,9 @@ populations:
       list_pass_probability: 0.2
       list_response_time: 3s
       learning_rate: 0.02
+      # Told it was the cover (T-0123): its spread narrows by half as much as when traded away (an estimate:
+      # no figure was found, F-005 R-23). The market sends no price, so price_weight is not set.
+      cover_weight: 0.5
       # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
       # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
       two_way_premium: 0.25
@@ -167,6 +170,9 @@ populations:
       list_pass_probability: 0.4
       list_response_time: 3s
       learning_rate: 0.02
+      # Told it was the cover (T-0123): its spread narrows by half as much as when traded away (an estimate:
+      # no figure was found, F-005 R-23). The market sends no price, so price_weight is not set.
+      cover_weight: 0.5
       # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
       # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
       two_way_premium: 0.25
@@ -196,6 +202,9 @@ populations:
       list_pass_probability: 0.6
       list_response_time: 3s
       learning_rate: 0.02
+      # Told it was the cover (T-0123): its spread narrows by half as much as when traded away (an estimate:
+      # no figure was found, F-005 R-23). The market sends no price, so price_weight is not set.
+      cover_weight: 0.5
       # A two-way quote: each side a quarter further from its estimate than its one-way quote for the size,
       # both skewed alike by its inventory (T-0124, an estimate: no figure was found).
       two_way_premium: 0.25

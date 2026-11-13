@@ -156,6 +156,12 @@ public final class RfqTape {
     /** Each party id's agent. */
     private final Map<String, AgentId> byParty = new HashMap<>();
     private final LinkedHashMap<AgentId, DealerCounts> dealerCounts = new LinkedHashMap<>();
+    /** The same over the current interval, for the dealers' quotes, outcomes and spreads (T-0123). */
+    private final LinkedHashMap<AgentId, DealerCounts> dealerIntervals = new LinkedHashMap<>();
+    /** Each dealer's row for the last interval ended, kept for {@link #dealers()} (T-0123). */
+    private List<RfqDealers.Dealer> lastIntervalDealers = List.of();
+    /** The same for the last interval in which a dealer quoted, for the summary (T-0123). */
+    private List<RfqDealers.Dealer> lastQuotedDealers = List.of();
     private final LinkedHashMap<AgentId, ClientCounts> clientCounts = new LinkedHashMap<>();
     /** Each dealer's quotes filled, by dealer and quote id, so that a quote filled in parts is won once. */
     private final Set<String> wonQuotes = new HashSet<>();
@@ -378,6 +384,11 @@ public final class RfqTape {
                 if (s.status() == QuoteStatusEvent.Status.REMOVED_FROM_MARKET && shownFor.end == null) {
                     shownFor.removed++;
                 }
+                if (s.status() == QuoteStatusEvent.Status.REMOVED_FROM_MARKET
+                        || s.status() == QuoteStatusEvent.Status.EXPIRED) {
+                    // No longer a cover (T-0123).
+                    shownFor.gone.add(key(target, quote.value()));
+                }
                 return;
             }
         }
@@ -501,6 +512,7 @@ public final class RfqTape {
         }
         count(Count.RFQ_VOLUME, r.instrument, e.lastQty());
         improvement(r, e, value);
+        cover(r, e, value);
         final Side side = r.side;
         if (r.twoWay) {
             // On the side the client's fill reports, which is what moved its position (T-0124).
@@ -532,6 +544,49 @@ public final class RfqTape {
         }
         final double bps = (buying ? quoted - e.lastPriceTicks() : e.lastPriceTicks() - quoted) / value * BASIS_POINTS;
         add(atCounter ? Sum.COUNTER_IMPROVEMENT : Sum.REQUOTE_IMPROVEMENT, r.instrument, bps);
+    }
+
+    /**
+     * The cover of a client's trade (T-0123, F-010 design, "The report:
+     * covers"): the best of the other quotes shown for the request, still
+     * live, with a price on the side traded. Counted at the first fill, with
+     * its distance from the fill in bp of the value, in the client's favour.
+     * A fill under a list's id names no quote: the quote at the fill's price
+     * is taken for the one traded.
+     */
+    private void cover(final Request r, final ExecutionReportEvent e, final double value) {
+        if (r.coverCounted || r.instrument < 0) {
+            return;
+        }
+        r.coverCounted = true;
+        final boolean buying = e.side() == Side.BUY;
+        @Nullable String traded = r.tradedQuote;
+        if (traded == null) {
+            for (final Map.Entry<String, long[]> q : r.prices.entrySet()) {
+                if ((buying ? q.getValue()[1] : q.getValue()[0]) == e.lastPriceTicks()) {
+                    traded = q.getKey();
+                    break;
+                }
+            }
+        }
+        long best = RfqEvent.NO_PRICE;
+        for (final Map.Entry<String, long[]> q : r.prices.entrySet()) {
+            final long price = buying ? q.getValue()[1] : q.getValue()[0];
+            if (q.getKey().equals(traded) || r.gone.contains(q.getKey()) || price == RfqEvent.NO_PRICE) {
+                continue;
+            }
+            if (best == RfqEvent.NO_PRICE || (buying ? price < best : price > best)) {
+                best = price;
+            }
+        }
+        if (best == RfqEvent.NO_PRICE) {
+            return;
+        }
+        count(Count.COVERED_TRADES, r.instrument, 1L);
+        if (value > 0.0) {
+            add(Sum.COVER_DISTANCE, r.instrument,
+                    (buying ? best - e.lastPriceTicks() : e.lastPriceTicks() - best) / value * BASIS_POINTS);
+        }
     }
 
     private static boolean isFill(final ExecutionReportEvent e) {
@@ -745,6 +800,7 @@ public final class RfqTape {
             }
             count(r.list == null ? Count.ACCEPTED : Count.LIST_ACCEPTED, r.instrument, 1L);
             r.acceptedRequote = r.requotes.contains(key(client, quote.value()));
+            r.tradedQuote = key(client, quote.value());
             final String key = key(client, acceptance.value());
             byAcceptance.put(key, r);
             r.keys.add(key);
@@ -783,6 +839,7 @@ public final class RfqTape {
             count(Count.COUNTERS_SENT, r.instrument, 1L);
             r.counter = counter.value();
             r.countered = r.prices.get(quoteKey);
+            r.tradedQuote = quoteKey;
             final String key = key(client, counter.value());
             byCounter.put(key, r);
             r.keys.add(key);
@@ -806,6 +863,8 @@ public final class RfqTape {
 
     /** A dealer quoted, or revised its quote, under this id. */
     void quoted(final AgentId dealer, final DealerQuote quote, final QuoteId id, final long at) {
+        // Read before the lock, as for the clients' events: the engine delivers holding its own.
+        final double value = value(quote.instrument());
         synchronized (lock) {
             final Integer i = index.get(quote.instrument());
             if (roles.get(dealer) != Role.DEALER || i == null) {
@@ -833,6 +892,8 @@ public final class RfqTape {
                 }
                 dealerCounts(dealer).quoted++;
             }
+            spread(dealerCounts(dealer), quote, value);
+            spread(dealerInterval(dealer), quote, value);
             final String quoteKey = key(dealer, id.value());
             final MarketList list = invitation.list;
             final boolean filled = earlyFills.remove(quoteKey) != null;
@@ -1022,9 +1083,24 @@ public final class RfqTape {
                 }
             }
             case QuoteResponseEvent outcome -> {
+                if (outcome.responseType() == QuoteResponseEvent.ResponseType.COUNTER) {
+                    // A countered quote stands at the market until the counter is answered (T-0121, T-0123).
+                    return;
+                }
                 final QuoteId quote = outcome.quote();
                 final Live l = quote == null ? null : live.get(key(target, quote.value()));
                 if (l != null) {
+                    // A cover or traded away on a quote of its still live: the agent's rule (T-0123, F-005 R-23).
+                    final boolean cover = outcome.responseType() == QuoteResponseEvent.ResponseType.COVER;
+                    if (cover || outcome.responseType() == QuoteResponseEvent.ResponseType.DONE_AWAY) {
+                        for (final DealerCounts c : List.of(dealerCounts(target), dealerInterval(target))) {
+                            if (cover) {
+                                c.covered++;
+                            } else {
+                                c.tradedAway++;
+                            }
+                        }
+                    }
                     endQuote(l);
                 }
             }
@@ -1037,6 +1113,7 @@ public final class RfqTape {
                 if (isFill(e)) {
                     if (wonQuotes.add(key)) {
                         dealerCounts(target).won++;
+                        dealerInterval(target).won++;
                     }
                     final ListQuote on = listQuotes.get(key);
                     if (on != null) {
@@ -1195,6 +1272,19 @@ public final class RfqTape {
             }
             if (endsInterval) {
                 interval.clear();
+                // Each dealer that quoted or was told an outcome in the interval (T-0123), then afresh.
+                final List<RfqDealers.Dealer> rows = new ArrayList<>();
+                for (final Map.Entry<AgentId, DealerCounts> e : dealerIntervals.entrySet()) {
+                    final RfqDealers.Dealer row = e.getValue().active() ? dealerRow(e.getKey(), e.getValue()) : null;
+                    if (row != null) {
+                        rows.add(row);
+                    }
+                }
+                lastIntervalDealers = List.copyOf(rows);
+                if (rows.stream().anyMatch(d -> d.quotes() > 0L)) {
+                    lastQuotedDealers = lastIntervalDealers;
+                }
+                dealerIntervals.clear();
             }
             return List.of(whole, lately);
         }
@@ -1208,9 +1298,11 @@ public final class RfqTape {
                 if (roles.get(e.getKey()) != Role.DEALER) {
                     continue;
                 }
-                final DealerCounts c = dealerCounts.getOrDefault(e.getKey(), new DealerCounts());
-                rows.add(new RfqDealers.Dealer(e.getKey().value(), e.getValue().population(),
-                        e.getValue().partyId(), c.invitations, c.listLines, c.quoted, c.declined, c.won));
+                final RfqDealers.Dealer row = dealerRow(e.getKey(),
+                        dealerCounts.getOrDefault(e.getKey(), new DealerCounts()));
+                if (row != null) {
+                    rows.add(row);
+                }
             }
             final List<RfqDealers.Panel> panels = new ArrayList<>();
             for (final Map.Entry<AgentId, ClientCounts> e : clientCounts.entrySet()) {
@@ -1222,7 +1314,8 @@ public final class RfqTape {
                             dealer == null ? n.getKey() : dealer.value(), n.getValue()[0], e.getValue().sent));
                 }
             }
-            return new RfqDealers(rows, panels, requestsNaming, requestDealers, listsNaming, listDealers);
+            return new RfqDealers(rows, panels, requestsNaming, requestDealers, listsNaming, listDealers,
+                    lastIntervalDealers, lastQuotedDealers);
         }
     }
 
@@ -1250,6 +1343,20 @@ public final class RfqTape {
         return dealerCounts.computeIfAbsent(dealer, k -> new DealerCounts());
     }
 
+    private DealerCounts dealerInterval(final AgentId dealer) {
+        return dealerIntervals.computeIfAbsent(dealer, k -> new DealerCounts());
+    }
+
+    /** A dealer's row from its counts; null for an agent not described as one. */
+    private RfqDealers.@Nullable Dealer dealerRow(final AgentId dealer, final DealerCounts c) {
+        final Described who = described.get(dealer);
+        if (who == null || roles.get(dealer) != Role.DEALER) {
+            return null;
+        }
+        return new RfqDealers.Dealer(dealer.value(), who.population(), who.partyId(), c.invitations, c.listLines,
+                c.quoted, c.declined, c.won, c.covered, c.tradedAway, c.quotes, c.spreadToValueBps());
+    }
+
     /** A client's request or line sent, naming these dealers by party id. */
     private void named(final AgentId client, final List<String> dealers) {
         final ClientCounts c = clientCounts.computeIfAbsent(client, k -> new ClientCounts());
@@ -1259,10 +1366,33 @@ public final class RfqTape {
         }
     }
 
+    /**
+     * A dealer's quote, counted, and each side's distance from value on the
+     * dealer's side, in bp of the value, added to its spread (T-0123).
+     */
+    private static void spread(final DealerCounts c, final DealerQuote quote, final double value) {
+        c.quotes++;
+        if (!(value > 0.0)) {
+            return;
+        }
+        if (quote.offerPriceTicks() != RfqEvent.NO_PRICE) {
+            c.spreadBps += (quote.offerPriceTicks() - value) / value * BASIS_POINTS;
+            c.spreads++;
+        }
+        if (quote.bidPriceTicks() != RfqEvent.NO_PRICE) {
+            c.spreadBps += (value - quote.bidPriceTicks()) / value * BASIS_POINTS;
+            c.spreads++;
+        }
+    }
+
     private double value(final Event event) {
-        final ToDoubleFunction<String> source = values;
         final String instrument = event instanceof QuoteEvent q ? q.instrument()
                 : event instanceof ExecutionReportEvent e ? e.instrument() : null;
+        return value(instrument);
+    }
+
+    private double value(final @Nullable String instrument) {
+        final ToDoubleFunction<String> source = values;
         if (source == null || instrument == null || !index.containsKey(instrument)) {
             return Double.NaN;
         }
@@ -1494,12 +1624,13 @@ public final class RfqTape {
         LIST_LINES_EXPIRED, LIST_LINES_FORGOTTEN, LIST_QUOTES_SHOWN, LIST_DRAWN_QUOTES, LIST_ACCEPTED,
         LIST_ACCEPTANCES_REFUSED, DEALER_LIST_LINES,
         TWO_WAY_SENT, TWO_WAY_REFUSED, TWO_WAY_QUOTED, TWO_WAY_TRADED, TWO_WAY_QUOTES_SHOWN, TWO_WAY_DEALER_QUOTED,
-        COUNTERS_SENT, COUNTERS_ACCEPTED, COUNTERS_REQUOTED, COUNTERS_DECLINED
+        COUNTERS_SENT, COUNTERS_ACCEPTED, COUNTERS_REQUOTED, COUNTERS_DECLINED,
+        COVERED_TRADES
     }
 
     private enum Sum {
         QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE, TWO_WAY_WIDTH, TWO_WAY_TRADED_EDGE,
-        COUNTER_IMPROVEMENT, REQUOTE_IMPROVEMENT
+        COUNTER_IMPROVEMENT, REQUOTE_IMPROVEMENT, COVER_DISTANCE
     }
 
     /** One client's request. */
@@ -1539,6 +1670,12 @@ public final class RfqTape {
         private final Set<String> requotes = new HashSet<>(2);
         /** Whether its acceptance named a re-quote. */
         private boolean acceptedRequote;
+        /** The key of the quote shown it accepted, or countered, once it has (T-0123). */
+        private @Nullable String tradedQuote;
+        /** The keys of the quotes shown the market said were removed or expired (T-0123). */
+        private final Set<String> gone = new HashSet<>(2);
+        /** Its cover counted, at its first fill (T-0123). */
+        private boolean coverCounted;
 
         Request(final AgentId agentArg, final String keyArg, final long seenAtArg) {
             this.agent = agentArg;
@@ -1598,6 +1735,22 @@ public final class RfqTape {
         private long quoted;
         private long declined;
         private long won;
+        /** Its covers and traded-aways, the market's 4 and 5 on its live quotes (T-0123). */
+        private long covered;
+        private long tradedAway;
+        /** Its quotes sent, revisions and re-quotes included (T-0123). */
+        private long quotes;
+        /** The sum of its quotes' sides' distances from value, in bp, and how many (T-0123). */
+        private double spreadBps;
+        private long spreads;
+
+        double spreadToValueBps() {
+            return spreads == 0L ? Double.NaN : spreadBps / spreads;
+        }
+
+        boolean active() {
+            return quotes > 0L || won > 0L || covered > 0L || tradedAway > 0L;
+        }
     }
 
     /** One client's requests and lines sent, and how many named each dealer, by party id (T-0122). */
@@ -1705,7 +1858,8 @@ public final class RfqTape {
                             mean(Sum.TWO_WAY_TRADED_EDGE, i)),
                     new RfqLine.Counters(c(Count.COUNTERS_SENT, i), c(Count.COUNTERS_ACCEPTED, i),
                             c(Count.COUNTERS_REQUOTED, i), c(Count.COUNTERS_DECLINED, i),
-                            mean(Sum.COUNTER_IMPROVEMENT, i), mean(Sum.REQUOTE_IMPROVEMENT, i)));
+                            mean(Sum.COUNTER_IMPROVEMENT, i), mean(Sum.REQUOTE_IMPROVEMENT, i)),
+                    new RfqLine.Covers(c(Count.COVERED_TRADES, i), mean(Sum.COVER_DISTANCE, i)));
         }
 
         /** The count's figures, by instrument; every count has them from the start. */

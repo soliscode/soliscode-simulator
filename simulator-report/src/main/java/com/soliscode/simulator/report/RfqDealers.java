@@ -17,9 +17,13 @@ import org.jspecify.annotations.Nullable;
  * @param requestDealers     dealers named over them
  * @param listsSent          lists the clients sent
  * @param listDealers        dealers named over them, a list counted once
+ * @param interval           over the last interval ended, a row per dealer that quoted or was told an outcome in
+ *                           it (T-0123); its invitations, quoted and declined are not counted there, and are 0
+ * @param quotedInterval     the same for the last interval ended in which a dealer quoted, for the summary: the
+ *                           run's last interval may be a moment in which fills come and nobody quotes
  */
 public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requestsSent, long requestDealers,
-                         long listsSent, long listDealers) {
+                         long listsSent, long listDealers, List<Dealer> interval, List<Dealer> quotedInterval) {
 
     /** No RFQ. */
     public static final RfqDealers NONE = new RfqDealers(List.of(), List.of(), 0L, 0L, 0L, 0L);
@@ -27,6 +31,23 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
     public RfqDealers {
         dealers = List.copyOf(dealers);
         panels = List.copyOf(panels);
+        interval = List.copyOf(interval);
+        quotedInterval = List.copyOf(quotedInterval);
+    }
+
+    /** With the last interval's dealers taken for the last one quoted in. */
+    public RfqDealers(final List<Dealer> dealersArg, final List<Panel> panelsArg, final long requestsSentArg,
+                      final long requestDealersArg, final long listsSentArg, final long listDealersArg,
+                      final List<Dealer> intervalArg) {
+        this(dealersArg, panelsArg, requestsSentArg, requestDealersArg, listsSentArg, listDealersArg, intervalArg,
+                intervalArg);
+    }
+
+    /** Without the last interval's dealers (T-0122's fields). */
+    public RfqDealers(final List<Dealer> dealersArg, final List<Panel> panelsArg, final long requestsSentArg,
+                      final long requestDealersArg, final long listsSentArg, final long listDealersArg) {
+        this(dealersArg, panelsArg, requestsSentArg, requestDealersArg, listsSentArg, listDealersArg, List.of(),
+                List.of());
     }
 
     /** Mean dealers a single request named; NaN with none sent. */
@@ -50,13 +71,27 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
      * @param quoted      invitations it quoted
      * @param declined    invitations it declined
      * @param won         invitations it traded on: its quotes filled, each once
+     * @param covered     the market's {@code QuoteResponse} 4 (Cover) on a quote of its live (T-0123)
+     * @param tradedAway  the market's 5 (Done Away) on one
+     * @param quotes      quotes it sent, revisions and re-quotes included, each once whatever its sides
+     * @param spreadToValueBps its quotes' sides' mean distance from value on its side, in bp of the value; NaN
+     *                    with none measured
      */
     public record Dealer(String dealer, String population, @Nullable String partyId, long invitations,
-                         long listLines, long quoted, long declined, long won) {
+                         long listLines, long quoted, long declined, long won, long covered, long tradedAway,
+                         long quotes, double spreadToValueBps) {
 
         public Dealer {
             Objects.requireNonNull(dealer, "dealer");
             Objects.requireNonNull(population, "population");
+        }
+
+        /** Without what it was told and its spread (T-0122's fields). */
+        public Dealer(final String dealerArg, final String populationArg, final @Nullable String partyIdArg,
+                      final long invitationsArg, final long listLinesArg, final long quotedArg,
+                      final long declinedArg, final long wonArg) {
+            this(dealerArg, populationArg, partyIdArg, invitationsArg, listLinesArg, quotedArg, declinedArg, wonArg,
+                    0L, 0L, 0L, Double.NaN);
         }
 
         /** quoted / invitations; NaN with none. */

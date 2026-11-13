@@ -217,7 +217,8 @@ public final class ScenarioAgents {
                         p.sizePremium(), p.passProbability(), p.responseTimeNanos(), p.learningRate(),
                         p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos(),
                         p.statusWaitNanos(), p.listPassProbability(), p.listResponseTimeNanos(), p.quotesTwoWay(),
-                        p.quotesTwoWay() ? p.twoWayPremium() : 0.0, p.counterRequoteProbability()), each);
+                        p.quotesTwoWay() ? p.twoWayPremium() : 0.0, p.counterRequoteProbability(),
+                        p.coverWeight(), p.priceWeight()), each);
             }
             case KindParameters.Noise p -> {
                 // A noise agent trades one instrument; a population's instruments are dealt out in turn.

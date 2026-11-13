@@ -64,6 +64,16 @@
       "minimum": 0,
       "maximum": 1
     },
+    "cover_weight": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "price_weight": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
     "spread_multiplier_min": {
       "type": "number",
       "exclusiveMinimum": 0
