@@ -344,7 +344,8 @@ final class AdminUiBrowserTest {
     }
 
     private static void awaitHttp(final String url) {
-        final HttpClient http = HttpClient.newHttpClient();
+        // HTTP/1.1: the vite preview of webui release 0.1.2 never answers the h2c upgrade an HTTP/2 client sends.
+        final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         Awaitility.await("ready: " + url).atMost(START_LIMIT).pollInterval(Duration.ofMillis(250))
                 .ignoreExceptions().until(() -> http.send(HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(2)).build(), HttpResponse.BodyHandlers.discarding())

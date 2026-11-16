@@ -1,6 +1,6 @@
 # Settings for the market NASDAQ Mini runs on, in the market's own keys: every setting the release the
 # deployment launches reads, as that release lists them (market-settings.json in its jar, from market release
-# 0.1.22; this file follows 0.1.32's list), set here or named under left-out: with the reason, so that a
+# 0.1.22; this file follows 0.1.33's list), set here or named under left-out: with the reason, so that a
 # release that changes a default does not change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the
 # acceptor's CompID; the ports; and the readiness file and working directory (F-010 R-06).

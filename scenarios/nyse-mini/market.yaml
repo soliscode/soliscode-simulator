@@ -1,5 +1,5 @@
 # Settings for the market NYSE Mini runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.32),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.33),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; the

@@ -226,14 +226,15 @@ final class UpCommandTest {
 
     @Test
     void aMarketNotReadyInTimeFailsTheRunAndShowsItsLog() {
-        final Path bundle = bundle("duration: 5s", "ready_timeout: 3s");
+        // 1 s: the market can be ready in 3 s, the timeout this test had until T-0134.
+        final Path bundle = bundle("duration: 5s", "ready_timeout: 1s");
 
         final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
 
         assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
         // The market's log is shown: its end, or, on a machine too busy for the market to have
-        // written anything in 3 s, that it is empty (T-0070).
-        assertThat(text(err)).contains("the market was not ready within 3 s")
+        // written anything in 1 s, that it is empty (T-0070).
+        assertThat(text(err)).contains("the market was not ready within 1 s")
                 .containsPattern("the end of the market's log|the market's log, .*, has nothing in it");
     }
 

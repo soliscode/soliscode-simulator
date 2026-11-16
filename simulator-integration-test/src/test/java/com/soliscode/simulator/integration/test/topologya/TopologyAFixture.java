@@ -462,6 +462,27 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
+     * Wait, up to 5 s, for the market to hold no registered order-entry
+     * session of the given client, without disturbing one it holds: the
+     * registration is what {@link #dropSessionFromMarket} finds. On a
+     * client's logout Artio marks the session disconnected as it asks for
+     * the disconnect, and the market unregisters it only when the
+     * disconnect reaches it, a library poll later, so a check made the
+     * moment a run ends can still find it. A session the simulator left
+     * open stays registered, and the wait fails.
+     *
+     * @param clientCompId the simulator-side CompID, e.g. {@code SIM_AGENT1.OE}
+     */
+    void awaitNoOrderEntrySession(final String clientCompId) {
+        final ArtioMarketAcceptor acceptor = marketContext.getBean(ArtioMarketAcceptor.class);
+        Awaitility.await("the market's order-entry session of " + clientCompId + " unregistered")
+                .pollDelay(Duration.ZERO)
+                .atMost(5, TimeUnit.SECONDS)
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> !acceptor.isSessionRegistered(MARKET_COMP_ID, clientCompId));
+    }
+
+    /**
      * The {@code MsgSeqNum} of the last message the market sent on the
      * given client's connected order-entry session, or -1 if it holds
      * none: how the market numbers the session, without disturbing it.

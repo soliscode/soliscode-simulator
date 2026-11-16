@@ -130,6 +130,7 @@ final class ScenarioRunSmokeTest {
         assertThat(run.resolve("report.txt")).content().contains("Report from 0.000 s to 5.");
 
         // A clean exit: the market has no session of ours left to drop.
+        f.awaitNoOrderEntrySession("SIM_AGENT1.OE");
         assertThat(f.dropSessionFromMarket("SIM_AGENT1.OE")).as("order-entry session still logged on").isFalse();
         assertThat(f.dropMarketDataSessionFromMarket("SIM_AGENT1.MD")).as("market-data session still logged on")
                 .isFalse();
@@ -156,6 +157,7 @@ final class ScenarioRunSmokeTest {
         assertThat(status).isEqualTo(SimulatorCli.EXIT_OK);
         assertThat(printed).contains("Scenario agent-behaviours ran").contains("and was stopped.");
         assertThat(totalFills(printed)).isPositive();
+        f.awaitNoOrderEntrySession("SIM_AGENT3.OE");
         assertThat(f.dropSessionFromMarket("SIM_AGENT3.OE")).as("order-entry session still logged on").isFalse();
     }
 

@@ -121,7 +121,7 @@ final class MarketConfigurationTest {
                 schema_version: 1
                 deployment:
                   market:
-                    launch: { release: 0.1.32 }
+                    launch: { release: 0.1.33 }
                 """).partyIds(rfq)).containsExactlyElementsOf(written);
     }
 

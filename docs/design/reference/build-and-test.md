@@ -13,8 +13,8 @@ Related: [dependency-management.md](dependency-management.md),
 |------|--------|
 | JDK 25 | The compiler is set to `--release 25`. |
 | Maven | No wrapper is checked in, use an installed `mvn`. |
-| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (0.1.32), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
-| A release of the webui framework, and its shell built | `simulator-admin-ui` builds against a release of the framework, `com.soliscode.webui:*:${webui.version}` (0.1.1, set in the root POM), which Maven takes from the framework's local release repository, `~/.soliscode/maven-repo`, through a `webui-release` profile in `~/.m2/settings.xml` (the block is in the framework's `docs/consuming/README.md`, section 1). `AdminUiBrowserTest` in `simulator-integration-test`, which runs in every `verify`, runs the release's monolith, `webui-monolith-app:${webui.version}`, which the build copies to `target/webui/`, and serves the release's browser shell, built for the monolith on port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`): see [The webui framework](#the-webui-framework). It fails naming the release and the commands for whichever is missing. Nothing is read from a webui checkout. |
+| The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (0.1.33), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
+| A release of the webui framework, and its shell built | `simulator-admin-ui` builds against a release of the framework, `com.soliscode.webui:*:${webui.version}` (0.1.2, set in the root POM), which Maven takes from the framework's local release repository, `~/.soliscode/maven-repo`, through a `webui-release` profile in `~/.m2/settings.xml` (the block is in the framework's `docs/consuming/README.md`, section 1). `AdminUiBrowserTest` in `simulator-integration-test`, which runs in every `verify`, runs the release's monolith, `webui-monolith-app:${webui.version}`, which the build copies to `target/webui/`, and serves the release's browser shell, built for the monolith on port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`): see [The webui framework](#the-webui-framework). It fails naming the release and the commands for whichever is missing. Nothing is read from a webui checkout. |
 | Google Chrome, and ports 8090 and 4174 free | `AdminUiBrowserTest` drives the admin interface in headless Chrome through Playwright for Java, which uses the installed Chrome and downloads no browser. The shell's gateway port is fixed when it is built, so the monolith runs on 8090 and the shell on 4174. |
 
 No database, broker, or container is needed. Every test runs in a single JVM.
@@ -312,7 +312,7 @@ depends on it as an ordinary Maven artifact at test scope:
 ```
 
 `market.version` is set in the root POM to one of the market's releases (1.0.2 from
-T-0056, 1.0.10 from T-0064, 1.0.13 from T-0068, the first whose parent POM names a webui release rather than its snapshot, 0.1.13 from T-0069, the same build renumbered: the market's releases `1.0.N` became `0.1.N` on 2026-10-20, its T-0268, so that versions starting `1.` are kept for public releases, 0.1.19 from T-0072, whose venue's memory is bounded for continuous running, as it is from 0.1.17, 0.1.22 from T-0079, the first to publish its settings, and 0.1.23 from T-0083, whose reports reach the session layer through a journal, so that a burst leaves none unanswered, 0.1.24 from T-0086, which holds prices to 9 decimals and takes instrument prices as decimal strings, and 0.1.27 from T-0087, whose RFQ is standard FIX 4.4 and invites every logged-on dealer to an instrument with no dealer list, and 0.1.28 from T-0131, which answers a `QuoteStatusRequest` with a session's open requests and quotes and what its disconnect ended, and 0.1.30 from T-0119, which takes RFQ lists, a request naming the dealer firms it asks, and every line of a list the same ones, 0.1.31 from T-0122, which names the dealer on each quote it shows a client under full disclosure, and 0.1.32 from T-0124, which trades a two-way request on the side the requester names). Maven resolves it, and the market modules it pulls in at the same version, from
+T-0056, 1.0.10 from T-0064, 1.0.13 from T-0068, the first whose parent POM names a webui release rather than its snapshot, 0.1.13 from T-0069, the same build renumbered: the market's releases `1.0.N` became `0.1.N` on 2026-10-20, its T-0268, so that versions starting `1.` are kept for public releases, 0.1.19 from T-0072, whose venue's memory is bounded for continuous running, as it is from 0.1.17, 0.1.22 from T-0079, the first to publish its settings, and 0.1.23 from T-0083, whose reports reach the session layer through a journal, so that a burst leaves none unanswered, 0.1.24 from T-0086, which holds prices to 9 decimals and takes instrument prices as decimal strings, and 0.1.27 from T-0087, whose RFQ is standard FIX 4.4 and invites every logged-on dealer to an instrument with no dealer list, and 0.1.28 from T-0131, which answers a `QuoteStatusRequest` with a session's open requests and quotes and what its disconnect ended, and 0.1.30 from T-0119, which takes RFQ lists, a request naming the dealer firms it asks, and every line of a list the same ones, 0.1.31 from T-0122, which names the dealer on each quote it shows a client under full disclosure, and 0.1.32 from T-0124, which trades a two-way request on the side the requester names, and 0.1.33 from T-0134, a build-only release on soliscode-parent 0.1.8 and webui 0.1.2, with no change a caller sees). Maven resolves it, and the market modules it pulls in at the same version, from
 `~/.m2`. A release gets there when the market project's release script installs it; the
 releases, and what each changes for a caller, are listed in `../market/RELEASES.md`.
 **Moving to a new release of the market:**
@@ -403,7 +403,7 @@ The fixture knows three agents. A scenario file that asks for more fails in
 The admin interface (`simulator-admin-ui`, F-010) is built on the webui framework, a separate project. Since T-0068 the simulator uses one of its releases, named in the root POM:
 
 ```xml
-<webui.version>0.1.1</webui.version>
+<webui.version>0.1.2</webui.version>
 <webui.dir>${user.home}/.soliscode/webui-src/${webui.version}</webui.dir>
 ```
 
@@ -430,13 +430,14 @@ A release (`0.1.N`, listed in the framework's `RELEASES.md` and tagged `v0.1.N`)
 3. **The browser shell.** The shell is not a release artifact: its gateway URL is fixed when it is built. It is built from the release's source, checked out from the tag as a worktree of any webui checkout, never from what a checkout has on it (`buf` must be on the path):
 
    ```bash
-   git -C ~/aidev/webui worktree add --detach ~/.soliscode/webui-src/0.1.1 v0.1.1
-   cd ~/.soliscode/webui-src/0.1.1 && pnpm install --frozen-lockfile && VITE_SWP_URL=ws://localhost:8090/swp pnpm build
+   git -C ~/dev/soliscode-webui worktree add --detach ~/.soliscode/webui-src/0.1.2 v0.1.2
+   cd ~/.soliscode/webui-src/0.1.2 && pnpm install --frozen-lockfile \
+       && SC_CLIENT_VERSION=0.1.2 VITE_SWP_URL=ws://localhost:8090/swp pnpm build
    ```
 
-   `AdminUiBrowserTest` serves `client/apps/demo/dist` there with that worktree's `vite preview`.
+   `AdminUiBrowserTest` serves `client/apps/demo/dist` there with that worktree's `vite preview`, and asks it over HTTP/1.1: 0.1.2's never answers the h2c upgrade an HTTP/2 client sends over plain http.
 
-The data-source SPI version is separate from the release: `solis.spi.version` in `simulator-admin-ui/pom.xml` (0.5.0) is written into the plugin jar's manifest and must equal what `SimulatorDataSourcePlugin.descriptor()` returns, which `PluginJarIT` checks.
+The data-source SPI version is separate from the release: `solis.spi.version` in `simulator-admin-ui/pom.xml` (0.5.0) is written into the plugin jar's manifest and must equal what `SimulatorDataSourcePlugin.descriptor()` returns, which `PluginJarIT` checks. Release 0.1.2's SPI is 0.6.0; a plugin loads on a host of the same major and an equal or later minor, so the plugin stays at 0.5.0, which it needs nothing beyond.
 
 **Moving to a new release** is a change to `webui.version`, after reading what the framework's `RELEASES.md` says changes for a caller, then the worktree and shell build above for the new tag, then the full `verify`. If the release changes the SPI version, `solis.spi.version` and the plugin's descriptor change with it. `mvn dependency:tree` should show every `com.soliscode.webui` artifact at the new version.
 

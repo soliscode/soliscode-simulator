@@ -117,6 +117,7 @@ final class DeploymentSmokeTest {
                     .as("positions in %s across the three agents net to zero", instrument).isZero();
         }
         for (final String session : List.of("SIM_AGENT1", "SIM_AGENT2", "SIM_AGENT3")) {
+            f.awaitNoOrderEntrySession(session + ".OE");
             assertThat(f.dropSessionFromMarket(session + ".OE")).as("%s.OE still logged on", session).isFalse();
         }
         return lines;

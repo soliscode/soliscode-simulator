@@ -151,7 +151,7 @@ The `up` command's shutdown hook, which stops `run` in order on `SIGINT` or `SIG
 
 ### The admin interface (built, T-0065)
 
-An admin interface over the orchestrator, built with the webui framework the market's admin interface uses (a separate project, at `../webui` on this machine; the market's interface is `../market/admin-ui`). Since T-0068 it is built and tested against one release of the framework, `webui.version` in the root POM (0.1.1), never against a checkout: the jars come from the framework's local release repository, the monolith is that release's executable jar, and the shell is built from the release's tag. [build-and-test.md](../../reference/build-and-test.md#the-webui-framework) gives the settings profile, the commands, and how to move to a new release. Decided with the user on 2026-10-15: the orchestrator came first, and its design allowed the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework are proposed to it: in [webui-requests.md](webui-requests.md) until 2026-10-31 (W-1 to W-6, kept there as the record), and since then, as decided with the user that day, as issues in its GitLab project, [soliscode/soliscode-webui](https://gitlab.com/soliscode/soliscode-webui/-/issues).
+An admin interface over the orchestrator, built with the webui framework the market's admin interface uses (a separate project, at `../webui` on this machine; the market's interface is `../market/admin-ui`). Since T-0068 it is built and tested against one release of the framework, `webui.version` in the root POM (0.1.2 since T-0134), never against a checkout: the jars come from the framework's local release repository, the monolith is that release's executable jar, and the shell is built from the release's tag. [build-and-test.md](../../reference/build-and-test.md#the-webui-framework) gives the settings profile, the commands, and how to move to a new release. Decided with the user on 2026-10-15: the orchestrator came first, and its design allowed the interface; the framework is domain-agnostic, so everything about the simulator lives in this project, and changes and fixes to the framework are proposed to it: in [webui-requests.md](webui-requests.md) until 2026-10-31 (W-1 to W-6, kept there as the record), and since then, as decided with the user that day, as issues in its GitLab project, [soliscode/soliscode-webui](https://gitlab.com/soliscode/soliscode-webui/-/issues).
 
 **What the framework expects** (read on 2026-10-15, at its milestone M5). A separate process, the framework's monolith (Spring Boot 4.1, Java 25), serves the interface over its WebSocket protocol to a browser shell served apart from it (the framework's `client/apps/demo`), and loads **plugin jars** for the domain: a data-source plugin (`DataSourcePlugin`) that answers subscriptions or snapshots with rows, and an action plugin (`ActionPlugin`) that carries out commands, from forms the framework generates from a JSON application definition. Rows are keyed and flat. A pull table is read every `refreshMs`. The market follows the framework's rule that the interface never shares the venue's JVM, and so does the simulator.
 
@@ -197,12 +197,12 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 mkdir -p /tmp/simulator-webui-plugins
 cp simulator-admin-ui/target/simulator-admin-ui-0.1.0-SNAPSHOT-plugin.jar /tmp/simulator-webui-plugins/
 SIMULATOR_SERVICE_URL=http://127.0.0.1:8095 WEBUI_PLUGINS_DIR=/tmp/simulator-webui-plugins \
-    java -jar simulator-integration-test/target/webui/webui-monolith-app-0.1.1.jar \
+    java -jar simulator-integration-test/target/webui/webui-monolith-app-0.1.2.jar \
     --spring.profiles.active=dev --server.port=8090 \
     --webui.metadata.bundled=file:$PWD/simulator-admin-ui/webui/simulator-admin.json
 
 # 3. The release's browser shell, built for the monolith's port in the release's source
-cd ~/.soliscode/webui-src/0.1.1/client/apps/demo && VITE_SWP_URL=ws://localhost:8090/swp pnpm preview
+cd ~/.soliscode/webui-src/0.1.2/client/apps/demo && VITE_SWP_URL=ws://localhost:8090/swp pnpm preview
 # then open http://localhost:4174/shell.html and add the Bundles, Runs, Agents, and Market Log panels
 ```
 

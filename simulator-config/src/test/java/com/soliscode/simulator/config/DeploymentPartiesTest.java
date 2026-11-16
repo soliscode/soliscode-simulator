@@ -58,7 +58,7 @@ final class DeploymentPartiesTest {
             schema_version: 1
             deployment:
               market:
-                launch: { release: 0.1.32 }
+                launch: { release: 0.1.33 }
             """;
 
     @Test
@@ -88,7 +88,7 @@ final class DeploymentPartiesTest {
                     names:
                       - { population: dealers, index: 0, name: D0, party_id: "7" }
                   market:
-                    launch: { release: 0.1.32 }
+                    launch: { release: 0.1.33 }
                 """)).contains("deployment.sessions.names[0].party_id");
     }
 

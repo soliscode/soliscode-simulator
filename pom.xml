@@ -45,14 +45,14 @@
              build however the market's working copy moves (T-0056). The
              market's releases are listed in ../market/RELEASES.md; its
              spring.boot.version must equal the one above. -->
-        <market.version>0.1.32</market.version>
+        <market.version>0.1.33</market.version>
         <!-- The webui framework's release the admin interface builds and is tested against
              (T-0068). A release, not the snapshot a checkout installs, so that work in progress
              in the framework cannot break this build. Releases are listed in RELEASES.md in the
              framework's repository and come from a local repository that the webui-release
              profile in ~/.m2/settings.xml names; build-and-test.md says how to move to a new one.
              The data-source SPI version is separate: solis.spi.version in simulator-admin-ui. -->
-        <webui.version>0.1.1</webui.version>
+        <webui.version>0.1.2</webui.version>
         <!-- The source of that release, checked out from its tag, where the browser shell that
              AdminUiBrowserTest serves is built for port 8090; build-and-test.md gives the commands. -->
         <webui.dir>${user.home}/.soliscode/webui-src/${webui.version}</webui.dir>
