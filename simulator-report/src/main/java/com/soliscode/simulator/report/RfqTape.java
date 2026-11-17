@@ -96,6 +96,7 @@ public final class RfqTape {
     static final long REMEMBER_NANOS = 600_000_000_000L;
 
     private static final double BASIS_POINTS = 10_000.0;
+    private static final double NANOS_PER_SECOND = 1e9;
     private static final int MOST_DRAWN = RfqLine.DREW_BUCKETS - 1;
     private static final char SEPARATOR = '\u0000';
 
@@ -388,6 +389,10 @@ public final class RfqTape {
                         || s.status() == QuoteStatusEvent.Status.EXPIRED) {
                     // No longer a cover (T-0123).
                     shownFor.gone.add(key(target, quote.value()));
+                }
+                if (s.status() == QuoteStatusEvent.Status.EXPIRED) {
+                    // Its life past (T-0129): for a request ended with every quote shown expired.
+                    shownFor.expired.add(key(target, quote.value()));
                 }
                 return;
             }
@@ -687,6 +692,7 @@ public final class RfqTape {
             r.instrument = instrument;
             r.side = request.side();
             r.twoWay = request.twoWay();
+            timed(r, request.windowNanos());
             count(Count.SENT, instrument, 1L);
             if (r.twoWay) {
                 count(Count.TWO_WAY_SENT, instrument, 1L);
@@ -740,6 +746,7 @@ public final class RfqTape {
                 r.known = true;
                 r.instrument = instrument;
                 r.side = line.side();
+                timed(r, line.windowNanos());
                 requests.put(r.key, r);
                 list.lines.put(line.instrument(), r);
                 list.unsettled++;
@@ -881,6 +888,9 @@ public final class RfqTape {
             if (quote.counter() != null) {
                 // A re-quote answering a counter (T-0121): a revision, and the dealer's answer.
                 count(Count.COUNTERS_REQUOTED, i, 1L);
+            }
+            if (quote.lifeNanos() > 0L) {
+                count(Count.TIMED_QUOTES, i, 1L);
             }
             if (invitation.quoted) {
                 count(Count.REVISIONS, i, 1L);
@@ -1146,10 +1156,30 @@ public final class RfqTape {
             return;
         }
         if (ends(s.status())) {
+            if (s.status() == QuoteStatusEvent.Status.EXPIRED && latest(l)) {
+                // Its life past while it was the dealer's live quote, as the dealer counts it (T-0129).
+                count(Count.QUOTES_EXPIRED, l.instrument, 1L);
+            }
             endQuote(l);
         } else {
             acknowledged(l);
         }
+    }
+
+    /** Whether {@code l} is the latest quote the dealer sent on its invitation that is still live. */
+    private boolean latest(final Live l) {
+        final List<Live> on = liveOn.get(l.invitation);
+        return on != null && !on.isEmpty() && on.get(on.size() - 1) == l;
+    }
+
+    /** A request or line sent with a window (T-0129): counted, and its window added to the mean. */
+    private void timed(final Request r, final long windowNanos) {
+        if (windowNanos <= 0L) {
+            return;
+        }
+        r.timed = true;
+        count(Count.TIMED_REQUESTS, r.instrument, 1L);
+        add(Sum.WINDOW_SECONDS, r.instrument, windowNanos / NANOS_PER_SECOND);
     }
 
     private static boolean ends(final QuoteStatusEvent.Status status) {
@@ -1464,6 +1494,15 @@ public final class RfqTape {
         } else {
             count(end.lineCount, i, 1L);
         }
+        if (r.timed && end == Outcome.EXPIRED) {
+            // Ended by the market without a trade (T-0129): no quote in its window, or every quote shown gone, one
+            // at least by its life (a revised quote is reported removed, not expired).
+            if (r.shown == 0) {
+                count(Count.ENDED_UNQUOTED, i, 1L);
+            } else if (!r.expired.isEmpty() && r.gone.size() >= r.shown) {
+                count(Count.ENDED_QUOTES_EXPIRED, i, 1L);
+            }
+        }
         if (end != Outcome.REFUSED) {
             final int drawn = Math.max(0, r.shown - r.removed);
             if (list == null) {
@@ -1625,12 +1664,13 @@ public final class RfqTape {
         LIST_ACCEPTANCES_REFUSED, DEALER_LIST_LINES,
         TWO_WAY_SENT, TWO_WAY_REFUSED, TWO_WAY_QUOTED, TWO_WAY_TRADED, TWO_WAY_QUOTES_SHOWN, TWO_WAY_DEALER_QUOTED,
         COUNTERS_SENT, COUNTERS_ACCEPTED, COUNTERS_REQUOTED, COUNTERS_DECLINED,
-        COVERED_TRADES
+        COVERED_TRADES,
+        TIMED_REQUESTS, ENDED_UNQUOTED, ENDED_QUOTES_EXPIRED, TIMED_QUOTES, QUOTES_EXPIRED
     }
 
     private enum Sum {
         QUOTED_EDGE, TRADED_EDGE, LIST_QUOTED_EDGE, LIST_TRADED_EDGE, TWO_WAY_WIDTH, TWO_WAY_TRADED_EDGE,
-        COUNTER_IMPROVEMENT, REQUOTE_IMPROVEMENT, COVER_DISTANCE
+        COUNTER_IMPROVEMENT, REQUOTE_IMPROVEMENT, COVER_DISTANCE, WINDOW_SECONDS
     }
 
     /** One client's request. */
@@ -1676,6 +1716,10 @@ public final class RfqTape {
         private final Set<String> gone = new HashSet<>(2);
         /** Its cover counted, at its first fill (T-0123). */
         private boolean coverCounted;
+        /** Sent with a window (T-0129). */
+        private boolean timed;
+        /** The keys of the quotes shown the market said expired (T-0129). */
+        private final Set<String> expired = new HashSet<>(2);
 
         Request(final AgentId agentArg, final String keyArg, final long seenAtArg) {
             this.agent = agentArg;
@@ -1859,7 +1903,10 @@ public final class RfqTape {
                     new RfqLine.Counters(c(Count.COUNTERS_SENT, i), c(Count.COUNTERS_ACCEPTED, i),
                             c(Count.COUNTERS_REQUOTED, i), c(Count.COUNTERS_DECLINED, i),
                             mean(Sum.COUNTER_IMPROVEMENT, i), mean(Sum.REQUOTE_IMPROVEMENT, i)),
-                    new RfqLine.Covers(c(Count.COVERED_TRADES, i), mean(Sum.COVER_DISTANCE, i)));
+                    new RfqLine.Covers(c(Count.COVERED_TRADES, i), mean(Sum.COVER_DISTANCE, i)),
+                    new RfqLine.Timers(c(Count.TIMED_REQUESTS, i), mean(Sum.WINDOW_SECONDS, i),
+                            c(Count.ENDED_UNQUOTED, i), c(Count.ENDED_QUOTES_EXPIRED, i), c(Count.TIMED_QUOTES, i),
+                            c(Count.QUOTES_EXPIRED, i)));
         }
 
         /** The count's figures, by instrument; every count has them from the start. */

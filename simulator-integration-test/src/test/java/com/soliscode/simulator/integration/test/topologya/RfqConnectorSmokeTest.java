@@ -1,6 +1,7 @@
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -561,6 +562,53 @@ final class RfqConnectorSmokeTest {
                 || status == QuoteStatusEvent.Status.EXPIRED;
     }
 
+    /**
+     * AC-74 (T-0129, F-003 R-31): against release 0.1.33, a request's window reaches the dealer as an {@code
+     * ExpireTime} at its {@code TransactTime} plus the window, and as the time left of it; a quote's life is shown
+     * to the requester as its {@code ValidUntilTime}, and when it passes both are told 297=7; a request no dealer
+     * answers in its window is ended by the market.
+     */
+    @Test
+    void aRequestsWindowAndAQuotesLifeAreTheMarketsTimers() {
+        // The market's own window, 30 s, is far beyond the request's: what closes it is the request's.
+        start(LONG_WINDOW_SECONDS);
+        final long window = 2_000_000_000L;
+        final QuoteReqId request = requesterConnector.requestQuote(
+                new RfqRequest(BOND, Side.BUY, SIZE).withWindow(window));
+        final QuoteRequestEvent invitation = await("the invitation to A").until(() -> dealerA.first(
+                QuoteRequestEvent.class, q -> BOND.equals(q.instrument())).orElse(null), Objects::nonNull);
+        final Instant expireTime = invitation.expireTime();
+        assertThat(expireTime).isNotNull();
+        // The close the market set, read on its clock: the request's window, not its own 30 s or the 120 s cap that a
+        // time on another clock would have met.
+        assertThat(invitation.windowNanos()).as("the time left of the window").isBetween(1L, window);
+
+        final QuoteId quote = dealerAConnector.sendQuote(new DealerQuote(invitation.request(), BOND, Side.BUY, OFFER,
+                SIZE).withLife(500_000_000L));
+        final QuoteEvent shown = await("the quote shown").until(() -> requester.first(QuoteEvent.class,
+                q -> request.equals(q.request())).orElse(null), Objects::nonNull);
+        // Sent half a second after the request at most, on the market's clock: 500 ms on, before the window's end.
+        assertThat(shown.validUntil()).as("its ValidUntilTime, half a second on").isNotNull()
+                .isBetween(expireTime.minusMillis(window / 1_000_000L - 500L), expireTime);
+        await("the dealer told its quote expired").until(() -> dealerA.first(QuoteStatusEvent.class,
+                s -> quote.equals(s.quote()) && s.status() == QuoteStatusEvent.Status.EXPIRED).isPresent());
+        await("the requester told the quote it was shown expired").until(() -> requester.first(
+                QuoteStatusEvent.class, s -> shown.quote().equals(s.quote())
+                        && s.status() == QuoteStatusEvent.Status.EXPIRED).isPresent());
+
+        // A request no dealer answers: ended by the market at its window's end, not the market's 30 s.
+        final QuoteReqId unanswered = await("the next request").until(() -> {
+            try {
+                return requesterConnector.requestQuote(new RfqRequest(SECOND, Side.SELL, SIZE).withWindow(window));
+            } catch (final RuntimeException e) {
+                return null;
+            }
+        }, Objects::nonNull);
+        await("the unanswered request ended, well before the market's 30 s").atMost(Duration.ofSeconds(15))
+                .until(() -> requester.first(QuoteStatusEvent.class, s -> unanswered.equals(s.request())
+                        && s.status() == QuoteStatusEvent.Status.EXPIRED).isPresent());
+        assertThat(businessRejects()).isEmpty();
+    }
     // ---- helpers ------------------------------------------------------------
 
     private RfqProbeAgent probe(final int n) {

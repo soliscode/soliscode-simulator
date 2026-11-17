@@ -178,10 +178,12 @@ public final class ScenarioAgents {
                 final Map<String, RfqRequesterAgent.Parameters> each = new LinkedHashMap<>();
                 for (final String instrument : instruments) {
                     final KindParameters.RfqRequester.Requesting r = p.instrument(instrument);
+                    // Each instrument's window by the scenario's one formula (T-0129, F-007 R-18); 0 for none.
                     each.put(instrument, new RfqRequesterAgent.Parameters(
                             valueModel(scenario, instrument, r.observationNoiseTicks()), r.orderSize(),
                             r.maxPosition(), r.maxCostTicks(), r.listOrderSize(), r.dealersMin(),
-                            r.dealersMax(), r.bidOfferBps(), r.counterMarginTicks()));
+                            r.dealersMax(), r.bidOfferBps(), r.counterMarginTicks(),
+                            p.windows().windowNanos(r.orderSize(), r.bidOfferBps())));
                 }
                 // Counters (T-0121): none unless the population counters.
                 final KindParameters.RfqRequester.Counters c = p.counters();
@@ -198,10 +200,13 @@ public final class ScenarioAgents {
                 // Lists (T-0119): none unless the population sends them.
                 final RfqRequesterAgent.Lists lists = p.listShare() > 0.0
                         ? new RfqRequesterAgent.Lists(p.listShare(), p.listLinesMin(), p.listLinesMax(),
-                                p.listQuoteWaitNanos())
+                                p.listQuoteWaitNanos(), p.windows().listResponseWindowNanos())
                         : RfqRequesterAgent.Lists.NONE;
+                // With a window quote_wait is not read (T-0129): it is held under the timeout, which the windows are.
+                final long wait = p.windows().responseWindowNanos() > 0L
+                        ? Math.min(p.quoteWaitNanos(), p.requestTimeoutNanos() - 1L) : p.quoteWaitNanos();
                 yield new RfqRequesterAgent(id, connector, instruments, rng, new RfqRequesterAgent.Timing(
-                        p.requestRateHz(), p.quoteWaitNanos(), p.quoteGatherNanos(), p.requestTimeoutNanos(),
+                        p.requestRateHz(), wait, p.quoteGatherNanos(), p.requestTimeoutNanos(),
                         p.statusWaitNanos()), lists, panel, twoWay, counters, each);
             }
             case KindParameters.RfqDealer p -> {
@@ -218,7 +223,7 @@ public final class ScenarioAgents {
                         p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos(),
                         p.statusWaitNanos(), p.listPassProbability(), p.listResponseTimeNanos(), p.quotesTwoWay(),
                         p.quotesTwoWay() ? p.twoWayPremium() : 0.0, p.counterRequoteProbability(),
-                        p.coverWeight(), p.priceWeight()), each);
+                        p.coverWeight(), p.priceWeight(), p.quoteLifeNanos(), p.listQuoteLifeNanos()), each);
             }
             case KindParameters.Noise p -> {
                 // A noise agent trades one instrument; a population's instruments are dealt out in turn.

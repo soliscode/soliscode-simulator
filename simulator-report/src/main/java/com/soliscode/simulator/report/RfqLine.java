@@ -56,6 +56,9 @@ import java.util.Objects;
  *                           requests and lines, and the dealers' answers (T-0121)
  * @param covers             the clients' trades that had a cover, and its
  *                           distance from the trade (T-0123)
+ * @param timers             the requests and lines sent with a window, how
+ *                           they ended, and the dealers' quotes sent with a
+ *                           life (T-0129)
  */
 public record RfqLine(String symbol, long sent, long refused, long traded, long passed, long expired,
                       long forgotten, long open, long quoted, long quotesShown, List<Long> drew, long drawnQuotes,
@@ -63,7 +66,7 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                       long dealerDeclined, long revisions, long withdrawals, double quotedToValueBps,
                       double tradedToValueBps, long rfqVolume, long requestsRecovered, long requestsLost,
                       long quotesRecovered, long quotesLost, Lists lists, TwoWay twoWay, Counters counters,
-                      Covers covers) {
+                      Covers covers, Timers timers) {
 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;
@@ -74,10 +77,29 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         Objects.requireNonNull(twoWay, "twoWay");
         Objects.requireNonNull(counters, "counters");
         Objects.requireNonNull(covers, "covers");
+        Objects.requireNonNull(timers, "timers");
         drew = List.copyOf(drew);
         if (drew.size() != DREW_BUCKETS) {
             throw new IllegalArgumentException("drew needs " + DREW_BUCKETS + " counts, had " + drew.size());
         }
+    }
+
+    /** An instrument's figures with no timer (T-0123's fields). */
+    public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
+                   final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
+                   final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
+                   final long drawnQuotesArg, final long acceptedArg, final long acceptancesRefusedArg,
+                   final long invitationsArg, final long dealerQuotedArg, final long dealerDeclinedArg,
+                   final long revisionsArg, final long withdrawalsArg, final double quotedToValueBpsArg,
+                   final double tradedToValueBpsArg, final long rfqVolumeArg, final long requestsRecoveredArg,
+                   final long requestsLostArg, final long quotesRecoveredArg, final long quotesLostArg,
+                   final Lists listsArg, final TwoWay twoWayArg, final Counters countersArg,
+                   final Covers coversArg) {
+        this(symbolArg, sentArg, refusedArg, tradedArg, passedArg, expiredArg, forgottenArg, openArg, quotedArg,
+                quotesShownArg, drewArg, drawnQuotesArg, acceptedArg, acceptancesRefusedArg, invitationsArg,
+                dealerQuotedArg, dealerDeclinedArg, revisionsArg, withdrawalsArg, quotedToValueBpsArg,
+                tradedToValueBpsArg, rfqVolumeArg, requestsRecoveredArg, requestsLostArg, quotesRecoveredArg,
+                quotesLostArg, listsArg, twoWayArg, countersArg, coversArg, Timers.NONE);
     }
 
     /** An instrument's figures with no cover measured (T-0121's fields). */
@@ -230,6 +252,30 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
 
         /** None measured. */
         public static final Covers NONE = new Covers(0L, Double.NaN);
+    }
+
+    /**
+     * The timers (T-0129, F-010 design, "The report: timers"): single
+     * requests and lines together.
+     *
+     * @param requests          requests and lines sent with a window
+     * @param windowSeconds     their mean window, in seconds; {@code NaN} for none
+     * @param endedUnquoted     those the market ended without a trade, no quote shown
+     * @param endedQuotesExpired those it ended without a trade after every quote shown expired or was removed, one
+     *                          at least expired
+     * @param quotes            the dealers' quotes sent with a life, revisions and re-quotes included
+     * @param quotesExpired     those the market said expired while each was its dealer's live quote
+     */
+    public record Timers(long requests, double windowSeconds, long endedUnquoted, long endedQuotesExpired,
+                         long quotes, long quotesExpired) {
+
+        /** No timer. */
+        public static final Timers NONE = new Timers(0L, Double.NaN, 0L, 0L, 0L, 0L);
+
+        /** Whether anything was timed: else the columns are left empty. */
+        public boolean any() {
+            return requests > 0L || quotes > 0L;
+        }
     }
 
     /** Counters over the requests and lines sent (T-0121); {@code NaN} if none was sent. */

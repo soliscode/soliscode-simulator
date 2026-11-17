@@ -49,6 +49,17 @@ final class RunSummaryTest {
     }
 
     @Test
+    void aDealersMissedWindowsAreGivenOnItsLineAndNoneSaysNothing() {
+        final RunSummary summary = new RunSummary("timers", SECOND, SECOND, 0L, false, List.of(
+                new RunSummary.AgentLine("SIM_AGENT1", "dealers", 0, "RfqDealerAgent", 4L, 400L, Map.of(), false, 0,
+                        6L),
+                line("SIM_AGENT2", 0)));
+
+        assertThat(summary.describe()).containsPattern("SIM_AGENT1 .*windows-missed=6")
+                .doesNotContainPattern("SIM_AGENT2 .*windows-missed");
+    }
+
+    @Test
     void aRunThatDroppedNothingOnPurposeSaysNothingOfIt() {
         assertThat(new RunSummary("quiet", SECOND, SECOND, 0L, false, List.of(line("SIM_AGENT1", 0))).describe())
                 .doesNotContain("dropped");

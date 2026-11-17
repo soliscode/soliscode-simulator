@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.Lock;
@@ -203,7 +204,7 @@ public final class ArtioSessionSender implements SessionSender {
                 yield statusRequestEncoder;
             }
             case FixOutboundMessage.QuoteRequest q -> {
-                populateQuoteRequest(quoteRequestEncoder, q, nowFixTimestamp());
+                populateQuoteRequest(quoteRequestEncoder, q, venueNow());
                 yield quoteRequestEncoder;
             }
             case FixOutboundMessage.QuoteResponse r -> {
@@ -211,7 +212,7 @@ public final class ArtioSessionSender implements SessionSender {
                 yield quoteResponseEncoder;
             }
             case FixOutboundMessage.Quote q -> {
-                populateQuote(quoteEncoder, q, nowFixTimestamp(), prices);
+                populateQuote(quoteEncoder, q, venueNow(), prices);
                 yield quoteEncoder;
             }
             case FixOutboundMessage.QuoteCancel c -> {
@@ -375,10 +376,13 @@ public final class ArtioSessionSender implements SessionSender {
      * A request for quotes: a {@code NoRelatedSym} entry for each line, in
      * order, each with its time, as FIX 4.4 places it (T-0087); a list has
      * two or more (T-0119, F-003 R-26). The encoder writes each entry's
-     * {@code Symbol} first, the group's delimiter.
+     * {@code Symbol} first, the group's delimiter. A line with a window
+     * carries {@code ExpireTime}, {@code now} plus the window (T-0129, F-003
+     * R-31).
      */
     static void populateQuoteRequest(final QuoteRequestEncoder encoder, final FixOutboundMessage.QuoteRequest q,
-                                     final byte[] transactTime) {
+                                     final Instant now) {
+        final byte[] transactTime = fixTimestamp(now);
         encoder.reset();
         encoder.quoteReqID(q.request().value());
         final int count = q.lines().size();
@@ -392,6 +396,9 @@ public final class ArtioSessionSender implements SessionSender {
                 entry.side(side.wireValue());
             }
             entry.orderQtyData().orderQty(line.quantity(), 0);
+            if (line.windowNanos() > 0L) {
+                entry.expireTime(fixTimestampAfter(now, line.windowNanos()));
+            }
             entry.transactTime(transactTime);
             final List<String> dealers = line.dealers();
             if (!dealers.isEmpty()) {
@@ -447,11 +454,13 @@ public final class ArtioSessionSender implements SessionSender {
     /**
      * A dealer's firm quote (T-0087): an offer to a buyer, a bid to a
      * seller, or both on a two-way quote (T-0124, F-003 R-28), each with
-     * the size.
+     * the size. A quote with a life carries {@code ValidUntilTime}, {@code
+     * now} plus the life (T-0129, F-003 R-31).
      */
-    static void populateQuote(final QuoteEncoder encoder, final FixOutboundMessage.Quote q, final byte[] transactTime,
+    static void populateQuote(final QuoteEncoder encoder, final FixOutboundMessage.Quote q, final Instant now,
                               final PriceGrid prices) {
         final PriceGrid.Tick tick = prices.require(q.instrument());
+        final byte[] transactTime = fixTimestamp(now);
         encoder.reset();
         encoder.quoteReqID(q.request().value())
                 .quoteID(q.quote().value())
@@ -468,6 +477,9 @@ public final class ArtioSessionSender implements SessionSender {
         }
         if (q.offerPriceTicks() != RfqEvent.NO_PRICE) {
             encoder.offerPx(tick.priceDigits(q.offerPriceTicks()), tick.scale()).offerSize(q.quantity(), 0);
+        }
+        if (q.lifeNanos() > 0L) {
+            encoder.validUntilTime(fixTimestampAfter(now, q.lifeNanos()));
         }
     }
 
@@ -574,7 +586,23 @@ public final class ArtioSessionSender implements SessionSender {
     }
 
     private byte[] nowFixTimestamp() {
-        return fixTimestamp(venueClock.at(Instant.now()));
+        return fixTimestamp(venueNow());
+    }
+
+    /** The market's time now, to the millisecond, as {@code TransactTime} is written. */
+    private Instant venueNow() {
+        return venueClock.at(Instant.now()).truncatedTo(ChronoUnit.MILLIS);
+    }
+
+    /**
+     * {@code at} plus {@code nanos}, the duration truncated to the
+     * millisecond, as a FIX {@code UTCTimestamp}: a window's {@code
+     * ExpireTime} or a quote's {@code ValidUntilTime} (T-0129, F-003 R-31),
+     * so that it less the message's {@code TransactTime} is the duration to
+     * the millisecond.
+     */
+    static byte[] fixTimestampAfter(final Instant at, final long nanos) {
+        return fixTimestamp(at.plusMillis(nanos / 1_000_000L));
     }
 
     /** A FIX {@code UTCTimestamp} to the millisecond. */

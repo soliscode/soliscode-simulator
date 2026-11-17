@@ -148,6 +148,7 @@ public abstract class TradingAgent extends Agent {
     /** The {@code orderEntryReconnected} of the {@code READY} that ended the latest drop (T-0131, F-003 R-25). */
     private boolean orderEntryReconnected;
     private long sendFailures;
+    private long quotesTimed;
     private long sendsRefusedWhileStopping;
     private long duplicateFillReports;
     private long untrackedReports;
@@ -736,13 +737,25 @@ public abstract class TradingAgent extends Agent {
     protected final @Nullable QuoteReqId requestQuote(final int instrument, final @Nullable Side side,
                                                       final long quantity,
                                                       final List<String> dealers) {
+        return requestQuote(instrument, side, quantity, dealers, 0L);
+    }
+
+    /**
+     * Ask for quotes, giving the dealers {@code windowNanos} to answer in
+     * (T-0129, F-005 R-24), sent as {@code ExpireTime}; 0 for the market's
+     * own window. As {@link #requestQuote(int, Side, long, List)} otherwise.
+     */
+    protected final @Nullable QuoteReqId requestQuote(final int instrument, final @Nullable Side side,
+                                                      final long quantity,
+                                                      final List<String> dealers,
+                                                      final long windowNanos) {
         if (isWindingDown()) {
             sendsRefusedWhileStopping++;
             return null;
         }
         try {
             final QuoteReqId id = connector.requestQuote(new RfqRequest(instruments[instrument], side, quantity,
-                    dealers));
+                    dealers, windowNanos));
             // A venue that executes the best quote itself fills under the request's id.
             rfqIds.expect(id.value());
             return id;
@@ -913,9 +926,28 @@ public abstract class TradingAgent extends Agent {
         return send(DealerQuote.twoWay(request, instruments[instrument], bidPriceTicks, offerPriceTicks, quantity));
     }
 
+    /**
+     * How long {@code quote} is to be good from its sending, in
+     * nanoseconds, sent as {@code ValidUntilTime} (T-0129, F-005 R-24); 0,
+     * the default, for none. Asked of every quote, revision and re-quote
+     * the helpers send.
+     */
+    protected long quoteLifeNanos(final DealerQuote quote) {
+        return 0L;
+    }
+
+    /** Quotes, revisions and re-quotes it sent with a life (T-0129, F-005 R-24). */
+    public final long quotesTimed() {
+        return quotesTimed;
+    }
+
     private @Nullable QuoteId send(final DealerQuote quote) {
         try {
-            final QuoteId id = connector.sendQuote(quote);
+            final long life = quoteLifeNanos(quote);
+            final QuoteId id = connector.sendQuote(life > 0L ? quote.withLife(life) : quote);
+            if (life > 0L) {
+                quotesTimed++;
+            }
             rfqIds.expect(id.value());
             return id;
         } catch (final ConnectorNotReadyException e) {

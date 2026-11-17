@@ -55,6 +55,7 @@ public final class ScenarioLoader {
     private static final int DEFAULT_MARKET_DATA_DEPTH = 5;
     private static final String DEFAULT_REQUOTE_INTERVAL = "100ms";
     /** RFQ defaults (T-0087, api-contracts 4.4). */
+    private static final long NANOS_PER_MILLI = 1_000_000L;
     private static final String DEFAULT_QUOTE_WAIT = "3s";
     private static final String DEFAULT_QUOTE_GATHER = "200ms";
     private static final String DEFAULT_RFQ_TIMEOUT = "10m";
@@ -74,6 +75,10 @@ public final class ScenarioLoader {
     private static final double MOST_POWER = 10.0;
     /** The largest {@code two_way_size_power} and {@code two_way_bid_offer_power} (T-0124). */
     private static final double MOST_TWO_WAY_POWER = 4.0;
+    /** A requester's window keys read only with {@code response_window} (T-0129, F-007 R-18). */
+    private static final List<String> WINDOW_REQUESTER_KEYS = List.of("response_window_reference_size",
+            "response_window_reference_bid_offer_bps", "response_window_size_power",
+            "response_window_bid_offer_power");
     /** A requester's two-way keys read only with {@code two_way_share} (T-0124, F-007 R-15). */
     private static final List<String> TWO_WAY_REQUESTER_KEYS = List.of("two_way_reference_size",
             "two_way_reference_bid_offer_bps", "two_way_size_power", "two_way_bid_offer_power");
@@ -1133,15 +1138,25 @@ public final class ScenarioLoader {
             final long wait = duration(p, in, "quote_wait", DEFAULT_QUOTE_WAIT);
             final long gather = duration(p, in, "quote_gather", DEFAULT_QUOTE_GATHER);
             final long timeout = duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT);
-            if (timeout <= wait) {
+            // With a window it chooses at the window's end (T-0129): quote_wait is unread, and the window is checked.
+            if (timeout <= wait && !Forms.given(p, "response_window")) {
                 problem(in + ".request_timeout", "must be longer than quote_wait");
+            }
+            // Windows (T-0129, F-007 R-18): with one it chooses at its end, so quote_wait would go unread.
+            if (Forms.given(p, "response_window") && Forms.given(p, "quote_wait")) {
+                problem(in + ".quote_wait", "is not read beside response_window: a request is chosen on at its "
+                        + "window's end");
+            }
+            if (Forms.given(p, "list_response_window") && Forms.given(p, "list_quote_wait")) {
+                problem(in + ".list_quote_wait", "is not read beside list_response_window: a list is chosen on at "
+                        + "its window's end");
             }
             final long statusWait = statusWait(p, in, timeout);
             // Lists (T-0119, F-007 R-13): only with list_share, which nothing else reads without.
             final double share = p.path("list_share").asDouble(0.0);
             if (share <= 0.0) {
                 for (final String key : List.of("list_lines_min", "list_lines_max", "list_quote_wait",
-                        "list_order_size", "list_order_notional")) {
+                        "list_order_size", "list_order_notional", "list_response_window")) {
                     if (Forms.given(p, key)) {
                         problem(in + "." + key, "is read only with list_share, which is 0 or absent");
                     }
@@ -1155,7 +1170,7 @@ public final class ScenarioLoader {
                         + linesMax);
             }
             final long listWait = Forms.given(p, "list_quote_wait") ? duration(p, in, "list_quote_wait", "1s") : wait;
-            if (share > 0.0 && listWait >= timeout) {
+            if (share > 0.0 && listWait >= timeout && !Forms.given(p, "list_response_window")) {
                 problem(in + ".list_quote_wait", "must be shorter than request_timeout");
             }
             final Map<String, Long> lineSize = forms.shares(p, in, "list_order_size", "list_order_notional", traded,
@@ -1215,11 +1230,13 @@ public final class ScenarioLoader {
             }
             final KindParameters.RfqRequester.TwoWay twoWay = twoWay(p, in);
             final KindParameters.RfqRequester.Counters counters = counters(p, in);
-            if (!twoWay.asks() && !counters.counters() && Forms.given(p, "bid_offer_bps")) {
-                problem(in + ".bid_offer_bps", "is read only with two_way_share or counter_share, which are 0 or "
-                        + "absent");
+            final KindParameters.RfqRequester.Windows windows = windows(p, in, share);
+            final boolean readsBidOffer = twoWay.asks() || counters.counters() || windows.bidOfferPower() > 0.0;
+            if (!readsBidOffer && Forms.given(p, "bid_offer_bps")) {
+                problem(in + ".bid_offer_bps", "is read only with two_way_share, counter_share or a "
+                        + "response_window_bid_offer_power above 0, which are 0 or absent");
             }
-            final Map<String, Double> bidOffer = bidOffer(p, in, traded, twoWay.asks() || counters.counters());
+            final Map<String, Double> bidOffer = bidOffer(p, in, traded, readsBidOffer);
             final Map<String, Double> margin = counterMargin(p, in, traded, counters.counters());
             final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
             final List<String> overLimit = new ArrayList<>();
@@ -1236,10 +1253,109 @@ public final class ScenarioLoader {
                 problem(in + ".list_order_size", "must be at most max_position; it is not for "
                         + String.join(", ", overLimit));
             }
+            // Every window must end before the request is forgotten (T-0129), by the agent's own formula.
+            if (windows.responseWindowNanos() > 0L) {
+                final List<String> tooLong = new ArrayList<>();
+                for (final InstrumentSpec instrument : traded) {
+                    final KindParameters.RfqRequester.Requesting r = each.get(instrument.id());
+                    final long window = windows.windowNanos(r.orderSize(), r.bidOfferBps());
+                    if (window >= timeout) {
+                        tooLong.add(instrument.id() + " (" + window / 1_000_000L + " ms)");
+                    }
+                }
+                if (!tooLong.isEmpty()) {
+                    problem(in + ".request_timeout", "must be longer than every response window; it is not for "
+                            + String.join(", ", tooLong));
+                }
+            }
+            if (share > 0.0 && windows.listResponseWindowNanos() >= timeout) {
+                problem(in + ".list_response_window", "must be shorter than request_timeout");
+            }
             return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
                     statusWait, share, linesMin, linesMax, listWait,
                     positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, twoWay,
-                    counters, each);
+                    counters, each, windows);
+        }
+
+        /**
+         * A requester's windows (T-0129, F-007 R-18): {@code response_window}
+         * and its references and powers, the references needed only where
+         * their power is above 0; {@code list_response_window} with lists
+         * alone (refused without by the caller).
+         */
+        private KindParameters.RfqRequester.Windows windows(final JsonNode p, final String in, final double share) {
+            final long list = share > 0.0 && Forms.given(p, "list_response_window")
+                    ? timer(p, in, "list_response_window") : 0L;
+            if (!Forms.given(p, "response_window")) {
+                for (final String key : WINDOW_REQUESTER_KEYS) {
+                    if (Forms.given(p, key)) {
+                        problem(in + "." + key, "is read only with response_window, which is absent");
+                    }
+                }
+                return list == 0L ? KindParameters.RfqRequester.Windows.NONE
+                        : new KindParameters.RfqRequester.Windows(0L, 0L, 0.0,
+                                KindParameters.RfqRequester.Windows.DEFAULT_POWER,
+                                KindParameters.RfqRequester.Windows.DEFAULT_POWER, list);
+            }
+            final long window = timer(p, in, "response_window");
+            final double sizePower = windowPower(p, in, "response_window_size_power");
+            final double bidOfferPower = windowPower(p, in, "response_window_bid_offer_power");
+            long size = 0L;
+            final JsonNode sizeNode = p.path("response_window_reference_size");
+            if (!(sizePower > 0.0) && !sizeNode.isMissingNode()) {
+                problem(in + ".response_window_reference_size", "is read only with a response_window_size_power "
+                        + "above 0, which is 0 or absent");
+            } else if (sizePower > 0.0) {
+                if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
+                    problem(in + ".response_window_reference_size", "is needed with a response_window_size_power "
+                            + "above 0, a whole number of at least 1; was "
+                            + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
+                } else {
+                    size = sizeNode.asLong();
+                }
+            }
+            double bidOffer = 0.0;
+            final JsonNode bidOfferNode = p.path("response_window_reference_bid_offer_bps");
+            if (!(bidOfferPower > 0.0) && !bidOfferNode.isMissingNode()) {
+                problem(in + ".response_window_reference_bid_offer_bps", "is read only with a "
+                        + "response_window_bid_offer_power above 0, which is 0 or absent");
+            } else if (bidOfferPower > 0.0) {
+                if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
+                        || Double.isInfinite(bidOfferNode.asDouble())) {
+                    problem(in + ".response_window_reference_bid_offer_bps", "is needed with a "
+                            + "response_window_bid_offer_power above 0, a number above 0; was "
+                            + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
+                } else {
+                    bidOffer = bidOfferNode.asDouble();
+                }
+            }
+            return new KindParameters.RfqRequester.Windows(window, size, bidOffer, sizePower, bidOfferPower, list);
+        }
+
+        /**
+         * A timer's duration (T-0129): at least a millisecond, as the
+         * connector writes {@code ExpireTime} and {@code ValidUntilTime} to
+         * the millisecond, so that a shorter one would be sent already past.
+         */
+        private long timer(final JsonNode p, final String in, final String key) {
+            final long nanos = duration(p, in, key, "1s");
+            if (nanos > 0L && nanos < NANOS_PER_MILLI) {
+                problem(in + "." + key, "must be at least 1ms, was " + p.path(key).asText());
+            }
+            return nanos;
+        }
+
+        /** A window's power from 0 to {@link #MOST_TWO_WAY_POWER}, 0 when absent. */
+        private double windowPower(final JsonNode p, final String in, final String key) {
+            final JsonNode node = p.path(key);
+            if (node.isMissingNode()) {
+                return KindParameters.RfqRequester.Windows.DEFAULT_POWER;
+            }
+            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= MOST_TWO_WAY_POWER)) {
+                problem(in + "." + key, "must be a number from 0 to " + MOST_TWO_WAY_POWER + ", was " + node);
+                return KindParameters.RfqRequester.Windows.DEFAULT_POWER;
+            }
+            return node.asDouble();
         }
 
         /**
@@ -1387,7 +1503,8 @@ public final class ScenarioLoader {
             final Map<String, Double> out = new LinkedHashMap<>();
             final Map<String, Double> given = asks ? forms.number(p, in, "bid_offer_bps", traded) : null;
             if (asks && given == null) {
-                problem(in + ".bid_offer_bps", "is needed with two_way_share or counter_share");
+                problem(in + ".bid_offer_bps", "is needed with two_way_share, counter_share or a "
+                        + "response_window_bid_offer_power above 0");
             }
             final List<String> notPositive = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
@@ -1490,11 +1607,14 @@ public final class ScenarioLoader {
             // A list's lines (T-0119, F-007 R-13), as single requests unless set.
             final long listResponse = Forms.given(p, "list_response_time")
                     ? duration(p, in, "list_response_time", DEFAULT_RESPONSE_TIME) : response;
+            // Its quotes' life (T-0129, F-007 R-18): none unless given; a list's line's as a single request's.
+            final long life = Forms.given(p, "quote_life") ? timer(p, in, "quote_life") : 0L;
+            final long listLife = Forms.given(p, "list_quote_life") ? timer(p, in, "list_quote_life") : life;
             return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0), pass, response,
                     learning, min > 0.0 && min <= 1.0 ? min : 1.0,
                     max >= 1.0 ? max : 1.0, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
                     listResponse, positive(signal.path("observation_rate_hz"), 1.0), twoWayPremium(p, in), requote,
-                    coverWeight, priceWeight, each);
+                    coverWeight, priceWeight, each, life, listLife);
         }
 
         /**

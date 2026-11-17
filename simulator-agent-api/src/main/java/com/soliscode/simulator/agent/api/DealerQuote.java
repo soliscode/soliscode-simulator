@@ -18,6 +18,10 @@ import org.jspecify.annotations.Nullable;
  * names the counter: it is sent with {@code QuoteType} 3 and the
  * counter's {@code QuoteRespID}.
  *
+ * <p>It may say how long it is good (T-0129, F-003 R-31), sent as {@code
+ * ValidUntilTime}: its {@code TransactTime} plus the life, on the market's
+ * clock.
+ *
  * @param request         the market's id of the request, from the invitation
  * @param instrument      the instrument's symbol
  * @param requesterSide   the requester's side, {@link Side#BUY} or {@link Side#SELL}; null for a two-way quote
@@ -25,9 +29,10 @@ import org.jspecify.annotations.Nullable;
  * @param offerPriceTicks the offer, in whole ticks, at least 1; {@link RfqEvent#NO_PRICE} on a quote to a seller
  * @param quantity        the size quoted, for each side quoted; positive
  * @param counter         the market's {@code QuoteRespID} of the counter a re-quote answers; null on any other
+ * @param lifeNanos       how long it is good from its sending, in nanoseconds; 0 for no {@code ValidUntilTime}
  */
 public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side requesterSide, long bidPriceTicks,
-                          long offerPriceTicks, long quantity, @Nullable String counter) {
+                          long offerPriceTicks, long quantity, @Nullable String counter, long lifeNanos) {
 
     public DealerQuote {
         Objects.requireNonNull(request, "request");
@@ -53,6 +58,17 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
         if (counter != null && counter.isBlank()) {
             throw new IllegalArgumentException("a counter's id must not be blank");
         }
+        if (lifeNanos < 0L) {
+            throw new IllegalArgumentException("lifeNanos must not be negative, was: " + lifeNanos);
+        }
+    }
+
+    /** A quote with no life of its own. */
+    public DealerQuote(final QuoteReqId requestArg, final String instrumentArg, final @Nullable Side requesterSideArg,
+                       final long bidPriceTicksArg, final long offerPriceTicksArg, final long quantityArg,
+                       final @Nullable String counterArg) {
+        this(requestArg, instrumentArg, requesterSideArg, bidPriceTicksArg, offerPriceTicksArg, quantityArg,
+                counterArg, 0L);
     }
 
     /** A quote that answers no counter. */
@@ -79,7 +95,13 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
     public DealerQuote answering(final String counterId) {
         Objects.requireNonNull(counterId, "counterId");
         return new DealerQuote(request, instrument, requesterSide, bidPriceTicks, offerPriceTicks, quantity,
-                counterId);
+                counterId, lifeNanos);
+    }
+
+    /** The same quote good for {@code nanos} from its sending (T-0129); 0 for no {@code ValidUntilTime}. */
+    public DealerQuote withLife(final long nanos) {
+        return new DealerQuote(request, instrument, requesterSide, bidPriceTicks, offerPriceTicks, quantity, counter,
+                nanos);
     }
 
     /** Whether it quotes both sides. */

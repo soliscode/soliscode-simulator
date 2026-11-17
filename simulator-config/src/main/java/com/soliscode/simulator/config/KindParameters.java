@@ -1,6 +1,7 @@
 package com.soliscode.simulator.config;
 
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The settings of one agent kind, as a scenario gives them for a
@@ -184,6 +185,7 @@ public sealed interface KindParameters
      * @param twoWay              how often it asks two-way (T-0124, F-005 R-21); {@link TwoWay#NONE} for never
      * @param counters            how often it counters (T-0121, F-005 R-22); {@link Counters#NONE} for never
      * @param byInstrument        the settings of each instrument the population trades, by symbol
+     * @param windows             the windows it gives dealers (T-0129, F-005 R-24); {@link Windows#NONE} for none
      */
     record RfqRequester(
             double requestRateHz,
@@ -201,7 +203,8 @@ public sealed interface KindParameters
             double recordWeight,
             TwoWay twoWay,
             Counters counters,
-            Map<String, Requesting> byInstrument) implements KindParameters {
+            Map<String, Requesting> byInstrument,
+            Windows windows) implements KindParameters {
 
         /** Without a panel (T-0122): the population names no dealer. */
         public static final int NO_PANEL = 0;
@@ -216,6 +219,22 @@ public sealed interface KindParameters
 
         public RfqRequester {
             byInstrument = Map.copyOf(byInstrument);
+            Objects.requireNonNull(windows, "windows");
+        }
+
+        /** Settings without windows (T-0123's fields). */
+        public RfqRequester(final double requestRateHzArg, final long quoteWaitNanosArg,
+                            final long quoteGatherNanosArg, final long requestTimeoutNanosArg,
+                            final long statusWaitNanosArg, final double listShareArg, final int listLinesMinArg,
+                            final int listLinesMaxArg, final long listQuoteWaitNanosArg,
+                            final double observationRateHzArg, final int panelSizeArg,
+                            final double panelConcentrationArg, final double recordWeightArg,
+                            final TwoWay twoWayArg, final Counters countersArg,
+                            final Map<String, Requesting> byInstrumentArg) {
+            this(requestRateHzArg, quoteWaitNanosArg, quoteGatherNanosArg, requestTimeoutNanosArg, statusWaitNanosArg,
+                    listShareArg, listLinesMinArg, listLinesMaxArg, listQuoteWaitNanosArg, observationRateHzArg,
+                    panelSizeArg, panelConcentrationArg, recordWeightArg, twoWayArg, countersArg, byInstrumentArg,
+                    Windows.NONE);
         }
 
         /** Whether its agents choose the dealers they ask (T-0122). */
@@ -295,6 +314,52 @@ public sealed interface KindParameters
         }
 
         /**
+         * The windows a requester gives dealers to answer in (T-0129, F-005
+         * R-24, F-007 R-18), sent as {@code ExpireTime}. The formula is here,
+         * once: the loader refuses a timeout by it, and the agent is given
+         * each instrument's window from it.
+         *
+         * @param responseWindowNanos  the window on a single request at the references; 0 for none
+         * @param referenceSize        the size the window is for; 0 where the size power is 0
+         * @param referenceBidOfferBps the bid-offer, bp of price, the window is for; 0 where its power is 0
+         * @param sizePower            how steeply the window grows with size; 0 for not at all
+         * @param bidOfferPower        how steeply it grows with the bid-offer
+         * @param listResponseWindowNanos the window on every line of a list; 0 for none
+         */
+        public record Windows(long responseWindowNanos, long referenceSize, double referenceBidOfferBps,
+                              double sizePower, double bidOfferPower, long listResponseWindowNanos) {
+
+            /** {@code response_window_size_power} and {@code response_window_bid_offer_power} when none is given. */
+            public static final double DEFAULT_POWER = 0.0;
+            /** No window: the market's own. */
+            public static final Windows NONE = new Windows(0L, 0L, 0.0, DEFAULT_POWER, DEFAULT_POWER, 0L);
+
+            private static final long NANOS_PER_MILLI = 1_000_000L;
+
+            /**
+             * The window on a single request of {@code size} in an instrument
+             * of bid-offer {@code bidOfferBps}: {@code responseWindowNanos} ×
+             * (size / reference)^sizePower × (bid-offer / reference)^bidOfferPower,
+             * to the millisecond, at least one; 0 without a window. A power of
+             * 0 leaves out its term, and its reference is not read.
+             */
+            public long windowNanos(final long size, final double bidOfferBps) {
+                if (responseWindowNanos <= 0L) {
+                    return 0L;
+                }
+                double factor = 1.0;
+                if (sizePower > 0.0) {
+                    factor *= Math.pow((double) size / referenceSize, sizePower);
+                }
+                if (bidOfferPower > 0.0) {
+                    factor *= Math.pow(bidOfferBps / referenceBidOfferBps, bidOfferPower);
+                }
+                final long millis = Math.round(responseWindowNanos * factor / NANOS_PER_MILLI);
+                return Math.max(1L, millis) * NANOS_PER_MILLI;
+            }
+        }
+
+        /**
          * How often a requester counters (T-0121, F-005 R-22, F-007 R-16).
          *
          * @param share                chance a best quote within the margin is countered at the references; 0 for none
@@ -343,6 +408,8 @@ public sealed interface KindParameters
      * @param priceWeight         share of the way a loss with the price traded moves its multiplier (T-0123); 0
      *                            when not given
      * @param byInstrument        the settings of each instrument the population trades, by symbol
+     * @param quoteLifeNanos      how long its quotes are good after the window (T-0129, F-005 R-24); 0 for none
+     * @param listQuoteLifeNanos  the same on a list's line; {@code quoteLifeNanos} when not given
      */
     record RfqDealer(
             double sizePremium,
@@ -360,7 +427,9 @@ public sealed interface KindParameters
             double counterRequoteProbability,
             double coverWeight,
             double priceWeight,
-            Map<String, Dealing> byInstrument) implements KindParameters {
+            Map<String, Dealing> byInstrument,
+            long quoteLifeNanos,
+            long listQuoteLifeNanos) implements KindParameters {
 
         /** {@code cover_weight} when none is given: a cover is a loss as any other (T-0123). */
         public static final double DEFAULT_COVER_WEIGHT = 1.0;
@@ -372,6 +441,21 @@ public sealed interface KindParameters
 
         public RfqDealer {
             byInstrument = Map.copyOf(byInstrument);
+        }
+
+        /** Settings without a quote life (T-0123's fields). */
+        public RfqDealer(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
+                         final double learningRateArg, final double spreadMultiplierMinArg,
+                         final double spreadMultiplierMaxArg, final long requestTimeoutNanosArg,
+                         final long statusWaitNanosArg, final double listPassProbabilityArg,
+                         final long listResponseTimeNanosArg, final double observationRateHzArg,
+                         final double twoWayPremiumArg, final double counterRequoteProbabilityArg,
+                         final double coverWeightArg, final double priceWeightArg,
+                         final Map<String, Dealing> byInstrumentArg) {
+            this(sizePremiumArg, passProbabilityArg, responseTimeNanosArg, learningRateArg, spreadMultiplierMinArg,
+                    spreadMultiplierMaxArg, requestTimeoutNanosArg, statusWaitNanosArg, listPassProbabilityArg,
+                    listResponseTimeNanosArg, observationRateHzArg, twoWayPremiumArg, counterRequoteProbabilityArg,
+                    coverWeightArg, priceWeightArg, byInstrumentArg, 0L, 0L);
         }
 
         /** Whether its dealers quote two-way invitations (T-0124): {@code two_way_premium} was given. */

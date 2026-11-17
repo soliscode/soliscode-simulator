@@ -14,6 +14,9 @@ public sealed interface RfqEvent extends Event
     /** A price the market did not send. */
     long NO_PRICE = Long.MIN_VALUE;
 
+    /** An invitation without {@code ExpireTime}: no window (T-0129, F-003 R-31). */
+    long NO_WINDOW = -1L;
+
     @Override
     default boolean isMustDeliver() {
         return true;

@@ -8,8 +8,10 @@
 # come (LIVE), each naming its dealer (full disclosure), and the client accepts the best within its limit or
 # passes; the dealers that lose are told it was done away. A client whose best quote is just past its limit
 # sometimes counters it instead, more in wider securities and larger sizes, and the dealer accepts, re-quotes
-# or declines (T-0121). No dealer hedges: each skews its quotes by its inventory. No agent sends an order, so
-# the securities' order books stand empty.
+# or declines (T-0121). Each client gives the dealers a window to answer in, longer for larger sizes, wider
+# bid-offers and lists, and chooses at its end; each dealer's quote is good a few seconds after it (T-0129). No
+# dealer hedges: each skews its quotes by its inventory. No agent sends an order, so the securities' order books
+# stand empty.
 #
 # Prices are in percent of par to 1/256 of a point, sizes in face value, as Treasury OTR's. Every figure that
 # belongs to one security comes from instruments.csv, which is real securities with approximate figures;
@@ -65,19 +67,26 @@ populations:
       order_size: { column: rfq_size }
       max_position: { column: rfq_size, times: 10 }
       max_cost_bps: { column: rfq_spread_bps, times: 0.6 }
-      # It chooses 3 s after asking, or 200 ms after a first quote that came later; the market closes
-      # quoting at 5 s and gives it 5 s more (market.yaml).
-      quote_wait: 3s
+      # Its window (T-0129, F-005 R-24): it gives the dealers 5 s at $5 million in a security of the table's
+      # median bid-offer (2.72 bp), longer as the square root of the size and of the bid-offer: 3.8 s (the shortest
+      # notes) to 11.4 s (the widest bonds), 5.7 s at the median. It chooses at the window's end, or 200 ms after a
+      # first quote that came later; the market gives it 5 s more (market.yaml). Estimates: buy-side traders ask
+      # for answers in 3 to 30 s, and less liquid bonds get minutes (the F-010 design, "Timers").
+      response_window: 5s
+      response_window_reference_size: 5000000
+      response_window_reference_bid_offer_bps: 2.72
+      response_window_size_power: 0.5
+      response_window_bid_offer_power: 0.5
       quote_gather: 200ms
       request_timeout: 2m
       # Lists (T-0119, F-005 R-19): one arrival in ten sends a list of 5 to 15 securities it has no request
-      # open in, each line half the table's size, rounded to the $1 million lot, and it chooses on each line
-      # 20 s after the list; the market closes a list's quoting at 30 s (market.yaml). Estimates: no public
-      # figure for Treasuries' share of lists was found (the F-010 design, "Treasury Off-the-Run Mini").
+      # open in, each line half the table's size, rounded to the $1 million lot, and gives the dealers 30 s on
+      # every line, choosing at its end (T-0129). Estimates: no public figure for Treasuries' share of lists, or
+      # their windows, was found (the F-010 design, "Treasury Off-the-Run Mini").
       list_share: 0.1
       list_lines_min: 5
       list_lines_max: 15
-      list_quote_wait: 20s
+      list_response_window: 30s
       list_order_size: { column: rfq_size, times: 0.5 }
       # Whom it asks (T-0122, F-005 R-20): a panel of 6 of the 10 dealers, drawn for each client, and 3 to 5 of
       # them a request, a list asking one set for all its lines. Clients on the swap facilities asked just over
@@ -137,6 +146,10 @@ populations:
       # A list's lines (T-0119): passed on more often, and quoted after 3 s on average.
       list_pass_probability: 0.2
       list_response_time: 3s
+      # Its quote is good 3 s after the client's window ends, 15 s on a list's line, where it answers a counter
+      # after 3 s on average (T-0129, F-005 R-24; estimates: no figure was found, the F-010 design, "Timers").
+      quote_life: 3s
+      list_quote_life: 15s
       learning_rate: 0.02
       # Told it was the cover (T-0123): its spread narrows by half as much as when traded away (an estimate:
       # no figure was found, F-005 R-23). The market sends no price, so price_weight is not set.
@@ -169,6 +182,10 @@ populations:
       # A list's lines (T-0119): passed on more often, and quoted after 3 s on average.
       list_pass_probability: 0.4
       list_response_time: 3s
+      # Its quote is good 3 s after the client's window ends, 15 s on a list's line, where it answers a counter
+      # after 3 s on average (T-0129, F-005 R-24; estimates: no figure was found, the F-010 design, "Timers").
+      quote_life: 3s
+      list_quote_life: 15s
       learning_rate: 0.02
       # Told it was the cover (T-0123): its spread narrows by half as much as when traded away (an estimate:
       # no figure was found, F-005 R-23). The market sends no price, so price_weight is not set.
@@ -201,6 +218,10 @@ populations:
       # A list's lines (T-0119): passed on more often, and quoted after 3 s on average.
       list_pass_probability: 0.6
       list_response_time: 3s
+      # Its quote is good 3 s after the client's window ends, 15 s on a list's line, where it answers a counter
+      # after 3 s on average (T-0129, F-005 R-24; estimates: no figure was found, the F-010 design, "Timers").
+      quote_life: 3s
+      list_quote_life: 15s
       learning_rate: 0.02
       # Told it was the cover (T-0123): its spread narrows by half as much as when traded away (an estimate:
       # no figure was found, F-005 R-23). The market sends no price, so price_weight is not set.

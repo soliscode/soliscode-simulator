@@ -20,12 +20,18 @@ import org.jspecify.annotations.Nullable;
  * dealers quote both a bid and an offer, and the requester names its side
  * when it accepts. FIX 4.4 sends it with no {@code Side}.
  *
+ * <p>It may give the dealers a window to answer in (T-0129, F-003 R-31),
+ * sent as {@code ExpireTime}: its {@code TransactTime} plus the window, on
+ * the market's clock.
+ *
  * @param instrument the instrument's symbol
  * @param side       {@link Side#BUY} or {@link Side#SELL}, the requester's side; null for a two-way request
  * @param quantity   positive
  * @param dealers    the party ids of the dealers to ask, in order, none repeated or blank; empty for none
+ * @param windowNanos how long the dealers have to answer, in nanoseconds; 0 for none, the market's own window
  */
-public record RfqRequest(String instrument, @Nullable Side side, long quantity, List<String> dealers) {
+public record RfqRequest(String instrument, @Nullable Side side, long quantity, List<String> dealers,
+                         long windowNanos) {
 
     public RfqRequest {
         Objects.requireNonNull(instrument, "instrument");
@@ -45,6 +51,15 @@ public record RfqRequest(String instrument, @Nullable Side side, long quantity, 
                 throw new IllegalArgumentException("dealer " + dealer + " is named twice");
             }
         }
+        if (windowNanos < 0L) {
+            throw new IllegalArgumentException("windowNanos must not be negative, was: " + windowNanos);
+        }
+    }
+
+    /** A request with no window of its own. */
+    public RfqRequest(final String instrumentArg, final @Nullable Side sideArg, final long quantityArg,
+                      final List<String> dealersArg) {
+        this(instrumentArg, sideArg, quantityArg, dealersArg, 0L);
     }
 
     /** A request that names no dealer. */
@@ -55,6 +70,11 @@ public record RfqRequest(String instrument, @Nullable Side side, long quantity, 
     /** A two-way request: no side (T-0124). */
     public static RfqRequest twoWay(final String instrument, final long quantity, final List<String> dealers) {
         return new RfqRequest(instrument, null, quantity, dealers);
+    }
+
+    /** The same request with the window {@code nanos} (T-0129); 0 for none. */
+    public RfqRequest withWindow(final long nanos) {
+        return new RfqRequest(instrument, side, quantity, dealers, nanos);
     }
 
     /** Whether it asks for both sides. */

@@ -1,8 +1,10 @@
 package com.soliscode.simulator.connector;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 
@@ -134,6 +136,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final BusinessMessageRejectDecoder businessRejectDecoder = new BusinessMessageRejectDecoder();
     private final InboundMarketDataDecoder mdDecoder;
     private final PriceGrid prices;
+    private final VenueClock venueClock;
     private final PriceGrid.OffTickListener offTick;
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
 
@@ -157,6 +160,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      *        prices that arrive are turned into ticks (T-0086)
      * @param offTickArg told of a price that is not a whole number of
      *        its instrument's ticks
+     * @param venueClockArg the market's clock against this machine's, by
+     *        which an invitation's {@code ExpireTime} becomes the time left
+     *        of its window (T-0129, F-003 R-31)
      */
     ArtioInboundSessionHandler(
             final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
@@ -165,7 +171,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             final InboundSequence sequenceArg,
             final Runnable onDuplicateArg,
             final PriceGrid pricesArg,
-            final PriceGrid.OffTickListener offTickArg) {
+            final PriceGrid.OffTickListener offTickArg,
+            final VenueClock venueClockArg) {
         this.connectorByLong = connectorByLongArg;
         this.evictBySessionId = evictBySessionIdArg;
         this.onDecodeFailure = onDecodeFailureArg;
@@ -173,7 +180,21 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         this.onDuplicate = onDuplicateArg;
         this.prices = pricesArg;
         this.offTick = offTickArg;
+        this.venueClock = Objects.requireNonNull(venueClockArg, "venueClock");
         this.mdDecoder = new InboundMarketDataDecoder(pricesArg, offTickArg);
+    }
+
+    /** As the eight-argument form, for a market on the machine's clock. */
+    ArtioInboundSessionHandler(
+            final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
+            final LongConsumer evictBySessionIdArg,
+            final Runnable onDecodeFailureArg,
+            final InboundSequence sequenceArg,
+            final Runnable onDuplicateArg,
+            final PriceGrid pricesArg,
+            final PriceGrid.OffTickListener offTickArg) {
+        this(connectorByLongArg, evictBySessionIdArg, onDecodeFailureArg, sequenceArg, onDuplicateArg, pricesArg,
+                offTickArg, VenueClock.MACHINE);
     }
 
     @Override
@@ -270,7 +291,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 quoteRequestDecoder.reset();
                 quoteRequestDecoder.decode(asciiBuffer, offset, length);
                 // One event a line, in order, and none if any line is malformed (T-0119, F-003 R-26).
-                for (final QuoteRequestEvent line : toQuoteRequests(quoteRequestDecoder, now)) {
+                final Instant venueNow = venueClock.at(Instant.now());
+                for (final QuoteRequestEvent line : toQuoteRequests(quoteRequestDecoder, now, venueNow)) {
                     connector.onRfq(line);
                 }
                 return;
@@ -305,9 +327,12 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      * QuoteReqID} where the message has two entries or more. {@code
      * RFQReqID} (644) is not read: FIX 4.4's id of an {@code RFQRequest}
      * subscription, not of a list. A malformed entry throws before any is
-     * returned.
+     * returned. An entry's {@code ExpireTime} is also given as the time left
+     * of it at {@code venueNow}, the market's clock as the message is read
+     * (T-0129, F-003 R-31).
      */
-    static List<QuoteRequestEvent> toQuoteRequests(final QuoteRequestDecoder d, final long now) {
+    static List<QuoteRequestEvent> toQuoteRequests(final QuoteRequestDecoder d, final long now,
+                                                   final Instant venueNow) {
         final QuoteReqId request = new QuoteReqId(required(d.quoteReqID(), d.quoteReqIDLength(), "QuoteReqID (131)"));
         QuoteRequestDecoder.@Nullable RelatedSymGroupDecoder entry = d.relatedSymGroup();
         // A list is a message of several entries (146 above 1). The group is walked by its count: Artio reuses its
@@ -331,7 +356,10 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             final boolean tradeable = !entry.hasQuoteType() || entry.quoteType() == QUOTE_TYPE_TRADEABLE;
             final @Nullable Instant expireTime = entry.hasExpireTime()
                     ? timestamp(entry.expireTime(), entry.expireTimeLength()) : null;
-            lines.add(new QuoteRequestEvent(now, request, instrument, side, quantity, tradeable, expireTime, list));
+            final long window = expireTime == null ? RfqEvent.NO_WINDOW
+                    : Math.max(0L, Duration.between(venueNow, expireTime).toNanos());
+            lines.add(new QuoteRequestEvent(now, request, instrument, side, quantity, tradeable, expireTime, list,
+                    window));
             entry = entry.next();
         }
         return lines;

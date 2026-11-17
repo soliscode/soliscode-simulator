@@ -213,7 +213,11 @@ public final class ScenarioWriter {
                 put(p, "order_size", symbols, s -> r.instrument(s).orderSize());
                 put(p, "max_position", symbols, s -> r.instrument(s).maxPosition());
                 put(p, "max_cost_ticks", symbols, s -> r.instrument(s).maxCostTicks());
-                p.put("quote_wait", Durations.format(r.quoteWaitNanos()));
+                final KindParameters.RfqRequester.Windows windows = r.windows();
+                // quote_wait is not read beside a window (T-0129, F-007 R-18), and is refused there.
+                if (windows.responseWindowNanos() == 0L) {
+                    p.put("quote_wait", Durations.format(r.quoteWaitNanos()));
+                }
                 p.put("quote_gather", Durations.format(r.quoteGatherNanos()));
                 p.put("request_timeout", Durations.format(r.requestTimeoutNanos()));
                 p.put("status_wait", Durations.format(r.statusWaitNanos()));
@@ -222,8 +226,24 @@ public final class ScenarioWriter {
                     p.put("list_share", r.listShare());
                     p.put("list_lines_min", r.listLinesMin());
                     p.put("list_lines_max", r.listLinesMax());
-                    p.put("list_quote_wait", Durations.format(r.listQuoteWaitNanos()));
+                    if (windows.listResponseWindowNanos() == 0L) {
+                        p.put("list_quote_wait", Durations.format(r.listQuoteWaitNanos()));
+                    } else {
+                        p.put("list_response_window", Durations.format(windows.listResponseWindowNanos()));
+                    }
                     put(p, "list_order_size", symbols, s -> r.instrument(s).listOrderSize());
+                }
+                // Windows only where given (T-0129, F-007 R-18), the references only where their power reads them.
+                if (windows.responseWindowNanos() > 0L) {
+                    p.put("response_window", Durations.format(windows.responseWindowNanos()));
+                    if (windows.sizePower() > 0.0) {
+                        p.put("response_window_size_power", windows.sizePower());
+                        p.put("response_window_reference_size", windows.referenceSize());
+                    }
+                    if (windows.bidOfferPower() > 0.0) {
+                        p.put("response_window_bid_offer_power", windows.bidOfferPower());
+                        p.put("response_window_reference_bid_offer_bps", windows.referenceBidOfferBps());
+                    }
                 }
                 // Dealer selection only where the population chooses, so one without loads back as before (R-14).
                 if (r.choosesDealers()) {
@@ -251,7 +271,7 @@ public final class ScenarioWriter {
                     p.put("counter_fraction", r.counters().fraction());
                     put(p, "counter_margin_ticks", symbols, s -> r.instrument(s).counterMarginTicks());
                 }
-                if (r.twoWay().asks() || r.counters().counters()) {
+                if (r.twoWay().asks() || r.counters().counters() || windows.bidOfferPower() > 0.0) {
                     put(p, "bid_offer_bps", symbols, s -> r.instrument(s).bidOfferBps());
                 }
                 signal(node, scenario, symbols, s -> r.instrument(s).observationNoiseTicks(), r.observationRateHz());
@@ -288,6 +308,13 @@ public final class ScenarioWriter {
                 }
                 if (d.quotesTwoWay()) {
                     p.put("two_way_premium", d.twoWayPremium());
+                }
+                // Its quotes' life only where given (T-0129), a line's only where it differs.
+                if (d.quoteLifeNanos() > 0L) {
+                    p.put("quote_life", Durations.format(d.quoteLifeNanos()));
+                }
+                if (d.listQuoteLifeNanos() != d.quoteLifeNanos()) {
+                    p.put("list_quote_life", Durations.format(d.listQuoteLifeNanos()));
                 }
                 if (d.answersCounters()) {
                     put(p, "counter_min_edge_ticks", symbols, s -> d.instrument(s).counterMinEdgeTicks());

@@ -118,10 +118,11 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
             text.append(String.format(Locale.ROOT, "  Sessions dropped on purpose: %s%n", String.join(", ", parts)));
         }
         for (final AgentLine agent : agents) {
-            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%s%n",
+            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%s%s%n",
                     agent.agentId(), agent.population(), agent.index(), agent.kind(), agent.fills(),
                     agent.tradedQuantity(), agent.positions(),
                     agent.phasesAssumed() > 0 ? "  phases-assumed=" + agent.phasesAssumed() : "",
+                    agent.windowsMissed() > 0L ? "  windows-missed=" + agent.windowsMissed() : "",
                     agent.failed() ? "  FAILED" : ""));
         }
         return text.toString();
@@ -145,10 +146,24 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
      *                   because the market had not said their phase
      *                   within {@link TradingAgent#PHASE_WAIT_NANOS}
      *                   (T-0088); zero for an agent unaware of phases
+     * @param windowsMissed a dealer's invitations it declined because its
+     *                   answer would have come after the window the
+     *                   invitation gave (T-0129, F-005 R-24); zero for
+     *                   any other agent
      */
     public record AgentLine(String agentId, String population, int index, String kind, long fills,
                             long tradedQuantity, Map<String, Long> positions, boolean failed,
-                            int phasesAssumed) { }
+                            int phasesAssumed, long windowsMissed) {
+
+        /** A line without missed windows (T-0088's fields). */
+        public AgentLine(final String agentIdArg, final String populationArg, final int indexArg,
+                         final String kindArg, final long fillsArg, final long tradedQuantityArg,
+                         final Map<String, Long> positionsArg, final boolean failedArg,
+                         final int phasesAssumedArg) {
+            this(agentIdArg, populationArg, indexArg, kindArg, fillsArg, tradedQuantityArg, positionsArg, failedArg,
+                    phasesAssumedArg, 0L);
+        }
+    }
 
     /**
      * The drops of one population's connections (T-0131, F-008 R-15).

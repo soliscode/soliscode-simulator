@@ -48,6 +48,7 @@ import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.connector.PriceGrid;
+import com.soliscode.simulator.connector.VenueClock;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
@@ -186,12 +187,13 @@ final class TopologyAFixture implements AutoCloseable {
         // line args because profile-YAML properties outrank
         // SpringApplicationBuilder.properties(Map) (DefaultProperties).
         final Path venue = createVenueDirectory();
+        final Instant anchor = Instant.now();
         final ConfigurableApplicationContext market;
         try {
             market = new SpringApplicationBuilder(MarketApplication.class)
                     .profiles("topology-a")
                     .web(WebApplicationType.NONE)
-                    .run(marketArgs(venue, extraMarketArgs));
+                    .run(marketArgs(venue, anchor, extraMarketArgs));
         } catch (final RuntimeException e) {
             deleteQuietly(venue);
             throw e;
@@ -212,8 +214,13 @@ final class TopologyAFixture implements AutoCloseable {
         final int oePort = Integer.parseInt(ready.get("order-entry-port"));
         final int mdPort = Integer.parseInt(ready.get("market-data-port"));
         LOG.info("Topology A fixture: OE port={} MD port={} DC port={}", oePort, mdPort, ready.get("drop-copy-port"));
+        final ArtioConnectorBootstrap.BootstrapConfig priced =
+                bootstrapConfig.prices().size() == 0 ? bootstrapConfig.withPrices(PRICES) : bootstrapConfig;
+        // The connectors stamp their messages in the market's time, as up's do (F-010): its clock started at its
+        // start setting at the anchor and runs at real speed. A request's ExpireTime is read on it (T-0129).
         final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
-                bootstrapConfig.prices().size() == 0 ? bootstrapConfig.withPrices(PRICES) : bootstrapConfig);
+                priced.venueClock().equals(VenueClock.MACHINE)
+                        ? priced.withVenueClock(new VenueClock(anchor, clockStart(extraMarketArgs), 1.0)) : priced);
         try {
             return new TopologyAFixture(market, bootstrap, oePort, mdPort, venue);
         } catch (final RuntimeException e) {
@@ -230,7 +237,7 @@ final class TopologyAFixture implements AutoCloseable {
      * under {@code venue},
      * which the fixture removes when it closes (releases 1.0.4, 1.0.7).
      */
-    private static String[] marketArgs(final Path venue, final String... extra) {
+    private static String[] marketArgs(final Path venue, final Instant anchor, final String... extra) {
         final List<String> args = new ArrayList<>(List.of(
                 "--spring.main.banner-mode=off",
                 // Port 0: the market binds free ports and gives them in its readiness file. A port found free
@@ -246,13 +253,19 @@ final class TopologyAFixture implements AutoCloseable {
                 // every instrument and runs the end of day, and every order is refused. So it is
                 // given a clock that reads a fixed moment inside a trading day when it starts and
                 // runs at real speed from there, as the market's own system tests are.
-                "--market.clock.anchor=" + Instant.now()));
+                "--market.clock.anchor=" + anchor));
         // A test may start the clock elsewhere: given twice, Spring would join the two values.
         if (Stream.of(extra).noneMatch(arg -> arg.startsWith(CLOCK_START_ARG))) {
             args.add(CLOCK_START_ARG + MARKET_CLOCK_START);
         }
         args.addAll(List.of(extra));
         return args.toArray(String[]::new);
+    }
+
+    /** What the market's clock reads at its anchor: a test's own start, or the fixture's. */
+    private static Instant clockStart(final String... extra) {
+        return Instant.parse(Stream.of(extra).filter(arg -> arg.startsWith(CLOCK_START_ARG))
+                .map(arg -> arg.substring(CLOCK_START_ARG.length())).reduce((a, b) -> b).orElse(MARKET_CLOCK_START));
     }
 
     DefaultScheduler scheduler() {

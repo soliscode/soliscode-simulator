@@ -21,6 +21,7 @@ import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agents.core.OpenOrder;
+import com.soliscode.simulator.agents.core.RfqDealerAgent;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.config.AgentKind;
@@ -455,7 +456,7 @@ public final class ScenarioRunner {
             lines.add(new RunSummary.AgentLine(agent.id().value(), member.population(), member.index(),
                     scenario.population(member.population()).kind().scenarioName(), tally.fills(agent.id()),
                     tally.tradedQuantity(agent.id()), positions, agent.state() == LifecycleState.FAILED,
-                    agent.phasesAssumed()));
+                    agent.phasesAssumed(), agent instanceof RfqDealerAgent d ? d.windowsMissed() : 0L));
         }
         return new RunSummary(scenario.id(), pacing.simulatedNanos(), pacing.wallNanos(), pacing.mostBehindNanos(),
                 stopped, lines, drops.lines());

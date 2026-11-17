@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.ClOrdId;
+import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.PrivateSignal;
 import com.soliscode.simulator.agent.api.QuoteId;
@@ -53,6 +54,8 @@ import com.soliscode.simulator.agent.api.WakeupContext;
 public class RfqDealerAgent extends TradingAgent {
 
     static final String QUOTE_TAG_PREFIX = "rfq-quote:";
+    /** A response's {@code closeAt} where the invitation gave no window. */
+    static final long NO_CLOSE = Long.MIN_VALUE;
     /** The wakeup at which a counter on a response is answered (T-0121). */
     static final String COUNTER_TAG_PREFIX = "rfq-counter:";
     static final String SWEEP_TAG = "rfq-sweep";
@@ -94,6 +97,8 @@ public class RfqDealerAgent extends TradingAgent {
     private long listLinesInvited;
     private long listLinesQuoted;
     private long listLinesPassed;
+    private long quotesExpired;
+    private long windowsMissed;
     private long listLinesWon;
     private long twoWayInvited;
     private long twoWayQuoted;
@@ -149,9 +154,22 @@ public class RfqDealerAgent extends TradingAgent {
         return quoted;
     }
 
-    /** Invitations it passed on by its own appetite: at random, or for its limit. */
+    /** Invitations it passed on by its own appetite: at random, or for its limit, or a window it cannot make. */
     public final long passed() {
         return passed;
+    }
+
+    /** Its live quotes the market said expired, their life past (T-0129, F-005 R-24). */
+    public final long quotesExpired() {
+        return quotesExpired;
+    }
+
+    /**
+     * Invitations it declined because its response delay would have ended at or after the window the invitation
+     * gave (T-0129): among {@link #passed()}.
+     */
+    public final long windowsMissed() {
+        return windowsMissed;
     }
 
     /**
@@ -608,6 +626,24 @@ public class RfqDealerAgent extends TradingAgent {
         }
     }
 
+    /**
+     * A quote's life (T-0129, F-005 R-24): its response's {@code quoteLifeNanos} ({@code listQuoteLifeNanos} on a
+     * list's line) plus the time left of the invitation's window, so that every quote on a request is good the
+     * same time after the window; that alone once the window has passed or where the invitation gave none.
+     */
+    @Override
+    protected long quoteLifeNanos(final DealerQuote quote) {
+        final Response r = byRequest.get(key(quote.request(), quote.instrument()));
+        if (r == null) {
+            return 0L;
+        }
+        final long life = r.list != null ? settings.listQuoteLifeNanos() : settings.quoteLifeNanos();
+        if (life == 0L) {
+            return 0L;
+        }
+        return r.closeAt == NO_CLOSE ? life : life + Math.max(0L, r.closeAt - kernel().currentTime());
+    }
+
     // ---- internals ----------------------------------------------------------
 
     private void onInvitation(final QuoteRequestEvent q) {
@@ -643,6 +679,8 @@ public class RfqDealerAgent extends TradingAgent {
         }
         final @Nullable String list = q.list();
         final Response r = new Response(q.request(), key, list, i, requesterSide, quantity, kernel().currentTime());
+        // The window's end in simulated time (T-0129, F-005 R-24): the time left of it as the invitation arrived.
+        r.closeAt = q.windowNanos() == RfqEvent.NO_WINDOW ? NO_CLOSE : q.deliveredAt() + q.windowNanos();
         byRequest.put(key, r);
         if (list != null) {
             byList.computeIfAbsent(list, k -> new ArrayList<>(4)).add(r);
@@ -655,6 +693,17 @@ public class RfqDealerAgent extends TradingAgent {
         final long mean = r.list != null ? settings.listResponseTimeNanos() : settings.responseTimeNanos();
         final double seconds = -Math.log(1.0 - rng.nextDouble()) * mean / NANOS_PER_SECOND;
         final long delay = Math.max(1L, (long) (seconds * NANOS_PER_SECOND));
+        if (!r.reanswer && r.closeAt != NO_CLOSE && kernel().currentTime() + delay >= r.closeAt) {
+            // A first answer that would come at or after the window's end: declined at once (T-0129, F-005 R-24).
+            windowsMissed++;
+            passed++;
+            if (r.list != null) {
+                listLinesPassed++;
+            }
+            declineRequest(r.request, instrument(r.instrument));
+            end(r);
+            return;
+        }
         r.dueToQuote = true;
         r.quoteAt = kernel().currentTime() + delay;
         kernel().scheduleWakeup(delay, QUOTE_TAG_PREFIX + r.key);
@@ -783,8 +832,21 @@ public class RfqDealerAgent extends TradingAgent {
                 }
             }
             case EXPIRED -> {
-                endedWithoutOutcome++;
-                end(r);
+                // The quote named is never live again (T-0129, F-005 R-24); its part ends if it was the live one, or
+                // nothing is live without it.
+                final Sent wasLive = r.live();
+                final Sent named = r.find(quote);
+                if (named != null) {
+                    named.expired = true;
+                }
+                if (wasLive != null && wasLive.quote.equals(quote)) {
+                    quotesExpired++;
+                    endedWithoutOutcome++;
+                    end(r);
+                } else if (r.live() == null) {
+                    endedWithoutOutcome++;
+                    end(r);
+                }
             }
             case CANCELED_FOR_SYMBOL, CANCELED_ALL, QUOTE_NOT_FOUND -> {
                 final Sent withdrawnQuote = r.find(quote);
@@ -1308,6 +1370,8 @@ public class RfqDealerAgent extends TradingAgent {
         private long quoteAt;
         /** Due to be quoted again after a reconnect, its earlier quote gone: the quote is a revision. */
         private boolean reanswer;
+        /** When the invitation's window ends, in simulated time; {@link #NO_CLOSE} where it gave none (T-0129). */
+        private long closeAt = NO_CLOSE;
         /** The market has refused a quote of this request's: it is not revised again. */
         private boolean revisionsRefused;
         /** A counter on its quote, while unanswered, or accepted and not yet filled (T-0121). */
@@ -1338,7 +1402,7 @@ public class RfqDealerAgent extends TradingAgent {
         private @Nullable Sent live() {
             for (int k = quotes.size() - 1; k >= 0; k--) {
                 final Sent s = quotes.get(k);
-                if (s.gone) {
+                if (s.gone || s.expired) {
                     return null;
                 }
                 if (!s.refused && !s.withdrawn) {
@@ -1388,6 +1452,8 @@ public class RfqDealerAgent extends TradingAgent {
         private final Priced price;
         private boolean withdrawn;
         private boolean refused;
+        /** The market said it expired, its life past (T-0129): never live again. */
+        private boolean expired;
         /** Not reported live after a reconnect: the venue no longer holds it, and nothing is owed for it. */
         private boolean gone;
 
@@ -1455,12 +1521,15 @@ public class RfqDealerAgent extends TradingAgent {
      *                            F-005 R-23); 0 to 1, 1 a cover as any loss
      * @param priceWeight         share of the way a loss with the price traded moves its multiplier towards the
      *                            one that would have won (T-0123); 0 to 1, 0 the price unused
+     * @param quoteLifeNanos      how long its quotes are good after the invitation's window ends, or after the
+     *                            quote where it gave none (T-0129, F-005 R-24); 0 for no {@code ValidUntilTime}
+     * @param listQuoteLifeNanos  the same for a list's line
      */
     public record Settings(double sizePremium, double passProbability, long responseTimeNanos, double learningRate,
                            double spreadMultiplierMin, double spreadMultiplierMax, long requestTimeoutNanos,
                            long statusWaitNanos, double listPassProbability, long listResponseTimeNanos,
                            boolean quotesTwoWay, double twoWayPremium, double counterRequoteProbability,
-                           double coverWeight, double priceWeight) {
+                           double coverWeight, double priceWeight, long quoteLifeNanos, long listQuoteLifeNanos) {
 
         /** {@code cover_weight} when none is given: a cover is a loss as any other (T-0123). */
         public static final double DEFAULT_COVER_WEIGHT = 1.0;
@@ -1469,6 +1538,20 @@ public class RfqDealerAgent extends TradingAgent {
 
         /** {@code counter_requote_probability} when none is given. */
         public static final double DEFAULT_COUNTER_REQUOTE_PROBABILITY = 0.5;
+
+        /** Settings without a quote life (T-0123's fields). */
+        public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
+                        final double learningRateArg, final double spreadMultiplierMinArg,
+                        final double spreadMultiplierMaxArg, final long requestTimeoutNanosArg,
+                        final long statusWaitNanosArg, final double listPassProbabilityArg,
+                        final long listResponseTimeNanosArg, final boolean quotesTwoWayArg,
+                        final double twoWayPremiumArg, final double counterRequoteProbabilityArg,
+                        final double coverWeightArg, final double priceWeightArg) {
+            this(sizePremiumArg, passProbabilityArg, responseTimeNanosArg, learningRateArg, spreadMultiplierMinArg,
+                    spreadMultiplierMaxArg, requestTimeoutNanosArg, statusWaitNanosArg, listPassProbabilityArg,
+                    listResponseTimeNanosArg, quotesTwoWayArg, twoWayPremiumArg, counterRequoteProbabilityArg,
+                    coverWeightArg, priceWeightArg, 0L, 0L);
+        }
 
         /** Settings that learn from a loss as T-0087 did (T-0121's fields): the defaults. */
         public Settings(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
@@ -1555,6 +1638,9 @@ public class RfqDealerAgent extends TradingAgent {
             }
             if (!(priceWeight >= 0.0 && priceWeight <= 1.0)) {
                 throw new IllegalArgumentException("priceWeight must be 0 to 1, was: " + priceWeight);
+            }
+            if (quoteLifeNanos < 0L || listQuoteLifeNanos < 0L) {
+                throw new IllegalArgumentException("quoteLifeNanos and listQuoteLifeNanos must not be negative");
             }
         }
     }

@@ -2,6 +2,7 @@ package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +57,7 @@ final class ArtioInboundSessionHandlerRfqTest {
     private final AtomicInteger decodeFailures = new AtomicInteger();
     private final AtomicInteger duplicates = new AtomicInteger();
     private CapturingMailboxSink mailbox;
+    private ArtioMarketConnector connector;
     private ArtioInboundSessionHandler handler;
     private Session session;
     private int seq;
@@ -63,7 +65,7 @@ final class ArtioInboundSessionHandlerRfqTest {
     @BeforeEach
     void setUp() {
         mailbox = new CapturingMailboxSink();
-        final ArtioMarketConnector connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L),
+        connector = new ArtioMarketConnector(AGENT, new FakeKernelHandle(1_000L),
                 mailbox, new StubSessionSender("AGENT01.OE"), new StubSessionSender("AGENT01.MD"));
         handler = new ArtioInboundSessionHandler(
                 id -> id == OE_SESSION_ID ? connector : null,
@@ -90,6 +92,39 @@ final class ArtioInboundSessionHandlerRfqTest {
         assertThat(e.tradeable()).isTrue();
         assertThat(e.expireTime()).isEqualTo(Instant.parse("2026-11-02T15:00:30Z"));
         assertThat(e.isMustDeliver()).isTrue();
+    }
+
+    // ---- AC-73: the time left of an invitation's window (T-0129, R-31) --------
+
+    @Test
+    void anInvitationsWindowIsTheTimeLeftOnTheMarketsClock() {
+        // The market's clock reads about 15:00:00 now: the window ends 30 s later on it, whatever the machine's time.
+        onVenueClockAt(Instant.parse("2026-11-02T15:00:00Z"));
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R",
+                "131=R17|146=1|55=UST10Y|54=1|38=5000000|126=20261102-15:00:30.000|60=20261102-15:00:00.000|");
+
+        final QuoteRequestEvent e = only(QuoteRequestEvent.class);
+        assertThat(e.expireTime()).isEqualTo(Instant.parse("2026-11-02T15:00:30Z"));
+        assertThat(e.windowNanos()).isBetween(29_000_000_000L, 30_000_000_000L);
+    }
+
+    @Test
+    void aWindowAlreadyPastIsZero() {
+        onVenueClockAt(Instant.parse("2026-11-02T15:01:00Z"));
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R17|146=1|55=UST10Y|54=1|38=1|126=20261102-15:00:30.000|");
+
+        assertThat(only(QuoteRequestEvent.class).windowNanos()).isZero();
+    }
+
+    @Test
+    void anInvitationWithoutExpireTimeOrWithOneUnreadableHasNoWindow() {
+        onVenueClockAt(Instant.parse("2026-11-02T15:00:00Z"));
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R17|146=1|55=UST10Y|54=1|38=1|");
+        deliver(QuoteRequestDecoder.MESSAGE_TYPE, "R", "131=R18|146=1|55=UST10Y|54=1|38=1|126=soon|");
+
+        assertThat(all(QuoteRequestEvent.class)).extracting(QuoteRequestEvent::windowNanos)
+                .containsExactly(RfqEvent.NO_WINDOW, RfqEvent.NO_WINDOW);
+        assertThat(all(QuoteRequestEvent.class).get(1).expireTime()).isNull();
     }
 
     // ---- AC-59: lists (T-0119, R-26) -----------------------------------------
@@ -480,6 +515,20 @@ final class ArtioInboundSessionHandlerRfqTest {
         assertThat(away.side()).isNull();
         assertThat(notices.get(2).priceTicks()).isEqualTo(RfqEvent.NO_PRICE);
         assertThat(decodeFailures.get()).isZero();
+    }
+
+    /** The handler again, on a market's clock that reads {@code venueNow} now (an offset {@link VenueClock}). */
+    private void onVenueClockAt(final Instant venueNow) {
+        final VenueClock clock = VenueClock.offset(Duration.between(Instant.now(), venueNow));
+        handler = new ArtioInboundSessionHandler(
+                id -> id == OE_SESSION_ID ? connector : null,
+                id -> { },
+                decodeFailures::incrementAndGet,
+                new InboundSequence(),
+                duplicates::incrementAndGet,
+                BOND,
+                (symbol, field, price, ticks) -> { },
+                clock);
     }
 
     private void deliver(final long messageType, final String msgType, final String body) {

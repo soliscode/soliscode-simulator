@@ -1363,6 +1363,86 @@ final class RfqTapeTest {
         assertThat(tape.report(9 * SECOND, false).rfqDealers().dealers().get(0).quotes()).isEqualTo(4L);
     }
 
+    // ---- AC-27: timers (T-0129) -------------------------------------------
+
+    @Test
+    void aTimedRequestEndedWithNoQuoteIsCountedWithItsWindow() {
+        final QuoteReqId id = client.requestQuote(new RfqRequest(SYMBOL, Side.BUY, 5L).withWindow(5 * SECOND));
+        requestStatus(id, QuoteStatusEvent.Status.EXPIRED, 5 * SECOND);
+
+        final RfqLine.Timers timers = line(10 * SECOND).timers();
+        assertThat(timers.requests()).isEqualTo(1L);
+        assertThat(timers.windowSeconds()).isCloseTo(5.0, within(1e-9));
+        assertThat(timers.endedUnquoted()).isEqualTo(1L);
+        assertThat(timers.endedQuotesExpired()).isZero();
+        assertThat(timers.any()).isTrue();
+    }
+
+    @Test
+    void aTimedRequestEndedAfterEveryQuoteShownExpiredIsCountedAndOneWithAQuoteLeftIsNot() {
+        final QuoteReqId lapsed = client.requestQuote(new RfqRequest(SYMBOL, Side.BUY, 5L).withWindow(4 * SECOND));
+        quote(lapsed, "Q1", 1_010L, SECOND / 10);
+        quote(lapsed, "Q2", 1_020L, SECOND / 10);
+        quoteStatus(lapsed, "Q1", QuoteStatusEvent.Status.EXPIRED, 6 * SECOND);
+        quoteStatus(lapsed, "Q2", QuoteStatusEvent.Status.EXPIRED, 6 * SECOND);
+        requestStatus(lapsed, QuoteStatusEvent.Status.EXPIRED, 6 * SECOND);
+        final QuoteReqId left = client.requestQuote(new RfqRequest(SYMBOL, Side.BUY, 5L).withWindow(6 * SECOND));
+        quote(left, "Q3", 1_010L, 7 * SECOND);
+        quote(left, "Q4", 1_020L, 7 * SECOND);
+        quoteStatus(left, "Q3", QuoteStatusEvent.Status.EXPIRED, 8 * SECOND);
+        requestStatus(left, QuoteStatusEvent.Status.EXPIRED, 9 * SECOND);
+
+        final RfqLine.Timers timers = line(20 * SECOND).timers();
+        assertThat(timers.requests()).isEqualTo(2L);
+        assertThat(timers.windowSeconds()).isCloseTo(5.0, within(1e-9));
+        assertThat(timers.endedQuotesExpired()).isEqualTo(1L);
+        assertThat(timers.endedUnquoted()).isZero();
+    }
+
+    @Test
+    void aTimedRequestWhoseQuoteWasRevisedAndTheRevisionExpiredIsCountedEndedByItsQuotesLives() {
+        final QuoteReqId id = client.requestQuote(new RfqRequest(SYMBOL, Side.BUY, 5L).withWindow(SECOND));
+        quote(id, "Q1", 1_010L, SECOND / 10);
+        quoteStatus(id, "Q1", QuoteStatusEvent.Status.REMOVED_FROM_MARKET, SECOND / 5);
+        quote(id, "Q2", 1_011L, SECOND / 5);
+        quoteStatus(id, "Q2", QuoteStatusEvent.Status.EXPIRED, 2 * SECOND);
+        requestStatus(id, QuoteStatusEvent.Status.EXPIRED, 2 * SECOND);
+
+        assertThat(line(10 * SECOND).timers().endedQuotesExpired()).isEqualTo(1L);
+    }
+
+    @Test
+    void aListsTimedLinesCountEachAndAnUntimedRequestNothing() {
+        final List<RfqRequest> lines = List.of(new RfqRequest(SYMBOL, Side.BUY, 5L).withWindow(30 * SECOND),
+                new RfqRequest(SECOND_SYMBOL, Side.BUY, 5L).withWindow(30 * SECOND));
+        client.requestQuoteList(lines);
+        request(Side.SELL);
+
+        final Report report = tape.report(SECOND, false);
+        assertThat(line(report, SYMBOL).timers().requests()).as("the line, not the untimed request").isEqualTo(1L);
+        assertThat(line(report, SYMBOL).timers().windowSeconds()).isCloseTo(30.0, within(1e-9));
+        assertThat(line(report, SECOND_SYMBOL).timers().requests()).isEqualTo(1L);
+        assertThat(line(report, THIRD_SYMBOL).timers().any()).isFalse();
+    }
+
+    @Test
+    void aDealersTimedQuotesAreCountedAndAnExpiryOnlyOfItsLatestLiveQuote() {
+        final QuoteReqId invitation = new QuoteReqId("M1");
+        inbound(DEALER, new QuoteRequestEvent(0L, invitation, SYMBOL, Side.BUY, 5L, true, null));
+        final QuoteId first = dealer.sendQuote(new DealerQuote(invitation, SYMBOL, Side.BUY, 1_010L, 5L)
+                .withLife(3 * SECOND));
+        final QuoteId revision = dealer.sendQuote(new DealerQuote(invitation, SYMBOL, Side.BUY, 1_011L, 5L)
+                .withLife(2 * SECOND));
+        dealer.sendQuote(new DealerQuote(new QuoteReqId("M2"), SYMBOL, Side.BUY, 1_010L, 5L));
+
+        dealerStatus(first, QuoteStatusEvent.Status.EXPIRED, SECOND);
+        assertThat(line(2 * SECOND).timers().quotesExpired()).as("revised: not the dealer's live quote").isZero();
+        dealerStatus(revision, QuoteStatusEvent.Status.EXPIRED, 3 * SECOND);
+
+        final RfqLine.Timers timers = line(4 * SECOND).timers();
+        assertThat(timers.quotes()).as("the untimed quote not among them").isEqualTo(2L);
+        assertThat(timers.quotesExpired()).isEqualTo(1L);
+    }
     private void bid(final QuoteReqId request, final String quote, final long bid) {
         inbound(CLIENT, new QuoteEvent(SECOND / 10, request, new QuoteId(quote), SYMBOL, bid, 5L, RfqEvent.NO_PRICE,
                 0L, true, null));

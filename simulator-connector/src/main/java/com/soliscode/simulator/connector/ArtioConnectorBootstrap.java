@@ -790,7 +790,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                         session.compositeKey().localCompId(), name -> new InboundSequence()),
                                 inboundDuplicates::increment,
                                 config.prices(),
-                                this::onOffTick));
+                                this::onOffTick,
+                                config.venueClock()));
         // Numbered, not left to Artio, which draws an id at random for each library.
         libCfg.libraryId(index + 1);
         libCfg.libraryName("simulator-" + index);

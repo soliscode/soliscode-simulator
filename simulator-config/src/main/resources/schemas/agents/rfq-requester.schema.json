@@ -147,6 +147,32 @@
       "type": "number",
       "minimum": 0,
       "exclusiveMaximum": 1
+    },
+    "response_window": {
+      "type": "string",
+      "minLength": 1
+    },
+    "response_window_reference_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "response_window_reference_bid_offer_bps": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "response_window_size_power": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "response_window_bid_offer_power": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "list_response_window": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }

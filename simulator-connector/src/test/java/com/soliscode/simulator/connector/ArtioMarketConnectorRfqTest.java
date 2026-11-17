@@ -2,7 +2,9 @@ package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +59,7 @@ final class ArtioMarketConnectorRfqTest {
 
     private static final AgentId AGENT = new AgentId("AGENT01");
     private static final int BUFFER_BYTES = 4096;
+    private static final Instant NOW = Instant.parse("2026-11-02T15:00:00Z");
     private static final PriceGrid BOND = PriceGrid.of(Map.of("UST10Y", new BigDecimal("0.00390625")));
 
     private StubSessionSender orderEntry;
@@ -355,7 +358,7 @@ final class ArtioMarketConnectorRfqTest {
         final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("124"),
                 List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L),
-                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L))), now());
+                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L))), NOW);
 
         final String wire = wire(encoder);
         assertThat(wire).contains("|35=R|", "|131=124|", "|146=2|55=UST10Y|", "|54=1|", "|38=2000000|");
@@ -373,7 +376,7 @@ final class ArtioMarketConnectorRfqTest {
     void aRequestNamingDealersCarriesTheirPartiesInItsEntryAfterTheTime() {
         final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("125"),
-                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, List.of("12", "14")))), now());
+                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, List.of("12", "14")))), NOW);
 
         final String wire = wire(encoder);
         assertThat(wire).contains("|146=1|55=UST10Y|", "|453=2|448=12|447=D|452=35|448=14|447=D|452=35|");
@@ -386,7 +389,7 @@ final class ArtioMarketConnectorRfqTest {
         final List<String> dealers = List.of("3", "7");
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("126"),
                 List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, dealers),
-                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L, dealers))), now());
+                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L, dealers))), NOW);
 
         final String wire = wire(encoder);
         final String parties = "|453=2|448=3|447=D|452=35|448=7|447=D|452=35|";
@@ -408,9 +411,9 @@ final class ArtioMarketConnectorRfqTest {
     void aRequestNamingNoneAfterOneNamingSomeCarriesNoParties() {
         final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("127"),
-                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, List.of("12")))), now());
+                List.of(new RfqRequest("UST10Y", Side.BUY, 2_000_000L, List.of("12")))), NOW);
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("128"),
-                "UST10Y", Side.BUY, 2_000_000L), now());
+                "UST10Y", Side.BUY, 2_000_000L), NOW);
 
         assertThat(wire(encoder)).contains("|131=128|").doesNotContain("|453=", "|448=");
     }
@@ -429,7 +432,7 @@ final class ArtioMarketConnectorRfqTest {
     void aQuoteRequestCarriesOneEntryWithTheSymbolSideQuantityAndTime() {
         final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(
-                new QuoteReqId("123"), "UST10Y", Side.SELL, 5_000_000L), now());
+                new QuoteReqId("123"), "UST10Y", Side.SELL, 5_000_000L), NOW);
 
         final String wire = wire(encoder);
         assertThat(wire).contains("|35=R|", "|131=123|", "|146=1|55=UST10Y|", "|54=2|", "|38=5000000|", "|60=");
@@ -464,7 +467,7 @@ final class ArtioMarketConnectorRfqTest {
     void aQuoteToABuyerIsAnOfferOnTheTick() {
         final QuoteEncoder encoder = new QuoteEncoder();
         ArtioSessionSender.populateQuote(encoder, new FixOutboundMessage.Quote(new QuoteReqId("R5"),
-                new QuoteId("789"), "UST10Y", Side.BUY, 25_476L, 5_000_000L), now(), BOND);
+                new QuoteId("789"), "UST10Y", Side.BUY, 25_476L, 5_000_000L), NOW, BOND);
 
         final String wire = wire(encoder);
         assertThat(wire).contains("|35=S|", "|131=R5|", "|117=789|", "|55=UST10Y|", "|537=1|", "|133=99.515625|",
@@ -476,7 +479,7 @@ final class ArtioMarketConnectorRfqTest {
     void aQuoteToASellerIsABid() {
         final QuoteEncoder encoder = new QuoteEncoder();
         ArtioSessionSender.populateQuote(encoder, new FixOutboundMessage.Quote(new QuoteReqId("R5"),
-                new QuoteId("790"), "UST10Y", Side.SELL, 25_472L, 1_000_000L), now(), BOND);
+                new QuoteId("790"), "UST10Y", Side.SELL, 25_472L, 1_000_000L), NOW, BOND);
 
         final String wire = wire(encoder);
         assertThat(wire).contains("|132=99.5|", "|134=1000000|");
@@ -486,7 +489,7 @@ final class ArtioMarketConnectorRfqTest {
     @Test
     void aQuoteForAnInstrumentWithoutATickIsRefused() {
         assertThatThrownBy(() -> ArtioSessionSender.populateQuote(new QuoteEncoder(), new FixOutboundMessage.Quote(
-                new QuoteReqId("R5"), new QuoteId("1"), "IBM", Side.BUY, 1L, 1L), now(), BOND))
+                new QuoteReqId("R5"), new QuoteId("1"), "IBM", Side.BUY, 1L, 1L), NOW, BOND))
                 .isInstanceOf(PriceGrid.UnpricedException.class);
     }
 
@@ -514,7 +517,7 @@ final class ArtioMarketConnectorRfqTest {
     void aTwoWayRequestHasNoSideAndIsOtherwiseAsAOneWayOne() {
         final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("130"),
-                List.of(RfqRequest.twoWay("UST10Y", 2_000_000L, List.of("12")))), now());
+                List.of(RfqRequest.twoWay("UST10Y", 2_000_000L, List.of("12")))), NOW);
 
         final String wire = wire(encoder);
         assertThat(wire).contains("|35=R|", "|131=130|", "|146=1|55=UST10Y|", "|38=2000000|", "|60=",
@@ -527,7 +530,7 @@ final class ArtioMarketConnectorRfqTest {
         final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
         ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("131"),
                 List.of(RfqRequest.twoWay("UST10Y", 2_000_000L, List.of()),
-                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L))), now());
+                        new RfqRequest("UST2Y", Side.SELL, 1_000_000L))), NOW);
 
         final String wire = wire(encoder);
         final int second = wire.indexOf("|55=UST2Y|");
@@ -544,7 +547,7 @@ final class ArtioMarketConnectorRfqTest {
         assertThat(sent.offerPriceTicks()).isEqualTo(25_476L);
 
         final QuoteEncoder encoder = new QuoteEncoder();
-        ArtioSessionSender.populateQuote(encoder, sent, now(), BOND);
+        ArtioSessionSender.populateQuote(encoder, sent, NOW, BOND);
         final String wire = wire(encoder);
         assertThat(wire).contains("|35=S|", "|131=R7|", "|55=UST10Y|", "|537=1|", "|132=99.5|", "|134=2000000|",
                 "|133=99.515625|", "|135=2000000|");
@@ -640,9 +643,9 @@ final class ArtioMarketConnectorRfqTest {
 
         // One encoder for both, as the sender has: the second must carry nothing of the first's counter.
         final QuoteEncoder encoder = new QuoteEncoder();
-        ArtioSessionSender.populateQuote(encoder, first, now(), BOND);
+        ArtioSessionSender.populateQuote(encoder, first, NOW, BOND);
         assertThat(wire(encoder)).contains("|537=3|", "|693=V42|", "|133=99.51171875|");
-        ArtioSessionSender.populateQuote(encoder, second, now(), BOND);
+        ArtioSessionSender.populateQuote(encoder, second, NOW, BOND);
         assertThat(wire(encoder)).contains("|537=1|").doesNotContain("|693=");
     }
 
@@ -674,9 +677,99 @@ final class ArtioMarketConnectorRfqTest {
     }
 
     private static byte[] now() {
-        return ArtioSessionSender.fixTimestamp(Instant.parse("2026-11-02T15:00:00Z"));
+        return ArtioSessionSender.fixTimestamp(NOW);
     }
 
+    // ---- AC-72: timers (T-0129, R-31) --------------------------------------
+
+    @Test
+    void aRequestWithAWindowCarriesExpireTimeItsTransactTimePlusTheWindow() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("140"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 5_000_000L).withWindow(5_250_000_000L))), NOW);
+
+        final String wire = wire(encoder);
+        assertThat(wire).contains("|38=5000000|126=20261102-15:00:05.250|60=20261102-15:00:00.000|");
+    }
+
+    @Test
+    void eachLineOfAListCarriesItsOwnWindowAndALineWithoutOneNone() {
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("141"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 1L).withWindow(30_000_000_000L),
+                        new RfqRequest("UST2Y", Side.SELL, 1L))), NOW);
+
+        final String wire = wire(encoder);
+        final int second = wire.indexOf("|55=UST2Y|");
+        assertThat(wire.substring(0, second)).contains("|126=20261102-15:00:30.000|");
+        assertThat(wire.substring(second)).doesNotContain("|126=");
+    }
+
+    @Test
+    void theWindowIsWrittenOnTheMarketsClockAndToTheMillisecond() {
+        // A market whose clock is nine hours behind: the times are its own, and the window is cut to the millisecond.
+        final Instant at = VenueClock.offset(Duration.ofHours(-9)).at(NOW).truncatedTo(ChronoUnit.MILLIS);
+        final QuoteRequestEncoder encoder = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(encoder, new FixOutboundMessage.QuoteRequest(new QuoteReqId("142"),
+                List.of(new RfqRequest("UST10Y", Side.BUY, 1L).withWindow(1_500_999L))), at);
+
+        assertThat(wire(encoder)).contains("|126=20261102-06:00:00.001|60=20261102-06:00:00.000|");
+    }
+
+    @Test
+    void aQuoteWithALifeCarriesValidUntilTimeOneWayTwoWayAndAReQuote() {
+        final QuoteEncoder oneWay = new QuoteEncoder();
+        ArtioSessionSender.populateQuote(oneWay, new FixOutboundMessage.Quote(new QuoteReqId("R5"), new QuoteId("791"),
+                "UST10Y", RfqEvent.NO_PRICE, 25_476L, 5_000_000L, null, 8_000_000_000L), NOW, BOND);
+        final QuoteEncoder twoWay = new QuoteEncoder();
+        ArtioSessionSender.populateQuote(twoWay, new FixOutboundMessage.Quote(new QuoteReqId("R5"), new QuoteId("792"),
+                "UST10Y", 25_470L, 25_476L, 5_000_000L, null, 3_000_000_000L), NOW, BOND);
+        final QuoteEncoder requote = new QuoteEncoder();
+        ArtioSessionSender.populateQuote(requote, new FixOutboundMessage.Quote(new QuoteReqId("R5"),
+                new QuoteId("793"), "UST10Y", RfqEvent.NO_PRICE, 25_475L, 5_000_000L, "C1", 1_000_000_000L), NOW,
+                BOND);
+
+        assertThat(wire(oneWay)).contains("|62=20261102-15:00:08.000|");
+        assertThat(wire(twoWay)).contains("|62=20261102-15:00:03.000|", "|132=", "|133=");
+        assertThat(wire(requote)).contains("|62=20261102-15:00:01.000|", "|537=3|", "|693=C1|");
+    }
+
+    @Test
+    void aRequestOrQuoteWithoutATimerCarriesNone() {
+        final QuoteRequestEncoder request = new QuoteRequestEncoder();
+        ArtioSessionSender.populateQuoteRequest(request, new FixOutboundMessage.QuoteRequest(new QuoteReqId("143"),
+                "UST10Y", Side.BUY, 1L), NOW);
+        final QuoteEncoder quote = new QuoteEncoder();
+        ArtioSessionSender.populateQuote(quote, new FixOutboundMessage.Quote(new QuoteReqId("R5"), new QuoteId("794"),
+                "UST10Y", Side.BUY, 25_476L, 1L), NOW, BOND);
+
+        assertThat(wire(request)).doesNotContain("|126=");
+        assertThat(wire(quote)).doesNotContain("|62=");
+    }
+
+    @Test
+    void theConnectorPassesTheWindowAndTheLifeOn() {
+        final QuoteReqId request = connector.requestQuote(
+                new RfqRequest("UST10Y", Side.BUY, 1L).withWindow(4_000_000_000L));
+        connector.sendQuote(new DealerQuote(new QuoteReqId("R3"), "UST10Y", Side.SELL, 25_400L, 1L)
+                .withLife(2_000_000_000L));
+
+        assertThat(orderEntry.sent()).hasSize(2);
+        assertThat(orderEntry.sent().get(0)).isInstanceOfSatisfying(FixOutboundMessage.QuoteRequest.class, q -> {
+            assertThat(q.request()).isEqualTo(request);
+            assertThat(q.lines()).extracting(RfqRequest::windowNanos).containsExactly(4_000_000_000L);
+        });
+        assertThat(orderEntry.sent().get(1)).isInstanceOfSatisfying(FixOutboundMessage.Quote.class,
+                q -> assertThat(q.lifeNanos()).isEqualTo(2_000_000_000L));
+    }
+
+    @Test
+    void aNegativeWindowOrLifeIsRefused() {
+        assertThatThrownBy(() -> new RfqRequest("UST10Y", Side.BUY, 1L).withWindow(-1L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DealerQuote(new QuoteReqId("R3"), "UST10Y", Side.SELL, 1L, 1L).withLife(-1L))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
     private static String wire(final Encoder encoder) {
         try {
             final Object header = encoder.getClass().getMethod("header").invoke(encoder);

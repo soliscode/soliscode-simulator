@@ -82,11 +82,8 @@ public class RfqRequesterAgent extends TradingAgent {
 
     // Dealer selection (T-0122, F-005 R-20), by each dealer's index in the panel.
     private final Panel panel;
-    private final double[] relationship;
-    private final long[] dealerInvitations;
-    private final long[] dealerNamed;
-    private final double[] dealerCredit;
-    private final double[] weights;
+    /** Its panel's weights and records, by which it chooses whom to ask (T-0122). */
+    private final RfqDealerChoice choice;
     private final Object2IntHashMap<String> byParty = new Object2IntHashMap<>(MISSING);
     /** The panel dealers each instrument's request named. */
     private final List<IntArrayList> namedDealers;
@@ -164,6 +161,8 @@ public class RfqRequesterAgent extends TradingAgent {
     private long dealersNamed;
     private long listDealersNamed;
     private long twoWaySent;
+    private long windowsAsked;
+    private long quotesExpired;
     private long twoWayTraded;
     private long countersSent;
     private long listCountersSent;
@@ -265,11 +264,17 @@ public class RfqRequesterAgent extends TradingAgent {
         this.rng = Objects.requireNonNull(rngArg, "rng");
         this.timing = Objects.requireNonNull(timingArg, "timing");
         this.lists = Objects.requireNonNull(listsArg, "lists");
-        if (lists.share() > 0.0 && lists.quoteWaitNanos() >= timing.requestTimeoutNanos()) {
-            throw new IllegalArgumentException("a list's quoteWait must be shorter than requestTimeout");
+        if (lists.share() > 0.0 && lists.chooseAfterNanos() >= timing.requestTimeoutNanos()) {
+            throw new IllegalArgumentException("a list's quoteWait or window must be shorter than requestTimeout");
         }
         this.parameters = perInstrument("RfqRequesterAgent", instrumentsArg, parametersByInstrument)
                 .toArray(Parameters[]::new);
+        for (int i = 0; i < parameters.length; i++) {
+            if (parameters[i].responseWindowNanos() >= timing.requestTimeoutNanos()) {
+                throw new IllegalArgumentException("the window for " + instrumentsArg.get(i)
+                        + " must be shorter than requestTimeout");
+            }
+        }
         final int n = parameters.length;
         final ValueModel[] models = new ValueModel[n];
         for (int i = 0; i < n; i++) {
@@ -290,14 +295,8 @@ public class RfqRequesterAgent extends TradingAgent {
             shown.add(new ArrayList<>());
             chooseAt[i] = NONE;
         }
-        final int dealers = panel.partyIds().size();
-        this.relationship = new double[dealers];
-        this.dealerInvitations = new long[dealers];
-        this.dealerNamed = new long[dealers];
-        this.dealerCredit = new double[dealers];
-        this.weights = new double[dealers];
-        for (int d = 0; d < dealers; d++) {
-            relationship[d] = 1.0 / Math.pow(d + 1, panel.concentration());
+        this.choice = new RfqDealerChoice(panel);
+        for (int d = 0; d < panel.partyIds().size(); d++) {
             byParty.put(panel.partyIds().get(d), d);
         }
         this.namedDealers = new ArrayList<>(n);
@@ -479,6 +478,16 @@ public class RfqRequesterAgent extends TradingAgent {
         return twoWaySent;
     }
 
+    /** Single requests and list lines it sent with a window (T-0129, F-005 R-24). */
+    public final long windowsAsked() {
+        return windowsAsked;
+    }
+
+    /** Quotes shown to it, live, that the market said expired (T-0129). */
+    public final long quotesExpired() {
+        return quotesExpired;
+    }
+
     /** Two-way requests that traded: among {@link #traded()}. */
     public final long twoWayTraded() {
         return twoWayTraded;
@@ -540,7 +549,7 @@ public class RfqRequesterAgent extends TradingAgent {
      */
     public final @Nullable DealerRecord record(final String partyId) {
         final int d = byParty.getValue(partyId);
-        return d == MISSING ? null : new DealerRecord(dealerNamed[d], dealerInvitations[d], dealerCredit[d]);
+        return d == MISSING ? null : choice.record(d);
     }
 
     /** Whether a request of its own is open in the instrument. */
@@ -855,10 +864,14 @@ public class RfqRequesterAgent extends TradingAgent {
                 return;
             }
         }
-        final IntArrayList dealers = chooseDealers(p.dealersMin(), p.dealersMax());
+        final IntArrayList dealers = choice.choose(rng, p.dealersMin(), p.dealersMax());
         // Two-way (T-0124, F-005 R-21): a draw only when it asks any, so that a scenario without draws as before.
         final boolean both = twoWay.share() > 0.0 && rng.nextDouble() < twoWayChance[instrument];
-        final QuoteReqId id = requestQuote(instrument, both ? null : want, p.orderSize(), partyIds(dealers));
+        // With a window (T-0129, F-005 R-24) it chooses at the window's end, in place of quoteWait.
+        final long window = p.responseWindowNanos();
+        final long wait = window > 0L ? window : timing.quoteWaitNanos();
+        final QuoteReqId id = requestQuote(instrument, both ? null : want, p.orderSize(), choice.partyIds(dealers),
+                window);
         if (id == null) {
             return;
         }
@@ -866,13 +879,16 @@ public class RfqRequesterAgent extends TradingAgent {
         if (both) {
             twoWaySent++;
         }
+        if (window > 0L) {
+            windowsAsked++;
+        }
         dealersNamed += dealers.size();
-        countNamed(dealers);
-        open(instrument, id, want, p.orderSize(), now, timing.quoteWaitNanos(), false);
+        choice.countNamed(dealers);
+        open(instrument, id, want, p.orderSize(), now, wait, false);
         // Its side is its own still: it chooses, and accepts, on it.
         askedTwoWay[instrument] = both;
         namedDealers.get(instrument).addAll(dealers);
-        kernel().scheduleWakeup(timing.quoteWaitNanos(), CHOOSE_TAG);
+        kernel().scheduleWakeup(wait, CHOOSE_TAG);
     }
 
     /**
@@ -907,7 +923,7 @@ public class RfqRequesterAgent extends TradingAgent {
                     continue;
                 }
             }
-            lines.add(new RfqRequest(instrument(instrument), want, quantity));
+            lines.add(new RfqRequest(instrument(instrument), want, quantity, List.of(), lists.windowNanos()));
             picked.addInt(instrument);
             sides.add(want);
         }
@@ -922,8 +938,8 @@ public class RfqRequesterAgent extends TradingAgent {
             dealersMin = Math.min(dealersMin, parameters[picked.getInt(k)].dealersMin());
             dealersMax = Math.min(dealersMax, parameters[picked.getInt(k)].dealersMax());
         }
-        final IntArrayList dealers = chooseDealers(dealersMin, dealersMax);
-        final List<RfqRequest> sent = dealers.isEmpty() ? lines : withDealers(lines, partyIds(dealers));
+        final IntArrayList dealers = choice.choose(rng, dealersMin, dealersMax);
+        final List<RfqRequest> sent = dealers.isEmpty() ? lines : withDealers(lines, choice.partyIds(dealers));
         final QuoteReqId id = requestQuoteList(sent);
         if (id == null) {
             return true;
@@ -932,91 +948,21 @@ public class RfqRequesterAgent extends TradingAgent {
         listDealersNamed += dealers.size();
         for (int k = 0; k < picked.size(); k++) {
             listLinesSent++;
-            countNamed(dealers);
-            open(picked.getInt(k), id, sides.get(k), lines.get(k).quantity(), now, lists.quoteWaitNanos(), true);
+            if (lists.windowNanos() > 0L) {
+                windowsAsked++;
+            }
+            choice.countNamed(dealers);
+            open(picked.getInt(k), id, sides.get(k), lines.get(k).quantity(), now, lists.chooseAfterNanos(), true);
             namedDealers.get(picked.getInt(k)).addAll(dealers);
         }
-        kernel().scheduleWakeup(lists.quoteWaitNanos(), CHOOSE_TAG);
+        kernel().scheduleWakeup(lists.chooseAfterNanos(), CHOOSE_TAG);
         return true;
-    }
-
-    /**
-     * The dealers to ask (T-0122, F-005 R-20): from {@code min} to {@code
-     * max} of the panel, at most all of it, drawn without repeats with
-     * chance proportional to relationship times record to {@code
-     * recordWeight}. Without a panel, none, and no draw.
-     */
-    private IntArrayList chooseDealers(final int min, final int max) {
-        final IntArrayList chosen = new IntArrayList();
-        final int n = relationship.length;
-        if (n == 0) {
-            return chosen;
-        }
-        final int k = Math.min(n, min + rng.nextInt(max - min + 1));
-        final boolean[] taken = new boolean[n];
-        for (int d = 0; d < n; d++) {
-            final double score = (dealerCredit[d] + 1.0) / (dealerInvitations[d] + 2.0);
-            weights[d] = relationship[d] * Math.pow(score, panel.recordWeight());
-        }
-        for (int j = 0; j < k; j++) {
-            // The total over those not yet taken, afresh each draw, so that rounding cannot drift.
-            double total = 0.0;
-            int left = 0;
-            for (int d = 0; d < n; d++) {
-                if (!taken[d]) {
-                    total += weights[d];
-                    left++;
-                }
-            }
-            final double u = rng.nextDouble();
-            int pick = -1;
-            if (total > 0.0) {
-                final double at = u * total;
-                double sum = 0.0;
-                for (int d = 0; d < n; d++) {
-                    if (!taken[d] && weights[d] > 0.0) {
-                        pick = d;
-                        sum += weights[d];
-                        if (at < sum) {
-                            break;
-                        }
-                    }
-                }
-            }
-            if (pick < 0) {
-                // No weight left (it cannot underflow within the parameters' bounds): evenly among the rest.
-                int nth = Math.min(left - 1, (int) (u * left));
-                for (int d = 0; d < n; d++) {
-                    if (!taken[d] && nth-- == 0) {
-                        pick = d;
-                        break;
-                    }
-                }
-            }
-            chosen.addInt(pick);
-            taken[pick] = true;
-        }
-        return chosen;
-    }
-
-    private void countNamed(final IntArrayList dealers) {
-        for (int k = 0; k < dealers.size(); k++) {
-            dealerNamed[dealers.getInt(k)]++;
-        }
-    }
-
-    private List<String> partyIds(final IntArrayList dealers) {
-        final List<String> ids = new ArrayList<>(dealers.size());
-        for (int k = 0; k < dealers.size(); k++) {
-            ids.add(panel.partyIds().get(dealers.getInt(k)));
-        }
-        return ids;
     }
 
     private static List<RfqRequest> withDealers(final List<RfqRequest> lines, final List<String> dealers) {
         final List<RfqRequest> out = new ArrayList<>(lines.size());
         for (final RfqRequest line : lines) {
-            out.add(new RfqRequest(line.instrument(), line.side(), line.quantity(), dealers));
+            out.add(new RfqRequest(line.instrument(), line.side(), line.quantity(), dealers, line.windowNanos()));
         }
         return out;
     }
@@ -1049,11 +995,12 @@ public class RfqRequesterAgent extends TradingAgent {
                     own = q.price;
                 }
             }
-            dealerInvitations[d]++;
+            double credit = 0.0;
             if (own != NONE) {
                 final double gap = buying ? own - best : best - own;
-                dealerCredit[d] += 1.0 - Math.min(1.0, gap / scale);
+                credit = 1.0 - Math.min(1.0, gap / scale);
             }
+            choice.invited(d, credit);
         }
     }
 
@@ -1180,6 +1127,7 @@ public class RfqRequesterAgent extends TradingAgent {
             // About a quote it was shown: one revised, withdrawn or expired is no longer live.
             if (s.status() == QuoteStatusEvent.Status.REMOVED_FROM_MARKET
                     || s.status() == QuoteStatusEvent.Status.EXPIRED) {
+                countExpired(byItsQuote, quote, s.status());
                 markNotLive(byItsQuote, quote);
             }
             return;
@@ -1247,6 +1195,7 @@ public class RfqRequesterAgent extends TradingAgent {
             case REMOVED_FROM_MARKET, EXPIRED -> {
                 if (quote != null && quote.equals(countered[i])) {
                     // A re-quote comes as this, then the new quote; a withdrawal as this alone.
+                    countExpired(i, quote, s.status());
                     markNotLive(i, quote);
                     if (counterGoneAt[i] == NONE) {
                         counterGoneAt[i] = kernel().currentTime();
@@ -1433,6 +1382,19 @@ public class RfqRequesterAgent extends TradingAgent {
         }
         final List<Shown> quotes = shown.get(i);
         return quotes.isEmpty() ? null : quotes.get(quotes.size() - 1).quote;
+    }
+
+    /** A quote shown it held live that the market says expired, its life past (T-0129, F-005 R-24), counted once. */
+    private void countExpired(final int i, final QuoteId quote, final QuoteStatusEvent.Status status) {
+        if (status != QuoteStatusEvent.Status.EXPIRED) {
+            return;
+        }
+        for (final Shown s : shown.get(i)) {
+            if (s.quote.equals(quote) && s.live) {
+                quotesExpired++;
+                return;
+            }
+        }
     }
 
     private void markNotLive(final int i, final QuoteId quote) {
@@ -1814,7 +1776,15 @@ public class RfqRequesterAgent extends TradingAgent {
      */
     public record Parameters(ValueModel value, long orderSize, long maxPosition, double maxCostTicks,
                              long listOrderSize, int dealersMin, int dealersMax, double bidOfferBps,
-                             double counterMarginTicks) {
+                             double counterMarginTicks, long responseWindowNanos) {
+
+        /** Settings without a response window (T-0121's fields). */
+        public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
+                          final double maxCostTicksArg, final long listOrderSizeArg, final int dealersMinArg,
+                          final int dealersMaxArg, final double bidOfferBpsArg, final double counterMarginTicksArg) {
+            this(valueArg, orderSizeArg, maxPositionArg, maxCostTicksArg, listOrderSizeArg, dealersMinArg,
+                    dealersMaxArg, bidOfferBpsArg, counterMarginTicksArg, 0L);
+        }
 
         /** Settings without counters' margin (T-0124's fields). */
         public Parameters(final ValueModel valueArg, final long orderSizeArg, final long maxPositionArg,
@@ -1853,6 +1823,10 @@ public class RfqRequesterAgent extends TradingAgent {
             if (!(counterMarginTicks >= 0.0) || Double.isInfinite(counterMarginTicks)) {
                 throw new IllegalArgumentException("counterMarginTicks must be zero or positive, was: "
                         + counterMarginTicks);
+            }
+            if (responseWindowNanos < 0L) {
+                throw new IllegalArgumentException("responseWindowNanos must not be negative, was: "
+                        + responseWindowNanos);
             }
         }
 
@@ -1968,12 +1942,20 @@ public class RfqRequesterAgent extends TradingAgent {
      * @param share          chance an arrival sends a list, 0 to 1; 0 sends none
      * @param linesMin       fewest lines a list is drawn with, at least 2
      * @param linesMax       most lines, at least {@code linesMin}
-     * @param quoteWaitNanos how long after a list it chooses on each line
+     * @param quoteWaitNanos how long after a list it chooses on each line, without a window
+     * @param windowNanos    the window it gives dealers on every line (T-0129, F-005 R-24), sent as {@code
+     *                       ExpireTime}, at whose end it chooses in place of {@code quoteWaitNanos}; 0 for none
      */
-    public record Lists(double share, int linesMin, int linesMax, long quoteWaitNanos) {
+    public record Lists(double share, int linesMin, int linesMax, long quoteWaitNanos, long windowNanos) {
 
         /** No lists. */
         public static final Lists NONE = new Lists(0.0, 2, 2, 1L);
+
+        /** Lists without a window (T-0119's fields). */
+        public Lists(final double shareArg, final int linesMinArg, final int linesMaxArg,
+                     final long quoteWaitNanosArg) {
+            this(shareArg, linesMinArg, linesMaxArg, quoteWaitNanosArg, 0L);
+        }
 
         public Lists {
             if (!(share >= 0.0 && share <= 1.0)) {
@@ -1985,6 +1967,14 @@ public class RfqRequesterAgent extends TradingAgent {
             if (quoteWaitNanos <= 0L) {
                 throw new IllegalArgumentException("quoteWait must be positive");
             }
+            if (windowNanos < 0L) {
+                throw new IllegalArgumentException("windowNanos must not be negative, was: " + windowNanos);
+            }
+        }
+
+        /** How long after a list it chooses on each line: at its window's end, or after {@code quoteWaitNanos}. */
+        public long chooseAfterNanos() {
+            return windowNanos > 0L ? windowNanos : quoteWaitNanos;
         }
     }
 }

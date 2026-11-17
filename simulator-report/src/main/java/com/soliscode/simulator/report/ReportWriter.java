@@ -74,7 +74,8 @@ public final class ReportWriter {
             + "two_way_refused,two_way_quoted,two_way_traded,two_way_hit_ratio,two_way_quotes_shown,"
             + "two_way_dealer_quoted,two_way_width_bps,two_way_traded_to_value_bps,one_way_spread_bps,"
             + "counters_sent,counters_accepted,counters_requoted,counters_declined,counters_unanswered,"
-            + "countered_share,counter_improvement_bps,requote_improvement_bps,covered_trades,cover_distance_bps";
+            + "countered_share,counter_improvement_bps,requote_improvement_bps,covered_trades,cover_distance_bps,"
+            + "timed_requests,window_s,ended_unquoted,ended_quotes_expired,timed_quotes,quotes_expired";
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double PERCENT = 100.0;
     private static final String COLUMNS = "symbol,observed,trades,volume,last_price,price_target,"
@@ -252,6 +253,13 @@ public final class ReportWriter {
                 number(counters.improvementBps(), 3), number(counters.requoteImprovementBps(), 3)));
         final RfqLine.Covers covers = line.covers();
         cells.addAll(List.of(Long.toString(covers.trades()), number(covers.distanceBps(), 3)));
+        // Timers (T-0129): empty where nothing was timed.
+        final RfqLine.Timers timers = line.timers();
+        cells.addAll(timers.any()
+                ? List.of(Long.toString(timers.requests()), number(timers.windowSeconds(), 3),
+                        Long.toString(timers.endedUnquoted()), Long.toString(timers.endedQuotesExpired()),
+                        Long.toString(timers.quotes()), Long.toString(timers.quotesExpired()))
+                : List.of("", "", "", "", "", ""));
         return String.join(",", cells);
     }
 
@@ -298,7 +306,22 @@ public final class ReportWriter {
         final List<Double> requoteImprovements = new ArrayList<>();
         long coveredTrades = 0L;
         final List<Double> coverDistances = new ArrayList<>();
+        long timedRequests = 0L;
+        double windowSeconds = 0.0;
+        long endedUnquoted = 0L;
+        long endedQuotesExpired = 0L;
+        long timedQuotes = 0L;
+        long quotesExpired = 0L;
         for (final RfqLine line : report.rfqRun()) {
+            final RfqLine.Timers timers = line.timers();
+            timedRequests += timers.requests();
+            if (timers.requests() > 0L) {
+                windowSeconds += timers.windowSeconds() * timers.requests();
+            }
+            endedUnquoted += timers.endedUnquoted();
+            endedQuotesExpired += timers.endedQuotesExpired();
+            timedQuotes += timers.quotes();
+            quotesExpired += timers.quotesExpired();
             coveredTrades += line.covers().trades();
             add(coverDistances, line.covers().distanceBps());
             final RfqLine.Counters counters = line.counters();
@@ -394,6 +417,16 @@ public final class ReportWriter {
         lines.add(String.format(Locale.ROOT, "  covers: %d trade(s) with a cover; dealers told %d cover(s) and %d "
                 + "traded away.", coveredTrades, dealersCovered, dealersTradedAway));
         lines.add("  cover distance by instrument, bp: " + quantiles(coverDistances));
+        // Timers (T-0129): the windows asked and what ended by them, and the quotes' lives.
+        final long requestsAndLines = sent + linesSent;
+        if (timedRequests > 0L || timedQuotes > 0L) {
+            lines.add(String.format(Locale.ROOT, "  timers: %d of %d request(s) and line(s) with a window (%s), %s s "
+                    + "on average; %s ended with no quote, %s after their quotes expired; %d of %d timed quote(s) "
+                    + "expired (%s).", timedRequests, requestsAndLines, percent(timedRequests, requestsAndLines),
+                    timedRequests == 0L ? "none" : String.format(Locale.ROOT, "%.2f", windowSeconds / timedRequests),
+                    percent(endedUnquoted, timedRequests), percent(endedQuotesExpired, timedRequests), quotesExpired,
+                    timedQuotes, percent(quotesExpired, timedQuotes)));
+        }
         lines.add("  dealer spread to value, bp, run:  " + quantiles(dealerSpreads));
         lines.add("  the same, last interval quoted:   " + quantiles(lastSpreads));
         lines.add(String.format(Locale.ROOT, "  dealers named: %s a request, %s a list; invitations by dealer %s.",
@@ -501,6 +534,11 @@ public final class ReportWriter {
 
     private static String seconds(final long nanos) {
         return String.format(Locale.ROOT, "%.3f", nanos / NANOS_PER_SECOND);
+    }
+
+    /** {@code part} of {@code whole} as a percentage to two places; "none" of none. */
+    private static String percent(final long part, final long whole) {
+        return whole == 0L ? "none" : String.format(Locale.ROOT, "%.2f%%", PERCENT * part / whole);
     }
 
     private static String number(final @Nullable Double value, final int decimals) {

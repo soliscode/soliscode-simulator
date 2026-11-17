@@ -25,6 +25,8 @@ import org.jspecify.annotations.Nullable;
  * @param expireTime  when quoting closes, on the market's clock; null if not sent
  * @param list        the list the line is on: the {@code QuoteReqID} of a message of two entries or more; null
  *                    for an invitation of one entry ({@code RFQReqID}, 644, is not read: F-003 R-26)
+ * @param windowNanos the time left until {@code expireTime}, read on the market's clock as the message
+ *                    arrived, at least 0; {@link RfqEvent#NO_WINDOW} without one (T-0129, F-003 R-31)
  */
 public record QuoteRequestEvent(
         long deliveredAt,
@@ -34,7 +36,8 @@ public record QuoteRequestEvent(
         long quantity,
         boolean tradeable,
         @Nullable Instant expireTime,
-        @Nullable String list
+        @Nullable String list,
+        long windowNanos
 ) implements RfqEvent {
 
     public QuoteRequestEvent {
@@ -43,6 +46,17 @@ public record QuoteRequestEvent(
         if (quantity < 0) {
             throw new IllegalArgumentException("quantity must not be negative, was: " + quantity);
         }
+        if (windowNanos < 0L && windowNanos != NO_WINDOW) {
+            throw new IllegalArgumentException("windowNanos must not be negative, was: " + windowNanos);
+        }
+    }
+
+    /** An invitation with no window read (T-0119's fields). */
+    public QuoteRequestEvent(final long deliveredAtArg, final QuoteReqId requestArg, final String instrumentArg,
+                             final @Nullable Side sideArg, final long quantityArg, final boolean tradeableArg,
+                             final @Nullable Instant expireTimeArg, final @Nullable String listArg) {
+        this(deliveredAtArg, requestArg, instrumentArg, sideArg, quantityArg, tradeableArg, expireTimeArg, listArg,
+                NO_WINDOW);
     }
 
     /** An invitation that is no list's line (T-0087's fields). */

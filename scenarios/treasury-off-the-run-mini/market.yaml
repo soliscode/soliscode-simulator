@@ -275,8 +275,9 @@ market:
     # RFQ lists (release 0.1.30, T-0355; the simulator's T-0119): each dealer is shown a list whole, in one
     # request, as the dealer-to-client platforms show it; at most 37 lines, the most a 16 KB session buffer
     # holds for such an invitation (352 bytes a line, and 26 more for the client named under FULL_DISCLOSURE,
-    # less 2 KB; 40 before T-0122), where the clients send at most 15; quoting
-    # closes 30 s after a list, against 5 s for a single request (quote-window); an invalid line is refused
+    # less 2 KB; 40 before T-0122), where the clients send at most 15; quoting closes 30 s after a list without
+    # ExpireTime, against 5 s for a single request (quote-window), where the clients give 30 s on every line
+    # themselves (T-0129); an invalid line is refused
     # alone. per-line-list-id is read only when lines are invited one by one; the release's default.
     list:
       invitation: "WHOLE_LIST"
@@ -302,8 +303,9 @@ market:
     no-dealer-list: "EVERYONE"
     # A quote is for the size asked.
     quantity-matching: "EXACT"
-    # Whether a dealer's ValidUntilTime may fall after quoting closes (release 0.1.32, T-0361): PAST_CLOSE,
-    # the release's default; the dealers send none.
+    # Whether a dealer's ValidUntilTime may fall after quoting closes (T-0361): PAST_CLOSE, the release's default.
+    # The dealers' quotes are good 3 s after the clients' windows end, and the clients choose at the end, so the
+    # timers need it (the simulator's T-0129).
     quote-life: "PAST_CLOSE"
     # Each quote is shown to the client as it comes, and can be accepted at once.
     quote-presentation: "LIVE"
@@ -317,13 +319,14 @@ market:
       # What a request without QuoteType (537) asks for (release 0.1.28, T-0342): firm quotes, the
       # release's default, as the dealers quote.
       request-default: "TRADEABLE"
-    # Quoting closes 5 s after a request; the clients choose at 3 s, or 200 ms after a later first quote.
+    # The clients' ExpireTime sets when quoting closes, 3.8 to 11.4 s after a request and 30 s after a list
+    # (T-0129); timer-seconds and list.quote-window-seconds apply only to a request without one.
     quote-window:
       default-type: "TIMER"
       max-timer-seconds: 120
       min-dealers: 2
-      # The shortest window a request's ExpireTime may give (release 0.1.32, T-0361): 0, none, the
-      # release's default; the clients send no ExpireTime.
+      # The shortest window a request's ExpireTime may give (T-0361): 0, none, the release's default; the longest,
+      # 120 s, is above every window the clients ask.
       min-timer-seconds: 0
       timer-seconds: 5
     # What a restart does with an RFQ that was open (release 0.1.28, T-0306): END, the release's

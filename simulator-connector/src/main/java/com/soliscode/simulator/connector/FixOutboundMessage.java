@@ -152,7 +152,15 @@ public sealed interface FixOutboundMessage
      * QuoteRespID}) and is written as {@code QuoteType} 3 (T-0121).
      */
     record Quote(QuoteReqId request, QuoteId quote, String instrument, long bidPriceTicks, long offerPriceTicks,
-                 long quantity, @Nullable String counter) implements FixOutboundMessage {
+                 long quantity, @Nullable String counter, long lifeNanos) implements FixOutboundMessage {
+
+        /** A quote with no life of its own: no {@code ValidUntilTime} (as before T-0129). */
+        Quote(final QuoteReqId requestArg, final QuoteId quoteArg, final String instrumentArg,
+              final long bidPriceTicksArg, final long offerPriceTicksArg, final long quantityArg,
+              final @Nullable String counterArg) {
+            this(requestArg, quoteArg, instrumentArg, bidPriceTicksArg, offerPriceTicksArg, quantityArg, counterArg,
+                    0L);
+        }
 
         /** A quote that answers no counter. */
         Quote(final QuoteReqId requestArg, final QuoteId quoteArg, final String instrumentArg,

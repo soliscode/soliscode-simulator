@@ -12,6 +12,7 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.PrivateSignal;
 import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteRequestEvent;
+import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.StartContext;
@@ -422,6 +423,36 @@ final class ScenarioAgentsTest {
         assertThat(dealer.priceFor(0, Side.BUY, 1000L)).isEqualTo(25_602L);
     }
 
+    /** T-0129, F-007 AC-22: a window and a short timeout build a requester that sends the window and chooses at it. */
+    @Test
+    void aRequesterWithAWindowAndATimeoutShorterThanQuoteWaitsDefaultIsBuiltAndChoosesAtTheWindow() {
+        final Scenario scenario = ScenarioLoader.parse("rfq", """
+                schema_version: 1
+                scenario: { id: rfq }
+                instruments:
+                  - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+                populations:
+                  clients:
+                    kind: RfqRequesterAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3,
+                                  response_window: 800ms, request_timeout: 2s, status_wait: 1s }
+                    private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+                """);
+
+        final RfqRequesterAgent client = (RfqRequesterAgent) build(scenario).get(0).agent();
+        final FakeKernel kernel = new FakeKernel();
+        AgentDriver.wireKernel(client, kernel);
+        client.onPrivateSignal(new PrivateSignal(0L, PrivateSignal.FUNDAMENTAL_OBSERVATION, "UST10Y", 25_600.0));
+        client.onWakeup(new WakeupContext(kernel, 0L, RfqRequesterAgent.ARRIVAL_TAG));
+
+        final List<FakeConnector.RfqSent> requests = connectors.get(0).rfq("R");
+        assertThat(requests).hasSize(1);
+        assertThat(((RfqRequest) requests.get(0).payload()).windowNanos()).isEqualTo(800_000_000L);
+        assertThat(kernel.wakeupDelays().get(kernel.wakeupTags().indexOf(RfqRequesterAgent.CHOOSE_TAG)))
+                .isEqualTo(800_000_000L);
+    }
     /** T-0123, F-007 AC-21: a dealer population's cover and price weights reach its agents, each as given. */
     @Test
     void shouldGiveTheDealersTheirCoverAndPriceWeights() {

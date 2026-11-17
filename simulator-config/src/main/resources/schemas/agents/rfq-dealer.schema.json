@@ -74,6 +74,14 @@
       "minimum": 0,
       "maximum": 1
     },
+    "quote_life": {
+      "type": "string",
+      "minLength": 1
+    },
+    "list_quote_life": {
+      "type": "string",
+      "minLength": 1
+    },
     "spread_multiplier_min": {
       "type": "number",
       "exclusiveMinimum": 0
