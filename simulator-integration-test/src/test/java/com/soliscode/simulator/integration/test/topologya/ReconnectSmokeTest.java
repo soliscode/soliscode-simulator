@@ -175,8 +175,12 @@ final class ReconnectSmokeTest {
                 .atMost(RESTORE_BUDGET_MS, TimeUnit.MILLISECONDS)
                 .pollInterval(10, TimeUnit.MILLISECONDS)
                 .until(() -> connector.state() == MarketConnectorState.READY);
+        // READY can be told before the agent has handled the snapshot that confirmed it.
+        Awaitility.await("market data received after the reconnect")
+                .atMost(15, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> subscriber.receivedMarketData() > eventsBeforeDrop);
         final long eventsBeforeQuote = subscriber.receivedMarketData();
-        assertThat(eventsBeforeQuote).as("market data received after the reconnect").isGreaterThan(eventsBeforeDrop);
 
         // Change the book. Only a live subscription on the new session can
         // tell agent 1, and the agent has not subscribed again.

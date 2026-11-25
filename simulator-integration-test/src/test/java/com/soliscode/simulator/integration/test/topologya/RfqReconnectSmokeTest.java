@@ -180,6 +180,8 @@ final class RfqReconnectSmokeTest {
         assertThat(aboutQuote.status()).as("%s", aboutQuote).isEqualTo(QuoteStatusEvent.Status.REMOVED_FROM_MARKET);
         assertThat(aboutInvitation.request()).as("%s", aboutInvitation).isEqualTo(live.request());
         assertThat(aboutInvitation.status()).isEqualTo(QuoteStatusEvent.Status.ACCEPTED);
+        // Seen records the answers as they are enqueued, which can be before the dealer has counted its request.
+        await("the tight dealer counts its status request").until(() -> run.tight.statusRequests() > asked);
         assertThat(run.tight.statusRequests()).as("one status request, for its one instrument")
                 .isEqualTo(asked + 1);
         // ...and quotes again, counted as a revision, its old quote lost and the invitation recovered.
