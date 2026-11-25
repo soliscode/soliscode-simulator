@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.awaitility.Awaitility;
@@ -108,7 +110,55 @@ final class UpCommandTest {
         assertThat(report.get(1)).startsWith("0.000,5.000,AAA,true,");
         assertThat(report.get(2)).startsWith("0.000,5.000,ON,true,");
         assertThat(Long.parseLong(report.get(1).split(",")[4])).as("AAA trades").isPositive();
-        assertThat(run.resolve("report.txt")).content().contains("Unobserved (nobody subscribed): none");
+        assertThat(run.resolve("report.txt")).content().contains("Unobserved (nobody subscribed): none")
+                .contains("Protocols: 3 agent(s) order entry fix-4.4, market data fix-4.4");
+        // F-009 AC-18 (T-0136): each agent's protocols and the books given to it.
+        final List<String> agents = Files.readAllLines(run.resolve("report-agents.csv"));
+        assertThat(agents).hasSize(AGENTS + 1);
+        assertThat(agents.get(1)).startsWith("SIM_AGENT1,makers,0,MarketMakerAgent,fix-4.4,fix-4.4,");
+    }
+
+    /**
+     * F-010 AC-28, F-009 AC-18 (T-0136): a bundle whose noise traders'
+     * market data is FIX 5.0 SP2 over FIXT.1.1. The launched market is told
+     * so in md-fix.dialects, refuses a BeginString other than its
+     * binding's, and the noise traders are given books, which only their
+     * FIXT.1.1 sessions carry.
+     */
+    @Test
+    void runsABundleWhoseNoiseTradersMarketDataIsFix50Sp2() throws IOException {
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT, """
+                  protocols:
+                    populations:
+                      - { population: noise, market_data: { protocol: fix-5.0sp2 } }
+                """, "", "30s");
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).as(text(err)).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains(" oe=fix-4.4 md=fix-5.0sp2 ");
+        // The noise traders trade, on the FIXT.1.1 sessions' market data and the FIX 4.4 order entry beside them.
+        final List<String> noise = text(out).lines().filter(line -> line.contains(" noise[")).toList();
+        assertThat(noise).hasSize(2).allSatisfy(line -> {
+            assertThat(line).contains(" oe=fix-4.4 md=fix-5.0sp2 ");
+            final Matcher traded = Pattern.compile("traded=(\\d+)").matcher(line);
+            assertThat(traded.find()).as(line).isTrue();
+            assertThat(Long.parseLong(traded.group(1))).as("traded by %s", line).isPositive();
+        });
+        final Path run = runDirectory();
+        assertThat(run.resolve(MarketProcess.CONFIGURATION)).content()
+                .contains("'[SIM_AGENT1.MD]': \"fix.4.4.standard\"")
+                .contains("'[SIM_AGENT2.MD]': \"fix.5.0sp2.standard\"")
+                .contains("'[SIM_AGENT3.MD]': \"fix.5.0sp2.standard\"");
+        final List<String> agents = Files.readAllLines(run.resolve("report-agents.csv"));
+        assertThat(agents).hasSize(AGENTS + 1);
+        for (final String row : agents.subList(2, AGENTS + 1)) {
+            assertThat(row).contains(",noise,").contains(",fix-4.4,fix-5.0sp2,");
+            assertThat(Long.parseLong(row.substring(row.lastIndexOf(',') + 1)))
+                    .as("books given to %s over FIXT.1.1", row).isPositive();
+        }
+        assertThat(run.resolve("report.txt")).content().contains("Protocols: 2 agent(s) order entry fix-4.4, "
+                + "market data fix-5.0sp2; 1 agent(s) order entry fix-4.4, market data fix-4.4");
     }
 
     /**

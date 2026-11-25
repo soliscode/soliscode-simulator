@@ -1,5 +1,5 @@
 # Settings for the market Treasury OTR runs on, in the market's own keys: every setting the release the
-# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.33),
+# deployment launches reads, as that release lists them (market-settings.json in its jar, release 0.1.35),
 # set here or named under left-out: with the reason, so that a release that changes a default does not
 # change this market (T-0079, F-010 R-06a). validate and up check that nothing is missing. The simulator
 # writes the rest itself: the instruments, firms, and sessions, from the scenario and the deployment; each
@@ -12,6 +12,11 @@
 # week (sessions from 18:30 New York time the evening before to 17:30, no auctions, the end of day at the
 # close), settlement a day after, and each security's reference data; those say why.
 market:
+  order-entry:
+    # Binary order entry (FIXP 1.1 with SBE), from release 0.1.34: off, as the simulator's order entry is
+    # FIX 4.4 and no session is configured for FIXP (T-0136).
+    fixp:
+      enabled: false
   admin:
     broadcast:
       mode: "DISABLED"
@@ -168,7 +173,6 @@ market:
       per-plugin-pool-capacity: 16
       queue-capacity: 256
     default-dialect: "fix.4.4.standard"
-    dialects: {}
     enabled: true
     frame-queue:
       capacity: 1024
@@ -444,6 +448,7 @@ left-out:
   market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."
   market.metrics.export.types: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.migration.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
+  market.order-entry.fixp.*: "Read only when binary order entry is on (market.order-entry.fixp.enabled); it is off."
   market.persistence.command-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
   market.persistence.event-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
   market.persistence.session-path: "Unset, the order-entry sessions are kept in the working files and every session starts afresh when the market starts, as a run wants."

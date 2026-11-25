@@ -108,6 +108,7 @@ public final class BundleRun {
         this.runDirectory = RunDirectories.create(runsDirectory, scenarioId, clock);
         this.options = optionsArg.withSessionNames(scenario -> bundle.sessionNames())
                 .withParties(scenario -> bundle.deployment().partyIds(scenario))
+                .withProtocols(scenario -> bundle.agentProtocols())
                 .withReport(reportSettings(optionsArg.report(), runDirectory, bundle))
                 .withUnreachableLimitNanos(bundle.deployment().unreachableLimitNanos());
         final String runId = runDirectory.getFileName().toString();
@@ -246,8 +247,8 @@ public final class BundleRun {
         final Instant anchor = clock.instant();
         try {
             configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
-                    deployment.market().compId(), marketYaml, ports, MarketProcess.readinessFile(runDirectory),
-                    MarketProcess.workDirectory(runDirectory), anchor);
+                    bundle.agentProtocols(), deployment.market().compId(), marketYaml, ports,
+                    MarketProcess.readinessFile(runDirectory), MarketProcess.workDirectory(runDirectory), anchor);
             venueClock = MarketConfiguration.venueClock(marketYaml, anchor, bundle.scenario().timeRate());
         } catch (final IllegalArgumentException e) {
             throw new MarketProcessException(e.getMessage(), List.of());

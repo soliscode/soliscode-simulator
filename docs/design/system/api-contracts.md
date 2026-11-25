@@ -6,7 +6,7 @@ This document states what the code does today. Things an ADR designs that are no
 
 | Boundary | Other side | Contract | Section |
 |----------|------------|----------|---------|
-| Wire | The market under test | FIX 4.4 over TCP | [2](#2-fix-44-wire-contract) |
+| Wire | The market under test | FIX 4.4 over TCP; FIX 5.0 SP2 market data over FIXT.1.1 for a population whose deployment says so | [2](#2-fix-44-wire-contract), [2.13](#213-fix-50-sp2-market-data-over-fixt11) |
 | Code | An agent kind | Java, package `com.soliscode.simulator.agent.api` | [3](#3-agent-facing-java-api) |
 | Files | A scenario author, an operator | `scenario.yaml`, `deployment.yaml` | [4](#4-scenarioyaml), [5](#5-deploymentyaml) |
 | Shell | An operator | `validate` and `run` commands | [6](#6-command-line) |
@@ -29,6 +29,8 @@ The simulator is a FIX **initiator**. The market is the acceptor. Messages are e
 
 Sources: [ADR-003](decisions/003-market-connectivity.md), [F-003](../features/003-market-connector/requirements.md).
 
+Every session speaks FIX 4.4 unless the deployment gives its population another protocol ([5.1](#51-keys), `protocols`); the one other today is FIX 5.0 SP2 market data over FIXT.1.1, in [2.13](#213-fix-50-sp2-market-data-over-fixt11) (Built, T-0136).
+
 ### 2.1 Sessions
 
 | Property | Value |
@@ -39,7 +41,7 @@ Sources: [ADR-003](decisions/003-market-connectivity.md), [F-003](../features/00
 | `SenderCompID` (49), split mode | `<agent id>.OE` on the order-entry session, `<agent id>.MD` on the market-data session |
 | `SenderCompID` (49), shared mode | `<agent id>` on the one session |
 | Order-entry session carries | Out: 35=D, F, G, and e by default (`sessions.status_requests`, [5.1](#51-keys)). In: 35=8, 9, f. |
-| Market-data session carries | Out: 35=V, and e when the deployment says `market_data`. In: 35=W, X, Y, f. |
+| Market-data session carries | Out: 35=V, and e when the deployment says `market_data`. In: 35=W, X, Y, f, j. |
 | Logon timeout | 10 s per session |
 
 The agent id is the session name the deployment assigns (see [5.2](#52-session-names)). The market must be configured to accept those CompIDs.
@@ -319,6 +321,19 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 ### 2.12 Messages the simulator does not use
 
 `MarketDataRequest` with `SubscriptionRequestType=2` (unsubscribe) or `0` (snapshot only), `SecurityStatusRequest` with `SubscriptionRequestType=2` (unsubscribe), `OrderStatusRequest`, `OrderMassCancelRequest`, `SecurityListRequest`, `RFQRequest` (35=AH), `QuoteResponse` counters (`QuoteRespType`=2), indicative requests, and every other application message. Two-way requests are sent since T-0124 (F-003 R-28).
+
+### 2.13 FIX 5.0 SP2 market data over FIXT.1.1
+
+**Built** (T-0136, [F-003](../features/003-market-connector/requirements.md) R-32). A market-data session of a population whose deployment gives it `market_data: { protocol: fix-5.0sp2 }`. Codecs are generated from Artio's FIXT.1.1 session dictionary and [`FIX50SP2.xml`](../../../simulator-connector/src/main/resources/fix/FIX50SP2.xml), the standard FIX 5.0 SP2 dictionary cut to the messages below.
+
+| Property | Value |
+|----------|-------|
+| `BeginString` (8) | `FIXT.1.1`, on every message |
+| Logon (35=A) | As 2.1, and `DefaultApplVerID` (1137) `9`, FIX 5.0 SP2 |
+| `ApplVerID` (1128) | Not sent: the Logon's default applies. A message from the market whose `ApplVerID` is not `9`, and every message of a logon whose `DefaultApplVerID` is not `9`, is refused as a decode failure; a Logon without one is invalid and Artio drops the connection ([F-003](../features/003-market-connector/requirements.md) R-32). |
+| Carries | Out: 35=V, and e when the deployment says `market_data` (`sessions.status_requests`). In: 35=W, X, Y, f, j. |
+
+Each message is sent and read with the fields 2.5 to 2.10a give for FIX 4.4, which FIX 5.0 SP2 keeps with the same tags and meanings, and the agent is told the same events. A field FIX 5.0 SP2 adds is read past. Session messages, numbering, the heartbeat and the Logout are as 2.1. Order entry has no FIX 5.0 SP2 form in this build.
 
 ## 3. Agent-facing Java API
 
@@ -908,6 +923,9 @@ Unknown keys are refused. Keys marked * are required.
 | | `launch` | mapping | | How the simulator starts the market itself ([F-010](../features/010-scenario-bundles/requirements.md) R-05). Exactly one of `connect_to` and `launch`. |
 | | `market_data_requests` | `per-instrument` or `combined` | `per-instrument` | See [2.5](#25-marketdatarequest-35v-out). |
 | | `unreachable_limit` | duration | `60s` | How long a run goes on, of wall-clock time, with no agent holding its sessions with the market, before it fails ([6.3](#63-what-run-does) step 6, F-008 R-14). |
+| `deployment.protocols` | `order_entry` | `{ protocol, <settings> }` | `{ protocol: fix-4.4 }` | Every population's order-entry protocol, unless it says otherwise (Built, T-0136, F-009 R-11). Order entry: `fix-4.4`, which takes no settings. |
+| | `market_data` | `{ protocol, requests }` | `{ protocol: fix-4.4 }` | Every population's market-data protocol: `fix-4.4` (2.1 to 2.10a) or `fix-5.0sp2` ([2.13](#213-fix-50-sp2-market-data-over-fixt11)). `requests`, `per-instrument` or `combined`, is as `market.market_data_requests`, for these agents; without it, that key's value. |
+| | `populations` | list of `{ population, order_entry, market_data }` | empty | A population's own protocols, for either role or both; a role given replaces the default for it whole. A population the scenario lacks, or listed twice, is refused; in shared mode a population's two protocols must be the same. |
 | `deployment.market.connect_to` | `host` * | text | | |
 | | `port_a` * | integer 1 to 65535 | | FIX order entry. In shared mode, the one port. |
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
@@ -921,7 +939,7 @@ Unknown keys are refused. Keys marked * are required.
 | | `comp_id` | text | `MARKET` | The CompID the market answers to. |
 | | `ports` | `{ order_entry, market_data }`, integers 1 to 65535, different | chosen by the market | The market's FIX ports. Without them, and always for its drop-copy and HTTP ports, the market is given 0 and chooses a free port, which its readiness file reports (market release 0.1.18). |
 
-A launched market is on this machine (`127.0.0.1`) and needs `sessions.mode: split`. Relative paths are relative to the deployment file's directory. `deployment.controller` and `deployment.processes` are refused, each with a message saying it is not supported in this version.
+A protocol the build lacks for its role, and a setting the protocol does not take, are refused at their place, naming the protocols the build has. A launched market is on this machine (`127.0.0.1`) and needs `sessions.mode: split`. Relative paths are relative to the deployment file's directory. `deployment.controller` and `deployment.processes` are refused, each with a message saying it is not supported in this version.
 
 ### 5.2 Session names
 
@@ -945,7 +963,7 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 ### 5.3 In a bundle
 
-A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, an `each-instrument:` mapping and a `by-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`, and `clock.rate`.
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, an `each-instrument:` mapping and a `by-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, `md-fix.dialects` (T-0136), the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`, and `clock.rate`.
 
 `each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick`, `lowest-price`, `highest-price`, `min-qty`, `max-qty`, `lot-size`, `price-basis`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
 
@@ -980,7 +998,7 @@ The value is the reason, as text, and may not be empty. Refused: a listed settin
 What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
 1. The bundle's `market.yaml`'s `market:` mapping (5.4).
-2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`, which, when the scenario has an `RfqRequesterAgent` or `RfqDealerAgent` population, has (#116) `rfq-role` `DEALER` for an `RfqDealerAgent` and `REQUESTER` for every other agent (#116; without one, no role, the market's `BOTH`); a market-data session `<agent>.MD` per agent; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`, which, when the scenario has an `RfqRequesterAgent` or `RfqDealerAgent` population, has (#116) `rfq-role` `DEALER` for an `RfqDealerAgent` and `REQUESTER` for every other agent (#116; without one, no role, the market's `BOTH`); a market-data session `<agent>.MD` per agent, and in `md-fix.dialects` each bound to the market's dialect for its population's market-data protocol, `fix.4.4.standard` for `fix-4.4` and `fix.5.0sp2.standard` for `fix-5.0sp2` (T-0136); the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 
@@ -1000,6 +1018,15 @@ deployment:
   market:
     connect_to: { host: 127.0.0.1, port_a: 9876, port_b: 9877 }
     market_data_requests: combined
+```
+
+With the `value_traders` population's market data on FIX 5.0 SP2, one request per instrument, and every other population's on FIX 4.4 (T-0136), the deployment adds:
+
+```yaml
+  protocols:
+    populations:
+      - population: value_traders
+        market_data: { protocol: fix-5.0sp2, requests: per-instrument }
 ```
 
 ## 6. Command line
@@ -1102,10 +1129,12 @@ Scenario <id> ran <seconds> s of simulated time in <seconds> s and <reached its 
   It fell behind the wall clock by as much as <seconds> s: it could not keep up, and its agents acted later than the scenario says.
   Agents took <n> instrument(s) to trade continuously because the market had not said their phase within 2.000 s of simulated time; they may have been closed or in a call (phases-assumed= below).
   Sessions dropped on purpose: <population> <made> (skipped <n>), ...
-  <agent id>  <population>[<index>] <kind>  fills=<n> traded=<n> positions={<instrument>=<n>, ...}  [phases-assumed=<n>]  [windows-missed=<n>]  [FAILED]
+  <agent id>  <population>[<index>] <kind>  oe=<protocol> md=<protocol>  fills=<n> traded=<n> positions={<instrument>=<n>, ...}  [phases-assumed=<n>]  [windows-missed=<n>]  [FAILED]
 ```
 
-The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. The `Agents took` line, and `phases-assumed` on an agent's line, appear only when an agent aware of the trading phases (F-005 R-14) took an instrument to trade because the market had not said its phase within the phase wait; the count is of instruments, each counted once per agent (T-0088). `windows-missed` on a dealer's line (Built, T-0129; F-005 R-24) appears only when it declined an invitation because its answer would have come after the invitation's window. `FAILED` marks an agent the kernel took out of service. The `Sessions dropped` line (Built, T-0131; F-008 R-15) appears only when a population has `session_drops_per_hour`, with each such population's drops made and those skipped because its agent was not `READY`.
+The second figure is the wall-clock time the run took. The `fell behind` line appears only when the run fell more than a second behind the wall clock at some point (T-0062). `oe` and `md` are the protocols the agent's order-entry and market-data sessions spoke (T-0136, F-009 R-11), the same in shared mode, where one session carries both. `fills` is the number of fill reports delivered to the agent and `traded` their total quantity. The `Agents took` line, and `phases-assumed` on an agent's line, appear only when an agent aware of the trading phases (F-005 R-14) took an instrument to trade because the market had not said its phase within the phase wait; the count is of instruments, each counted once per agent (T-0088). `windows-missed` on a dealer's line (Built, T-0129; F-005 R-24) appears only when it declined an invitation because its answer would have come after the invitation's window. `FAILED` marks an agent the kernel took out of service. The `Sessions dropped` line (Built, T-0131; F-008 R-15) appears only when a population has `session_drops_per_hour`, with each such population's drops made and those skipped because its agent was not `READY`.
+
+`validate`'s line for a deployment, alone or in a bundle, ends with each population's protocols when the deployment gives any protocol other than `fix-4.4`, or any setting, for any role or population (T-0136): `...; protocols <population> oe=<protocol> md=<protocol>, ...)`, in the scenario's order. A deployment without a `protocols` block, or one that only spells out the defaults, prints as before.
 
 Problems go to standard error. A refused file is reported as:
 
@@ -1157,6 +1186,8 @@ The market is ready when it says so, not when its ports open: it binds its accep
 | `returns` | How many returns that is from |
 
 A figure the period gave nothing to measure, and a target the table does not give, is empty. `report.txt` is a short summary: the period, trades and volume in all, the unobserved and untraded instruments, and, against the table, the spread of the price, spread, and volatility ratios across the instruments.
+
+**Agents' protocols: built** (T-0136, [F-009](../features/009-deployment-configuration/requirements.md) R-11). `report-agents.csv`, rewritten with each report, one row per agent in the scenario's order, a text field holding a comma, a quote or a line break quoted as CSV quotes it: `agent` (its id), `population`, `index`, `kind`, `order_entry` and `market_data`, the protocols its sessions spoke, and `book_updates`, the market-data events given to its mailbox over the run, as the tape in front of the mailbox counts them; one the mailbox then discards when its best-effort lane is full (F-002) is counted. `report.txt` gives, under `Protocols:`, how many agents spoke each pair, most first.
 
 **RFQ: built** (#116, [F-010](../features/010-scenario-bundles/requirements.md) R-08; how it is counted is in the F-010 design, "Treasury Off-the-Run Mini"). A scenario with an `RfqRequesterAgent` or `RfqDealerAgent` population also gets `report-rfq.csv`, rewritten each time, one row per instrument over the whole run, and `report-rfq-intervals.csv`, appended, the same columns for each interval; `report.txt` adds their totals, and the client events the tape could not match ("unmatched: N request record(s), M report(s) or reject(s)"). Outcomes are counted in the period the request is settled in, and `open` as of `to_s`:
 

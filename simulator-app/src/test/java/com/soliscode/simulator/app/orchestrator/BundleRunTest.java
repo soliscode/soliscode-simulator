@@ -18,6 +18,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.ScenarioRunner;
@@ -116,7 +117,7 @@ final class BundleRunTest {
                 deployment:
                   market: { connect_to: { host: 127.0.0.1, port_a: 9876, port_b: 9877 } }
                 """);
-        return BundleLoader.load(bundle);
+        return BundleLoader.load(bundle, BuiltProtocols.CATALOG);
     }
 
     /** A market that refuses every logon. */

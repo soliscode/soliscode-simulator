@@ -49,6 +49,7 @@ import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
 import com.soliscode.simulator.connector.PriceGrid;
 import com.soliscode.simulator.connector.VenueClock;
+import com.soliscode.simulator.connector.WireProtocol;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
 import com.soliscode.simulator.kernel.DefaultScheduler;
@@ -126,6 +127,8 @@ final class TopologyAFixture implements AutoCloseable {
     /** What connectors and observations deliver to: the ledger, or something a test put in front of it. */
     private volatile MailboxSink front;
     private final List<Agent> registered = new ArrayList<>();
+    /** The market-data protocol of each agent the fixture opens a connector for, if not FIX 4.4 (T-0136). */
+    private final Map<String, WireProtocol> marketDataProtocols = new HashMap<>();
 
     private TopologyAFixture(final ConfigurableApplicationContext marketContextArg,
                              final ArtioConnectorBootstrap bootstrapArg,
@@ -434,6 +437,22 @@ final class TopologyAFixture implements AutoCloseable {
     }
 
     /**
+     * Have an agent's market-data session, when the fixture opens its
+     * connector, speak another protocol (T-0136, F-003 R-32). The market
+     * must be told to take it so, with {@code
+     * --market.md-fix.dialects.[<agent>.MD]=<dialect>}.
+     */
+    TopologyAFixture speakMarketData(final String agentId, final WireProtocol protocol) {
+        marketDataProtocols.put(agentId, protocol);
+        return this;
+    }
+
+    /** The {@code BeginString} (8) the session of that name speaks now, after any reconnect. */
+    String beginStringOf(final String clientCompId) {
+        return bootstrap.beginStringOf(clientCompId).orElseThrow();
+    }
+
+    /**
      * Have the market log out and disconnect one of the simulator's
      * order-entry sessions, as a venue dropping a client would.
      *
@@ -621,7 +640,8 @@ final class TopologyAFixture implements AutoCloseable {
         final ArtioMarketConnector c = bootstrap.createSplitConnector(
                 id, kernel.handleFor(id), front,
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
-                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID));
+                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID,
+                        marketDataProtocols.getOrDefault(agentId, WireProtocol.FIX_4_4)));
         // createSplitConnector returns once both logons are complete. Checked
         // at once, with no initial delay: a caller may want to act in the
         // instant after logon.

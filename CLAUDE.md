@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-An agent-based electronic market simulator in Java 25 with Maven. It runs a population of trading agents against a real market, the sibling `market` project at `../market`; the simulator has no matching engine, and every agent connects to the market as its own FIX 4.4 client. It must work with any FIX market, so don't shape its behaviour on the sibling market's quirks.
+An agent-based electronic market simulator in Java 25 with Maven. It runs a population of trading agents against a real market, the sibling `market` project at `../market`; the simulator has no matching engine, and every agent connects to the market as its own FIX client: FIX 4.4, and FIX 5.0 SP2 market data over FIXT.1.1 for a population whose deployment says so (`deployment.protocols`, T-0136). It must work with any FIX market, so don't shape its behaviour on the sibling market's quirks.
 
 The ten ADRs describe a much larger system than has been built. What exists is one process that loads a scenario, connects agents to a market (running already, or started by `up`), runs for the scenario's duration, and reports. **Don't describe something from an ADR as existing without checking the feature docs and the code.** [`AGENTS.md`](AGENTS.md) points Codex, which reviews the code written here, at this file.
 
@@ -63,7 +63,7 @@ mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=Class -Dsuref
 mvn -pl <module> checkstyle:check@validate
 ```
 
-- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.33 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
+- The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.35 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
 - `simulator-admin-ui` builds against a release of the webui framework (`webui.version`, 0.1.2), never a checkout, from `~/.soliscode/maven-repo` through a `webui-release` profile in `~/.m2/settings.xml`. `AdminUiBrowserTest` drives it in headless Chrome and needs ports 8090 and 4174 free. build-and-test.md, "The webui framework", says how to move to a new release.
 - Measure performance with `-Djacoco.skip=true`: the coverage agent makes the simulator and the embedded market about three times slower.
 
@@ -97,7 +97,7 @@ Checked here on 2026-10-26: `findReferences` on `WallClockPacer` found 4 referen
 
 ## Modules
 
-Fifteen modules; the dependency graph and their contents are in `architecture.md` section 3. `simulator-agent-api` (the agent API: `Agent`, events, `MarketConnector`, `KernelHandle`, `MailboxSink`); `simulator-kernel` (`DefaultScheduler`, `AgentKernel`, `WallClockPacer`); `simulator-connector` (the FIX 4.4 connector over Artio; generates the FIX codecs at build time); `simulator-agents-core` (`TradingAgent` and the market maker, momentum, noise and value agents; `ScenarioAgents`); `simulator-config` (scenarios, deployments, bundles, instrument tables, the JSON Schemas); `simulator-controller` (`FundamentalEngine`; the rest is not built); `simulator-app` (`ScenarioRunner`, `BundleRun` behind `up`, `MarketProcess`, and `RunService`/`OrchestratorController` behind `serve`, the one Spring Boot application); `simulator-admin-ui` (the admin interface's webui plugins; talks to `serve` over HTTP only); `simulator-cli`; `simulator-report` (`MarketTape`, `ReportWriter`); `simulator-integration-test` (end to end against the embedded market). `simulator-api`, `-control`, `-metrics` and `-dashboards` are empty, reserved.
+Fifteen modules; the dependency graph and their contents are in `architecture.md` section 3. `simulator-agent-api` (the agent API: `Agent`, events, `MarketConnector`, `KernelHandle`, `MailboxSink`); `simulator-kernel` (`DefaultScheduler`, `AgentKernel`, `WallClockPacer`); `simulator-connector` (the FIX connector over Artio: FIX 4.4, and FIX 5.0 SP2 market data over FIXT.1.1, each session in the protocol `WireProtocol`, the build's registry of protocols, names; generates both codec sets at build time); `simulator-agents-core` (`TradingAgent` and the market maker, momentum, noise and value agents; `ScenarioAgents`); `simulator-config` (scenarios, deployments, bundles, instrument tables, the JSON Schemas); `simulator-controller` (`FundamentalEngine`; the rest is not built); `simulator-app` (`ScenarioRunner`, `BundleRun` behind `up`, `MarketProcess`, and `RunService`/`OrchestratorController` behind `serve`, the one Spring Boot application); `simulator-admin-ui` (the admin interface's webui plugins; talks to `serve` over HTTP only); `simulator-cli`; `simulator-report` (`MarketTape`, `ReportWriter`); `simulator-integration-test` (end to end against the embedded market). `simulator-api`, `-control`, `-metrics` and `-dashboards` are empty, reserved.
 
 ## Critical design constraints
 

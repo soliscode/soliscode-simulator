@@ -171,8 +171,9 @@ final class MarketSettingsTest {
         assertThat(MarketSettings.refusals(null, launch)).singleElement().asString().startsWith("is missing");
         assertThat(MarketSettings.refusals("market:\n  instruments: []\n", launch)).singleElement().asString()
                 .startsWith("market.instruments: the simulator writes it");
+        // market.md-fix.dialects, in the list, is one the simulator writes (T-0136), so it counts as given.
         assertThat(MarketSettings.refusals("market:\n  market-data: { depth: 5 }\n", launch))
-                .hasSize(5).allMatch(refusal -> refusal.contains(": not set;"));
+                .hasSize(4).allMatch(refusal -> refusal.contains(": not set;"));
     }
 
     /** A jar holding the list, or nothing much. */

@@ -3,7 +3,10 @@ package com.soliscode.simulator.config;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,6 +20,10 @@ import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.config.Deployment.MarketAddress;
 import com.soliscode.simulator.config.Deployment.MarketDataRequests;
 import com.soliscode.simulator.config.Deployment.MarketLaunch;
+import com.soliscode.simulator.config.Deployment.PopulationProtocols;
+import com.soliscode.simulator.config.Deployment.Protocol;
+import com.soliscode.simulator.config.Deployment.Protocols;
+import com.soliscode.simulator.config.Deployment.Role;
 import com.soliscode.simulator.config.Deployment.SessionName;
 import com.soliscode.simulator.config.Deployment.SessionNaming;
 import com.soliscode.simulator.config.Deployment.StatusRequestType;
@@ -44,34 +51,41 @@ public final class DeploymentLoader {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]+");
     /** The longest party id, so that a list naming dealers on every line fits a session's buffer (T-0122). */
     private static final int MOST_PARTY_ID = 16;
+    /** The values of a market-data protocol's {@code requests} (F-009 R-11). */
+    private static final List<String> REQUESTS = List.of("per-instrument", "combined");
 
     private DeploymentLoader() { }
 
     /**
      * Load a deployment from a file.
      *
+     * @param catalog the protocols the build has, which the deployment's
+     *                {@code protocols} are checked against (F-009 R-11)
      * @throws DeploymentException if the file cannot be read or is not
      *                             a valid deployment
      */
-    public static Deployment load(final Path file) {
+    public static Deployment load(final Path file, final ProtocolCatalog catalog) {
         Objects.requireNonNull(file, "file");
+        Objects.requireNonNull(catalog, "catalog");
         final List<Problem> problems = new ArrayList<>();
         final String yaml = Documents.read(file, problems);
         if (yaml == null) {
             throw new DeploymentException(file.toString(), problems);
         }
-        return parse(file.toString(), yaml);
+        return parse(file.toString(), yaml, catalog);
     }
 
     /**
      * Load a deployment from YAML text.
      *
-     * @param source what to call the text in error messages
+     * @param source  what to call the text in error messages
+     * @param catalog the protocols the build has (F-009 R-11)
      * @throws DeploymentException if the text is not a valid deployment
      */
-    public static Deployment parse(final String source, final String yaml) {
+    public static Deployment parse(final String source, final String yaml, final ProtocolCatalog catalog) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(yaml, "yaml");
+        Objects.requireNonNull(catalog, "catalog");
         final List<Problem> problems = new ArrayList<>();
         final JsonNode root = Documents.readTree(yaml, problems);
         if (root == null) {
@@ -84,7 +98,7 @@ public final class DeploymentLoader {
         for (final ValidationMessage message : SCHEMA.validate(root)) {
             problems.add(describe(message, root));
         }
-        final Deployment deployment = resolve(source, root.path("deployment"), problems);
+        final Deployment deployment = resolve(source, root.path("deployment"), catalog, problems);
         if (!problems.isEmpty()) {
             throw new DeploymentException(source, problems);
         }
@@ -118,7 +132,8 @@ public final class DeploymentLoader {
         return Documents.problemOf(message);
     }
 
-    private static Deployment resolve(final String source, final JsonNode deployment, final List<Problem> problems) {
+    private static Deployment resolve(final String source, final JsonNode deployment, final ProtocolCatalog catalog,
+                                      final List<Problem> problems) {
         final JsonNode sessions = deployment.path("sessions");
         final SessionMode mode = "shared".equals(sessions.path("mode").asText())
                 ? SessionMode.SHARED : SessionMode.SPLIT;
@@ -192,7 +207,78 @@ public final class DeploymentLoader {
                 "snapshot".equals(sessions.path("status_request_type").asText())
                         ? StatusRequestType.SNAPSHOT : StatusRequestType.SUBSCRIBE,
                 new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names),
-                launch);
+                launch,
+                protocols(deployment.path("protocols"), catalog, problems));
+    }
+
+    /**
+     * {@code deployment.protocols} (T-0136, F-009 R-11): the schema has
+     * checked the shapes; each protocol is checked here against the
+     * build's, for its role, and each setting against those it takes.
+     */
+    private static Protocols protocols(final JsonNode given, final ProtocolCatalog catalog,
+                                       final List<Problem> problems) {
+        if (!given.isObject()) {
+            return Protocols.DEFAULT;
+        }
+        final String at = "deployment.protocols";
+        final Protocol orderEntry = protocol(given.path("order_entry"), Role.ORDER_ENTRY, at + ".order_entry",
+                catalog, problems);
+        final Protocol marketData = protocol(given.path("market_data"), Role.MARKET_DATA, at + ".market_data",
+                catalog, problems);
+        final List<PopulationProtocols> populations = new ArrayList<>();
+        final JsonNode list = given.path("populations");
+        // Anything but a list the schema has refused; only a list's entries are read.
+        for (int i = 0; list.isArray() && i < list.size(); i++) {
+            final JsonNode entry = list.get(i);
+            final String entryAt = at + ".populations[" + i + "]";
+            if (!entry.isObject() || !entry.path("population").isTextual()) {
+                continue;
+            }
+            populations.add(new PopulationProtocols(entry.path("population").asText(),
+                    entry.has("order_entry") ? protocol(entry.path("order_entry"), Role.ORDER_ENTRY,
+                            entryAt + ".order_entry", catalog, problems) : null,
+                    entry.has("market_data") ? protocol(entry.path("market_data"), Role.MARKET_DATA,
+                            entryAt + ".market_data", catalog, problems) : null));
+        }
+        return new Protocols(
+                orderEntry != null ? orderEntry : Protocol.FIX_4_4,
+                marketData != null ? marketData : Protocol.FIX_4_4,
+                populations);
+    }
+
+    /** One role's protocol, or {@code null} if none is given. */
+    private static @Nullable Protocol protocol(final JsonNode given, final Role role, final String at,
+                                               final ProtocolCatalog catalog, final List<Problem> problems) {
+        if (!given.isObject() || !given.path("protocol").isTextual()) {
+            return null;
+        }
+        final String name = given.path("protocol").asText();
+        final List<String> known = catalog.names(role);
+        if (!known.contains(name)) {
+            problems.add(new Problem(at + ".protocol", "this build has no " + role.description() + " protocol "
+                    + name + "; it has " + String.join(", ", known)));
+            return new Protocol(name, Map.of());
+        }
+        final Map<String, String> settings = new LinkedHashMap<>();
+        final Iterator<Map.Entry<String, JsonNode>> fields = given.fields();
+        while (fields.hasNext()) {
+            final Map.Entry<String, JsonNode> field = fields.next();
+            final String key = field.getKey();
+            if ("protocol".equals(key)) {
+                continue;
+            }
+            if (!catalog.settings(role, name).contains(key)) {
+                problems.add(new Problem(at + "." + key, name + " takes no setting " + key + " for "
+                        + role.description()));
+            } else if (Protocol.REQUESTS.equals(key) && !REQUESTS.contains(field.getValue().asText())) {
+                problems.add(new Problem(at + "." + key, "'" + field.getValue().asText()
+                        + "' is not one of per-instrument, combined"));
+            } else {
+                settings.put(key, field.getValue().asText());
+            }
+        }
+        return new Protocol(name, settings);
     }
 
     /** {@code sessions.status_requests}: the schema has refused any other value; absent, order entry. */

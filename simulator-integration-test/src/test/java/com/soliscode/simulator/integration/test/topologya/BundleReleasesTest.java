@@ -11,6 +11,7 @@ import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.market.MarketProcess;
 import com.soliscode.simulator.app.market.MarketSettings;
 import com.soliscode.simulator.config.Bundle;
@@ -37,7 +38,7 @@ final class BundleReleasesTest {
         final List<String> found = new ArrayList<>();
         try (Stream<Path> entries = Files.list(repositoryRoot().resolve("scenarios"))) {
             for (final Path directory : entries.filter(BundleLoader::isBundle).sorted().toList()) {
-                final Bundle bundle = BundleLoader.load(directory);
+                final Bundle bundle = BundleLoader.load(directory, BuiltProtocols.CATALOG);
                 final Deployment.MarketLaunch launch = bundle.deployment().launch();
                 if (launch == null || launch.release() == null) {
                     continue;
@@ -64,7 +65,7 @@ final class BundleReleasesTest {
         int launching = 0;
         try (Stream<Path> entries = Files.list(repositoryRoot().resolve("scenarios"))) {
             for (final Path directory : entries.filter(BundleLoader::isBundle).sorted().toList()) {
-                final Bundle bundle = BundleLoader.load(directory);
+                final Bundle bundle = BundleLoader.load(directory, BuiltProtocols.CATALOG);
                 final Deployment.MarketLaunch launch = bundle.deployment().launch();
                 if (launch == null) {
                     continue;

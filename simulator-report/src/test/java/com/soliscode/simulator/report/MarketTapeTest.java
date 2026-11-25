@@ -102,6 +102,24 @@ final class MarketTapeTest {
                 .isCloseTo(once.report(20 * SECOND, false).run().get(0).spreadTicks(), within(1e-3));
     }
 
+    /** F-009 AC-18 (T-0136): the books given to each described agent's mailbox, in the order described. */
+    @Test
+    void eachDescribedAgentsBookUpdatesShouldBeCountedWithItsProtocols() {
+        final MarketTape tape = tape("AAA");
+        tape.describe(TAKER, "takers", 0, "NoiseAgent", "fix-4.4", "fix-5.0sp2");
+        tape.describe(MAKER, "makers", 0, "MarketMakerAgent", "fix-4.4", "fix-4.4");
+        for (int i = 0; i < 3; i++) {
+            tape.enqueue(TAKER, book("AAA", i * SECOND, 100, 10, 102, 10));
+        }
+        tape.enqueue(MAKER, book("AAA", 4 * SECOND, 100, 10, 102, 10));
+        tape.enqueue(new AgentId("UNDESCRIBED"), book("AAA", 5 * SECOND, 100, 10, 102, 10));
+
+        assertThat(tape.report(10 * SECOND, false).agents()).containsExactly(
+                new AgentRow("TAKER", "takers", 0, "NoiseAgent", "fix-4.4", "fix-5.0sp2", 3),
+                new AgentRow("MAKER", "makers", 0, "MarketMakerAgent", "fix-4.4", "fix-4.4", 1));
+        assertThat(delivered).as("every event still goes on").hasSize(5);
+    }
+
     @Test
     void aTradeShouldCountOnceFromTheBuyersFill() {
         final MarketTape tape = tape("AAA");

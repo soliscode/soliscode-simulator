@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 import com.soliscode.simulator.agents.core.TradingAgent;
+import com.soliscode.simulator.config.Deployment;
 
 /**
  * What a run did, for printing when it ends.
@@ -118,8 +120,10 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
             text.append(String.format(Locale.ROOT, "  Sessions dropped on purpose: %s%n", String.join(", ", parts)));
         }
         for (final AgentLine agent : agents) {
-            text.append(String.format(Locale.ROOT, "  %-16s %s[%d] %-16s fills=%-6d traded=%-8d positions=%s%s%s%s%n",
-                    agent.agentId(), agent.population(), agent.index(), agent.kind(), agent.fills(),
+            text.append(String.format(Locale.ROOT,
+                    "  %-16s %s[%d] %-16s oe=%s md=%s  fills=%-6d traded=%-8d positions=%s%s%s%s%n",
+                    agent.agentId(), agent.population(), agent.index(), agent.kind(),
+                    agent.protocols().orderEntry().name(), agent.protocols().marketData().name(), agent.fills(),
                     agent.tradedQuantity(), agent.positions(),
                     agent.phasesAssumed() > 0 ? "  phases-assumed=" + agent.phasesAssumed() : "",
                     agent.windowsMissed() > 0L ? "  windows-missed=" + agent.windowsMissed() : "",
@@ -150,10 +154,25 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
      *                   answer would have come after the window the
      *                   invitation gave (T-0129, F-005 R-24); zero for
      *                   any other agent
+     * @param protocols  what its order-entry and market-data sessions
+     *                   spoke (T-0136, F-009 R-11)
      */
     public record AgentLine(String agentId, String population, int index, String kind, long fills,
                             long tradedQuantity, Map<String, Long> positions, boolean failed,
-                            int phasesAssumed, long windowsMissed) {
+                            int phasesAssumed, long windowsMissed, Deployment.AgentProtocols protocols) {
+
+        public AgentLine {
+            Objects.requireNonNull(protocols, "protocols");
+        }
+
+        /** A line of an agent whose sessions spoke FIX 4.4 (T-0129's fields). */
+        public AgentLine(final String agentIdArg, final String populationArg, final int indexArg,
+                         final String kindArg, final long fillsArg, final long tradedQuantityArg,
+                         final Map<String, Long> positionsArg, final boolean failedArg,
+                         final int phasesAssumedArg, final long windowsMissedArg) {
+            this(agentIdArg, populationArg, indexArg, kindArg, fillsArg, tradedQuantityArg, positionsArg, failedArg,
+                    phasesAssumedArg, windowsMissedArg, Deployment.AgentProtocols.FIX_4_4);
+        }
 
         /** A line without missed windows (T-0088's fields). */
         public AgentLine(final String agentIdArg, final String populationArg, final int indexArg,

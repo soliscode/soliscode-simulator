@@ -28,6 +28,10 @@
 | What is the key for the request type called? | `sessions.status_request_type`, `subscribe` or `snapshot` (T-0088). | It names the FIX field it sets, `SubscriptionRequestType` (263), and FIX's own words for its two values, so a reader who knows the venue's FIX specification knows what is sent. A name for the effect, such as `status_updates`, would read oddly as `snapshot`, and would suggest that `snapshot` turns changes off, when the venue may still send them unasked. It sits beside `status_requests`, as both are about the same request. |
 | Should `port_b` be allowed in shared mode? | No; it is refused. | A port that would be ignored suggests a market-data session that will not exist. |
 | Unimplemented ADR-009 blocks: generic or specific message? | Specific, for `controller`, `processes`, and topology B and C (and `launch` until T-0057 built it). | A reader with ADR-009's example in hand should be told the block is known and not yet built, not that it is misspelt. |
+| Where do protocols go, and by what are they chosen? | `deployment.protocols`, a default for each role and exceptions by population (T-0136, R-11). | Decided with the user on 2026-11-17: how a population connects is the deployment's business. By population, not by agent, since the agents of a population are one kind of participant; by role, since a venue's order entry and its market data are separate services with separate protocols. |
+| Is a protocol a name, or a name with settings? | A mapping, `protocol` and the settings that protocol takes, in one form for every role. | Settings belong to a protocol: a binary protocol's keepalive is no setting of FIX's. One form, with no bare-name shorthand, keeps one path through the schema and the loader. |
+| What does a population's entry inherit from the default? | Nothing within a role: the role's entry replaces the default's whole. | A setting inherited across protocols could be one the population's protocol does not take. |
+| How does a loader in `simulator-config` know what the build has? | It is given a `ProtocolCatalog`, an interface of `simulator-config`'s; `simulator-app`'s `BuiltProtocols` answers it from the connector's registry, `WireProtocol`. | `simulator-config` does not depend on the connector (Artio). The registry stays the connector's, one list, so a protocol cannot be accepted by `validate` and lacked by the run. |
 | One exception type or two? | `DeploymentException` beside `ScenarioException`, sharing the `Problem` record. | The command reports each file under its own name; the shape of a problem is the same. |
 
 ## Implementation Approach
@@ -45,6 +49,18 @@ The resolver adds what the schema cannot say: `port_b` against the session mode,
 ### Fitting
 
 `sessionNames(scenario)` first checks each explicit name against the scenario and collects the valid ones by population and index. It then walks the scenario's agents in order, taking the explicit name or expanding the pattern, and records each name's first owner so that a second claim is a problem naming both agents. It returns the list or throws with every problem.
+
+### Protocols
+
+Built by T-0136 (R-11). The schema gives `deployment.protocols` its three keys: `order_entry` and `market_data` each a mapping of a required `protocol` and settings, each text, and `populations` a list of `{ population, order_entry, market_data }` with `population` and at least one of the others. The schema refuses unknown keys of `protocols` and of its entries; which settings a protocol takes in a role is the catalog's to say, below, so that the one list says it, and the loader checks a value of `requests`, `per-instrument` or `combined`.
+
+`DeploymentLoader.load(file, catalog)` and `parse(source, yaml, catalog)` take a `ProtocolCatalog`: for a role (`Deployment.Role.ORDER_ENTRY`, `MARKET_DATA`), the names of the protocols the build has, and for a role and a protocol the settings it takes there (`settings(role, name)`). `resolve` checks each `protocol` against the catalog for its role, and each setting given against the protocol's in that role, and adds a problem at the place for each that fails (`deployment.protocols.populations[0].market_data.protocol: this build has no market-data protocol fix-5.0; it has fix-4.4, fix-5.0sp2`). `BundleLoader.load(directory, catalog)` passes its catalog on. `simulator-app`'s `BuiltProtocols.CATALOG` lists what `WireProtocol` has; `SimulatorCli` and `RunService` pass it. The tests of `simulator-config` give a catalog of their own.
+
+`Deployment` holds a `Protocols`: the default `Protocol` for each role and the exceptions, by population, in file order. A `Protocol` is a name and the settings given, as text by key; the loader has checked both, so the model holds no protocol type of the connector's. `Deployment.local` (the command line's options) has the defaults.
+
+`sessionNames(scenario)` refuses, with its own misfits, an exception whose population the scenario lacks, a population listed twice, and, in `shared` mode, a population whose two protocols differ, each at its place in the deployment. `Deployment.protocols(scenario)`, called once the deployment fits, as `partyIds` is, maps them: one `AgentProtocols` (the order-entry and market-data `Protocol`) per agent, in the scenario's order. `sessionNames` reports these misfits with its own, so `validate`, `run` and `BundleLoader` refuse them where they refuse a name that does not fit; `Bundle.agentProtocols()` gives the result.
+
+The run passes them on as it passes names: `ScenarioRunner.Options.withProtocols(deployment::protocols)`, and the runner gives each agent's `AgentProtocols` to `MarketLink.open`, and to the summary and the report. `ArtioMarketLink` maps each to the connector's `WireProtocol` and builds the agent's two `SessionEndpoint`s with them, and the market-data `requests` setting, or `market.market_data_requests` when it is not given, to the connector's `SubscriptionRequestMode` for that agent's connector.
 
 ### The runner and the link
 
@@ -98,6 +114,7 @@ sequenceDiagram
 
 - **Shared mode has not met a market.** See above. It needs a market with a combined port, or a fixture that provides one.
 - **The mapping from agents to sessions is by position.** `{n}` depends on the order of populations in the scenario file. Reordering populations renumbers agents. A deployment that must survive that uses `{population}` and `{index}`.
+- **A market already running is not told the protocols** (T-0136). Its operator configures which protocol it takes from each session; a deployment that disagrees with it fails at logon or at the first message, not at `validate`.
 - **Connector settings are not in the file.** Reconnect backoff, the logon timeout, and the subscription confirmation timeout have documented property names in F-003 and no file to set them from. The deployment is the natural home.
 - **A deployment cannot say how many sessions the market has.** So a scenario too large for the market is not caught before logon.
 - **`{n}` and `first_number` beside ADR-009's `processes`.** When agents are placed across processes, a session's name must still be unique across all of them. Counting over the whole scenario already gives that.

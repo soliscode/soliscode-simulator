@@ -83,6 +83,24 @@ Added by T-0122 (2026-11-10). A client that chooses its dealers names each by th
 
 `party_id` beside `market.launch` is refused: the simulator writes the market's firms and their ids, so a different one would name a firm that is not there. Two agents with one party id are refused. When the scenario has a requester population with `panel_size` (F-007 R-14), every agent of its `RfqDealerAgent` populations must have a party id: one without is refused, naming the agent, where the deployment is checked against the scenario (`validate`, `run`, a bundle). `run` with the market's options on the command line, and no deployment, gives no party ids, so such a scenario is refused there.
 
+### R-11 — Each population's protocols (Built, T-0136)
+
+Added by T-0136 (2026-11-19). How an agent's sessions speak to the market is where-information, as their names are: a venue may take market data from some participants on one protocol and from others on another, and the same scenario runs under either. So the deployment, never the scenario, says which protocol each population's order-entry session and market-data session speak, and their settings, under `deployment.protocols`:
+
+- `order_entry` and `market_data` give the protocol of every population that does not say otherwise, each a mapping of `protocol`, the protocol's name, and the settings that protocol takes. Both default to `{ protocol: fix-4.4 }`, what every agent spoke before T-0136.
+- `populations` lists exceptions, each a `population` and its `order_entry`, its `market_data`, or both, in the same form. A role a population's entry gives replaces the default for that role whole: a setting it leaves out takes the setting's own default, not the default entry's.
+
+The protocols are those the build has, in a registry kept by the connector ([F-003](../003-market-connector/requirements.md) R-32): today `fix-4.4` for both roles, and `fix-5.0sp2`, FIX 5.0 SP2 over FIXT.1.1, for market data. A name the build lacks for the role it is given in, and a setting the protocol does not take, are refused at their place when the deployment is loaded, so by `validate` as by `run` and `up`, with a message naming the protocols the build has for that role. The settings are:
+
+| Protocol | Role | Setting | Values | Default |
+|----------|------|---------|--------|---------|
+| `fix-4.4` | order entry | none | | |
+| `fix-4.4`, `fix-5.0sp2` | market data | `requests` | `per-instrument` or `combined` | `market.market_data_requests` (R-04) |
+
+Where the deployment is checked against the scenario (R-06): a population listed under `protocols.populations` must exist, and may be listed once; in `shared` mode, where one session carries both, each population's market-data protocol must be its order-entry protocol, so `fix-5.0sp2` is refused there. Every agent of a population speaks its population's protocols. `run` with the market's options on the command line, and no deployment, uses `fix-4.4` for both.
+
+A market the simulator launches is told the protocol of every market-data session (F-010 R-06); a market already running must be configured by whoever runs it to accept each session in the protocol the deployment gives it. The run's summary and its report say which protocols each agent's sessions spoke ([F-008](../008-running-a-scenario/requirements.md); [api-contracts.md](../../system/api-contracts.md) 6.4 and 6.8).
+
 ## Acceptance Criteria
 
 | ID | Criterion | Verified by |
@@ -101,6 +119,10 @@ Added by T-0122 (2026-11-10). A client that chooses its dealers names each by th
 | AC-12 | `market.launch` loads with every key and with its defaults; `connect_to` and `launch` together, and neither, are refused; `jar` and `release` together, shared sessions, equal ports, a bad duration, a bad release, and a bad heap are each refused at their place; in a bundle the jar is relative to the bundle and settings other than its `market.yaml` are refused. | Unit (`DeploymentLoaderTest`, `BundleLoaderTest`) |
 | AC-13 | `sessions.status_requests` loads as each of `order_entry` (also its default, and the command line's), `market_data` and `none`, and `sessions.status_request_type` as each of `subscribe` (also its default) and `snapshot`; any other value of either is refused at its place; each value reaches the address the connector is built from. | Unit (`DeploymentLoaderTest`, `ArtioMarketLinkAddressTest`) |
 | AC-14 | T-0122, R-10. An agent's party id is its `party_id` under `sessions.names` where given, else its position in the scenario's order from 1 when the market is launched, else none. `party_id` beside `launch`, a bad or longer than 16 characters one, and two agents with one are refused at their place; the firm ids `MarketConfiguration` writes for a launched market are the party ids `partyIds` gives (`MarketConfigurationTest`); a scenario whose requesters have a panel is refused, naming each dealer agent without a party id, by `validate` and `run`, and with the command line's market options. | Unit (`DeploymentPartiesTest`, `SimulatorCliTest`, `MarketConfigurationTest`) |
+| AC-15 | T-0136, R-11. A deployment without `protocols` gives every agent `fix-4.4` for both roles; defaults for each role and populations' exceptions load, an exception for one role keeping the default for the other, and a population's `requests` overriding `market.market_data_requests` for its agents alone. A protocol the build lacks for its role and an order-entry `fix-5.0sp2` are each refused at their place, naming the protocols the build has for the role; a setting the protocol does not take in that role, a bad `requests`, and an unknown key are each refused at their place. | Unit (`DeploymentProtocolsTest`) |
+| AC-16 | T-0136, R-11. Against a scenario: a population under `protocols.populations` the scenario lacks, one listed twice, and `fix-5.0sp2` in shared mode are refused with every such problem; each agent is given its population's protocols in the scenario's order. `validate` refuses a deployment whose protocol the build lacks, and, when all is well, prints each population's protocols in the form [api-contracts.md](../../system/api-contracts.md) 6.4 gives, for a scenario and deployment and for a bundle. | Unit (`DeploymentProtocolsTest`, `SimulatorCliTest`) |
+| AC-18 | T-0136, R-11. `report-agents.csv`, rewritten with each report, has one row per agent in the scenario's order with its id, population, index, kind, two protocols, and the market-data events given to its mailbox over the run; `report.txt`'s `Protocols:` line counts the agents of each pair, most first; a run that writes a report through `up` has both. | Unit (`ReportWriterTest`), Integration (`UpCommandTest`) |
+| AC-17 | T-0136, R-11. One scenario runs to its duration against the embedded market under a deployment that puts the market maker's market data on `fix-4.4` and the value traders' on `fix-5.0sp2`: both instruments trade, the value traders having traded on the market data their FIXT.1.1 sessions received, and the summary gives each agent's protocols. | Integration (`DeploymentSmokeTest`) |
 
 ## Configuration
 
@@ -133,6 +155,9 @@ The deployment file. Keys marked * are required.
 | | `heap` | The market's maximum heap, like `512m` or `2g`; default `1g`. |
 | | `comp_id` | The CompID the market answers to; default `MARKET`. |
 | | `ports` | `order_entry` and `market_data`; chosen by the market when it starts unless given. |
+| `deployment.protocols` | `order_entry` | Every population's order-entry protocol, `{ protocol, <settings> }`; default `{ protocol: fix-4.4 }`. Added by T-0136 (R-11). |
+| | `market_data` | Every population's market-data protocol, `{ protocol, requests }`; default `{ protocol: fix-4.4 }`. |
+| | `populations` | List of `{ population, order_entry, market_data }`, each giving one role or both. |
 
 An example, for a market on the local machine whose sessions are `DESK1.OE`, `DESK1.MD`, and so on, with the market maker on a session of its own name:
 

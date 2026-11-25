@@ -26,7 +26,7 @@ flowchart LR
 
 | Concept | What it is | Where it lives |
 |---------|------------|----------------|
-| Market | The system under test. An external FIX 4.4 acceptor with an order-entry port and a market-data port. | Outside this repository |
+| Market | The system under test. An external FIX acceptor with an order-entry port and a market-data port: FIX 4.4 order entry, and market data in the protocol the deployment gives each population, FIX 4.4 or FIX 5.0 SP2 over FIXT.1.1 (T-0136). | Outside this repository |
 | Instrument | Something that trades, identified by a symbol. May have a fundamental value process. | `Scenario.InstrumentSpec` |
 | Agent | One simulated trader. Reacts to events through handlers and acts through its connector. | `Agent`, `TradingAgent` |
 | Agent kind | A class of agent with one strategy: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, `RfqRequesterAgent`, `RfqDealerAgent` (T-0087). | `simulator-agents-core` |

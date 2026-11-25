@@ -46,6 +46,7 @@ import com.soliscode.simulator.connector.codec.decoder.QuoteRequestRejectDecoder
 import com.soliscode.simulator.connector.codec.decoder.QuoteResponseDecoder;
 import com.soliscode.simulator.connector.codec.decoder.QuoteStatusReportDecoder;
 import com.soliscode.simulator.connector.codec.decoder.SecurityStatusDecoder;
+import com.soliscode.simulator.connector.codec.fix50sp2.decoder.LogonDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.dictionary.generation.CodecUtil;
@@ -117,6 +118,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private static final long MD_INCREMENTAL_MSG_TYPE = MarketDataIncrementalRefreshDecoder.MESSAGE_TYPE;
     private static final long MD_REQUEST_REJECT_MSG_TYPE = MarketDataRequestRejectDecoder.MESSAGE_TYPE;
     private static final long SECURITY_STATUS_MSG_TYPE = SecurityStatusDecoder.MESSAGE_TYPE;
+    private static final long LOGON_MSG_TYPE_50 = LogonDecoder.MESSAGE_TYPE;
+    /** FIX 5.0 SP2's {@code ApplVerID} (1128): the one version a FIX 5.0 SP2 session reads (F-003 R-32). */
+    private static final String FIX_50_SP2_APPL_VER_ID = "9";
 
     private final LongFunction<@Nullable ArtioMarketConnector> connectorByLong;
     private final LongConsumer evictBySessionId;
@@ -135,6 +139,28 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     private final QuoteResponseDecoder quoteResponseDecoder = new QuoteResponseDecoder();
     private final BusinessMessageRejectDecoder businessRejectDecoder = new BusinessMessageRejectDecoder();
     private final InboundMarketDataDecoder mdDecoder;
+    /** The protocol the session speaks (F-003 R-32): which decoders read it. */
+    private final WireProtocol protocol;
+    // A FIX 5.0 SP2 market-data session's decoders (F-003 R-32).
+    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.HeaderDecoder
+            headerDecoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.HeaderDecoder();
+    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataRequestRejectDecoder
+            mdRejectDecoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataRequestRejectDecoder();
+    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.SecurityStatusDecoder
+            securityStatusDecoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.SecurityStatusDecoder();
+    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.BusinessMessageRejectDecoder
+            businessRejectDecoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.BusinessMessageRejectDecoder();
+    private final LogonDecoder logonDecoder50 = new LogonDecoder();
+    /**
+     * Whether the market's latest Logon on this FIX 5.0 SP2 session said
+     * {@code DefaultApplVerID} 9 (F-003 R-32): until one has, nothing is
+     * read. Poll-thread confined, as the handler is.
+     */
+    private boolean acceptedVersion;
     private final PriceGrid prices;
     private final VenueClock venueClock;
     private final PriceGrid.OffTickListener offTick;
@@ -163,6 +189,8 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      * @param venueClockArg the market's clock against this machine's, by
      *        which an invitation's {@code ExpireTime} becomes the time left
      *        of its window (T-0129, F-003 R-31)
+     * @param protocolArg the protocol the session speaks, whose decoders
+     *        read it (F-003 R-32)
      */
     ArtioInboundSessionHandler(
             final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
@@ -172,7 +200,9 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             final Runnable onDuplicateArg,
             final PriceGrid pricesArg,
             final PriceGrid.OffTickListener offTickArg,
-            final VenueClock venueClockArg) {
+            final VenueClock venueClockArg,
+            final WireProtocol protocolArg) {
+        this.protocol = Objects.requireNonNull(protocolArg, "protocol");
         this.connectorByLong = connectorByLongArg;
         this.evictBySessionId = evictBySessionIdArg;
         this.onDecodeFailure = onDecodeFailureArg;
@@ -182,6 +212,20 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         this.offTick = offTickArg;
         this.venueClock = Objects.requireNonNull(venueClockArg, "venueClock");
         this.mdDecoder = new InboundMarketDataDecoder(pricesArg, offTickArg);
+    }
+
+    /** As the nine-argument form, for a FIX 4.4 session. */
+    ArtioInboundSessionHandler(
+            final LongFunction<@Nullable ArtioMarketConnector> connectorByLongArg,
+            final LongConsumer evictBySessionIdArg,
+            final Runnable onDecodeFailureArg,
+            final InboundSequence sequenceArg,
+            final Runnable onDuplicateArg,
+            final PriceGrid pricesArg,
+            final PriceGrid.OffTickListener offTickArg,
+            final VenueClock venueClockArg) {
+        this(connectorByLongArg, evictBySessionIdArg, onDecodeFailureArg, sequenceArg, onDuplicateArg, pricesArg,
+                offTickArg, venueClockArg, WireProtocol.FIX_4_4);
     }
 
     /** As the eight-argument form, for a market on the machine's clock. */
@@ -208,12 +252,20 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                             final long timestampInNs,
                             final long position,
                             final OnMessageInfo messageInfo) {
+        if (protocol == WireProtocol.FIX_5_0_SP2 && messageType == LOGON_MSG_TYPE_50) {
+            onFixtLogon(buffer, offset, length, session);
+            return Action.CONTINUE;
+        }
         if (!isApplicationMessage(messageType)) {
             // Session messages are Artio's, and their numbers interleave with a resend's.
             return Action.CONTINUE;
         }
         if (!messageInfo.isValid()) {
             // Artio refused it, or asked for it again because of a gap before it.
+            return Action.CONTINUE;
+        }
+        if (protocol == WireProtocol.FIX_5_0_SP2) {
+            onFix50Sp2Message(buffer, offset, length, session, messageType);
             return Action.CONTINUE;
         }
         asciiBuffer.wrap(buffer);
@@ -246,6 +298,107 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             onRfqMessage(messageType, buffer, offset, length, session);
         }
         return Action.CONTINUE;
+    }
+
+    /**
+     * An application message on a FIX 5.0 SP2 market-data session (F-003
+     * R-32), read by FIX 5.0 SP2's decoders into the events FIX 4.4's give,
+     * by the same rules. Order-entry and RFQ messages, which such a
+     * session is never sent and this family has no decoder for, are
+     * counted as decode failures; {@link #isApplicationMessage} has already
+     * passed over every other type.
+     */
+    private void onFix50Sp2Message(final DirectBuffer buffer, final int offset, final int length,
+                                   final Session session, final long messageType) {
+        final boolean marketData = messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE
+                || messageType == MD_REQUEST_REJECT_MSG_TYPE || messageType == SECURITY_STATUS_MSG_TYPE
+                || messageType == BusinessMessageRejectDecoder.MESSAGE_TYPE;
+        if (!marketData) {
+            onDecodeFailure.run();
+            LOG.warn("Dropping a message a FIX 5.0 SP2 market-data session does not take on session.id={}: raw=[{}]",
+                    session.id(), rawMessage(buffer, offset, length));
+            return;
+        }
+        if (!acceptedVersion) {
+            onDecodeFailure.run();
+            LOG.warn("Dropping a message on FIX 5.0 SP2 session.id={}: the market's Logon did not say "
+                    + "DefaultApplVerID (1137) 9", session.id());
+            return;
+        }
+        asciiBuffer.wrap(buffer);
+        headerDecoder50.reset();
+        headerDecoder50.decode(asciiBuffer, offset, length);
+        if (headerDecoder50.hasApplVerID()
+                && !FIX_50_SP2_APPL_VER_ID.equals(extractString(headerDecoder50.applVerID(),
+                        headerDecoder50.applVerIDLength()))) {
+            onDecodeFailure.run();
+            LOG.warn("Dropping a message on FIX 5.0 SP2 session.id={} in another version, ApplVerID (1128) {}: "
+                    + "raw=[{}]", session.id(), headerDecoder50.applVerIDAsString(),
+                    rawMessage(buffer, offset, length));
+            return;
+        }
+        final boolean possDup = headerDecoder50.hasPossDupFlag() && headerDecoder50.possDupFlag();
+        if (!sequence.take(headerDecoder50.msgSeqNum(), possDup)) {
+            onDuplicate.run();
+            return;
+        }
+        if (messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE) {
+            if (!possDup) {
+                onMarketData(buffer, offset, length, session, messageType == MD_SNAPSHOT_MSG_TYPE);
+            }
+        } else if (messageType == MD_REQUEST_REJECT_MSG_TYPE) {
+            onMarketDataRequestReject(buffer, offset, length, session);
+        } else if (messageType == SECURITY_STATUS_MSG_TYPE) {
+            onSecurityStatus(buffer, offset, length, session);
+        } else {
+            onBusinessReject50(buffer, offset, length, session);
+        }
+    }
+
+    /**
+     * The market's Logon on a FIX 5.0 SP2 session: its {@code
+     * DefaultApplVerID} (1137) says the version of every message of the
+     * logon without an {@code ApplVerID} of its own (F-003 R-32).
+     */
+    private void onFixtLogon(final DirectBuffer buffer, final int offset, final int length, final Session session) {
+        asciiBuffer.wrap(buffer);
+        logonDecoder50.reset();
+        logonDecoder50.decode(asciiBuffer, offset, length);
+        final String version = logonDecoder50.defaultApplVerIDLength() > 0
+                ? extractString(logonDecoder50.defaultApplVerID(), logonDecoder50.defaultApplVerIDLength()) : "";
+        acceptedVersion = FIX_50_SP2_APPL_VER_ID.equals(version);
+        if (!acceptedVersion) {
+            LOG.error("The market's Logon on FIX 5.0 SP2 session.id={} says DefaultApplVerID (1137) '{}', not 9: "
+                    + "nothing it sends on this logon is read", session.id(), version);
+        }
+    }
+
+    /** A business reject on a FIX 5.0 SP2 session, as {@link #onRfqMessage} delivers FIX 4.4's. */
+    private void onBusinessReject50(final DirectBuffer buffer, final int offset, final int length,
+                                    final Session session) {
+        final ArtioMarketConnector connector = connectorByLong.apply(session.id());
+        if (connector == null) {
+            LOG.warn("Inbound BusinessMessageReject for unknown session.id={}; dropping", session.id());
+            return;
+        }
+        try {
+            final var d = businessRejectDecoder50;
+            d.reset();
+            d.decode(asciiBuffer, offset, length);
+            final String refMsgType = required(d.refMsgType(), d.refMsgTypeLength(), "RefMsgType (372)");
+            final @Nullable String refId = d.hasBusinessRejectRefID() && d.businessRejectRefIDLength() > 0
+                    ? extractString(d.businessRejectRefID(), d.businessRejectRefIDLength()) : null;
+            final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+            if (d.businessRejectReason() == MISSING_INT) {
+                throw new IllegalArgumentException("BusinessRejectReason (380) missing");
+            }
+            connector.onBusinessReject(new BusinessRejectEvent(connector.kernelHandle().currentTime(), refMsgType,
+                    refId, d.businessRejectReason(), text));
+        } catch (final RuntimeException e) {
+            onDecodeFailure.run();
+            LOG.error("Failed to decode/dispatch BusinessMessageReject on session.id={}: {} raw=[{}]",
+                    session.id(), e.toString(), rawMessage(buffer, offset, length), e);
+        }
     }
 
     private static boolean isApplicationMessage(final long messageType) {
@@ -606,29 +759,56 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         }
         try {
             asciiBuffer.wrap(buffer);
-            final SecurityStatusDecoder d = securityStatusDecoder;
-            d.reset();
-            d.decode(asciiBuffer, offset, length);
-            final int symbolLength = d.symbolLength();
-            if (symbolLength == 0) {
-                throw new IllegalArgumentException("missing Symbol (55)");
+            if (protocol == WireProtocol.FIX_5_0_SP2) {
+                // The same fields in FIX 5.0 SP2 (F-003 R-32).
+                final var d = securityStatusDecoder50;
+                d.reset();
+                d.decode(asciiBuffer, offset, length);
+                // Symbol is optional in FIX 5.0 SP2's codecs, whose accessor throws when it is absent.
+                onSecurityStatus(connector, session, d.hasSymbol() ? d.symbol() : new char[0],
+                        d.hasSymbol() ? d.symbolLength() : 0,
+                        d.hasSecurityTradingStatus() ? d.securityTradingStatus() : 0,
+                        d.hasTradingSessionSubID()
+                                ? extractString(d.tradingSessionSubID(), d.tradingSessionSubIDLength()) : null,
+                        d.hasSecurityStatusReqID()
+                                ? extractString(d.securityStatusReqID(), d.securityStatusReqIDLength()) : null,
+                        d.hasUnsolicitedIndicator() && !d.unsolicitedIndicator());
+            } else {
+                final SecurityStatusDecoder d = securityStatusDecoder;
+                d.reset();
+                d.decode(asciiBuffer, offset, length);
+                onSecurityStatus(connector, session, d.symbol(), d.symbolLength(),
+                        d.hasSecurityTradingStatus() ? d.securityTradingStatus() : 0,
+                        d.hasTradingSessionSubID()
+                                ? extractString(d.tradingSessionSubID(), d.tradingSessionSubIDLength()) : null,
+                        d.hasSecurityStatusReqID()
+                                ? extractString(d.securityStatusReqID(), d.securityStatusReqIDLength()) : null,
+                        d.hasUnsolicitedIndicator() && !d.unsolicitedIndicator());
             }
-            connector.onSecurityStatus(new TradingStatusEvent(
-                    connector.kernelHandle().currentTime(),
-                    extractString(d.symbol(), symbolLength),
-                    d.hasSecurityTradingStatus() ? d.securityTradingStatus() : 0,
-                    d.hasTradingSessionSubID()
-                            ? extractString(d.tradingSessionSubID(), d.tradingSessionSubIDLength()) : null),
-                    session.id(),
-                    // The request it names, if any, and whether it says it was not sent unasked.
-                    d.hasSecurityStatusReqID()
-                            ? extractString(d.securityStatusReqID(), d.securityStatusReqIDLength()) : null,
-                    d.hasUnsolicitedIndicator() && !d.unsolicitedIndicator());
         } catch (final RuntimeException e) {
             onDecodeFailure.run();
             LOG.error("Failed to decode/dispatch SecurityStatus on session.id={}: {} raw=[{}]",
                     session.id(), e.toString(), rawMessage(buffer, offset, length), e);
         }
+    }
+
+    /** A status read, whichever protocol it came by, to the connector. */
+    private static void onSecurityStatus(final ArtioMarketConnector connector, final Session session,
+                                         final char[] symbol, final int symbolLength, final int tradingStatus,
+                                         final @Nullable String tradingSessionSubId,
+                                         final @Nullable String requestId, final boolean solicited) {
+        if (symbolLength == 0) {
+            throw new IllegalArgumentException("missing Symbol (55)");
+        }
+        connector.onSecurityStatus(new TradingStatusEvent(
+                connector.kernelHandle().currentTime(),
+                extractString(symbol, symbolLength),
+                tradingStatus,
+                tradingSessionSubId),
+                session.id(),
+                // The request it names, if any, and whether it says it was not sent unasked.
+                requestId,
+                solicited);
     }
 
     private void onOrderCancelReject(final DirectBuffer buffer, final int offset,
@@ -666,7 +846,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         }
         try {
             final MarketDataEvent event = mdDecoder.decode(
-                    buffer, offset, length, snapshot, connector.kernelHandle().currentTime());
+                    buffer, offset, length, snapshot, connector.kernelHandle().currentTime(), protocol);
             connector.onMarketData(event);
         } catch (final RuntimeException e) {
             // The book for this instrument may now lag the market until
@@ -683,16 +863,28 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final ArtioMarketConnector connector = connectorByLong.apply(session.id());
         try {
             asciiBuffer.wrap(buffer);
-            mdRejectDecoder.reset();
-            mdRejectDecoder.decode(asciiBuffer, offset, length);
-            final String mdReqId = extractString(mdRejectDecoder.mDReqID(), mdRejectDecoder.mDReqIDLength());
-            final String text = mdRejectDecoder.hasText()
-                    ? extractString(mdRejectDecoder.text(), mdRejectDecoder.textLength()) : null;
+            final String mdReqId;
+            final @Nullable String text;
+            final String reason;
+            if (protocol == WireProtocol.FIX_5_0_SP2) {
+                // The same fields in FIX 5.0 SP2 (F-003 R-32).
+                final var d = mdRejectDecoder50;
+                d.reset();
+                d.decode(asciiBuffer, offset, length);
+                mdReqId = extractString(d.mDReqID(), d.mDReqIDLength());
+                text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
+                reason = d.hasMDReqRejReason() ? String.valueOf(d.mDReqRejReason()) : "n/a";
+            } else {
+                mdRejectDecoder.reset();
+                mdRejectDecoder.decode(asciiBuffer, offset, length);
+                mdReqId = extractString(mdRejectDecoder.mDReqID(), mdRejectDecoder.mDReqIDLength());
+                text = mdRejectDecoder.hasText()
+                        ? extractString(mdRejectDecoder.text(), mdRejectDecoder.textLength()) : null;
+                reason = mdRejectDecoder.hasMDReqRejReason()
+                        ? String.valueOf(mdRejectDecoder.mDReqRejReason()) : "n/a";
+            }
             LOG.warn("MarketDataRequest {} rejected on session.id={}: reason={} text={}",
-                    mdReqId, session.id(),
-                    mdRejectDecoder.hasMDReqRejReason()
-                            ? String.valueOf(mdRejectDecoder.mDReqRejReason()) : "n/a",
-                    text != null ? text : "n/a");
+                    mdReqId, session.id(), reason, text != null ? text : "n/a");
             if (connector != null) {
                 connector.onMarketDataRequestReject(mdReqId, text);
             }

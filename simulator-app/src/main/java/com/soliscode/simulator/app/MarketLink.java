@@ -6,6 +6,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.KernelHandle;
 import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
+import com.soliscode.simulator.config.Deployment;
 
 /**
  * A run's connection to the market: the source of each agent's
@@ -23,6 +24,27 @@ public interface MarketLink extends AutoCloseable {
      *                              naming the session
      */
     MarketConnector open(AgentId agent, KernelHandle kernel, MailboxSink mailbox);
+
+    /**
+     * Open an agent's sessions in the protocols its deployment gives it
+     * (T-0136, F-009 R-11). {@link ArtioMarketLink} speaks each. A link
+     * that speaks only FIX 4.4, as a test's may, opens FIX 4.4 sessions as
+     * {@link #open(AgentId, KernelHandle, MailboxSink)} does and refuses
+     * any other protocol, so that the summary and the report never name a
+     * protocol the sessions did not speak.
+     *
+     * @param protocols what the agent's sessions speak
+     * @throws UnsupportedOperationException if the link speaks only FIX
+     *         4.4 and either protocol is another
+     */
+    default MarketConnector open(final AgentId agent, final Deployment.AgentProtocols protocols,
+                                 final KernelHandle kernel, final MailboxSink mailbox) {
+        if (!protocols.equals(Deployment.AgentProtocols.FIX_4_4)) {
+            throw new UnsupportedOperationException("this market link speaks only FIX 4.4, with no settings, not "
+                    + protocols + " for " + agent.value());
+        }
+        return open(agent, kernel, mailbox);
+    }
 
     /**
      * Drop an agent's connection as a network fault would, for the drops

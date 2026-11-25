@@ -3,9 +3,12 @@ package com.soliscode.simulator.report;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 
 import org.jspecify.annotations.Nullable;
 
@@ -79,6 +82,10 @@ public final class MarketTape implements MailboxSink {
     private final Totals interval;
     private long intervalStartNanos;
     private volatile @Nullable RfqTape rfq;
+    /** Each agent described, by id, in the order described (T-0136); guarded by the tape's lock. */
+    private final Map<AgentId, AgentRow> agents = new LinkedHashMap<>();
+    /** Market-data events given to each agent's mailbox (T-0136). */
+    private final Map<AgentId, LongAdder> bookUpdates = new ConcurrentHashMap<>();
 
     /**
      * @param delegateArg            where every event goes next
@@ -143,9 +150,24 @@ public final class MarketTape implements MailboxSink {
         return quotes;
     }
 
+    /**
+     * Say who an agent is and what its sessions speak, for the report's
+     * {@code report-agents.csv} (T-0136, F-009 R-11), before its
+     * connector opens.
+     */
+    public synchronized void describe(final AgentId agent, final String population, final int member,
+                                      final String kind, final String orderEntry, final String marketData) {
+        agents.put(agent, new AgentRow(agent.value(), population, member, kind, orderEntry, marketData, 0L));
+        bookUpdates.computeIfAbsent(agent, id -> new LongAdder());
+    }
+
     @Override
     public void enqueue(final AgentId target, final Event event) {
         if (event instanceof MarketDataEvent book) {
+            final LongAdder count = bookUpdates.get(target);
+            if (count != null) {
+                count.increment();
+            }
             book(book);
         } else if (event instanceof ExecutionReportEvent report) {
             trade(report);
@@ -254,12 +276,23 @@ public final class MarketTape implements MailboxSink {
         final Report report = new Report(startNanos, intervalStartNanos, nowNanos, returnIntervalNanos, sessionNanos,
                 whole, lately, rfqLines.get(0), rfqLines.get(1), quotes == null ? 0L : quotes.unmatched()[0],
                 quotes == null ? 0L : quotes.unmatched()[1], quotes == null ? RfqLists.NONE : quotes.lists(),
-                quotes == null ? RfqDealers.NONE : quotes.dealers());
+                quotes == null ? RfqDealers.NONE : quotes.dealers(), agentRows());
         if (endsInterval) {
             interval.clear();
             intervalStartNanos = nowNanos;
         }
         return report;
+    }
+
+    private List<AgentRow> agentRows() {
+        final List<AgentRow> rows = new ArrayList<>(agents.size());
+        for (final Map.Entry<AgentId, AgentRow> entry : agents.entrySet()) {
+            final AgentRow a = entry.getValue();
+            final LongAdder count = bookUpdates.get(entry.getKey());
+            rows.add(new AgentRow(a.agent(), a.population(), a.index(), a.kind(), a.orderEntry(), a.marketData(),
+                    count == null ? 0L : count.sum()));
+        }
+        return rows;
     }
 
     private InstrumentLine figures(final int i, final Totals totals, final long spanNanos) {

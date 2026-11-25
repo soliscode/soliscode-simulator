@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -53,6 +54,7 @@ import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.LocalScenario;
 import com.soliscode.simulator.app.market.MarketConfiguration;
 import com.soliscode.simulator.config.AgentKind;
@@ -115,7 +117,8 @@ final class ScaleHarness {
     ScaleResult execute(final Path workDirectory) throws IOException {
         final Path profile = workDirectory.resolve("application-scale.yml");
         final String bundleDirectory = run.bundle();
-        final Bundle bundle = bundleDirectory == null ? null : BundleLoader.load(Path.of(bundleDirectory));
+        final Bundle bundle = bundleDirectory == null ? null
+                : BundleLoader.load(Path.of(bundleDirectory), BuiltProtocols.CATALOG);
         final Scenario scenario;
         final ScaleRun measured;
         final List<String> names = new ArrayList<>();
@@ -253,7 +256,9 @@ final class ScaleHarness {
      */
     private static String marketProfile(final Scenario scenario, final List<String> names, final String settings,
                                         final Path workDirectory, final Instant anchor) {
-        return MarketConfiguration.write(scenario, names, MARKET_COMP_ID, settings,
+        // The harness's connectors speak FIX 4.4 (createSplitConnector's default endpoints), so the market is told so.
+        return MarketConfiguration.write(scenario, names,
+                Collections.nCopies(names.size(), Deployment.AgentProtocols.FIX_4_4), MARKET_COMP_ID, settings,
                 new MarketConfiguration.Ports(0, 0, 0, 0), workDirectory.resolve("unused.ready"),
                 workDirectory.resolve("unused-work"), anchor);
     }

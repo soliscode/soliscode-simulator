@@ -20,13 +20,13 @@ Where an ADR and the code disagree, the code and the feature documents say what 
 
 The simulator is an agent-based electronic market simulator. An **agent** is a program that plays one market participant: it receives market data and reports on its own orders, and it sends orders. The simulator runs a population of agents against a real market implementation, the **market under test**, which is the sibling `market` project in the directory beside this repository.
 
-The simulator does not contain a matching engine. Each agent connects to the market as an independent FIX 4.4 client, so the market sees the same traffic it would see from real participants. FIX (Financial Information eXchange) is the standard text protocol for order entry and market data.
+The simulator does not contain a matching engine. Each agent connects to the market as an independent FIX client, FIX 4.4 unless its deployment gives its population's market data FIX 5.0 SP2 over FIXT.1.1 (T-0136), so the market sees the same traffic it would see from real participants. FIX (Financial Information eXchange) is the standard text protocol for order entry and market data.
 
 ```mermaid
 flowchart LR
     Operator["Operator or test"] -->|"scenario.yaml, deployment.yaml"| Sim["Simulator process"]
-    Sim -->|"FIX 4.4 over TCP, orders and subscriptions"| Market["Market under test, sibling project"]
-    Market -->|"FIX 4.4 over TCP, execution reports and market data"| Sim
+    Sim -->|"FIX over TCP, orders and subscriptions"| Market["Market under test, sibling project"]
+    Market -->|"FIX over TCP, execution reports and market data"| Sim
     Sim -->|"run summary on stdout"| Operator
 ```
 
@@ -68,7 +68,7 @@ The rest of this document uses these terms:
 | Discrete-event scheduler with nanosecond simulated time, bounded and run-until-stopped modes | `simulator-kernel`, [F-001](../features/001-des-kernel/requirements.md) |
 | Per-agent mailboxes, one-event-at-a-time delivery, agent lifecycle, failing an agent whose handlers keep throwing | `simulator-kernel`, [F-002](../features/002-agent-kernel/requirements.md) |
 | Pacing simulated time against the wall clock | `simulator-kernel` (`WallClockPacer`), [F-008 R-05](../features/008-running-a-scenario/requirements.md) |
-| FIX 4.4 connector: order entry, cancel, cancel-replace, market-data subscription and decoding, the market's trading status (SecurityStatus, and asking for it), RFQ on both sides (T-0087), split and shared session modes, reconnect with backoff, subscription confirmation and restore | `simulator-connector`, [F-003](../features/003-market-connector/requirements.md) |
+| FIX connector: FIX 4.4 order entry and market data, and FIX 5.0 SP2 market data over FIXT.1.1, chosen by population in the deployment (T-0136); order entry, cancel, cancel-replace, market-data subscription and decoding, the market's trading status (SecurityStatus, and asking for it), RFQ on both sides (T-0087), split and shared session modes, reconnect with backoff, subscription confirmation and restore | `simulator-connector`, [F-003](../features/003-market-connector/requirements.md) |
 | Trading-state base class (orders, position, profit and loss, market view, trading phase) and six agent kinds: market maker, momentum, noise, value, each able to act on the market's trading phases, and an RFQ requester and dealer (T-0087) | `simulator-agents-core`, [F-005](../features/005-agent-behaviours/requirements.md), [F-006](../features/006-fundamental-value/requirements.md) |
 | Ornstein-Uhlenbeck fundamental value per instrument, private noisy observations | `simulator-controller`, [F-006](../features/006-fundamental-value/requirements.md) |
 | Scenario and deployment files, JSON Schema validation, opt-in seed | `simulator-config`, [F-007](../features/007-scenario-configuration/requirements.md), [F-009](../features/009-deployment-configuration/requirements.md) |
@@ -116,7 +116,7 @@ These were considered and rejected in the ADRs. They are not planned.
 | Constraint | Detail | Status |
 |------------|--------|--------|
 | Language and build | Java 25 (`maven.compiler.release` 25), Maven multi-module build rooted at the repository root. | **Built** |
-| Wire protocol to the market | FIX 4.4 tag=value over TCP, in every topology. | **Built** |
+| Wire protocol to the market | FIX tag=value over TCP, in every topology: FIX 4.4, and for a population whose deployment says so, FIX 5.0 SP2 market data over FIXT.1.1 (T-0136). | **Built** |
 | FIX engine | Artio, on Aeron and Agrona. The three versions are pinned together in the root `pom.xml` (Artio 0.177, Aeron 1.51.0, Agrona 2.4.0) and must be changed together and kept in step with the market project. | **Built** |
 | Market under test | A separate project. The simulator depends on it only in `simulator-integration-test`, at test scope, to embed it in tests. | **Built** |
 | Spring Boot version | Tracks the market's, because the embedded market is booted on the integration-test classpath. | **Built** |
@@ -128,7 +128,7 @@ A requirement marked **Designed** is a target from an ADR that nothing in the re
 
 | ID | Attribute | Requirement | Status | How it is checked today |
 |----|-----------|-------------|--------|-------------------------|
-| Q-1 | Protocol fidelity | Every message between simulator and market is FIX 4.4 over TCP, including when both share a JVM. | **Built** | Every test in `simulator-integration-test` runs over loopback TCP. Each Topology A smoke asserts that no inbound message failed to decode ([F-004 R-14](../features/004-topology-a-smoke/requirements.md)). |
+| Q-1 | Protocol fidelity | Every message between simulator and market is FIX over TCP, in the protocol the deployment gives the session (FIX 4.4, or FIX 5.0 SP2 over FIXT.1.1 for market data), including when both share a JVM. | **Built** | Every test in `simulator-integration-test` runs over loopback TCP. Each Topology A smoke asserts that no inbound message failed to decode ([F-004 R-14](../features/004-topology-a-smoke/requirements.md)). |
 | Q-2 | Agent isolation | An agent handles one event at a time and needs no locks on its own state. | **Built** | Per-agent guard in `AgentKernel`. `AgentKernelSmokeTest`, [F-002 AC-06, AC-10](../features/002-agent-kernel/requirements.md). |
 | Q-3 | Information isolation | No agent can read fundamental value. It receives only the observations sent to it. | **Built** | Module graph, checked by `FundamentalEngineTest.agentCodeHasNoRouteToTheEngine` ([F-006 R-06](../features/006-fundamental-value/requirements.md)). |
 | Q-4 | No silent loss, outbound | An order, cancel, replace, or subscription is either handed to the FIX session or the caller gets an exception. The connector's own status requests (T-0088) are best-effort and logged. | **Built** | [F-003 R-13](../features/003-market-connector/requirements.md), `ArtioMarketConnectorTest`. |

@@ -236,6 +236,38 @@ final class ArtioSessionSenderEncodingTest {
                 .doesNotContain("263=1").doesNotContain("AAPL");
     }
 
+    /**
+     * F-003 R-32, AC-75 (T-0136): on a FIX 5.0 SP2 session a 35=V and a
+     * 35=e are FIXT.1.1 messages with exactly the fields FIX 4.4's have,
+     * and no {@code ApplVerID} (1128).
+     */
+    @Test
+    void shouldEncodeFix50Sp2MarketDataAndStatusRequestsWithFix44sFields() {
+        final FixOutboundMessage.MarketDataRequest m = new FixOutboundMessage.MarketDataRequest(
+                "AGENT01-MD-1", List.of("AAPL", "MSFT"), 10, true, true, FixOutboundMessage.SubscriptionType.SUBSCRIBE);
+        final MarketDataRequestEncoder fix44 = new MarketDataRequestEncoder();
+        ArtioSessionSender.populateMarketDataRequest(fix44, m);
+        final var fix50 = new com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder();
+        ArtioSessionSender.populateMarketDataRequest(fix50, m);
+        assertThat(wire(fix50)).startsWith("8=FIXT.1.1|").doesNotContain("|1128=");
+        assertThat(body(wire(fix50))).isEqualTo(body(wire(fix44)));
+
+        final FixOutboundMessage.SecurityStatusRequest status = new FixOutboundMessage.SecurityStatusRequest(
+                "AGENT01-ST-1", "AAPL", FixOutboundMessage.SubscriptionType.SNAPSHOT);
+        final SecurityStatusRequestEncoder status44 = new SecurityStatusRequestEncoder();
+        ArtioSessionSender.populateSecurityStatusRequest(status44, status);
+        final var status50 =
+                new com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder();
+        ArtioSessionSender.populateSecurityStatusRequest(status50, status);
+        assertThat(wire(status50)).startsWith("8=FIXT.1.1|").doesNotContain("|1128=");
+        assertThat(body(wire(status50))).isEqualTo(body(wire(status44)));
+    }
+
+    /** A message's fields from {@code MsgType} to before the checksum: what is left once the versions differ. */
+    private static String body(final String wire) {
+        return wire.substring(wire.indexOf("|35=") + 1, wire.lastIndexOf("10="));
+    }
+
     @Test
     void shouldEncodeMarketDataRequestWithSubscribeAndTrades() {
         final MarketDataRequestEncoder encoder = new MarketDataRequestEncoder();

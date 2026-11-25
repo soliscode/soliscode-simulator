@@ -76,6 +76,13 @@ final class InboundMarketDataDecoder {
             new MarketDataSnapshotFullRefreshDecoder();
     private final MarketDataIncrementalRefreshDecoder incrementalDecoder =
             new MarketDataIncrementalRefreshDecoder();
+    // FIX 5.0 SP2's, for a market-data session over FIXT.1.1 (F-003 R-32).
+    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataSnapshotFullRefreshDecoder
+            snapshotDecoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataSnapshotFullRefreshDecoder();
+    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataIncrementalRefreshDecoder
+            incrementalDecoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataIncrementalRefreshDecoder();
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
     private final DecimalFloat priceScratch = new DecimalFloat();
     private final List<InstrumentBook> books = new ArrayList<>();
@@ -124,11 +131,32 @@ final class InboundMarketDataDecoder {
                            final int length,
                            final boolean snapshot,
                            final long deliveredAt) {
+        return decode(buffer, offset, length, snapshot, deliveredAt, WireProtocol.FIX_4_4);
+    }
+
+    /**
+     * As the five-argument form, for a message in the given protocol: pass
+     * 1 reads that protocol's decoder, and passes 2 and 3 are the same
+     * whichever it is (F-003 R-32).
+     */
+    MarketDataEvent decode(final DirectBuffer buffer,
+                           final int offset,
+                           final int length,
+                           final boolean snapshot,
+                           final long deliveredAt,
+                           final WireProtocol protocol) {
         entryCount = 0;
         symbolLength = 0;
         asciiBuffer.wrap(buffer);
+        final boolean fix50Sp2 = protocol == WireProtocol.FIX_5_0_SP2;
         if (snapshot) {
-            readSnapshot(offset, length);
+            if (fix50Sp2) {
+                readSnapshot50(offset, length);
+            } else {
+                readSnapshot(offset, length);
+            }
+        } else if (fix50Sp2) {
+            readIncremental50(offset, length);
         } else {
             readIncremental(offset, length);
         }
@@ -202,6 +230,70 @@ final class InboundMarketDataDecoder {
             }
             // FIX 4.4 names the instrument inside each 35=X entry.
             onSymbol(entry.symbol(), entry.symbolLength());
+            if (entry.hasMDEntryPx()) {
+                readPrice(slot, entry.mDEntryPx());
+            }
+            if (entry.hasMDEntrySize()) {
+                entrySize[slot] = FixDecimals.wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
+                entryHasSize[slot] = true;
+            }
+            entry = entry.next();
+        }
+    }
+
+    /** {@link #readSnapshot} for FIX 5.0 SP2: the same fields, the entries in its {@code MDFullGrp}. */
+    private void readSnapshot50(final int offset, final int length) {
+        final var d = snapshotDecoder50;
+        d.reset();
+        d.decode(asciiBuffer, offset, length);
+        // Optional in FIX 5.0 SP2's codecs, whose accessor throws when it is absent; validate refuses no instrument.
+        if (d.hasSymbol()) {
+            onSymbol(d.symbol(), d.symbolLength());
+        }
+
+        final int declared = declaredEntries(d.hasNoMDEntriesGroupCounter()
+                ? d.noMDEntriesGroupCounter() : -1);
+        var entry = d.mDEntriesGroup();
+        for (int i = 0; i < declared; i++) {
+            if (entry == null) {
+                throw new IllegalArgumentException("fewer MD entries than NoMDEntries (268) declares");
+            }
+            final int slot = startEntry();
+            entryType[slot] = charField(entry.mDEntryType());
+            if (entry.hasMDEntryPx()) {
+                readPrice(slot, entry.mDEntryPx());
+            }
+            if (entry.hasMDEntrySize()) {
+                entrySize[slot] = FixDecimals.wholeNumber(entry.mDEntrySize(), "MDEntrySize (271)");
+                entryHasSize[slot] = true;
+            }
+            entry = entry.next();
+        }
+    }
+
+    /** {@link #readIncremental} for FIX 5.0 SP2: the same fields, the entries in its {@code MDIncGrp}. */
+    private void readIncremental50(final int offset, final int length) {
+        final var d = incrementalDecoder50;
+        d.reset();
+        d.decode(asciiBuffer, offset, length);
+
+        final int declared = declaredEntries(d.hasNoMDEntriesGroupCounter()
+                ? d.noMDEntriesGroupCounter() : -1);
+        var entry = d.mDEntriesGroup();
+        for (int i = 0; i < declared; i++) {
+            if (entry == null) {
+                throw new IllegalArgumentException("fewer MD entries than NoMDEntries (268) declares");
+            }
+            final int slot = startEntry();
+            entryAction[slot] = charField(entry.mDUpdateAction());
+            if (entry.hasMDEntryType()) {
+                entryType[slot] = charField(entry.mDEntryType());
+            }
+            // FIX 5.0 SP2 names the instrument inside a 35=X entry, in its Instrument component; an entry
+            // without it takes the message's, as on FIX 4.4, and validate refuses a message that names none.
+            if (entry.hasSymbol()) {
+                onSymbol(entry.symbol(), entry.symbolLength());
+            }
             if (entry.hasMDEntryPx()) {
                 readPrice(slot, entry.mDEntryPx());
             }

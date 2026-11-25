@@ -1,0 +1,18 @@
+# The fixture market with the market maker's market data on FIX 4.4 and
+# the value traders' on FIX 5.0 SP2 over FIXT.1.1 (T-0136, F-009 R-11).
+# The test binds SIM_AGENT2.MD and SIM_AGENT3.MD to the market's FIX 5.0
+# SP2 dialect. OE_PORT and MD_PORT are filled in by the test.
+schema_version: 1
+deployment:
+  topology: A
+  market:
+    connect_to:
+      host: 127.0.0.1
+      port_a: OE_PORT
+      port_b: MD_PORT
+  protocols:
+    populations:
+      - population: sharper
+        market_data: { protocol: fix-5.0sp2 }
+      - population: duller
+        market_data: { protocol: fix-5.0sp2 }

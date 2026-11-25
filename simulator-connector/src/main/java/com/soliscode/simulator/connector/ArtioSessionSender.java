@@ -97,6 +97,7 @@ public final class ArtioSessionSender implements SessionSender {
     private final LibraryLockTimes lockTimes;
     private final VenueClock venueClock;
     private final PriceGrid prices;
+    private final WireProtocol protocol;
 
     // Pre-allocated encoders. Reused across calls; reset before each populate.
     private final NewOrderSingleEncoder newOrderEncoder = new NewOrderSingleEncoder();
@@ -110,6 +111,13 @@ public final class ArtioSessionSender implements SessionSender {
     private final QuoteCancelEncoder quoteCancelEncoder = new QuoteCancelEncoder();
     private final QuoteRequestRejectEncoder quoteRequestRejectEncoder = new QuoteRequestRejectEncoder();
     private final QuoteStatusRequestEncoder quoteStatusRequestEncoder = new QuoteStatusRequestEncoder();
+    // A FIX 5.0 SP2 market-data session's (F-003 R-32): their header writes FIXT.1.1, which Artio takes from it.
+    private final com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder
+            mdRequestEncoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder();
+    private final com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder
+            statusRequestEncoder50 =
+            new com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder();
 
     /**
      * @param sessionArg     the Artio session to send on
@@ -133,6 +141,13 @@ public final class ArtioSessionSender implements SessionSender {
     ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg,
                        final LibraryLockTimes lockTimesArg, final VenueClock venueClockArg,
                        final PriceGrid pricesArg) {
+        this(sessionArg, compIdArg, libraryLockArg, lockTimesArg, venueClockArg, pricesArg, WireProtocol.FIX_4_4);
+    }
+
+    ArtioSessionSender(final Session sessionArg, final String compIdArg, final Lock libraryLockArg,
+                       final LibraryLockTimes lockTimesArg, final VenueClock venueClockArg,
+                       final PriceGrid pricesArg, final WireProtocol protocolArg) {
+        this.protocol = Objects.requireNonNull(protocolArg, "protocol");
         this.session = Objects.requireNonNull(sessionArg, "session");
         this.compId = Objects.requireNonNull(compIdArg, "compId");
         this.libraryLock = Objects.requireNonNull(libraryLockArg, "libraryLock");
@@ -182,6 +197,30 @@ public final class ArtioSessionSender implements SessionSender {
     }
 
     private Encoder encode(final FixOutboundMessage message) {
+        return protocol == WireProtocol.FIX_5_0_SP2 ? encodeFix50Sp2(message) : encodeFix44(message);
+    }
+
+    /**
+     * A message on a FIX 5.0 SP2 market-data session (F-003 R-32): only
+     * what a market-data session sends, as on FIX 4.4, with no {@code
+     * ApplVerID} (1128), the Logon's default applying.
+     */
+    private Encoder encodeFix50Sp2(final FixOutboundMessage message) {
+        return switch (message) {
+            case FixOutboundMessage.MarketDataRequest m -> {
+                populateMarketDataRequest(mdRequestEncoder50, m);
+                yield mdRequestEncoder50;
+            }
+            case FixOutboundMessage.SecurityStatusRequest s -> {
+                populateSecurityStatusRequest(statusRequestEncoder50, s);
+                yield statusRequestEncoder50;
+            }
+            default -> throw new IllegalStateException("a FIX 5.0 SP2 market-data session sends no "
+                    + message.getClass().getSimpleName() + " (" + compId + ")");
+        };
+    }
+
+    private Encoder encodeFix44(final FixOutboundMessage message) {
         return switch (message) {
             case FixOutboundMessage.NewOrder n -> {
                 populateNewOrder(newOrderEncoder, n, nowFixTimestamp(), prices);
@@ -307,6 +346,25 @@ public final class ArtioSessionSender implements SessionSender {
     /** The Artio id of the session this sender sends on now. */
     long sessionId() {
         return session.id();
+    }
+
+    /** The protocol the session speaks (F-003 R-32). */
+    WireProtocol protocol() {
+        return protocol;
+    }
+
+    /**
+     * The {@code BeginString} (8) the session it sends on now speaks, as
+     * Artio has it from the session's dictionary: {@code FIXT.1.1} for a
+     * FIX 5.0 SP2 session. For tests and diagnostics.
+     */
+    public String beginString() {
+        libraryLock.lock();
+        try {
+            return session.beginString();
+        } finally {
+            libraryLock.unlock();
+        }
     }
 
     // ---- Encoders (package-private static for unit-testability) -----------
@@ -541,6 +599,45 @@ public final class ArtioSessionSender implements SessionSender {
         encoder.securityStatusReqID(s.securityStatusReqId())
                 .subscriptionRequestType(subscriptionTypeWire(s.subscriptionType()));
         encoder.instrument().symbol(s.instrument());
+    }
+
+    /** {@link #populateSecurityStatusRequest} in FIX 5.0 SP2: the same fields (F-003 R-32). */
+    static void populateSecurityStatusRequest(
+            final com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder encoder,
+            final FixOutboundMessage.SecurityStatusRequest s) {
+        encoder.reset();
+        encoder.securityStatusReqID(s.securityStatusReqId())
+                .subscriptionRequestType(subscriptionTypeWire(s.subscriptionType()));
+        encoder.instrument().symbol(s.instrument());
+    }
+
+    /**
+     * {@link #populateMarketDataRequest} in FIX 5.0 SP2: the same fields,
+     * the entry types in the {@code MDReqGrp} component and the
+     * instruments in {@code InstrmtMDReqGrp} (F-003 R-32).
+     */
+    static void populateMarketDataRequest(
+            final com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder encoder,
+            final FixOutboundMessage.MarketDataRequest m) {
+        encoder.reset();
+        encoder.mDReqID(m.mdReqId())
+                .subscriptionRequestType(subscriptionTypeWire(m.subscriptionType()))
+                .marketDepth(m.depth())
+                .mDUpdateType(m.incremental() ? 1 : 0);
+        final int entryCount = m.includeTrades() ? 3 : 2;
+        var entry = encoder.mDReqGrp().mDEntryTypesGroup(entryCount).mDEntryType('0');  // BID
+        entry = entry.next().mDEntryType('1');                                          // OFFER
+        if (m.includeTrades()) {
+            entry.next().mDEntryType('2');                                              // TRADE
+        }
+        final int symbolCount = m.instruments().size();
+        var related = encoder.instrmtMDReqGrp().relatedSymGroup(symbolCount);
+        for (int i = 0; i < symbolCount; i++) {
+            related.instrument().symbol(m.instruments().get(i));
+            if (i + 1 < symbolCount) {
+                related = related.next();
+            }
+        }
     }
 
     static void populateMarketDataRequest(final MarketDataRequestEncoder encoder,

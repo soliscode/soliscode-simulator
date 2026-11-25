@@ -23,19 +23,34 @@ import java.util.Objects;
  *                            call claimed
  * @param rfqLists            RFQ lists over the whole run (T-0119)
  * @param rfqDealers          RFQ by dealer and by client over the whole run (T-0122)
+ * @param agents              each agent described to the tape, in the
+ *                            order it was described: its protocols and
+ *                            book updates (T-0136); none if none was
  */
 public record Report(long startNanos, long intervalStartNanos, long atNanos, long returnIntervalNanos,
                      long sessionNanos, List<InstrumentLine> run, List<InstrumentLine> interval,
                      List<RfqLine> rfqRun, List<RfqLine> rfqInterval, long unmatchedRequests,
-                     long unmatchedFills, RfqLists rfqLists, RfqDealers rfqDealers) {
+                     long unmatchedFills, RfqLists rfqLists, RfqDealers rfqDealers, List<AgentRow> agents) {
 
     public Report {
+        agents = List.copyOf(agents);
         run = List.copyOf(run);
         interval = List.copyOf(interval);
         rfqRun = List.copyOf(rfqRun);
         rfqInterval = List.copyOf(rfqInterval);
         Objects.requireNonNull(rfqLists, "rfqLists");
         Objects.requireNonNull(rfqDealers, "rfqDealers");
+    }
+
+    /** A report with nothing by agent (T-0122's fields). */
+    public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
+                  final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
+                  final List<InstrumentLine> intervalArg, final List<RfqLine> rfqRunArg,
+                  final List<RfqLine> rfqIntervalArg, final long unmatchedRequestsArg, final long unmatchedFillsArg,
+                  final RfqLists rfqListsArg, final RfqDealers rfqDealersArg) {
+        this(startNanosArg, intervalStartNanosArg, atNanosArg, returnIntervalNanosArg, sessionNanosArg, runArg,
+                intervalArg, rfqRunArg, rfqIntervalArg, unmatchedRequestsArg, unmatchedFillsArg, rfqListsArg,
+                rfqDealersArg, List.of());
     }
 
     /** A report with RFQ lists and nothing by dealer (T-0119's fields). */

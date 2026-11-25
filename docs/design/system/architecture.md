@@ -15,7 +15,7 @@ The design is recorded in ten ADRs under [decisions/](decisions/), all with stat
 The short version of what exists today:
 
 - One simulator process. It holds the scheduler, the agents, the fundamental value engine, and the FIX connector.
-- It connects over FIX 4.4 on TCP to a market that someone else has started.
+- It connects over FIX 4.4 on TCP to a market that someone else has started, or that `up` starts; a population's market data may instead be FIX 5.0 SP2 over FIXT.1.1, as its deployment says (T-0136).
 - The only output is a summary printed at the end of the run.
 
 Section 9 lists every place found where an ADR says one thing and the code does another.
@@ -52,8 +52,8 @@ flowchart TB
     ET -.->|"MarketEvent, Designed"| K
     K --> AG
     AG --> CN
-    CN -->|"FIX 4.4 over TCP"| MK
-    MK -->|"FIX 4.4 over TCP"| CN
+    CN -->|"FIX over TCP"| MK
+    MK -->|"FIX over TCP"| CN
     CN --> K
 ```
 
@@ -70,7 +70,7 @@ The repository root is a Maven multi-module project, `com.soliscode:simulator`, 
 | `simulator-api` | A `package-info.java` only. Reserved for domain types shared across tiers. | **Designed** (empty) |
 | `simulator-agent-api` | The agent programming interface. `Agent` (abstract base with thirteen overridable handlers), the sealed `Event` hierarchy, `LifecycleState`, `KernelHandle` (simulated time and wakeups), `MailboxSink` (how producers deliver events), the `MarketConnector` interface with its request and state types (`Order`, `CancelRequest`, `ReplaceRequest`, `MarketDataSubscriptionRequest`, `MarketConnectorState`, `SessionMode`), and `AgentDriver` (the kernel's access to an agent). | **Built** |
 | `simulator-kernel` | `Scheduler` and `DefaultScheduler` (the discrete-event scheduler), `AgentKernel` (per-agent mailboxes, the per-agent guard, lifecycle, the failure rule), `WallClockPacer`. | **Built**. The `LatencyApplier` of ADR-008 is **Designed**. |
-| `simulator-connector` | The FIX 4.4 connector. `ArtioConnectorBootstrap` (one Aeron `MediaDriver` and Artio `FixEngine` per JVM, several `FixLibrary`s, each with its poll thread and its lock, the timer thread), `ArtioMarketConnector` (one per agent), `ArtioSessionSender` (outbound encoding), `ArtioInboundSessionHandler` and `InboundMarketDataDecoder` (inbound decoding and per-instrument books), `Reconnector` with `ReconnectPolicy`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`. FIX codecs are generated at build time from `src/main/resources/fix/FIX44.xml`. | **Built**. TLS, drop copy, and unsubscribe are **Designed**. |
+| `simulator-connector` | The FIX connector: FIX 4.4, and FIX 5.0 SP2 market data over FIXT.1.1 (T-0136), each session in the protocol `WireProtocol`, the registry of the build's protocols, names for it. `ArtioConnectorBootstrap` (one Aeron `MediaDriver` and Artio `FixEngine` per JVM, several `FixLibrary`s, each with its poll thread and its lock, the timer thread), `ArtioMarketConnector` (one per agent), `ArtioSessionSender` (outbound encoding), `ArtioInboundSessionHandler` and `InboundMarketDataDecoder` (inbound decoding and per-instrument books), `Reconnector` with `ReconnectPolicy`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`. FIX codecs are generated at build time from `src/main/resources/fix/FIX44.xml`, and the FIX 5.0 SP2 codecs from Artio's FIXT.1.1 session dictionary and `src/main/resources/fix/FIX50SP2.xml` (T-0136). | **Built**. TLS, drop copy, and unsubscribe are **Designed**. |
 | `simulator-agents-core` | `TradingAgent` (order tracking, position and profit and loss, market view) with `OrderTracker`, `PositionBook`, `OpenOrder`. The behavioural bases `LiquidityProviderAgent` and `LiquidityTakerAgent`. Six kinds: `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, and the RFQ kinds `RfqRequesterAgent` and `RfqDealerAgent` (T-0087), on `ValueEstimates`. `ScenarioAgents`, which builds agents from a loaded scenario. | **Partly built**: six kinds. `ExecutionAlgoAgent` and eight further kinds from [ADR-005](decisions/005-agent-taxonomy.md) are **Designed**. |
 | `simulator-config` | `Scenario` and `Deployment` (immutable models), `ScenarioLoader` and `DeploymentLoader` (Jackson YAML, then JSON Schema, then cross-checks, then expansion of instrument tables and relative parameters), `BundleLoader` for a scenario bundle, `ScenarioWriter` for a scenario written out in full, `KindParameters`, `AgentKind`, `SeedSource`, and the JSON Schemas under `src/main/resources/schemas/`. | **Partly built**: a subset of ADR-009's blocks. See section 8. |
 | `simulator-controller` | `FundamentalEngine`, `FundamentalProcess` (Ornstein-Uhlenbeck, with jumps and a varying volatility if asked for), `FundamentalParameters`, `SimulationClock` (the engine's own view of time), `ScenarioFundamentals` (builds the engine from a scenario). | **Partly built**. `EventTimeline`, `AgentRegistry`, `MarketLauncher`, and report aggregation are **Designed**. |
@@ -171,11 +171,11 @@ Versions are properties in the root `pom.xml`.
 
 ## 4. Deployment topologies
 
-The simulator takes its topology names from the market project, which defines three ways of deploying itself ([ADR-003](decisions/003-market-connectivity.md); the market's own description is in that project's `docs/system-design/system/architecture.md`). In all three the simulator's view of the market is the same: FIX 4.4 over TCP to an order-entry port (Port A) and a market-data port (Port B).
+The simulator takes its topology names from the market project, which defines three ways of deploying itself ([ADR-003](decisions/003-market-connectivity.md); the market's own description is in that project's `docs/system-design/system/architecture.md`). In all three the simulator's view of the market is the same: FIX over TCP to an order-entry port (Port A) and a market-data port (Port B), in the protocols the deployment gives each population (T-0136); the rows say which the simulator speaks where.
 
 | Topology | Market layout | Simulator layout in the design | Agent-to-market wire | Status |
 |----------|---------------|--------------------------------|----------------------|--------|
-| A | All market layers in one JVM. | The simulator JVM embeds the market application through Spring. Agents and market share a process. | FIX 4.4 over loopback TCP | **Partly built**: as a test fixture only. See 4.1. |
+| A | All market layers in one JVM. | The simulator JVM embeds the market application through Spring. Agents and market share a process. | FIX 4.4 over loopback TCP; a population's market data FIX 5.0 SP2 over FIXT.1.1 where its deployment says so (T-0136) | **Partly built**: as a test fixture only. See 4.1. |
 | B | Several market processes on one machine. | One or more simulator agent processes and a controller process on the same machine. | FIX 4.4 over loopback TCP | **Designed** |
 | C | Market processes across machines. | Agent processes and a controller on machines other than the market's. | FIX 4.4 over the network | **Designed** |
 
@@ -442,6 +442,7 @@ Each lock is fair so that a sender waits for at most one poll. It is reentrant, 
 | `schemas/scenario.schema.json`, `schemas/deployment.schema.json`, `schemas/agents/*.schema.json` in `simulator-config/src/main/resources/` | The shape of the two files (JSON Schema, Draft 2020-12). One schema per agent kind for its `parameters`, and `agents/forms.schema.json` for the forms a per-instrument parameter takes. | The loaders | **Built** |
 | `config/checkstyle/checkstyle.xml` | Checkstyle rules, including the isolation rules of [constitution.md, section 7](constitution.md#7-isolation-rules). | The build | **Built** |
 | `simulator-connector/src/main/resources/fix/FIX44.xml` | The FIX 4.4 dictionary the codecs are generated from. | The build | **Built** |
+| `simulator-connector/src/main/resources/fix/FIX50SP2.xml` | The standard FIX 5.0 SP2 dictionary, cut to the market-data messages by `tools/fix-dictionaries/trim.py`; with Artio's FIXT.1.1 session dictionary, the source of the FIX 5.0 SP2 codecs (T-0136). | The build | **Built** |
 | `simulator-integration-test/src/test/resources/application-topology-a.yml` | The embedded market's configuration for tests: instruments, firms, and the three agents' sessions. | The test fixture | **Built** (test only) |
 | `simulator-integration-test/src/test/resources/scenarios/*.yaml`, `deployments/*.yaml` | Working examples of both files, used by the smokes. | Tests | **Built** (test only) |
 
@@ -547,6 +548,7 @@ The ADRs are proposals and were written before the code. This table lists each p
 
 | Topic | The ADR says | The code does | Where to look |
 |-------|--------------|---------------|---------------|
+| Wire protocol | FIX 4.4 tag=value over TCP for every session ([ADR-003](decisions/003-market-connectivity.md)). | FIX 4.4, and FIX 5.0 SP2 over FIXT.1.1 for the market-data sessions of a population whose deployment says so (T-0136). | [F-003](../features/003-market-connector/requirements.md) R-32, [F-009](../features/009-deployment-configuration/requirements.md) R-11 |
 | Inbound routing | An LMAX Disruptor carries inbound FIX events from Artio to agent mailboxes ([ADR-002](decisions/002-concurrency%20model.md), [ADR-004](decisions/004-agent-architecture.md)). | No Disruptor. The Artio poll thread decodes and enqueues directly. The Disruptor is not in the build. | `ArtioInboundSessionHandler`, `AgentKernel.enqueue` |
 | Mailbox structure | One single-producer ring buffer per agent, default 1024 entries, with 25% reserved for must-deliver events ([ADR-004](decisions/004-agent-architecture.md)). | Two multi-producer queues per agent: a must-deliver lane that grows past a nominal 1024 entries (`MpscUnboundedArrayQueue`) and a best-effort lane bounded at 1024 (`MpscArrayQueue`). The feature design explains why: there are several producers ([F-002 design](../features/002-agent-kernel/design.md)). | `AgentKernel` |
 | Delivery order | Events are delivered in arrival order across kinds, with no priority lane ([ADR-004](decisions/004-agent-architecture.md)). | A drain empties the must-deliver lane before taking from the best-effort lane. An execution report can overtake market data that arrived before it. [F-002 design](../features/002-agent-kernel/design.md) states this choice. | `AgentKernel.poll` |

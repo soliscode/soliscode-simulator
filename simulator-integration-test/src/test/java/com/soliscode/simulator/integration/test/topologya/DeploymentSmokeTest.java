@@ -14,7 +14,6 @@ import java.util.stream.LongStream;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
@@ -45,11 +44,6 @@ final class DeploymentSmokeTest {
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
 
-    @BeforeEach
-    void startMarket() {
-        fixture = TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults());
-    }
-
     @AfterEach
     void stopMarket() {
         final TopologyAFixture f = fixture;
@@ -62,9 +56,29 @@ final class DeploymentSmokeTest {
     void runsUnderADeploymentOfDefaults() throws IOException {
         final List<String> lines = runUnder("deployments/plain.yaml");
 
+        assertThat(lines.subList(1, 4)).allMatch(line -> line.contains(" oe=fix-4.4 md=fix-4.4 "));
         assertThat(lines.get(1)).startsWith("  SIM_AGENT1 ").contains("market_maker[0]");
         assertThat(lines.get(2)).startsWith("  SIM_AGENT2 ").contains("sharper[0]");
         assertThat(lines.get(3)).startsWith("  SIM_AGENT3 ").contains("duller[0]");
+    }
+
+    /**
+     * F-009 AC-17, F-003 AC-77 (T-0136): the market maker's market data on
+     * FIX 4.4 and the value traders' on FIX 5.0 SP2 over FIXT.1.1, the
+     * market told to take theirs so, and refusing a BeginString other than
+     * its binding's. A value trader trades only on the market data it
+     * receives, so trading in both instruments shows that theirs came over
+     * FIXT.1.1.
+     */
+    @Test
+    void runsAMixedRunWithTheValueTradersMarketDataOnFix50Sp2() throws IOException {
+        final List<String> lines = runUnder("deployments/mixed-protocols.yaml",
+                "--market.md-fix.dialects.[SIM_AGENT2.MD]=fix.5.0sp2.standard",
+                "--market.md-fix.dialects.[SIM_AGENT3.MD]=fix.5.0sp2.standard");
+
+        assertThat(lines.get(1)).startsWith("  SIM_AGENT1 ").contains(" oe=fix-4.4 md=fix-4.4 ");
+        assertThat(lines.get(2)).startsWith("  SIM_AGENT2 ").contains(" oe=fix-4.4 md=fix-5.0sp2 ");
+        assertThat(lines.get(3)).startsWith("  SIM_AGENT3 ").contains(" oe=fix-4.4 md=fix-5.0sp2 ");
     }
 
     @Test
@@ -79,9 +93,10 @@ final class DeploymentSmokeTest {
     }
 
     /** Run the scenario under one deployment and check what every deployment must give. */
-    private List<String> runUnder(final String deploymentResource) throws IOException {
-        final TopologyAFixture f = fixture;
-        assertThat(f).isNotNull();
+    private List<String> runUnder(final String deploymentResource, final String... marketArgs) throws IOException {
+        final TopologyAFixture f =
+                TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults(), marketArgs);
+        fixture = f;
         final Path scenario = copy(SCENARIO, text -> text);
         final Path deployment = copy(deploymentResource, text -> text
                 .replace("OE_PORT", Integer.toString(f.orderEntryPort()))

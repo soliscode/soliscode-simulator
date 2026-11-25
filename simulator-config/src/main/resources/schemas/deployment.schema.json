@@ -4,6 +4,16 @@
   "type": "object",
   "required": ["schema_version", "deployment"],
   "additionalProperties": false,
+  "$defs": {
+    "protocol": {
+      "type": "object",
+      "required": ["protocol"],
+      "properties": {
+        "protocol": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  },
   "properties": {
     "schema_version": { "const": 1 },
     "deployment": {
@@ -33,6 +43,28 @@
                   "index": { "type": "integer", "minimum": 0 },
                   "name": { "type": "string", "minLength": 1 },
                   "party_id": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "protocols": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "order_entry": { "$ref": "#/$defs/protocol" },
+            "market_data": { "$ref": "#/$defs/protocol" },
+            "populations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["population"],
+                "anyOf": [{ "required": ["order_entry"] }, { "required": ["market_data"] }],
+                "additionalProperties": false,
+                "properties": {
+                  "population": { "type": "string", "minLength": 1 },
+                  "order_entry": { "$ref": "#/$defs/protocol" },
+                  "market_data": { "$ref": "#/$defs/protocol" }
                 }
               }
             }

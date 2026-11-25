@@ -165,6 +165,53 @@ final class ReportWriterTest {
                 .contains("  the same, last interval quoted:   min 0.75, median 0.75");
     }
 
+    /** F-009 AC-18 (T-0136): each agent's protocols and book updates, rewritten with each report. */
+    @Test
+    void eachAgentsProtocolsAndBookUpdatesAreRewrittenWithEachReport() throws IOException {
+        final ReportWriter writer = new ReportWriter(directory, Map.of());
+        final Report base = report(0L, 60 * SECOND);
+        final List<AgentRow> first = List.of(
+                new AgentRow("SIM_AGENT1", "makers", 0, "MarketMakerAgent", "fix-4.4", "fix-4.4", 3),
+                new AgentRow("SIM_AGENT2", "takers", 0, "NoiseAgent", "fix-4.4", "fix-5.0sp2", 5),
+                new AgentRow("SIM_AGENT3", "takers", 1, "NoiseAgent", "fix-4.4", "fix-5.0sp2", 4));
+        assertThat(writer.write(withAgents(base, first), true)).isTrue();
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.AGENTS))).containsExactly(
+                "agent,population,index,kind,order_entry,market_data,book_updates",
+                "SIM_AGENT1,makers,0,MarketMakerAgent,fix-4.4,fix-4.4,3",
+                "SIM_AGENT2,takers,0,NoiseAgent,fix-4.4,fix-5.0sp2,5",
+                "SIM_AGENT3,takers,1,NoiseAgent,fix-4.4,fix-5.0sp2,4");
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.SUMMARY))).contains(
+                "Protocols: 2 agent(s) order entry fix-4.4, market data fix-5.0sp2; "
+                        + "1 agent(s) order entry fix-4.4, market data fix-4.4");
+
+        final List<AgentRow> later = List.of(
+                new AgentRow("SIM_AGENT1", "makers", 0, "MarketMakerAgent", "fix-4.4", "fix-4.4", 9),
+                new AgentRow("SIM_AGENT2", "takers", 0, "NoiseAgent", "fix-4.4", "fix-5.0sp2", 11),
+                new AgentRow("SIM_AGENT3", "takers", 1, "NoiseAgent", "fix-4.4", "fix-5.0sp2", 10));
+        assertThat(writer.write(withAgents(base, later), false)).isTrue();
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.AGENTS))).as("rewritten, over the whole run")
+                .hasSize(4).element(2).isEqualTo("SIM_AGENT2,takers,0,NoiseAgent,fix-4.4,fix-5.0sp2,11");
+    }
+
+    @Test
+    void aPopulationNameHoldingACommaOrAQuoteIsQuotedInTheAgentsFile() throws IOException {
+        final ReportWriter writer = new ReportWriter(directory, Map.of());
+        assertThat(writer.write(withAgents(report(0L, SECOND), List.of(
+                new AgentRow("SIM_AGENT1", "value,large \"A\"", 0, "ValueAgent", "fix-4.4", "fix-4.4", 1))),
+                true)).isTrue();
+
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.AGENTS)).get(1))
+                .isEqualTo("SIM_AGENT1,\"value,large \"\"A\"\"\",0,ValueAgent,fix-4.4,fix-4.4,1");
+    }
+
+    @Test
+    void noAgentsFileIsWrittenWhenNoAgentWasDescribed() throws IOException {
+        assertThat(new ReportWriter(directory, Map.of()).write(report(0L, SECOND), true)).isTrue();
+
+        assertThat(directory.resolve(ReportWriter.AGENTS)).doesNotExist();
+        assertThat(Files.readString(directory.resolve(ReportWriter.SUMMARY))).doesNotContain("Protocols:");
+    }
+
     @Test
     void aFailureToWriteShouldBeReportedNotThrown() throws IOException {
         final Path file = Files.writeString(directory.resolve("not-a-directory"), "x");
@@ -172,7 +219,13 @@ final class ReportWriterTest {
         assertThat(new ReportWriter(file, Map.of()).write(report(0L, SECOND), true)).isFalse();
     }
 
-    private static Report report(final long intervalStart, final long at) {
+    private static Report withAgents(final Report base, final List<AgentRow> agents) {
+        return new Report(base.startNanos(), base.intervalStartNanos(), base.atNanos(), base.returnIntervalNanos(),
+                base.sessionNanos(), base.run(), base.interval(), base.rfqRun(), base.rfqInterval(),
+                base.unmatchedRequests(), base.unmatchedFills(), base.rfqLists(), base.rfqDealers(), agents);
+    }
+
+        private static Report report(final long intervalStart, final long at) {
         final InstrumentLine aaa = new InstrumentLine("AAA", true, 4, 400, 101.0, 100.5, 2.0, 3.0, 50.0, 0.9, 3.0,
                 12);
         final InstrumentLine bbb = new InstrumentLine("BBB", false, 0, 0, Double.NaN, Double.NaN, Double.NaN,

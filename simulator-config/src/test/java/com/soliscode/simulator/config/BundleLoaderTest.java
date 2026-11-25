@@ -36,7 +36,7 @@ final class BundleLoaderTest {
         copyRelativeBundle();
         Files.writeString(directory.resolve(".DS_Store"), "left by a file manager");
 
-        final Bundle bundle = BundleLoader.load(directory);
+        final Bundle bundle = TestProtocols.loadBundle(directory);
 
         assertThat(bundle.scenario()).isEqualTo(ScenarioLoader.load(resource("scenarios/relative-written-out.yaml")));
         assertThat(bundle.deployment().market().orderEntryPort()).isEqualTo(9876);
@@ -62,7 +62,7 @@ final class BundleLoaderTest {
                 """);
         Files.writeString(directory.resolve(Bundle.DEPLOYMENT), PLAIN_DEPLOYMENT);
 
-        final Bundle bundle = BundleLoader.load(directory);
+        final Bundle bundle = TestProtocols.loadBundle(directory);
 
         assertThat(bundle.table()).isNull();
         assertThat(bundle.marketSettings()).isNull();
@@ -162,7 +162,7 @@ final class BundleLoaderTest {
                     launch: { jar: ../jars/market-boot.jar }
                 """);
 
-        final Deployment.MarketLaunch launch = BundleLoader.load(directory).deployment().launch();
+        final Deployment.MarketLaunch launch = TestProtocols.loadBundle(directory).deployment().launch();
 
         assertThat(launch).isNotNull();
         assertThat(launch.jar()).isEqualTo(directory.resolve("../jars/market-boot.jar").normalize());
@@ -187,7 +187,8 @@ final class BundleLoaderTest {
     void aFileIsNotABundle() throws IOException {
         final Path file = Files.writeString(directory.resolve("scenario.yaml"), "x: 1\n");
 
-        final BundleException refused = catchThrowableOfType(BundleException.class, () -> BundleLoader.load(file));
+        final BundleException refused =
+                catchThrowableOfType(BundleException.class, () -> TestProtocols.loadBundle(file));
 
         assertThat(refused.getMessage()).isEqualTo(file + ": 1 problem" + System.lineSeparator()
                 + "  is not a directory");
@@ -195,7 +196,7 @@ final class BundleLoaderTest {
 
     private List<String> problems() {
         final BundleException refused = catchThrowableOfType(BundleException.class,
-                () -> BundleLoader.load(directory));
+                () -> TestProtocols.loadBundle(directory));
         assertThat(refused).as("refused").isNotNull();
         assertThat(refused.getMessage()).startsWith(directory + ": ");
         return refused.problems().stream().map(BundleException.Problem::toString).toList();

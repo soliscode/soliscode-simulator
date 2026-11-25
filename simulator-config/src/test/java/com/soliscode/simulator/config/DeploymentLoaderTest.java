@@ -58,7 +58,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldLoadAMinimalDeploymentWithItsDefaults() {
-        final Deployment deployment = DeploymentLoader.parse("minimal.yaml", MINIMAL);
+        final Deployment deployment = TestProtocols.parse("minimal.yaml", MINIMAL);
 
         assertThat(deployment.source()).isEqualTo("minimal.yaml");
         assertThat(deployment.sessionMode()).isEqualTo(SessionMode.SPLIT);
@@ -74,7 +74,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldLoadEverySetting() {
-        final Deployment deployment = DeploymentLoader.parse("full.yaml", """
+        final Deployment deployment = TestProtocols.parse("full.yaml", """
                 schema_version: 1
                 deployment:
                   topology: A
@@ -104,7 +104,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldLoadBothSessionModesAndBothRequestModes() {
-        final Deployment shared = DeploymentLoader.parse("shared.yaml", """
+        final Deployment shared = TestProtocols.parse("shared.yaml", """
                 schema_version: 1
                 deployment:
                   sessions: { mode: shared }
@@ -117,9 +117,9 @@ final class DeploymentLoaderTest {
         assertThat(shared.market()).as("one port; no market-data port")
                 .isEqualTo(new MarketAddress("market.local", 9876, 0, "MARKET"));
         assertThat(shared.marketDataRequests()).isEqualTo(MarketDataRequests.PER_INSTRUMENT);
-        assertThat(DeploymentLoader.parse("split.yaml", MINIMAL.replace("deployment:\n",
+        assertThat(TestProtocols.parse("split.yaml", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { mode: split }\n")).sessionMode()).isEqualTo(SessionMode.SPLIT);
-        assertThat(DeploymentLoader.parse("combined.yaml", MINIMAL + "    market_data_requests: combined\n")
+        assertThat(TestProtocols.parse("combined.yaml", MINIMAL + "    market_data_requests: combined\n")
                 .marketDataRequests()).isEqualTo(MarketDataRequests.COMBINED);
     }
 
@@ -128,7 +128,7 @@ final class DeploymentLoaderTest {
         assertThat(statusRequestsOf("order_entry")).isEqualTo(StatusRequests.ORDER_ENTRY);
         assertThat(statusRequestsOf("market_data")).isEqualTo(StatusRequests.MARKET_DATA);
         assertThat(statusRequestsOf("none")).isEqualTo(StatusRequests.NONE);
-        assertThat(DeploymentLoader.parse("shared.yaml", """
+        assertThat(TestProtocols.parse("shared.yaml", """
                 schema_version: 1
                 deployment:
                   sessions: { mode: shared, status_requests: market_data }
@@ -169,8 +169,8 @@ final class DeploymentLoaderTest {
         final Path file = directory.resolve("deployment.yaml");
         Files.writeString(file, MINIMAL);
 
-        assertThat(DeploymentLoader.load(file).market().host()).isEqualTo("market.local");
-        assertThatThrownBy(() -> DeploymentLoader.load(directory.resolve("missing.yaml")))
+        assertThat(TestProtocols.load(file).market().host()).isEqualTo("market.local");
+        assertThatThrownBy(() -> TestProtocols.load(directory.resolve("missing.yaml")))
                 .isInstanceOf(DeploymentException.class)
                 .hasMessageContaining("missing.yaml")
                 .hasMessageContaining("cannot be read");
@@ -217,9 +217,9 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldReadTheUnreachableLimitOrDefaultIt() {
-        assertThat(DeploymentLoader.parse("minimal.yaml", MINIMAL).unreachableLimitNanos())
+        assertThat(TestProtocols.parse("minimal.yaml", MINIMAL).unreachableLimitNanos())
                 .as("60 s by default").isEqualTo(60_000_000_000L);
-        assertThat(DeploymentLoader.parse("limit.yaml", MINIMAL.replace("    connect_to:",
+        assertThat(TestProtocols.parse("limit.yaml", MINIMAL.replace("    connect_to:",
                 "    unreachable_limit: 2m\n    connect_to:")).unreachableLimitNanos()).isEqualTo(120_000_000_000L);
         for (final String bad : List.of("soon", "0s")) {
             assertThat(problemsOf(MINIMAL.replace("    connect_to:", "    unreachable_limit: " + bad
@@ -234,7 +234,7 @@ final class DeploymentLoaderTest {
     }
 
     private static Deployment withHeartbeat(final String interval) {
-        return DeploymentLoader.parse("heartbeat.yaml", MINIMAL.replace("deployment:\n",
+        return TestProtocols.parse("heartbeat.yaml", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { heartbeat_interval: " + interval + " }\n"));
     }
 
@@ -304,7 +304,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldReadAMarketTheSimulatorStarts() {
-        final Deployment deployment = DeploymentLoader.parse("launch.yaml", """
+        final Deployment deployment = TestProtocols.parse("launch.yaml", """
                 schema_version: 1
                 deployment:
                   market:
@@ -331,7 +331,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void aLaunchedMarketShouldHaveDefaultsAndPortsChosenAtStart() {
-        final Deployment deployment = DeploymentLoader.parse("launch.yaml", """
+        final Deployment deployment = TestProtocols.parse("launch.yaml", """
                 schema_version: 1
                 deployment:
                   market:
@@ -346,7 +346,7 @@ final class DeploymentLoaderTest {
         assertThat(launch.readyTimeoutNanos()).isEqualTo(Deployment.MarketLaunch.DEFAULT_READY_TIMEOUT_NANOS);
         assertThat(launch.heap()).isEqualTo("1g");
         assertThat(deployment.market()).isEqualTo(new Deployment.MarketAddress("127.0.0.1", 0, 0, "MARKET"));
-        assertThat(DeploymentLoader.parse("d", MINIMAL).launch()).isNull();
+        assertThat(TestProtocols.parse("d", MINIMAL).launch()).isNull();
     }
 
     @Test
@@ -409,13 +409,13 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldNameAgentsByTheDefaultPatternInTheScenariosOrder() {
-        assertThat(DeploymentLoader.parse("d", MINIMAL).sessionNames(scenario()))
+        assertThat(TestProtocols.parse("d", MINIMAL).sessionNames(scenario()))
                 .containsExactly("SIM_AGENT1", "SIM_AGENT2", "SIM_AGENT3", "SIM_AGENT4");
     }
 
     @Test
     void shouldNameAgentsByAPatternOfPopulationAndIndex() {
-        final Deployment deployment = DeploymentLoader.parse("d", MINIMAL.replace("deployment:\n",
+        final Deployment deployment = TestProtocols.parse("d", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { name_pattern: \"{population}.{index}\" }\n"));
 
         assertThat(deployment.sessionNames(scenario()))
@@ -424,7 +424,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldLetIndividualAgentsBeNamedAndNumberTheRestAsBefore() {
-        final Deployment deployment = DeploymentLoader.parse("d", MINIMAL.replace("deployment:\n", """
+        final Deployment deployment = TestProtocols.parse("d", MINIMAL.replace("deployment:\n", """
                 deployment:
                   sessions:
                     name_pattern: "SIM{n}"
@@ -449,7 +449,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldRefuseADeploymentThatDoesNotFitTheScenarioAndSayEverythingWrong() {
-        final Deployment deployment = DeploymentLoader.parse("misfit.yaml", MINIMAL.replace("deployment:\n", """
+        final Deployment deployment = TestProtocols.parse("misfit.yaml", MINIMAL.replace("deployment:\n", """
                 deployment:
                   sessions:
                     name_pattern: "SIM{n}"
@@ -474,7 +474,7 @@ final class DeploymentLoaderTest {
 
     @Test
     void shouldRefuseAPatternThatGivesTwoAgentsOneName() {
-        final Deployment deployment = DeploymentLoader.parse("d", MINIMAL.replace("deployment:\n",
+        final Deployment deployment = TestProtocols.parse("d", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { name_pattern: \"{population}\" }\n"));
 
         assertThatThrownBy(() -> deployment.sessionNames(scenario()))
@@ -490,7 +490,7 @@ final class DeploymentLoaderTest {
 
     private static List<Problem> problemsOf(final String yaml) {
         final DeploymentException refused =
-                catchThrowableOfType(DeploymentException.class, () -> DeploymentLoader.parse("test", yaml));
+                catchThrowableOfType(DeploymentException.class, () -> TestProtocols.parse("test", yaml));
         assertThat(refused).as("the deployment should have been refused").isNotNull();
         return refused.problems();
     }
@@ -505,12 +505,12 @@ final class DeploymentLoaderTest {
     }
 
     private static StatusRequestType statusRequestTypeOf(final String value) {
-        return DeploymentLoader.parse(value + ".yaml", MINIMAL.replace("deployment:\n",
+        return TestProtocols.parse(value + ".yaml", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { status_request_type: " + value + " }\n")).statusRequestType();
     }
 
     private static StatusRequests statusRequestsOf(final String value) {
-        return DeploymentLoader.parse(value + ".yaml", MINIMAL.replace("deployment:\n",
+        return TestProtocols.parse(value + ".yaml", MINIMAL.replace("deployment:\n",
                 "deployment:\n  sessions: { status_requests: " + value + " }\n")).statusRequests();
     }
 }

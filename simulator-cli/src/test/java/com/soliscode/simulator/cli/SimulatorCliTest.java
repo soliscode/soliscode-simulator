@@ -22,6 +22,7 @@ import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
 import com.soliscode.simulator.app.StopSignal;
@@ -239,6 +240,48 @@ final class SimulatorCliTest {
         assertThat(text(out)).isEmpty();
     }
 
+    /** F-009 R-11, AC-16 (T-0136): each population's protocols, and one the build lacks refused. */
+    @Test
+    void validateShouldPrintEachPopulationsProtocolsAndRefuseOneTheBuildLacks() throws IOException {
+        final String protocols = DEPLOYMENT + """
+                  protocols:
+                    populations:
+                      - { population: noise, market_data: { protocol: fix-5.0sp2 } }
+                """;
+
+        assertThat(execute("validate", valid.toString(), deployment(protocols).toString()))
+                .isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("sessions DESK1, DESK2, FIRM-NOISE; protocols noise oe=fix-4.4 md=fix-5.0sp2)");
+
+        out.reset();
+        assertThat(execute("validate", valid.toString(), deployment(DEPLOYMENT).toString()))
+                .isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).as("no protocols block, no protocols").doesNotContain("protocols");
+
+        out.reset();
+        assertThat(execute("validate", valid.toString(), deployment(protocols.replace("fix-5.0sp2", "fix-4.4"))
+                .toString())).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).as("a block that only spells out the defaults").doesNotContain("protocols");
+
+        out.reset();
+        assertThat(execute("validate", valid.toString(), deployment(DEPLOYMENT + """
+                  protocols:
+                    market_data: { protocol: fix-5.0sp2 }
+                    populations:
+                      - { population: noise, market_data: { protocol: fix-4.4 } }
+                """).toString())).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).as("a default every population overrides still shows")
+                .contains("; protocols noise oe=fix-4.4 md=fix-4.4)");
+
+        out.reset();
+        assertThat(execute("validate", valid.toString(),
+                deployment(protocols.replace("fix-5.0sp2", "fix-9")).toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("deployment.protocols.populations[0].market_data.protocol: this build has no "
+                + "market-data protocol fix-9; it has fix-4.4, fix-5.0sp2");
+        assertThat(text(out)).isEmpty();
+        assertThat(dialled).isEmpty();
+    }
+
     @Test
     void runShouldTakeTheMarketAndItsSettingsFromTheDeployment() throws IOException {
         execute("run", valid.toString(), deployment(DEPLOYMENT).toString(), "--step-ms", "20");
@@ -369,7 +412,8 @@ final class SimulatorCliTest {
                 .contains("half_spread_ticks:\n        per_instrument:\n          AAA: 5\n          BBB: 2\n")
                 .contains("# makers: each agent's instruments\n#   0: AAA\n#   1: BBB\n");
         final Path expanded = Files.writeString(directory.resolve("expanded.yaml"), printed);
-        assertThat(ScenarioLoader.load(expanded)).isEqualTo(BundleLoader.load(bundle).scenario());
+        assertThat(ScenarioLoader.load(expanded))
+                .isEqualTo(BundleLoader.load(bundle, BuiltProtocols.CATALOG).scenario());
     }
 
     @Test
@@ -406,7 +450,10 @@ final class SimulatorCliTest {
                 .contains("    order-state-pool-size: 100000\n").doesNotContain("left-out")
                 .contains("    symbol: \"BBB\"\n")
                 .contains("  - target-comp-id: \"DESK2.OE\"\n")
-                .contains("    acceptor-comp-id: \"VENUE\"\n");
+                .contains("    acceptor-comp-id: \"VENUE\"\n")
+                // Every market-data session bound to its protocol's dialect (T-0136, F-010 AC-28).
+                .contains("    dialects:\n      '[DESK1.MD]': \"fix.4.4.standard\"\n"
+                        + "      '[DESK2.MD]': \"fix.4.4.standard\"\n");
         assertThat(text(err)).isEmpty();
         assertThat(dialled).isEmpty();
     }

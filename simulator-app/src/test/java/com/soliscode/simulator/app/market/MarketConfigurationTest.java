@@ -4,13 +4,17 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.soliscode.simulator.app.BuiltProtocols;
+import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.DeploymentLoader;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
@@ -104,7 +108,8 @@ final class MarketConfigurationTest {
                     instruments: ALL
                     parameters: { wakeup_rate_hz: 1, order_size: 10 }
                 """);
-        final JsonNode firms = YAML.readTree(MarketConfiguration.write(rfq, List.of("C1", "C2", "D1", "N1"), "VENUE",
+        final JsonNode firms = YAML.readTree(MarketConfiguration.write(rfq, List.of("C1", "C2", "D1", "N1"), fix44(4),
+                "VENUE",
                 null, PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
                 .path("market").path("firms");
 
@@ -121,8 +126,8 @@ final class MarketConfigurationTest {
                 schema_version: 1
                 deployment:
                   market:
-                    launch: { release: 0.1.33 }
-                """).partyIds(rfq)).containsExactlyElementsOf(written);
+                    launch: { release: 0.1.35 }
+                """, BuiltProtocols.CATALOG).partyIds(rfq)).containsExactlyElementsOf(written);
     }
 
     @Test
@@ -132,7 +137,10 @@ final class MarketConfigurationTest {
         // Only what it derives: the bundle's market.yaml says everything else (T-0079).
         assertThat(root.fieldNames()).toIterable().containsExactlyInAnyOrder("market", "server");
         assertThat(root.path("market").fieldNames()).toIterable().containsExactlyInAnyOrder("order-entry",
-                "market-data", "drop-copy", "readiness-file", "work-dir", "instruments", "firms", "sessions", "clock");
+                "market-data", "drop-copy", "readiness-file", "work-dir", "instruments", "firms", "sessions", "clock",
+                "md-fix");
+        assertThat(root.path("market").path("md-fix").fieldNames()).toIterable().as("every market-data session's")
+                .containsExactly("dialects");
         assertThat(root.path("market").path("sessions").fieldNames()).toIterable()
                 .containsExactlyInAnyOrder("acceptor-comp-id", "list");
         assertThat(root.path("market").path("clock").fieldNames()).toIterable().as("the scenario's time rate")
@@ -141,7 +149,8 @@ final class MarketConfigurationTest {
 
     @Test
     void shouldQuoteEveryString() {
-        final String text = MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), "VENUE", null, PORTS,
+        final String text = MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), fix44(2),
+                "VENUE", null, PORTS,
                 Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR);
 
         assertThat(text).contains("symbol: \"NO\"").contains("target-comp-id: \"AGENT_A.MD\"")
@@ -174,6 +183,24 @@ final class MarketConfigurationTest {
     }
 
     @Test
+    void shouldBindEveryMarketDataSessionToItsProtocolsDialect() throws Exception {
+        final Deployment.Protocol fix50 = new Deployment.Protocol("fix-5.0sp2", Map.of());
+        final JsonNode dialects = YAML.readTree(MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"),
+                List.of(Deployment.AgentProtocols.FIX_4_4, new Deployment.AgentProtocols(Deployment.Protocol.FIX_4_4,
+                        fix50)), "VENUE", null, PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"),
+                ANCHOR)).path("market").path("md-fix").path("dialects");
+
+        // In brackets, so that the market's binder keeps the dot in the session's name.
+        assertThat(dialects.properties()).extracting(Map.Entry::getKey)
+                .containsExactly("[AGENT_A.MD]", "[AGENT_B.MD]");
+        assertThat(dialects.path("[AGENT_A.MD]").asText()).isEqualTo("fix.4.4.standard");
+        assertThat(dialects.path("[AGENT_B.MD]").asText()).isEqualTo("fix.5.0sp2.standard");
+        assertThatThrownBy(() -> MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), fix44(1),
+                "VENUE", null, PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("one agent's protocols");
+    }
+
+    @Test
     void shouldRefuseSettingsTheSimulatorDerives() {
         final String settings = """
                 market:
@@ -182,6 +209,7 @@ final class MarketConfigurationTest {
                   sessions: { list: [], acceptor-comp-id: X, max-auth-failures: 3 }
                   order-entry: { port: 1 }
                   market-data: { depth: 5, port: 2 }
+                  md-fix: { default-dialect: fix.4.4.standard, dialects: { A.MD: fix.4.4.standard } }
                   readiness-file: x
                   work-dir: y
                 spring: { profiles: { active: x } }
@@ -194,6 +222,8 @@ final class MarketConfigurationTest {
                 "market.instruments: the simulator writes it, from the scenario's instruments; remove it",
                 "market.market-data.port: the simulator writes it, from the deployment, or 0 for a port the market "
                         + "chooses; remove it",
+                "market.md-fix.dialects: the simulator writes it, from the deployment's market-data protocol for "
+                        + "each population (T-0136); remove it",
                 "market.order-entry.port: the simulator writes it, from the deployment, or 0 for a port the market "
                         + "chooses; remove it",
                 "market.readiness-file: the simulator writes it, from the run directory; remove it",
@@ -202,6 +232,21 @@ final class MarketConfigurationTest {
                         + "session names; remove it",
                 "market.work-dir: the simulator writes it, from the run directory; remove it");
         assertThatThrownBy(() -> write(settings)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** A derived setting written with dots in its keys is as much a second source as one written nested (T-0136). */
+    @Test
+    void shouldRefuseDerivedSettingsWrittenWithDotsInTheirKeys() {
+        assertThat(MarketConfiguration.refusals("""
+                market:
+                  md-fix.dialects.[A.MD]: fix.5.0sp2.standard
+                  sessions.list: []
+                  md-fix: { default-dialect: fix.4.4.standard }
+                """)).containsExactly(
+                "market.md-fix.dialects: the simulator writes it, from the deployment's market-data protocol for "
+                        + "each population (T-0136); remove it",
+                "market.sessions.list: the simulator writes it, from the scenario's agents and the deployment's "
+                        + "session names; remove it");
     }
 
     @Test
@@ -270,7 +315,8 @@ final class MarketConfigurationTest {
                 """);
         final String settings = "market:\n  clock: { start: \"2026-10-28T20:30:00Z\" }\n";
 
-        final JsonNode clock = YAML.readTree(MarketConfiguration.write(fast, List.of("AGENT_A"), "VENUE", settings,
+        final JsonNode clock = YAML.readTree(MarketConfiguration.write(fast, List.of("AGENT_A"), fix44(1),
+                "VENUE", settings,
                 PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
                 .path("market").path("clock");
 
@@ -343,7 +389,8 @@ final class MarketConfigurationTest {
                     eod: { settlement-lag-days: 2 }
                 """;
 
-        final JsonNode instruments = YAML.readTree(MarketConfiguration.write(bonds, List.of("AGENT_A"), "VENUE",
+        final JsonNode instruments = YAML.readTree(MarketConfiguration.write(bonds, List.of("AGENT_A"), fix44(1),
+                "VENUE",
                 settings, PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
                 .path("market").path("instruments");
 
@@ -401,7 +448,8 @@ final class MarketConfigurationTest {
                     parameters: { wakeup_rate_hz: 1, order_size: 1 }
                 """);
 
-        final JsonNode instruments = YAML.readTree(MarketConfiguration.write(ticks, List.of("AGENT_A"), "VENUE", null,
+        final JsonNode instruments = YAML.readTree(MarketConfiguration.write(ticks, List.of("AGENT_A"), fix44(1),
+                "VENUE", null,
                 PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
                 .path("market").path("instruments");
 
@@ -429,14 +477,20 @@ final class MarketConfigurationTest {
 
         assertThat(MarketConfiguration.tickRefusals(fine)).containsExactly(
                 "TOOFINE: its tick_size, 0.0000000001, has more than the 9 decimals the market holds prices to");
-        assertThatThrownBy(() -> MarketConfiguration.write(fine, List.of("AGENT_A"), "VENUE", null, PORTS,
+        assertThatThrownBy(() -> MarketConfiguration.write(fine, List.of("AGENT_A"), fix44(1), "VENUE", null, PORTS,
                 Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("TOOFINE");
     }
 
     private static JsonNode write(final String settings) throws Exception {
-        return YAML.readTree(MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), "VENUE", settings,
+        return YAML.readTree(MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), fix44(2),
+                "VENUE", settings,
                 PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR));
+    }
+
+    /** Each of {@code agents} agents' sessions speaking FIX 4.4. */
+    private static List<Deployment.AgentProtocols> fix44(final int agents) {
+        return Collections.nCopies(agents, Deployment.AgentProtocols.FIX_4_4);
     }
 }

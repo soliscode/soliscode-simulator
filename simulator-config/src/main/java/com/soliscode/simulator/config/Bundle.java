@@ -48,4 +48,9 @@ public record Bundle(
         Objects.requireNonNull(deployment, "deployment");
         sessionNames = List.copyOf(sessionNames);
     }
+
+    /** Each agent's protocols, in agent order, as the deployment gives them for the scenario (F-009 R-11). */
+    public List<Deployment.AgentProtocols> agentProtocols() {
+        return deployment.protocols(scenario);
+    }
 }

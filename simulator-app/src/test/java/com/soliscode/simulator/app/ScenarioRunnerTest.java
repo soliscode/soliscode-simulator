@@ -35,6 +35,7 @@ import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.config.Deployment;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.kernel.WallClockPacer;
@@ -103,6 +104,27 @@ final class ScenarioRunnerTest {
         assertThat(summary.agents().get(0).positions()).containsOnlyKeys("AAPL", "MSFT");
         assertThat(summary.totalFills()).isEqualTo(link.fillsSent.get());
         assertThat(summary.describe()).contains("reached its duration").contains("TEST8").contains("fills=");
+    }
+
+    /**
+     * F-009 R-11 (T-0136): the summary gives each agent's protocols, and a
+     * link that speaks only FIX 4.4 refuses another rather than open FIX
+     * 4.4 sessions under its name.
+     */
+    @Test
+    void eachAgentsProtocolsShouldReachTheSummaryAndALinkThatLacksOneShouldRefuseIt() {
+        final RunSummary summary = runner().run(scenario(", duration: 1s"), link, stop);
+        assertThat(summary.agents()).extracting(RunSummary.AgentLine::protocols)
+                .containsOnly(Deployment.AgentProtocols.FIX_4_4);
+        assertThat(summary.describe()).contains("TEST8 ").contains(" oe=fix-4.4 md=fix-4.4  fills=");
+
+        final Deployment.AgentProtocols fixt = new Deployment.AgentProtocols(Deployment.Protocol.FIX_4_4,
+                new Deployment.Protocol("fix-5.0sp2", Map.of()));
+        final ScenarioRunner mixed = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withProtocols(scenario -> List.of(Deployment.AgentProtocols.FIX_4_4, fixt, fixt)), wall);
+        assertThatThrownBy(() -> mixed.run(scenario(", duration: 1s"), new FakeLink(), new StopSignal()))
+                .hasStackTraceContaining("this market link speaks only FIX 4.4, with no settings, not ")
+                .hasStackTraceContaining("fix-5.0sp2").hasStackTraceContaining(" for TEST8");
     }
 
     @Test

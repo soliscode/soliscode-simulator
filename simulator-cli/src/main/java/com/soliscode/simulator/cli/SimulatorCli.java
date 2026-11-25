@@ -24,6 +24,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import com.soliscode.simulator.agent.api.SessionMode;
 import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.RunSummary;
 import com.soliscode.simulator.app.ScenarioRunException;
@@ -198,7 +199,7 @@ public final class SimulatorCli {
         final Path deploymentFile = arguments.deploymentFile();
         if (deploymentFile != null) {
             try {
-                deployment = DeploymentLoader.load(deploymentFile);
+                deployment = DeploymentLoader.load(deploymentFile, BuiltProtocols.CATALOG);
             } catch (final DeploymentException e) {
                 refusals.add(e.getMessage());
             }
@@ -221,7 +222,7 @@ public final class SimulatorCli {
             lines.add(arguments.scenario() + ": valid (" + describe(scenario) + ")");
             if (deploymentFile != null && deployment != null) {
                 lines.add(deploymentFile + ": valid, and fits the scenario (" + describe(deployment)
-                        + "; sessions " + String.join(", ", sessions) + ")");
+                        + "; sessions " + String.join(", ", sessions) + protocols(deployment, scenario) + ")");
             }
             report(lines, scenario, arguments.expand(), out);
             return EXIT_OK;
@@ -234,6 +235,7 @@ public final class SimulatorCli {
             final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
                     .withSessionNames(deployment::sessionNames)
                     .withParties(deployment::partyIds)
+                    .withProtocols(deployment::protocols)
                     .withStepNanos(arguments.stepNanos())
                     .withReport(runReport(arguments, scenario))
                     .withUnreachableLimitNanos(deployment.unreachableLimitNanos());
@@ -279,7 +281,7 @@ public final class SimulatorCli {
     private static @Nullable Bundle loadBundle(final Path directory, final PrintStream err) {
         final Bundle bundle;
         try {
-            bundle = BundleLoader.load(directory);
+            bundle = BundleLoader.load(directory, BuiltProtocols.CATALOG);
         } catch (final BundleException e) {
             err.println(e.getMessage());
             return null;
@@ -384,7 +386,8 @@ public final class SimulatorCli {
         lines.add("  " + Bundle.SCENARIO + ": " + describe(bundle.scenario())
                 + (table == null ? "" : ", instruments from " + table.getFileName()));
         lines.add("  " + Bundle.DEPLOYMENT + ": fits the scenario (" + describe(bundle.deployment())
-                + "; sessions " + String.join(", ", bundle.sessionNames()) + ")");
+                + "; sessions " + String.join(", ", bundle.sessionNames())
+                + protocols(bundle.deployment(), bundle.scenario()) + ")");
         final Deployment.MarketLaunch launch = bundle.deployment().launch();
         final Path marketYaml = bundle.marketSettings();
         if (launch != null && marketYaml != null) {
@@ -415,7 +418,7 @@ public final class SimulatorCli {
             try {
                 final Path settings = bundle.marketSettings();
                 configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
-                        bundle.deployment().market().compId(),
+                        bundle.agentProtocols(), bundle.deployment().market().compId(),
                         settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8),
                         new MarketConfiguration.Ports(bundle.deployment().market().orderEntryPort(),
                                 bundle.deployment().market().marketDataPort(), 0, 0),
@@ -473,6 +476,42 @@ public final class SimulatorCli {
             agents += population.count();
         }
         return agents;
+    }
+
+    /**
+     * Each population's protocols, in the scenario's order, for {@code
+     * validate}'s line of a deployment that gives any protocol other than
+     * {@code fix-4.4}, or any setting (T-0136, api-contracts 6.4); nothing
+     * for one whose agents all speak plain {@code fix-4.4}.
+     */
+    private static String protocols(final Deployment deployment, final Scenario scenario) {
+        final Deployment.Protocols given = deployment.protocols();
+        final List<Deployment.Protocol> declared = new ArrayList<>(List.of(given.orderEntry(), given.marketData()));
+        for (final Deployment.PopulationProtocols population : given.populations()) {
+            // A role a population leaves out takes the default, which is listed already.
+            if (population.orderEntry() != null) {
+                declared.add(population.orderEntry());
+            }
+            if (population.marketData() != null) {
+                declared.add(population.marketData());
+            }
+        }
+        // What the deployment declares, not what each agent ends with: a default it overrides everywhere still shows.
+        if (declared.stream().allMatch(Deployment.Protocol.FIX_4_4::equals)) {
+            return "";
+        }
+        final List<Deployment.AgentProtocols> each = deployment.protocols(scenario);
+        final List<String> parts = new ArrayList<>();
+        int agent = 0;
+        for (final Scenario.PopulationSpec population : scenario.populations()) {
+            if (population.count() > 0) {
+                final Deployment.AgentProtocols spoken = each.get(agent);
+                parts.add(population.name() + " oe=" + spoken.orderEntry().name() + " md="
+                        + spoken.marketData().name());
+            }
+            agent += population.count();
+        }
+        return "; protocols " + String.join(", ", parts);
     }
 
     private static String describe(final Deployment deployment) {

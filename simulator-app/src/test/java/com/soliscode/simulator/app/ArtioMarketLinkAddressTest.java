@@ -64,7 +64,7 @@ final class ArtioMarketLinkAddressTest {
                 """ + sessions + """
                   market:
                     connect_to: { host: market.local, port_a: 9876, port_b: 9877 }
-                """);
+                """, BuiltProtocols.CATALOG);
         return ArtioMarketLink.Address.of(deployment, SCENARIO);
     }
 }

@@ -33,8 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 'OPEN'}, as code that names one writes it (decided with the user on
  * 2026-10-30, T-0088). With every stock an exchange lists, some tickers
  * are ordinary words of the code, such as OPEN, BID and RUN, which as
- * words name no symbol. The FIX dictionary, a copy of the standard's,
- * is not scanned for symbols: its enumeration values, such as {@code
+ * words name no symbol. The FIX dictionaries, copies of the standard's,
+ * are not scanned for symbols: its enumeration values, such as {@code
  * "Z"}, are one or two letters in quotes, as some tickers are.
  *
  * <p>A few words the code quotes for its own meaning are also NYSE
@@ -52,7 +52,9 @@ final class BundlesNotNamedInCodeTest {
     private static final Set<String> SCANNED = Set.of("java", "json", "yaml", "yml", "xml", "properties", "csv",
             "txt", "md");
     /** Copies of a standard, not the project's own text: scanned for bundle names, not for symbols. */
-    private static final Set<String> STANDARDS = Set.of("simulator-connector/src/main/resources/fix/FIX44.xml");
+    private static final Set<String> STANDARDS = Set.of("simulator-connector/src/main/resources/fix/FIX44.xml",
+            // The standard FIX 5.0 SP2 dictionary, cut to the market-data messages (T-0136).
+            "simulator-connector/src/main/resources/fix/FIX50SP2.xml");
     /**
      * Words the code quotes for its own meaning that are also tickers, by the file that quotes them: FIX's
      * ExecType values, A (Pending New) to H (Trade Cancel), as the FIX dictionary has them; the deployment's

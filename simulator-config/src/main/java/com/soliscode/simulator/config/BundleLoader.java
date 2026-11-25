@@ -49,9 +49,12 @@ public final class BundleLoader {
      * @throws BundleException if the bundle is not complete, a file in it
      *                         is not valid, or its files do not fit each
      *                         other
+     * @param catalog the protocols the build has, which the deployment's
+     *                are checked against (F-009 R-11)
      */
-    public static Bundle load(final Path directory) {
+    public static Bundle load(final Path directory, final ProtocolCatalog catalog) {
         Objects.requireNonNull(directory, "directory");
+        Objects.requireNonNull(catalog, "catalog");
         final List<BundleException.Problem> problems = new ArrayList<>();
         if (!Files.isDirectory(directory)) {
             problems.add(new BundleException.Problem("", new Problem("", "is not a directory")));
@@ -70,7 +73,7 @@ public final class BundleLoader {
         if (required(deploymentFile, "the deployment: where the market is and what the sessions are called",
                 problems)) {
             try {
-                deployment = DeploymentLoader.load(deploymentFile);
+                deployment = DeploymentLoader.load(deploymentFile, catalog);
             } catch (final DeploymentException e) {
                 add(Bundle.DEPLOYMENT, e.problems(), problems);
             }
@@ -120,7 +123,8 @@ public final class BundleLoader {
                 deployment.statusRequests(), deployment.statusRequestType(), deployment.naming(),
                 new Deployment.MarketLaunch(jar == null ? null : directory.resolve(jar).normalize(), launch.release(),
                         directory.resolve(Bundle.MARKET), launch.readyTimeoutNanos(), launch.stopTimeoutNanos(),
-                        launch.heap()));
+                        launch.heap()),
+                deployment.protocols());
     }
 
     private static boolean required(final Path file, final String holds,

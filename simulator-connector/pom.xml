@@ -35,6 +35,35 @@
     <build>
         <plugins>
             <!--
+                The FIXT.1.1 session dictionary the FIX 5.0 SP2 codecs are generated with (T-0136, F-003
+                R-32), taken from the Artio release the build uses, so the two cannot drift apart. Not a
+                dependency: only the dictionary is wanted.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>unpack-fixt-dictionary</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>unpack</goal>
+                        </goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>uk.co.real-logic</groupId>
+                                    <artifactId>artio-session-fixt-codecs</artifactId>
+                                    <version>${artio.version}</version>
+                                    <includes>FIXT11.xml</includes>
+                                    <outputDirectory>${project.build.directory}/fixt-dictionary</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!--
                 Artio FIX 4.4 codec generation. Runs at generate-sources;
                 produces encoders / decoders under
                 target/generated-sources/codec/ in the
@@ -67,6 +96,33 @@
                                 <argument>uk.co.real_logic.artio.dictionary.CodecGenerationTool</argument>
                                 <argument>${project.build.directory}/generated-sources/codec</argument>
                                 <argument>${project.basedir}/src/main/resources/fix/FIX44.xml</argument>
+                            </arguments>
+                            <classpathScope>compile</classpathScope>
+                        </configuration>
+                    </execution>
+                    <!--
+                        FIX 5.0 SP2 over FIXT.1.1, for market-data sessions (T-0136, F-003 R-32): the
+                        FIXT.1.1 session dictionary and the standard application dictionary cut to the
+                        market-data messages (tools/fix-dictionaries/trim.py), into a package of its own.
+                    -->
+                    <execution>
+                        <id>generate-fix50sp2-codecs</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>java</executable>
+                            <arguments>
+                                <argument>--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED</argument>
+                                <argument>--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED</argument>
+                                <argument>--sun-misc-unsafe-memory-access=allow</argument>
+                                <argument>-Dfix.codecs.parent_package=com.soliscode.simulator.connector.codec.fix50sp2</argument>
+                                <argument>-classpath</argument>
+                                <classpath/>
+                                <argument>uk.co.real_logic.artio.dictionary.CodecGenerationTool</argument>
+                                <argument>${project.build.directory}/generated-sources/codec</argument>
+                                <argument>${project.build.directory}/fixt-dictionary/FIXT11.xml;${project.basedir}/src/main/resources/fix/FIX50SP2.xml</argument>
                             </arguments>
                             <classpathScope>compile</classpathScope>
                         </configuration>

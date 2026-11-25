@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.Deployment;
@@ -120,17 +121,18 @@ public final class MarketConfiguration {
      * Keys under {@code market:} that the simulator writes and {@code
      * market.yaml} may not: each with what it is derived from.
      */
-    private static final Map<String, String> OWNED = Map.of(
-            "instruments", "the scenario's instruments",
-            "firms", "the scenario's agents and the deployment's session names",
-            "sessions.list", "the scenario's agents and the deployment's session names",
-            "sessions.acceptor-comp-id", "the deployment's comp_id",
-            "order-entry.port", "the deployment, or 0 for a port the market chooses",
-            "market-data.port", "the deployment, or 0 for a port the market chooses",
-            "drop-copy.port", "0, for a port the market chooses",
-            "readiness-file", "the run directory",
-            "work-dir", "the run directory",
-            "clock.rate", "the scenario's time_rate, 1 unless it is ACCELERATED");
+    private static final Map<String, String> OWNED = Map.ofEntries(
+            Map.entry("instruments", "the scenario's instruments"),
+            Map.entry("firms", "the scenario's agents and the deployment's session names"),
+            Map.entry("sessions.list", "the scenario's agents and the deployment's session names"),
+            Map.entry("sessions.acceptor-comp-id", "the deployment's comp_id"),
+            Map.entry("md-fix.dialects", "the deployment's market-data protocol for each population (T-0136)"),
+            Map.entry("order-entry.port", "the deployment, or 0 for a port the market chooses"),
+            Map.entry("market-data.port", "the deployment, or 0 for a port the market chooses"),
+            Map.entry("drop-copy.port", "0, for a port the market chooses"),
+            Map.entry("readiness-file", "the run directory"),
+            Map.entry("work-dir", "the run directory"),
+            Map.entry("clock.rate", "the scenario's time_rate, 1 unless it is ACCELERATED"));
 
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final ObjectMapper YAML = new ObjectMapper(YAMLFactory.builder()
@@ -221,19 +223,33 @@ public final class MarketConfiguration {
             return refusals;
         }
         refusals.addAll(clockRefusals(market.path("clock")));
+        // Written nested or with dots in its keys alike (md-fix: { dialects: ... } or md-fix.dialects.[A.MD]),
+        // which the market binds to one setting: either is a second source for it (T-0136).
+        final List<String> given = new ArrayList<>();
+        paths(market, "", given);
         for (final Map.Entry<String, String> owned : OWNED.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey()).toList()) {
-            final String[] path = owned.getKey().split("\\.");
-            JsonNode at = market;
-            for (final String part : path) {
-                at = at.path(part);
-            }
-            if (!at.isMissingNode()) {
-                refusals.add("market." + owned.getKey() + ": the simulator writes it, from "
+            final String key = owned.getKey();
+            if (given.stream().anyMatch(path -> path.equals(key) || path.startsWith(key + ".")
+                    || path.startsWith(key + "["))) {
+                refusals.add("market." + key + ": the simulator writes it, from "
                         + owned.getValue() + "; remove it");
             }
         }
         return refusals;
+    }
+
+    /** Every setting's path under {@code node}, its keys joined with dots, a mapping's entries each its own. */
+    private static void paths(final JsonNode node, final String prefix, final List<String> into) {
+        if (!node.isObject() || node.isEmpty()) {
+            if (!prefix.isEmpty()) {
+                into.add(prefix);
+            }
+            return;
+        }
+        for (final Map.Entry<String, JsonNode> entry : node.properties()) {
+            paths(entry.getValue(), prefix.isEmpty() ? entry.getKey() : prefix + "." + entry.getKey(), into);
+        }
     }
 
     /**
@@ -243,6 +259,10 @@ public final class MarketConfiguration {
      * @param sessionNames  every agent's name, in the scenario's order; an
      *                      agent's sessions are the name with {@code .OE}
      *                      and {@code .MD}
+     * @param protocols     what every agent's sessions speak, in the
+     *                      scenario's order (T-0136, F-009 R-11): each
+     *                      market-data session is bound to the market's
+     *                      dialect for its protocol
      * @param marketCompId  the CompID the market answers to
      * @param marketYaml    the bundle's {@code market.yaml}, or {@code null}
      * @param ports         the market's ports, 0 for each it chooses
@@ -254,11 +274,16 @@ public final class MarketConfiguration {
      *                                  #refusals}, or the scenario {@link
      *                                  #tickRefusals}
      */
-    public static String write(final Scenario scenario, final List<String> sessionNames, final String marketCompId,
+    public static String write(final Scenario scenario, final List<String> sessionNames,
+                               final List<Deployment.AgentProtocols> protocols, final String marketCompId,
                                final @Nullable String marketYaml, final Ports ports, final Path readinessFile,
                                final Path workDirectory, final Instant anchor) {
         Objects.requireNonNull(scenario, "scenario");
         Objects.requireNonNull(sessionNames, "sessionNames");
+        Objects.requireNonNull(protocols, "protocols");
+        if (protocols.size() != sessionNames.size()) {
+            throw new IllegalArgumentException("one agent's protocols for each session name");
+        }
         Objects.requireNonNull(marketCompId, "marketCompId");
         Objects.requireNonNull(ports, "ports");
         Objects.requireNonNull(readinessFile, "readinessFile");
@@ -295,6 +320,7 @@ public final class MarketConfiguration {
         market.set("instruments", instruments(scenario, each, by));
         final ArrayNode firms = market.putArray("firms");
         final ArrayNode marketData = NODES.arrayNode();
+        final ObjectNode dialects = market.withObjectProperty("md-fix").putObject("dialects");
         final List<@Nullable String> roles = rfqRoles(scenario, sessionNames.size());
         for (int i = 0; i < sessionNames.size(); i++) {
             final String name = sessionNames.get(i);
@@ -308,6 +334,8 @@ public final class MarketConfiguration {
                 orderEntry.put("rfq-role", role);
             }
             session(marketData.addObject(), name + ".MD").put("session-type", "MARKET_DATA");
+            // Every market-data session bound to its protocol's dialect, so none rests on default-dialect.
+            dialects.put("[" + name + ".MD]", dialect(protocols.get(i).marketData()));
         }
         final ObjectNode sessions = market.withObjectProperty("sessions");
         sessions.put("acceptor-comp-id", marketCompId);
@@ -318,6 +346,14 @@ public final class MarketConfiguration {
         } catch (final JsonProcessingException e) {
             throw new IllegalStateException("cannot write the market's configuration", e);
         }
+    }
+
+    /** The launched market's name for a market-data protocol's dialect (its {@code market.md-fix.dialects}). */
+    static String dialect(final Deployment.Protocol marketData) {
+        return switch (BuiltProtocols.of(marketData)) {
+            case FIX_4_4 -> "fix.4.4.standard";
+            case FIX_5_0_SP2 -> "fix.5.0sp2.standard";
+        };
     }
 
     private static ArrayNode instruments(final Scenario scenario, final ObjectNode each, final ObjectNode by) {

@@ -47,6 +47,8 @@ import com.soliscode.simulator.config.ScenarioException.Problem;
  *                           starts it ({@code market.launch}, F-010 R-05);
  *                           {@code null} when it connects to a market
  *                           already running ({@code market.connect_to})
+ * @param protocols          what each population's sessions speak
+ *                           ({@code protocols}, T-0136, F-009 R-11)
  */
 public record Deployment(
         String source,
@@ -58,7 +60,8 @@ public record Deployment(
         StatusRequests statusRequests,
         StatusRequestType statusRequestType,
         SessionNaming naming,
-        @Nullable MarketLaunch launch) {
+        @Nullable MarketLaunch launch,
+        Protocols protocols) {
 
     /** The pattern used when a deployment gives none: {@code SIM_AGENT1}, {@code SIM_AGENT2}, ... */
     public static final String DEFAULT_NAME_PATTERN = "SIM_AGENT{n}";
@@ -81,6 +84,7 @@ public record Deployment(
         Objects.requireNonNull(statusRequests, "statusRequests");
         Objects.requireNonNull(statusRequestType, "statusRequestType");
         Objects.requireNonNull(naming, "naming");
+        Objects.requireNonNull(protocols, "protocols");
         if (heartbeatIntervalSeconds < 1 || heartbeatIntervalSeconds > MAX_HEARTBEAT_INTERVAL_SECONDS) {
             throw new IllegalArgumentException("heartbeatIntervalSeconds must be between 1 and "
                     + MAX_HEARTBEAT_INTERVAL_SECONDS + ", was: " + heartbeatIntervalSeconds);
@@ -103,13 +107,14 @@ public record Deployment(
                                    final int firstNumber) {
         return new Deployment("command line", SessionMode.SPLIT, DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
                 DEFAULT_UNREACHABLE_LIMIT_NANOS, market, marketDataRequests, StatusRequests.ORDER_ENTRY,
-                StatusRequestType.SUBSCRIBE, new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()), null);
+                StatusRequestType.SUBSCRIBE, new SessionNaming(sessionPrefix + "{n}", firstNumber, List.of()), null,
+                Protocols.DEFAULT);
     }
 
     /** This deployment with the market at another address: a launched market, once its ports are chosen. */
     public Deployment withMarket(final MarketAddress address) {
         return new Deployment(source, sessionMode, heartbeatIntervalSeconds, unreachableLimitNanos, address,
-                marketDataRequests, statusRequests, statusRequestType, naming, launch);
+                marketDataRequests, statusRequests, statusRequestType, naming, launch, protocols);
     }
 
     /**
@@ -159,6 +164,7 @@ public record Deployment(
             }
         }
         partyProblems(scenario, problems);
+        protocolProblems(scenario, problems);
         if (!problems.isEmpty()) {
             throw new DeploymentException(source, problems);
         }
@@ -204,6 +210,64 @@ public record Deployment(
         return ids;
     }
 
+    /**
+     * Every agent's protocols, in the scenario's order (T-0136, F-009
+     * R-11): its population's, for each role it gives, else the default
+     * for the role. The deployment is checked against the scenario by
+     * {@link #sessionNames} first.
+     */
+    public List<AgentProtocols> protocols(final Scenario scenario) {
+        Objects.requireNonNull(scenario, "scenario");
+        final Map<String, PopulationProtocols> byPopulation = new LinkedHashMap<>();
+        for (final PopulationProtocols given : protocols.populations()) {
+            byPopulation.putIfAbsent(given.population(), given);
+        }
+        final List<AgentProtocols> each = new ArrayList<>();
+        for (final PopulationSpec population : scenario.populations()) {
+            final PopulationProtocols given = byPopulation.get(population.name());
+            final AgentProtocols agent = protocols.of(given);
+            for (int index = 0; index < population.count(); index++) {
+                each.add(agent);
+            }
+        }
+        return each;
+    }
+
+    /** A population named twice or not in the scenario; in shared mode, two protocols for one session. */
+    private void protocolProblems(final Scenario scenario, final List<Problem> problems) {
+        final Map<String, Integer> seen = new LinkedHashMap<>();
+        for (int i = 0; i < protocols.populations().size(); i++) {
+            final PopulationProtocols given = protocols.populations().get(i);
+            final String at = "deployment.protocols.populations[" + i + "]";
+            if (populationOrNull(scenario, given.population()) == null) {
+                problems.add(new Problem(at + ".population", "scenario " + scenario.id() + " has no population "
+                        + given.population()));
+            } else if (seen.putIfAbsent(given.population(), i) != null) {
+                problems.add(new Problem(at + ".population", "population " + given.population()
+                        + " is listed twice, also at deployment.protocols.populations[" + seen.get(given.population())
+                        + "]"));
+            }
+        }
+        if (sessionMode != SessionMode.SHARED) {
+            return;
+        }
+        for (final PopulationSpec population : scenario.populations()) {
+            PopulationProtocols given = null;
+            for (final PopulationProtocols p : protocols.populations()) {
+                if (p.population().equals(population.name())) {
+                    given = p;
+                    break;
+                }
+            }
+            final AgentProtocols agent = protocols.of(given);
+            if (!agent.orderEntry().name().equals(agent.marketData().name())) {
+                problems.add(new Problem("deployment.protocols", "population " + population.name() + " would speak "
+                        + agent.orderEntry().name() + " for order entry and " + agent.marketData().name()
+                        + " for market data, but in shared mode one session carries both"));
+            }
+        }
+    }
+
     /** Two agents with one party id; a dealer without one where the scenario's requesters choose dealers. */
     private void partyProblems(final Scenario scenario, final List<Problem> problems) {
         final List<@Nullable String> ids = partyIds(scenario);
@@ -242,6 +306,117 @@ public record Deployment(
 
     private static String key(final String population, final int index) {
         return population + "\u0000" + index;
+    }
+
+    /** The two kinds of session a protocol is given for (T-0136, F-009 R-11). */
+    public enum Role {
+        /** The order-entry session, or in shared mode the one session. */
+        ORDER_ENTRY("order-entry"),
+        /** The market-data session. */
+        MARKET_DATA("market-data");
+
+        private final String description;
+
+        Role(final String descriptionArg) {
+            this.description = descriptionArg;
+        }
+
+        /** How messages name it: {@code order-entry}, {@code market-data}. */
+        public String description() {
+            return description;
+        }
+    }
+
+    /**
+     * A protocol as the deployment gives it: its name, and the settings
+     * given for it, by key, as text. The loader has checked both against
+     * the build's {@link ProtocolCatalog}.
+     *
+     * @param name     the protocol's name, such as {@code fix-4.4}
+     * @param settings the settings given, by key
+     */
+    public record Protocol(String name, Map<String, String> settings) {
+
+        /** What every session spoke before T-0136, and speaks unless the deployment says otherwise. */
+        public static final Protocol FIX_4_4 = new Protocol("fix-4.4", Map.of());
+        /** The market-data setting for one request per instrument or one for all. */
+        public static final String REQUESTS = "requests";
+
+        public Protocol {
+            Objects.requireNonNull(name, "name");
+            settings = Map.copyOf(settings);
+        }
+
+        /** The market-data request mode this protocol's {@value #REQUESTS} gives, or {@code otherwise}. */
+        public MarketDataRequests requests(final MarketDataRequests otherwise) {
+            final String given = settings.get(REQUESTS);
+            if (given == null) {
+                return otherwise;
+            }
+            return "combined".equals(given) ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT;
+        }
+    }
+
+    /**
+     * One population's own protocols, for either role or both.
+     *
+     * @param population the population's name
+     * @param orderEntry its order-entry protocol, or none for the default
+     * @param marketData its market-data protocol, or none for the default
+     */
+    public record PopulationProtocols(String population, @Nullable Protocol orderEntry,
+                                      @Nullable Protocol marketData) {
+
+        public PopulationProtocols {
+            Objects.requireNonNull(population, "population");
+        }
+    }
+
+    /**
+     * {@code deployment.protocols}: the default for each role, and the
+     * populations' exceptions in file order.
+     *
+     * @param orderEntry  every population's order-entry protocol unless it says otherwise
+     * @param marketData  every population's market-data protocol unless it says otherwise
+     * @param populations the populations that say otherwise
+     */
+    public record Protocols(Protocol orderEntry, Protocol marketData, List<PopulationProtocols> populations) {
+
+        /** No {@code protocols} block: FIX 4.4 for both roles. */
+        public static final Protocols DEFAULT = new Protocols(Protocol.FIX_4_4, Protocol.FIX_4_4, List.of());
+
+        public Protocols {
+            Objects.requireNonNull(orderEntry, "orderEntry");
+            Objects.requireNonNull(marketData, "marketData");
+            populations = List.copyOf(populations);
+        }
+
+        /** A population's protocols: each role it gives replaces the default for the role whole. */
+        AgentProtocols of(final @Nullable PopulationProtocols given) {
+            if (given == null) {
+                return new AgentProtocols(orderEntry, marketData);
+            }
+            final Protocol oe = given.orderEntry();
+            final Protocol md = given.marketData();
+            return new AgentProtocols(oe != null ? oe : orderEntry, md != null ? md : marketData);
+        }
+    }
+
+    /**
+     * What one agent's sessions speak.
+     *
+     * @param orderEntry its order-entry session's protocol, or in shared mode the one session's
+     * @param marketData its market-data session's protocol
+     */
+    public record AgentProtocols(Protocol orderEntry, Protocol marketData) {
+
+        /** FIX 4.4 for both. */
+        public static final AgentProtocols FIX_4_4 = new AgentProtocols(Protocol.FIX_4_4, Protocol.FIX_4_4);
+
+        public AgentProtocols {
+            Objects.requireNonNull(orderEntry, "orderEntry");
+            Objects.requireNonNull(marketData, "marketData");
+        }
     }
 
     /** How a market-data subscription to several instruments is requested (F-003 R-07). */

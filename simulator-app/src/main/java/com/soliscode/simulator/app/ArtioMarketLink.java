@@ -78,15 +78,23 @@ public final class ArtioMarketLink implements MarketLink {
 
     @Override
     public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
+        return open(agent, Deployment.AgentProtocols.FIX_4_4, kernel, mailbox);
+    }
+
+    /** The agent's sessions, each in the protocol its deployment gives it (T-0136, F-003 R-32). */
+    @Override
+    public MarketConnector open(final AgentId agent, final Deployment.AgentProtocols protocols,
+                                final KernelHandle kernel, final MailboxSink mailbox) {
         final boolean shared = address.sessionMode() == SessionMode.SHARED;
-        final SessionEndpoint orderEntry =
-                new SessionEndpoint(address.host(), address.orderEntryPort(), address.marketCompId());
+        final SessionEndpoint orderEntry = new SessionEndpoint(address.host(), address.orderEntryPort(),
+                address.marketCompId(), BuiltProtocols.of(protocols.orderEntry()));
         final ArtioMarketConnector connector;
         try {
             connector = shared
                     ? bootstrap.createSharedConnector(agent, kernel, mailbox, orderEntry)
                     : bootstrap.createSplitConnector(agent, kernel, mailbox, orderEntry,
-                            new SessionEndpoint(address.host(), address.marketDataPort(), address.marketCompId()));
+                            new SessionEndpoint(address.host(), address.marketDataPort(), address.marketCompId(),
+                                    BuiltProtocols.of(protocols.marketData())));
         } catch (final RuntimeException e) {
             final String sessions = shared
                     ? "session " + agent.value()
@@ -94,6 +102,8 @@ public final class ArtioMarketLink implements MarketLink {
             throw new ScenarioRunException("could not log on the " + sessions + " to " + address.marketCompId()
                     + " at " + address.host() + ": " + e.getMessage(), e);
         }
+        // The population's market-data requests, if it says (F-009 R-11); else the deployment's.
+        connector.setSubscriptionRequestMode(requestMode(protocols.marketData(), address.subscriptionRequests()));
         final long deadline = System.nanoTime() + READY_TIMEOUT_NANOS;
         while (connector.state() != MarketConnectorState.READY) {
             if (System.nanoTime() - deadline > 0L) {
@@ -131,6 +141,18 @@ public final class ArtioMarketLink implements MarketLink {
     @Override
     public void close() {
         bootstrap.close();
+    }
+
+    /** A market-data protocol's {@code requests}, or {@code otherwise} when it gives none. */
+    static SubscriptionRequestMode requestMode(final Deployment.Protocol marketData,
+                                               final SubscriptionRequestMode otherwise) {
+        final String given = marketData.settings().get(Deployment.Protocol.REQUESTS);
+        if (given == null) {
+            return otherwise;
+        }
+        return marketData.requests(Deployment.MarketDataRequests.PER_INSTRUMENT)
+                == Deployment.MarketDataRequests.COMBINED
+                ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT;
     }
 
     private static void probe(final String what, final String host, final int port) {

@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,6 +44,8 @@ public final class ReportWriter {
     public static final String INTERVALS = "report-intervals.csv";
     /** The summary. */
     public static final String SUMMARY = "report.txt";
+    /** Each agent's protocols and book updates (T-0136). */
+    public static final String AGENTS = "report-agents.csv";
 
     /** RFQ over the whole run, one row per instrument (#116); only for a scenario with RFQ. */
     public static final String RFQ = "report-rfq.csv";
@@ -54,6 +57,7 @@ public final class ReportWriter {
     public static final String RFQ_PANELS = "report-rfq-panels.csv";
     /** RFQ by dealer over each interval (T-0123). */
     public static final String RFQ_DEALER_INTERVALS = "report-rfq-dealer-intervals.csv";
+    private static final String AGENT_COLUMNS = "agent,population,index,kind,order_entry,market_data,book_updates";
     private static final String RFQ_DEALER_COLUMNS = "dealer,population,party_id,invitations,list_lines,quoted,"
             + "declined,won,quote_ratio,hit_ratio,covered,traded_away,spread_to_value_bps";
     private static final String RFQ_DEALER_INTERVAL_COLUMNS = "from_s,to_s,dealer,population,quotes,won,covered,"
@@ -149,12 +153,49 @@ public final class ReportWriter {
                     writeDealerInterval(report);
                 }
             }
+            if (!report.agents().isEmpty()) {
+                writeAgents(report);
+            }
             replace(directory.resolve(SUMMARY), summary(report));
             return true;
         } catch (final IOException | RuntimeException e) {
             LOG.warn("Cannot write the report to {}: {}; the run goes on", directory, e.toString());
             return false;
         }
+    }
+
+    /** Each agent's protocols and book updates over the whole run (T-0136), rewritten each time. */
+    private void writeAgents(final Report report) throws IOException {
+        final List<String> rows = new ArrayList<>();
+        rows.add(AGENT_COLUMNS);
+        for (final AgentRow a : report.agents()) {
+            rows.add(String.join(",", csv(a.agent()), csv(a.population()), Integer.toString(a.index()),
+                    csv(a.kind()), csv(a.orderEntry()), csv(a.marketData()), Long.toString(a.bookUpdates())));
+        }
+        replace(directory.resolve(AGENTS), rows);
+    }
+
+    /** A text field as CSV writes it: quoted, its quotes doubled, if it holds a comma, a quote or a line break. */
+    static String csv(final String text) {
+        if (text.indexOf(',') < 0 && text.indexOf('"') < 0 && text.indexOf('\n') < 0 && text.indexOf('\r') < 0) {
+            return text;
+        }
+        return '"' + text.replace("\"", "\"\"") + '"';
+    }
+
+    /** {@code Protocols:}: how many agents spoke each pair, most first, a tie in the order first met (T-0136). */
+    private static String protocolsLine(final List<AgentRow> agents) {
+        final Map<String, Integer> pairs = new LinkedHashMap<>();
+        for (final AgentRow a : agents) {
+            pairs.merge("order entry " + a.orderEntry() + ", market data " + a.marketData(), 1, Integer::sum);
+        }
+        final List<Map.Entry<String, Integer>> sorted = new ArrayList<>(pairs.entrySet());
+        sorted.sort((x, y) -> Integer.compare(y.getValue(), x.getValue()));
+        final List<String> parts = new ArrayList<>();
+        for (final Map.Entry<String, Integer> pair : sorted) {
+            parts.add(pair.getValue() + " agent(s) " + pair.getKey());
+        }
+        return "Protocols: " + String.join("; ", parts);
     }
 
     /** By dealer, and by client and dealer (T-0122), over the whole run. */
@@ -501,6 +542,9 @@ public final class ReportWriter {
             lines.add("  |last price vs table price| %: " + quantiles(priceMoves));
             lines.add("  spread / table spread:        " + quantiles(spreadRatios));
             lines.add("  volatility / table volatility: " + quantiles(volatilityRatios));
+        }
+        if (!report.agents().isEmpty()) {
+            lines.add(protocolsLine(report.agents()));
         }
         rfqSummary(report, lines);
         return lines;

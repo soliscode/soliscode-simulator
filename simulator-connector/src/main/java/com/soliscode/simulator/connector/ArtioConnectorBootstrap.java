@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,6 +47,7 @@ import io.aeron.exceptions.ConductorServiceTimeoutException;
 import io.aeron.exceptions.DriverTimeoutException;
 import uk.co.real_logic.artio.ErrorHandlerFactory;
 import uk.co.real_logic.artio.Reply;
+import uk.co.real_logic.artio.dictionary.FixDictionary;
 import uk.co.real_logic.artio.engine.EngineConfiguration;
 import uk.co.real_logic.artio.engine.FixEngine;
 import uk.co.real_logic.artio.library.FixLibrary;
@@ -153,6 +155,14 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final Set<String> offTickLogged = ConcurrentHashMap.newKeySet();
     /** What each session name has taken in from the market, kept across its reconnects (T-0082). */
     private final Map<String, InboundSequence> inboundSequences = new ConcurrentHashMap<>();
+    /**
+     * The protocol each session name speaks (F-003 R-32), recorded before it is
+     * initiated and kept across its reconnects, for the inbound handler made
+     * for each session the library acquires.
+     */
+    private final Map<String, WireProtocol> protocolByCompId = new ConcurrentHashMap<>();
+    /** The sender of each session name, which a reconnect rebinds to its new session: for diagnostics. */
+    private final Map<String, ArtioSessionSender> senderByCompId = new ConcurrentHashMap<>();
     private final LibraryLockTimes lockTimes = new LibraryLockTimes();
     /** Which library the next connector is given. */
     private final AtomicInteger nextLibrary = new AtomicInteger();
@@ -288,6 +298,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     }
 
     /**
+     * The {@code BeginString} (8) the session of that name speaks now,
+     * after any reconnect: {@code FIXT.1.1} for a FIX 5.0 SP2 session (F-003
+     * R-32); empty if no session of the name has logged on since the
+     * runtime started. For tests and diagnostics.
+     */
+    public Optional<String> beginStringOf(final String compId) {
+        final ArtioSessionSender sender = senderByCompId.get(compId);
+        return sender == null ? Optional.empty() : Optional.of(sender.beginString());
+    }
+
+    /**
      * Which library the sessions of the agent's connector belong to,
      * counting from zero, or empty if no connector has been made for it
      * since the runtime started. For tests and diagnostics.
@@ -301,7 +322,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private ArtioSessionSender logOn(final Library library, final String compId, final SessionEndpoint endpoint,
                                      final List<ArtioSessionSender> loggedOn) {
         final ArtioSessionSender sender = new ArtioSessionSender(initiate(library, compId, endpoint, null), compId,
-                library.lock, lockTimes, config.venueClock(), config.prices());
+                library.lock, lockTimes, config.venueClock(), config.prices(), endpoint.protocol());
+        senderByCompId.put(compId, sender);
         loggedOn.add(sender);
         return sender;
     }
@@ -518,6 +540,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         }
         connectorBySessionId.clear();
         libraryByAgent.clear();
+        senderByCompId.clear();
         closeWithin("FixEngine", fixEngine);
         closeWithin("MediaDriver", mediaDriver);
         removeWorkDirectory();
@@ -791,7 +814,11 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                 inboundDuplicates::increment,
                                 config.prices(),
                                 this::onOffTick,
-                                config.venueClock()));
+                                config.venueClock(),
+                                protocolByCompId.getOrDefault(
+                                        session.compositeKey().localCompId(), WireProtocol.FIX_4_4)));
+        // DefaultApplVerID on a FIXT.1.1 session's Logon (F-003 R-32).
+        libCfg.sessionCustomisationStrategy(new FixtLogons());
         // Numbered, not left to Artio, which draws an id at random for each library.
         libCfg.libraryId(index + 1);
         libCfg.libraryName("simulator-" + index);
@@ -937,6 +964,11 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                 .address(endpoint.host(), endpoint.port())
                 .senderCompId(senderCompId)
                 .targetCompId(endpoint.targetCompId());
+        final Class<? extends FixDictionary> dictionary = endpoint.protocol().dictionary();
+        if (dictionary != null) {
+            builder.fixDictionary(dictionary);
+        }
+        protocolByCompId.put(senderCompId, endpoint.protocol());
         if (continuing == null) {
             inboundSequences.put(senderCompId, new InboundSequence());
             builder.resetSeqNum(true);
@@ -1132,7 +1164,17 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * {@code SenderCompID} (used as {@code TargetCompID} from the
      * initiator's perspective).
      */
-    public record SessionEndpoint(String host, int port, String targetCompId) { }
+    public record SessionEndpoint(String host, int port, String targetCompId, WireProtocol protocol) {
+
+        public SessionEndpoint {
+            Objects.requireNonNull(protocol, "protocol");
+        }
+
+        /** An endpoint whose session speaks FIX 4.4. */
+        public SessionEndpoint(final String hostArg, final int portArg, final String targetCompIdArg) {
+            this(hostArg, portArg, targetCompIdArg, WireProtocol.FIX_4_4);
+        }
+    }
 
     /**
      * Bootstrap-time configuration. v1 carries the engine log directory,

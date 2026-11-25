@@ -67,6 +67,18 @@ final class ArtioSessionSenderLockingTest {
         assertThat(lock.isLocked()).as("lock released after send").isFalse();
     }
 
+    /** F-003 R-32 (T-0136): a FIX 5.0 SP2 market-data session sends no order, and nothing reaches the session. */
+    @Test
+    void shouldRefuseAnOrderOnAFix50Sp2Session() {
+        final ArtioSessionSender fixt = new ArtioSessionSender(session, "AGENT01.MD", lock, new LibraryLockTimes(),
+                VenueClock.MACHINE, TestPrices.UNIT, WireProtocol.FIX_5_0_SP2);
+
+        assertThatThrownBy(() -> fixt.send(ORDER)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("a FIX 5.0 SP2 market-data session sends no NewOrder (AGENT01.MD)");
+        Mockito.verify(session, Mockito.never()).trySend(ArgumentMatchers.any(Encoder.class));
+        assertThat(lock.isLocked()).as("lock released").isFalse();
+    }
+
     @Test
     void shouldStampOrdersInTheMarketsTimeWhenItsClockIsOffset() {
         final Duration offset = Duration.ofHours(-8).plusMinutes(-44);

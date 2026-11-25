@@ -935,7 +935,7 @@ final class ScenarioFormsTest {
         }
         assertThat(bundles).isNotEmpty();
         for (final Path bundle : bundles) {
-            final Scenario loaded = BundleLoader.load(bundle).scenario();
+            final Scenario loaded = TestProtocols.loadBundle(bundle).scenario();
 
             final String written = ScenarioWriter.write(loaded);
 

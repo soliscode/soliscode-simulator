@@ -58,12 +58,12 @@ final class DeploymentPartiesTest {
             schema_version: 1
             deployment:
               market:
-                launch: { release: 0.1.33 }
+                launch: { release: 0.1.35 }
             """;
 
     @Test
     void aGivenPartyIdIsTheAgentsAndTheOthersHaveNone() {
-        final Deployment deployment = DeploymentLoader.parse("d", CONNECT.formatted(names(
+        final Deployment deployment = TestProtocols.parse("d", CONNECT.formatted(names(
                 "{ population: dealers, index: 0, name: D0, party_id: FIRM.7 }",
                 "{ population: dealers, index: 1, name: D1, party_id: FIRM-8 }")));
 
@@ -73,7 +73,7 @@ final class DeploymentPartiesTest {
 
     @Test
     void aLaunchedMarketsPartyIdsAreTheFirmIdsTheSimulatorWrites() {
-        final Deployment deployment = DeploymentLoader.parse("d", LAUNCH);
+        final Deployment deployment = TestProtocols.parse("d", LAUNCH);
 
         assertThat(deployment.partyIds(CHOOSING)).containsExactly("1", "2", "3");
         assertThat(Deployment.launchedFirmId(0)).isEqualTo(1);
@@ -88,7 +88,7 @@ final class DeploymentPartiesTest {
                     names:
                       - { population: dealers, index: 0, name: D0, party_id: "7" }
                   market:
-                    launch: { release: 0.1.33 }
+                    launch: { release: 0.1.35 }
                 """)).contains("deployment.sessions.names[0].party_id");
     }
 
@@ -103,7 +103,7 @@ final class DeploymentPartiesTest {
 
     @Test
     void twoAgentsWithOnePartyIdAreRefused() {
-        final Deployment deployment = DeploymentLoader.parse("d", CONNECT.formatted(names(
+        final Deployment deployment = TestProtocols.parse("d", CONNECT.formatted(names(
                 "{ population: dealers, index: 0, name: D0, party_id: \"9\" }",
                 "{ population: dealers, index: 1, name: D1, party_id: \"9\" }")));
 
@@ -112,7 +112,7 @@ final class DeploymentPartiesTest {
 
     @Test
     void aChoosingScenarioNeedsEveryDealersPartyId() {
-        final Deployment one = DeploymentLoader.parse("d", CONNECT.formatted(names(
+        final Deployment one = TestProtocols.parse("d", CONNECT.formatted(names(
                 "{ population: dealers, index: 0, name: D0, party_id: \"4\" }")));
 
         assertThat(fitProblems(one, CHOOSING)).anyMatch(m -> m.contains("dealers[1]"))
@@ -130,7 +130,7 @@ final class DeploymentPartiesTest {
 
     private static List<String> problemsOf(final String yaml) {
         final DeploymentException refused =
-                catchThrowableOfType(DeploymentException.class, () -> DeploymentLoader.parse("test", yaml));
+                catchThrowableOfType(DeploymentException.class, () -> TestProtocols.parse("test", yaml));
         assertThat(refused).as("the deployment should have been refused").isNotNull();
         return refused.problems().stream().map(Problem::location).toList();
     }

@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.app.AgentStatus;
 import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunner;
 import com.soliscode.simulator.app.StopSignal;
@@ -267,7 +268,7 @@ public final class RunService implements AutoCloseable {
     private static @Nullable Bundle load(final Path directory, final List<String> problems) {
         final Bundle bundle;
         try {
-            bundle = BundleLoader.load(directory);
+            bundle = BundleLoader.load(directory, BuiltProtocols.CATALOG);
         } catch (final BundleException e) {
             e.problems().forEach(problem -> problems.add(problem.toString()));
             return null;

@@ -1,6 +1,7 @@
 package com.soliscode.simulator.app;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,7 @@ import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.config.AgentKind;
 import com.soliscode.simulator.config.Deployment;
+import com.soliscode.simulator.config.Deployment.AgentProtocols;
 import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
@@ -126,15 +128,25 @@ public final class ScenarioRunner {
             final MailboxSink sink = finals;
             final List<String> names = options.sessionNames().apply(scenario);
             final List<@Nullable String> parties = options.parties().apply(scenario);
+            final List<AgentProtocols> protocols = options.protocols().apply(scenario);
+            final Map<String, AgentProtocols> protocolsByAgent = new HashMap<>();
+            final MarketTape described = tape;
             final int[] next = {0};
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
                     (population, index) -> {
                         final @Nullable String party = parties.get(next[0]);
+                        final AgentProtocols spoken = protocols.get(next[0]);
                         final AgentId id = new AgentId(names.get(next[0]++));
+                        protocolsByAgent.put(id.value(), spoken);
+                        if (described != null) {
+                            // Who it is and what its sessions speak, for report-agents.csv (T-0136).
+                            described.describe(id, population.name(), index, population.kind().scenarioName(),
+                                    spoken.orderEntry().name(), spoken.marketData().name());
+                        }
                         // The connector reports its state as it opens, before the agent is registered:
                         // the kernel holds that for the agent until after its onStart (T-0067).
                         kernel.expect(id);
-                        final MarketConnector connector = link.open(id, kernel.handleFor(id), sink);
+                        final MarketConnector connector = link.open(id, spoken, kernel.handleFor(id), sink);
                         connectors.add(connector);
                         final RfqTape.Role role = rfqRole(population.kind());
                         if (quotes != null && role != null) {
@@ -193,7 +205,7 @@ public final class ScenarioRunner {
                 LOG.warn("Scenario {}: a session was still open after its logout timeout; the summary may not "
                         + "count every fill", scenario.id());
             }
-            return summarise(scenario, local, tally, pacing, stopped, drops);
+            return summarise(scenario, local, tally, pacing, stopped, drops, protocolsByAgent);
         } finally {
             disconnect(connectors);
             // Once the sessions are logged out, so that it counts every fill the summary does, and
@@ -445,7 +457,8 @@ public final class ScenarioRunner {
 
     private static RunSummary summarise(final Scenario scenario, final LocalScenario local, final FillTally tally,
                                         final WallClockPacer.Pacing pacing, final boolean stopped,
-                                        final SessionDrops drops) {
+                                        final SessionDrops drops,
+                                        final Map<String, AgentProtocols> protocolsByAgent) {
         final List<RunSummary.AgentLine> lines = new ArrayList<>();
         for (final Member member : local.members()) {
             final TradingAgent agent = member.agent();
@@ -456,7 +469,8 @@ public final class ScenarioRunner {
             lines.add(new RunSummary.AgentLine(agent.id().value(), member.population(), member.index(),
                     scenario.population(member.population()).kind().scenarioName(), tally.fills(agent.id()),
                     tally.tradedQuantity(agent.id()), positions, agent.state() == LifecycleState.FAILED,
-                    agent.phasesAssumed(), agent instanceof RfqDealerAgent d ? d.windowsMissed() : 0L));
+                    agent.phasesAssumed(), agent instanceof RfqDealerAgent d ? d.windowsMissed() : 0L,
+                    protocolsByAgent.getOrDefault(agent.id().value(), AgentProtocols.FIX_4_4)));
         }
         return new RunSummary(scenario.id(), pacing.simulatedNanos(), pacing.wallNanos(), pacing.mostBehindNanos(),
                 stopped, lines, drops.lines());
@@ -524,10 +538,14 @@ public final class ScenarioRunner {
      * @param parties            gives each agent's party id, in the
      *                           scenario's order, null for none (T-0122,
      *                           F-009 R-10), e.g. {@code deployment::partyIds}
+     * @param protocols          gives what each agent's sessions speak, in
+     *                           the scenario's order (T-0136, F-009 R-11),
+     *                           e.g. {@code deployment::protocols}
      */
     public record Options(Function<Scenario, List<String>> sessionNames, long stepNanos, long stopTimeoutNanos,
                           int kernelThreads, @Nullable ReportSettings report, long unreachableLimitNanos,
-                          boolean marketAtScenarioRate, Function<Scenario, List<@Nullable String>> parties) {
+                          boolean marketAtScenarioRate, Function<Scenario, List<@Nullable String>> parties,
+                          Function<Scenario, List<AgentProtocols>> protocols) {
 
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         public static final long DEFAULT_STEP_NANOS = 50_000_000L;
@@ -537,6 +555,7 @@ public final class ScenarioRunner {
         public Options {
             Objects.requireNonNull(sessionNames, "sessionNames");
             Objects.requireNonNull(parties, "parties");
+            Objects.requireNonNull(protocols, "protocols");
             if (stepNanos <= 0L || stopTimeoutNanos <= 0L || kernelThreads < 1 || unreachableLimitNanos <= 0L) {
                 throw new IllegalArgumentException(
                         "stepNanos, stopTimeoutNanos, kernelThreads and unreachableLimitNanos must be positive");
@@ -549,7 +568,7 @@ public final class ScenarioRunner {
                        final @Nullable ReportSettings reportArg, final long unreachableLimitNanosArg,
                        final boolean marketAtScenarioRateArg) {
             this(sessionNamesArg, stepNanosArg, stopTimeoutNanosArg, kernelThreadsArg, reportArg,
-                    unreachableLimitNanosArg, marketAtScenarioRateArg, Options::noParties);
+                    unreachableLimitNanosArg, marketAtScenarioRateArg, Options::noParties, Options::fix44);
         }
 
         /**
@@ -569,36 +588,52 @@ public final class ScenarioRunner {
         /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
         public Options withSessionNames(final Function<Scenario, List<String>> names) {
             return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
-                    marketAtScenarioRate, parties);
+                    marketAtScenarioRate, parties, protocols);
         }
 
         public Options withStepNanos(final long nanos) {
             return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
-                    marketAtScenarioRate, parties);
+                    marketAtScenarioRate, parties, protocols);
         }
 
         /** Report on the instruments as the settings say. */
         public Options withReport(final @Nullable ReportSettings settings) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings,
-                    unreachableLimitNanos, marketAtScenarioRate, parties);
+                    unreachableLimitNanos, marketAtScenarioRate, parties, protocols);
         }
 
         /** Fail the run once no agent has held its sessions with the market for this long. */
         public Options withUnreachableLimitNanos(final long nanos) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report, nanos,
-                    marketAtScenarioRate, parties);
+                    marketAtScenarioRate, parties, protocols);
         }
 
         /** Say whether the market's clock runs at the scenario's time rate: true for a market up launches. */
         public Options withMarketAtScenarioRate(final boolean atRate) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
-                    unreachableLimitNanos, atRate, parties);
+                    unreachableLimitNanos, atRate, parties, protocols);
         }
 
         /** Agents' party ids as the function says (T-0122), e.g. {@code deployment::partyIds}. */
         public Options withParties(final Function<Scenario, List<@Nullable String>> ids) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
-                    unreachableLimitNanos, marketAtScenarioRate, ids);
+                    unreachableLimitNanos, marketAtScenarioRate, ids, protocols);
+        }
+
+        /** What agents' sessions speak, as the function says (T-0136), e.g. {@code deployment::protocols}. */
+        public Options withProtocols(final Function<Scenario, List<AgentProtocols>> spoken) {
+            return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
+                    unreachableLimitNanos, marketAtScenarioRate, parties, spoken);
+        }
+
+        private static List<AgentProtocols> fix44(final Scenario scenario) {
+            final List<AgentProtocols> each = new ArrayList<>();
+            for (final Scenario.PopulationSpec population : scenario.populations()) {
+                for (int index = 0; index < population.count(); index++) {
+                    each.add(AgentProtocols.FIX_4_4);
+                }
+            }
+            return each;
         }
 
         private static List<@Nullable String> noParties(final Scenario scenario) {
