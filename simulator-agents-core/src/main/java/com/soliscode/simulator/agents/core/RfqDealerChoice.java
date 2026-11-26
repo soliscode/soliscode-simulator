@@ -3,6 +3,7 @@ package com.soliscode.simulator.agents.core;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.agrona.collections.IntArrayList;
 
@@ -19,6 +20,8 @@ final class RfqDealerChoice {
     private final long[] dealerInvitations;
     private final long[] dealerNamed;
     private final double[] dealerCredit;
+    /** Each panel dealer's record as one value, made afresh at each change, so it may be read anywhere (T-0155). */
+    private final AtomicReferenceArray<RfqRequesterAgent.DealerRecord> records;
     private final double[] weights;
 
     RfqDealerChoice(final RfqRequesterAgent.Panel panelArg) {
@@ -28,6 +31,10 @@ final class RfqDealerChoice {
         this.dealerInvitations = new long[dealers];
         this.dealerNamed = new long[dealers];
         this.dealerCredit = new double[dealers];
+        this.records = new AtomicReferenceArray<>(dealers);
+        for (int d = 0; d < dealers; d++) {
+            records.set(d, new RfqRequesterAgent.DealerRecord(0L, 0L, 0.0));
+        }
         this.weights = new double[dealers];
         for (int d = 0; d < dealers; d++) {
             relationship[d] = 1.0 / Math.pow(d + 1, panelArg.concentration());
@@ -95,7 +102,9 @@ final class RfqDealerChoice {
 
     void countNamed(final IntArrayList dealers) {
         for (int k = 0; k < dealers.size(); k++) {
-            dealerNamed[dealers.getInt(k)]++;
+            final int d = dealers.getInt(k);
+            dealerNamed[d]++;
+            publish(d);
         }
     }
 
@@ -111,10 +120,16 @@ final class RfqDealerChoice {
     void invited(final int d, final double credit) {
         dealerInvitations[d]++;
         dealerCredit[d] += credit;
+        publish(d);
     }
 
     /** Panel dealer {@code d}'s record so far. */
     RfqRequesterAgent.DealerRecord record(final int d) {
-        return new RfqRequesterAgent.DealerRecord(dealerNamed[d], dealerInvitations[d], dealerCredit[d]);
+        return records.getAcquire(d);
+    }
+
+    private void publish(final int d) {
+        records.setRelease(d,
+                new RfqRequesterAgent.DealerRecord(dealerNamed[d], dealerInvitations[d], dealerCredit[d]));
     }
 }

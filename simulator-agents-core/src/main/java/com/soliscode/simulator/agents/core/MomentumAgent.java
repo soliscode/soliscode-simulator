@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnector;
@@ -34,11 +36,12 @@ public class MomentumAgent extends LiquidityTakerAgent {
     private final Parameters[] parameters;
     private final int marketDataDepth;
     private final long[][] window;
-    private final int[] samples;
+    /** Each instrument's samples taken and latest signal: written with release, read with acquire (T-0155). */
+    private final AtomicIntegerArray samples;
     private final long[] shortSum;
     private final long[] longSum;
-    private final int[] signal;
-    private long ordersSent;
+    private final AtomicIntegerArray signal;
+    private final AtomicLong ordersSent = new AtomicLong();
 
     /**
      * A momentum trader on the same settings in every instrument. None
@@ -84,10 +87,10 @@ public class MomentumAgent extends LiquidityTakerAgent {
             depth = Math.max(depth, parameters[i].marketDataDepth());
         }
         this.marketDataDepth = depth;
-        this.samples = new int[n];
+        this.samples = new AtomicIntegerArray(n);
         this.shortSum = new long[n];
         this.longSum = new long[n];
-        this.signal = new int[n];
+        this.signal = new AtomicIntegerArray(n);
     }
 
     private static Map<String, Parameters> sameForAll(final List<String> instruments, final Parameters parameters) {
@@ -102,17 +105,17 @@ public class MomentumAgent extends LiquidityTakerAgent {
 
     /** Number of price samples taken for the instrument. */
     public final int samples(final int instrument) {
-        return samples[instrument];
+        return samples.getAcquire(instrument);
     }
 
     /** The latest signal: {@code 1} to buy, {@code -1} to sell, {@code 0} for none or not enough samples yet. */
     public final int signal(final int instrument) {
-        return signal[instrument];
+        return signal.getAcquire(instrument);
     }
 
     /** Number of orders the agent has sent. */
     public final long ordersSent() {
-        return ordersSent;
+        return ordersSent.get();
     }
 
     @Override
@@ -142,7 +145,7 @@ public class MomentumAgent extends LiquidityTakerAgent {
         final int longWindow = parameters[instrument].longWindow();
         final int shortWindow = parameters[instrument].shortWindow();
         final long[] ring = window[instrument];
-        final int taken = samples[instrument];
+        final int taken = samples.getAcquire(instrument);
         final int slot = taken % longWindow;
         if (taken >= longWindow) {
             longSum[instrument] -= ring[slot];
@@ -154,20 +157,20 @@ public class MomentumAgent extends LiquidityTakerAgent {
         ring[slot] = price;
         longSum[instrument] += price;
         shortSum[instrument] += price;
-        samples[instrument] = taken + 1;
+        samples.setRelease(instrument, taken + 1);
     }
 
     private void act(final int instrument) {
         final Parameters p = parameters[instrument];
-        if (samples[instrument] < p.longWindow()) {
-            signal[instrument] = 0;
+        if (samples.getAcquire(instrument) < p.longWindow()) {
+            signal.setRelease(instrument, 0);
             return;
         }
         // shortSum / shortWindow versus longSum / longWindow, without dividing.
         final long shortScaled = shortSum[instrument] * p.longWindow();
         final long longScaled = longSum[instrument] * p.shortWindow();
         final int direction = Long.compare(shortScaled, longScaled);
-        signal[instrument] = direction;
+        signal.setRelease(instrument, direction);
         if (direction == 0 || connector().state() != MarketConnectorState.READY) {
             return;
         }
@@ -175,7 +178,7 @@ public class MomentumAgent extends LiquidityTakerAgent {
         final long size = p.orderSize();
         if (withinPositionLimit(instrument, side, size, p.maxPosition())
                 && take(instrument, side, size) != null) {
-            ordersSent++;
+            ordersSent.incrementAndGet();
         }
     }
 

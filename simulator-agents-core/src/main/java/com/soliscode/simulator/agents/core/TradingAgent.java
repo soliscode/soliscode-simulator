@@ -6,6 +6,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
 
 import org.agrona.collections.Object2IntHashMap;
 import org.jspecify.annotations.Nullable;
@@ -68,10 +71,30 @@ import com.soliscode.simulator.agents.core.OrderTracker.TrackedOrder;
  * #onOrderClosed}, {@link #onReconnected}, and the {@code after...}
  * methods, each called once this class's state is up to date.
  *
- * <p>All state is touched only from the agent's handlers, which the
- * kernel runs one at a time. The public query methods read plain
- * fields: they are for the agent itself, and for a test or reporter
- * that reads while the agent is idle.
+ * <p>All state is changed only from the agent's handlers, which the
+ * kernel runs one at a time, on whichever of its pool's threads, and
+ * holds no lock. What may be read from another thread while the agent
+ * runs (T-0155) is published: the counters, here and in each kind, are
+ * atomic, and the per-instrument figures ({@link #position}, the P&amp;L,
+ * {@link #boughtQuantity} and {@link #soldQuantity}, {@link #phase},
+ * {@link #inClosingCall} and {@link #inReopeningCall}, {@link
+ * #bestBid}, {@link #bestAsk}, {@link #lastTradePrice} and {@link
+ * #markTimesTwo}) are each written with release and read with acquire.
+ * Each is seen as the handlers last wrote it, and each is one figure
+ * the handlers made: a phase and the kind of its call are one word, the
+ * mark is worked out from one update's prices, and the unrealised P&amp;L
+ * from a position and its cost read as a pair, though the mark it
+ * values them at is read on its own. Two figures read one after the
+ * other are not a set taken at one moment. The rest is the handlers' own: the
+ * working orders ({@link #openOrderCount}, {@link #openOrder}, {@link
+ * #workingQuantity}, {@link #bestWorkingPrice}, {@link #isStranded},
+ * {@link #strandedOrderCount}, {@link #rfqAnswersDue}), the depth of
+ * the book beyond its best prices, and {@link #phaseKnown}, which
+ * changes what it reads. Another thread reads those only once the
+ * kernel says the agent's handlers are done for good ({@code
+ * AgentKernel.isDone}), after its last. Its {@link #state()} alone is
+ * not enough: an agent failed for its backlog is {@code FAILED} at
+ * once, while it may still be inside a handler, with its stop to come.
  */
 public abstract class TradingAgent extends Agent {
 
@@ -107,6 +130,13 @@ public abstract class TradingAgent extends Agent {
     private static final int CXL_REJ_UNKNOWN_ORDER = 1;
     private static final int NOT_AN_INSTRUMENT = -1;
     private static final MarketConnectorState[] STATES = MarketConnectorState.values();
+    private static final Phase[] PHASES = Phase.values();
+    /** In a published phase: the call is the closing call. */
+    private static final int CLOSING_CALL_BIT = 1;
+    /** In a published phase: the call reopens the instrument. */
+    private static final int REOPENING_CALL_BIT = 2;
+    /** A published phase holds the phase's ordinal above its two call bits. */
+    private static final int PHASE_SHIFT = 2;
 
     private final MarketConnector connector;
     private final String[] instruments;
@@ -122,6 +152,18 @@ public abstract class TradingAgent extends Agent {
     private final int[] askLevels;
     private final long[] lastTradePrice;
     private final long[] lastTradeQuantity;
+    /*
+     * What other threads may read (T-0155), each written with release by the handlers once they have
+     * changed what it is made of, and read with acquire: the best bid and ask, the last trade, and the
+     * phase with its two call bits in one word, so that a phase and what kind of call it is are read
+     * together. The arrays above and below are the handlers' alone.
+     */
+    private final AtomicLongArray bestBids;
+    private final AtomicLongArray bestAsks;
+    private final AtomicLongArray lastTrades;
+    /** Twice the mark, worked out from one update's prices, so that it is never a mix of two. */
+    private final AtomicLongArray marks;
+    private final AtomicIntegerArray publishedPhases;
     private final Phase[] phases;
     /** Whether each instrument has traded in its regular session since it was last closed. */
     private final boolean[] tradedSinceClosed;
@@ -142,23 +184,23 @@ public abstract class TradingAgent extends Agent {
     private final boolean[] seenMarketData;
     /** Whether each instrument's call reopens it after a halt, or is otherwise intraday. */
     private final boolean[] reopeningCall;
-    private PhaseBehaviour phaseBehaviour = PhaseBehaviour.UNAWARE;
+    private volatile PhaseBehaviour phaseBehaviour = PhaseBehaviour.UNAWARE;
 
     private boolean degradedSinceReady;
     /** The {@code orderEntryReconnected} of the {@code READY} that ended the latest drop (T-0131, F-003 R-25). */
     private boolean orderEntryReconnected;
-    private long sendFailures;
-    private long quotesTimed;
-    private long sendsRefusedWhileStopping;
-    private long duplicateFillReports;
-    private long untrackedReports;
-    private long untrackedFills;
-    private long ordersGoneAtMarket;
+    private final AtomicLong sendFailures = new AtomicLong();
+    private final AtomicLong quotesTimed = new AtomicLong();
+    private final AtomicLong sendsRefusedWhileStopping = new AtomicLong();
+    private final AtomicLong duplicateFillReports = new AtomicLong();
+    private final AtomicLong untrackedReports = new AtomicLong();
+    private final AtomicLong untrackedFills = new AtomicLong();
+    private final AtomicLong ordersGoneAtMarket = new AtomicLong();
     private final RfqFills rfqIds = new RfqFills();
     /** Whether it has sent a list, whose lines may be filled under its id and instrument (T-0119). */
     private boolean sentLists;
-    private long rfqFills;
-    private long businessRejects;
+    private final AtomicLong rfqFills = new AtomicLong();
+    private final AtomicLong businessRejects = new AtomicLong();
 
     /**
      * @param idArg          agent identifier
@@ -193,8 +235,16 @@ public abstract class TradingAgent extends Agent {
         this.askLevels = new int[n];
         this.lastTradePrice = new long[n];
         this.lastTradeQuantity = new long[n];
+        this.bestBids = noPrices(n);
+        this.bestAsks = noPrices(n);
+        this.lastTrades = noPrices(n);
+        this.marks = noPrices(n);
         this.phases = new Phase[n];
         Arrays.fill(phases, Phase.TRADING);
+        this.publishedPhases = new AtomicIntegerArray(n);
+        for (int i = 0; i < n; i++) {
+            publishedPhases.set(i, Phase.TRADING.ordinal() << PHASE_SHIFT);
+        }
         this.tradedSinceClosed = new boolean[n];
         this.closingCall = new boolean[n];
         this.seenMarketData = new boolean[n];
@@ -222,7 +272,7 @@ public abstract class TradingAgent extends Agent {
      * that is not aware of phases.
      */
     public final Phase phase(final int instrument) {
-        return phaseBehaviour.aware() ? phases[instrument] : Phase.TRADING;
+        return phaseBehaviour.aware() ? PHASES[publishedPhases.getAcquire(instrument) >>> PHASE_SHIFT] : Phase.TRADING;
     }
 
     /**
@@ -278,7 +328,7 @@ public abstract class TradingAgent extends Agent {
      * that the instrument traded while the sessions were down.
      */
     public final boolean inClosingCall(final int instrument) {
-        return phase(instrument) == Phase.CALL && closingCall[instrument];
+        return inCall(instrument, CLOSING_CALL_BIT);
     }
 
     /**
@@ -287,7 +337,16 @@ public abstract class TradingAgent extends Agent {
      * TradingSessionSubID} 6). Neither the opening nor the closing call.
      */
     public final boolean inReopeningCall(final int instrument) {
-        return phase(instrument) == Phase.CALL && reopeningCall[instrument];
+        return inCall(instrument, REOPENING_CALL_BIT);
+    }
+
+    /** Whether the instrument is in a call of the kind the bit says, phase and bit read as one. */
+    private boolean inCall(final int instrument, final int bit) {
+        if (!phaseBehaviour.aware()) {
+            return false;
+        }
+        final int published = publishedPhases.getAcquire(instrument);
+        return PHASES[published >>> PHASE_SHIFT] == Phase.CALL && (published & bit) != 0;
     }
 
     /**
@@ -477,14 +536,23 @@ public abstract class TradingAgent extends Agent {
 
     // ---- market view -------------------------------------------------------
 
+    /** A published price for each of {@code n} instruments, each {@link #NO_PRICE} until written. */
+    private static AtomicLongArray noPrices(final int n) {
+        final AtomicLongArray prices = new AtomicLongArray(n);
+        for (int i = 0; i < n; i++) {
+            prices.set(i, NO_PRICE);
+        }
+        return prices;
+    }
+
     /** Best bid from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders. */
     public final long bestBid(final int instrument) {
-        return bidLevels[instrument] == 0 ? NO_PRICE : bidPrices[instrument][0];
+        return bestBids.getAcquire(instrument);
     }
 
     /** Best ask from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders. */
     public final long bestAsk(final int instrument) {
-        return askLevels[instrument] == 0 ? NO_PRICE : askPrices[instrument][0];
+        return bestAsks.getAcquire(instrument);
     }
 
     /** Number of bid levels held, at most {@link #MAX_DEPTH}. */
@@ -514,7 +582,7 @@ public abstract class TradingAgent extends Agent {
 
     /** Price of the last trade reported in market data, or {@link #NO_PRICE} if none has been. */
     public final long lastTradePrice(final int instrument) {
-        return lastTradeQuantity[instrument] == 0L ? NO_PRICE : lastTradePrice[instrument];
+        return lastTrades.getAcquire(instrument);
     }
 
     /**
@@ -524,17 +592,14 @@ public abstract class TradingAgent extends Agent {
      * an integer.
      */
     public final long markTimesTwo(final int instrument) {
-        if (bidLevels[instrument] > 0 && askLevels[instrument] > 0) {
-            return bidPrices[instrument][0] + askPrices[instrument][0];
-        }
-        return lastTradeQuantity[instrument] == 0L ? NO_PRICE : 2L * lastTradePrice[instrument];
+        return marks.getAcquire(instrument);
     }
 
     // ---- diagnostics -------------------------------------------------------
 
     /** Orders, cancels, and replaces the connector refused to send. */
     public final long sendFailures() {
-        return sendFailures;
+        return sendFailures.get();
     }
 
     /**
@@ -544,12 +609,12 @@ public abstract class TradingAgent extends Agent {
      * put new orders into the market.
      */
     public final long sendsRefusedWhileStopping() {
-        return sendsRefusedWhileStopping;
+        return sendsRefusedWhileStopping.get();
     }
 
     /** Fill reports ignored because they repeated a fill already counted. */
     public final long duplicateFillReports() {
-        return duplicateFillReports;
+        return duplicateFillReports.get();
     }
 
     /**
@@ -558,7 +623,7 @@ public abstract class TradingAgent extends Agent {
      * the fill that finished the replaced order.
      */
     public final long untrackedReports() {
-        return untrackedReports;
+        return untrackedReports.get();
     }
 
     /**
@@ -567,22 +632,22 @@ public abstract class TradingAgent extends Agent {
      * whose quantity could not be checked against an order.
      */
     public final long untrackedFills() {
-        return untrackedFills;
+        return untrackedFills.get();
     }
 
     /** Orders the agent believed were working that the market turned out no longer to have. */
     public final long ordersGoneAtMarket() {
-        return ordersGoneAtMarket;
+        return ordersGoneAtMarket.get();
     }
 
     /** RFQ fills applied to the position (T-0087, F-005 R-15). */
     public final long rfqFills() {
-        return rfqFills;
+        return rfqFills.get();
     }
 
     /** Business rejects ({@code BusinessMessageReject}, 35=j) the market sent this agent (T-0087). */
     public final long businessRejects() {
-        return businessRejects;
+        return businessRejects.get();
     }
 
     /**
@@ -617,7 +682,7 @@ public abstract class TradingAgent extends Agent {
                                                final long quantity,
                                                final long priceTicks) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         final String symbol = instruments[instrument];
@@ -625,7 +690,7 @@ public abstract class TradingAgent extends Agent {
         try {
             id = connector.submit(new Order(symbol, side, type, timeInForce, quantity, priceTicks, null));
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
         return orders.add(id, instrument, symbol, side, type == OrderType.MARKET ? 0L : priceTicks, quantity);
@@ -661,7 +726,7 @@ public abstract class TradingAgent extends Agent {
             return false;
         }
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return false;
         }
         final ClOrdId requestId;
@@ -670,7 +735,7 @@ public abstract class TradingAgent extends Agent {
                     tracked.clOrdId(), tracked.instrument(), tracked.side(), OrderType.LIMIT,
                     newQuantity, newPriceTicks));
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return false;
         }
         orders.setPending(tracked, requestId, true, newQuantity, newPriceTicks);
@@ -704,7 +769,7 @@ public abstract class TradingAgent extends Agent {
             connector.subscribe(request);
             return true;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             LOG.warn("Agent {} could not subscribe to market data ({}); continuing without it",
                     id(), e.getMessage());
             return false;
@@ -750,7 +815,7 @@ public abstract class TradingAgent extends Agent {
                                                       final List<String> dealers,
                                                       final long windowNanos) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         try {
@@ -760,7 +825,7 @@ public abstract class TradingAgent extends Agent {
             rfqIds.expect(id.value());
             return id;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -776,7 +841,7 @@ public abstract class TradingAgent extends Agent {
      */
     protected final @Nullable QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         try {
@@ -788,7 +853,7 @@ public abstract class TradingAgent extends Agent {
             }
             return id;
         } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -801,7 +866,7 @@ public abstract class TradingAgent extends Agent {
     protected final @Nullable ClOrdId acceptQuote(final QuoteId quote, final int instrument, final Side side,
                                                  final long quantity) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         try {
@@ -810,7 +875,7 @@ public abstract class TradingAgent extends Agent {
             rfqIds.expect(id.value());
             return id;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -825,7 +890,7 @@ public abstract class TradingAgent extends Agent {
     protected final @Nullable ClOrdId counterQuote(final QuoteId quote, final int instrument, final Side side,
                                                   final long quantity, final long priceTicks) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         try {
@@ -834,7 +899,7 @@ public abstract class TradingAgent extends Agent {
             rfqIds.expect(id.value());
             return id;
         } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -850,7 +915,7 @@ public abstract class TradingAgent extends Agent {
         try {
             return connector.acceptCounter(ownQuote, instruments[instrument], priceTicks);
         } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -861,7 +926,7 @@ public abstract class TradingAgent extends Agent {
             connector.declineCounter(ownQuote, instruments[instrument]);
             return true;
         } catch (final ConnectorNotReadyException | UnsupportedOperationException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return false;
         }
     }
@@ -877,7 +942,7 @@ public abstract class TradingAgent extends Agent {
                                                   final long offerPriceTicks, final long quantity,
                                                   final String counterId) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         return send(new DealerQuote(request, instruments[instrument], requesterSide, bidPriceTicks, offerPriceTicks,
@@ -890,7 +955,7 @@ public abstract class TradingAgent extends Agent {
             connector.passQuote(quote, instruments[instrument]);
             return true;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return false;
         }
     }
@@ -904,7 +969,7 @@ public abstract class TradingAgent extends Agent {
                                                 final Side requesterSide, final long priceTicks,
                                                 final long quantity) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         return send(new DealerQuote(request, instruments[instrument], requesterSide, priceTicks, quantity));
@@ -920,7 +985,7 @@ public abstract class TradingAgent extends Agent {
                                                       final long bidPriceTicks, final long offerPriceTicks,
                                                       final long quantity) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         return send(DealerQuote.twoWay(request, instruments[instrument], bidPriceTicks, offerPriceTicks, quantity));
@@ -938,7 +1003,7 @@ public abstract class TradingAgent extends Agent {
 
     /** Quotes, revisions and re-quotes it sent with a life (T-0129, F-005 R-24). */
     public final long quotesTimed() {
-        return quotesTimed;
+        return quotesTimed.get();
     }
 
     private @Nullable QuoteId send(final DealerQuote quote) {
@@ -946,12 +1011,12 @@ public abstract class TradingAgent extends Agent {
             final long life = quoteLifeNanos(quote);
             final QuoteId id = connector.sendQuote(life > 0L ? quote.withLife(life) : quote);
             if (life > 0L) {
-                quotesTimed++;
+                quotesTimed.incrementAndGet();
             }
             rfqIds.expect(id.value());
             return id;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -965,13 +1030,13 @@ public abstract class TradingAgent extends Agent {
      */
     protected final @Nullable QuoteStatusReqId requestQuoteStatus(final int instrument) {
         if (isWindingDown()) {
-            sendsRefusedWhileStopping++;
+            sendsRefusedWhileStopping.incrementAndGet();
             return null;
         }
         try {
             return connector.requestQuoteStatus(instruments[instrument]);
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return null;
         }
     }
@@ -992,7 +1057,7 @@ public abstract class TradingAgent extends Agent {
             connector.withdrawQuote(request, quote, instruments[instrument]);
             return true;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return false;
         }
     }
@@ -1006,7 +1071,7 @@ public abstract class TradingAgent extends Agent {
             connector.declineRequest(request, instrument);
             return true;
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return false;
         }
     }
@@ -1104,7 +1169,7 @@ public abstract class TradingAgent extends Agent {
         }
         final TrackedOrder order = orders.find(e);
         if (order == null) {
-            untrackedReports++;
+            untrackedReports.incrementAndGet();
         }
         switch (e.execType()) {
             case NEW, PENDING_NEW -> {
@@ -1144,7 +1209,7 @@ public abstract class TradingAgent extends Agent {
                 // The market has no such working order, and no report is coming
                 // to say why: either it never knew the order, or the reports
                 // were sent while the session was down. It is gone.
-                ordersGoneAtMarket++;
+                ordersGoneAtMarket.incrementAndGet();
                 LOG.warn("Agent {}: order {} is no longer at the market ({}){}", id(), order.clOrdId(), e.text(),
                         order.isReconciling() ? "; found on reconnect" : "");
                 closeOrder(order);
@@ -1182,8 +1247,18 @@ public abstract class TradingAgent extends Agent {
                 }
                 lastTradePrice[instrument] = e.lastTradePriceTicks();
                 lastTradeQuantity[instrument] = e.lastTradeQty();
+                lastTrades.setRelease(instrument, e.lastTradePriceTicks());
             }
             seenMarketData[instrument] = true;
+            bestBids.setRelease(instrument, bidLevels[instrument] == 0 ? NO_PRICE : bidPrices[instrument][0]);
+            bestAsks.setRelease(instrument, askLevels[instrument] == 0 ? NO_PRICE : askPrices[instrument][0]);
+            final long mark;
+            if (bidLevels[instrument] > 0 && askLevels[instrument] > 0) {
+                mark = bidPrices[instrument][0] + askPrices[instrument][0];
+            } else {
+                mark = lastTradeQuantity[instrument] == 0L ? NO_PRICE : 2L * lastTradePrice[instrument];
+            }
+            marks.setRelease(instrument, mark);
         }
         afterMarketData(e);
     }
@@ -1227,6 +1302,9 @@ public abstract class TradingAgent extends Agent {
             // Pre-market: a new trading day has begun, whether or not the market said it closed.
             tradedSinceClosed[instrument] = false;
         }
+        publishedPhases.setRelease(instrument, phase.ordinal() << PHASE_SHIFT
+                | (closingCall[instrument] ? CLOSING_CALL_BIT : 0)
+                | (reopeningCall[instrument] ? REOPENING_CALL_BIT : 0));
         if (phaseBehaviour.aware()) {
             afterTradingPhase(instrument, phase);
         }
@@ -1247,7 +1325,7 @@ public abstract class TradingAgent extends Agent {
 
     @Override
     public final void onBusinessReject(final BusinessRejectEvent e) {
-        businessRejects++;
+        businessRejects.incrementAndGet();
         LOG.debug("Agent {}: business reject of {} {} ({}): {}", id(), e.refMsgType(), e.refId(), e.reason(),
                 e.text());
         afterBusinessReject(e);
@@ -1274,7 +1352,7 @@ public abstract class TradingAgent extends Agent {
         if (order == null) {
             // Nothing to measure against; take the report's own fill quantity.
             quantity = e.lastQty();
-            untrackedFills++;
+            untrackedFills.incrementAndGet();
         } else {
             // A fill may arrive under the id of a cancel or replace still awaiting
             // its answer. That says nothing about the answer: the market can report
@@ -1284,7 +1362,7 @@ public abstract class TradingAgent extends Agent {
             // — as a market may after a reconnect — is counted once.
             quantity = e.cumQty() - order.cumQty();
             if (quantity <= 0L) {
-                duplicateFillReports++;
+                duplicateFillReports.incrementAndGet();
                 return;
             }
             order.fill(e.cumQty(), e.leavesQty());
@@ -1314,15 +1392,15 @@ public abstract class TradingAgent extends Agent {
         }
         final long quantity = rfqIds.take(key, e.cumQty());
         if (quantity <= 0L) {
-            duplicateFillReports++;
+            duplicateFillReports.incrementAndGet();
             return;
         }
         final int instrument = indexOf(e.instrument());
         if (instrument < 0) {
-            untrackedFills++;
+            untrackedFills.incrementAndGet();
             return;
         }
-        rfqFills++;
+        rfqFills.incrementAndGet();
         positions.applyFill(instrument, e.side(), quantity, e.lastPriceTicks());
         onRfqFill(instrument, e.side(), quantity, e.lastPriceTicks(), e.clOrdId());
     }
@@ -1343,7 +1421,7 @@ public abstract class TradingAgent extends Agent {
             requestId = connector.cancel(new CancelRequest(
                     order.clOrdId(), order.instrument(), order.side(), Math.max(1L, order.quantity())));
         } catch (final ConnectorNotReadyException e) {
-            sendFailures++;
+            sendFailures.incrementAndGet();
             return false;
         }
         orders.setPending(order, requestId, false, 0L, 0L);

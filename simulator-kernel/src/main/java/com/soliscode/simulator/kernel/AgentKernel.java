@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiConsumer;
@@ -56,6 +57,12 @@ public final class AgentKernel implements MailboxSink {
     public static final int DEFAULT_MUST_DELIVER_CEILING = 100_000;
 
     private static final String FAILURE_STOP_REASON = "failed";
+    /** An agent's end, not yet claimed (T-0155). */
+    private static final int LIVE = 0;
+    /** A producer has failed the agent for its backlog: its stop is owed, to be given under its guard. */
+    private static final int STOP_OWED = 1;
+    /** The agent's last stop has been claimed, by its stopping or by its failing, never both. */
+    private static final int ENDED = 2;
 
     private static final Logger LOG = LoggerFactory.getLogger(AgentKernel.class);
 
@@ -210,10 +217,17 @@ public final class AgentKernel implements MailboxSink {
         }
     }
 
-    /** The {@code NEW → INITIALIZING → ... → READY} lifecycle drive, synchronous for v1. Holds the guard. */
+    /**
+     * The {@code NEW → INITIALIZING → ... → READY} lifecycle drive,
+     * synchronous for v1. Holds the guard. An agent failed for its
+     * backlog meanwhile is left {@code FAILED} and goes no further: it
+     * is given the stop it is owed when the guard is let go (T-0155).
+     */
     private void start(final AgentSlot slot, final KernelHandle handle) {
         assert slot.running.get() : "an agent's start handlers run only under its guard";
-        transition(slot, LifecycleState.INITIALIZING);
+        if (!advanceStart(slot, LifecycleState.INITIALIZING)) {
+            return;
+        }
         try {
             slot.agent.onInit(new InitContext(handle));
         } catch (final Throwable t) {
@@ -223,9 +237,10 @@ public final class AgentKernel implements MailboxSink {
         // Skip CONNECTING / SUBSCRIBING in v1 — there's no real
         // connector. Move directly to READY so the smoke test sees the
         // agent process wakeups.
-        transition(slot, LifecycleState.CONNECTING);
-        transition(slot, LifecycleState.SUBSCRIBING);
-        transition(slot, LifecycleState.READY);
+        if (!advanceStart(slot, LifecycleState.CONNECTING) || !advanceStart(slot, LifecycleState.SUBSCRIBING)
+                || !advanceStart(slot, LifecycleState.READY)) {
+            return;
+        }
         try {
             slot.agent.onStart(new StartContext(handle));
         } catch (final Throwable t) {
@@ -271,7 +286,9 @@ public final class AgentKernel implements MailboxSink {
             // Asked already: one stop, one onStop.
             return;
         }
-        transition(slot, LifecycleState.STOPPING);
+        // A failure published since the check above is kept: the stop is then dropped, as the agent has had
+        // its one, or is owed it.
+        final boolean unused = advance(slot, LifecycleState.STOPPING);
         enqueue(target, new StopEvent(scheduler.currentTime(), reason));
     }
 
@@ -347,7 +364,13 @@ public final class AgentKernel implements MailboxSink {
      * Past the lane's nominal capacity it is warned of once. Past the
      * ceiling the agent is not draining and its backlog would otherwise
      * grow without limit, so it is failed: what is queued and what
-     * arrives later is dropped and counted.
+     * arrives later is dropped and counted. This runs on a producer's
+     * thread while the agent may be inside a handler: it is {@code
+     * FAILED} at once, so that the handler sends nothing more, but its
+     * stop is owed until it comes back, and only then is it {@link
+     * #isDone} (T-0155). Failing and stopping claim the agent's end in
+     * one word, so an agent that has had its stop is never failed after
+     * it, and one failed in its stop handler gets no second stop.
      */
     private void noteBacklog(final AgentSlot slot, final int backlog) {
         if (backlog <= mustDeliverCapacity) {
@@ -355,7 +378,7 @@ public final class AgentKernel implements MailboxSink {
         }
         slot.backlogHighWater.accumulateAndGet(backlog, Math::max);
         if (backlog > mustDeliverCeiling) {
-            if (!slot.failed && slot.stopOwed.compareAndSet(false, true)) {
+            if (!slot.failed && slot.ending.compareAndSet(LIVE, STOP_OWED)) {
                 slot.failed = true;
                 LOG.error("Agent {} failed: {} must-deliver events are waiting for it, past the ceiling of {}. "
                                 + "It is not draining its mailbox. Events for it are dropped from here on.",
@@ -412,6 +435,22 @@ public final class AgentKernel implements MailboxSink {
     public long droppedAfterStop(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot == null ? 0L : slot.droppedAfterStop.get();
+    }
+
+    /**
+     * Whether the agent's handlers are done for good: its stop handler
+     * has run, or it has failed and had the stop a failing agent gets,
+     * or it failed starting and was owed no stop (T-0155). It is set
+     * once the agent's state is final, so the state read after it is the
+     * one the agent ended in. Only then may another thread read
+     * what the agent keeps for its handlers alone, such as a trading
+     * agent's working orders. Its state does not say so on its own: an
+     * agent failed for its backlog is {@code FAILED} while it may still
+     * be inside a handler, with its stop to come.
+     */
+    public boolean isDone(final AgentId target) {
+        final AgentSlot slot = agents.get(target);
+        return slot != null && slot.done;
     }
 
     /** Number of events dropped because they were addressed to the agent after it failed. */
@@ -485,8 +524,11 @@ public final class AgentKernel implements MailboxSink {
      * Re-acquire and drain if so.
      */
     private void release(final AgentSlot slot) {
+        // A producer can fail the agent for its backlog after the drain took the last event: the stop it is
+        // owed is given all the same, with no event to give it on. A failure after this look is caught below.
+        finishOwedStop(slot);
         slot.running.set(false);
-        if (!slot.mustDeliverLane.isEmpty() || !slot.bestEffortLane.isEmpty()) {
+        if (!slot.mustDeliverLane.isEmpty() || !slot.bestEffortLane.isEmpty() || slot.ending.get() == STOP_OWED) {
             if (slot.running.compareAndSet(false, true)) {
                 fjp.execute(() -> drain(slot));
             }
@@ -503,11 +545,7 @@ public final class AgentKernel implements MailboxSink {
         assert slot.running.get() : "an agent's handlers run only under its guard";
         if (slot.failed) {
             slot.droppedAfterFailure.incrementAndGet();
-            if (slot.stopOwed.compareAndSet(true, false)) {
-                // Failed from a producer's thread for its backlog, which could not run a handler.
-                // Now that the agent has come back, it gets the stop every failing agent gets.
-                stopFailedAgent(slot);
-            }
+            finishOwedStop(slot);
             return;
         }
         // Checked again here: the event may have been queued, or scheduled, before the stop was asked for.
@@ -519,16 +557,14 @@ public final class AgentKernel implements MailboxSink {
             AgentDriver.dispatch(slot.agent, event);
             // Lifecycle housekeeping: after a StopEvent is processed, transition to STOPPED.
             if (event instanceof StopEvent) {
-                slot.stopped = true;
-                transition(slot, LifecycleState.STOPPED);
+                stopHandled(slot);
             }
         } catch (final Throwable t) {
             if (event instanceof StopEvent) {
                 // Shutdown is not held up by a stop handler that throws: the agent is stopped all the same.
                 slot.errorCount.incrementAndGet();
                 LOG.error("Agent {} threw from its stop handler; stopped regardless", slot.agent.id(), t);
-                slot.stopped = true;
-                transition(slot, LifecycleState.STOPPED);
+                stopHandled(slot);
             } else {
                 handleHandlerError(slot, event, t);
             }
@@ -546,15 +582,88 @@ public final class AgentKernel implements MailboxSink {
 
     // ---- Lifecycle + error helpers ---------------------------------------
 
+    /**
+     * The agent's stop handler has run: it is {@code STOPPED}, and done.
+     * If a producer failed it for its backlog while it was in that
+     * handler, the stop it has just had is the one it was owed: it is
+     * {@code FAILED} and is given no second stop (T-0155).
+     */
+    private void stopHandled(final AgentSlot slot) {
+        slot.stopped = true;
+        if (slot.ending.compareAndSet(LIVE, ENDED)) {
+            transition(slot, LifecycleState.STOPPED);
+        } else if (slot.ending.compareAndSet(STOP_OWED, ENDED)) {
+            // The producer that claimed the end may not yet have said so: said here, before the agent is done.
+            slot.failed = true;
+            transition(slot, LifecycleState.FAILED);
+        }
+        // Done once the state is final, so that whoever finds it done reads the state it ended in.
+        slot.done = true;
+    }
+
+    /**
+     * Failed from a producer's thread for its backlog, which could not
+     * run a handler: now that the agent has come back, under its guard,
+     * it gets the stop every failing agent gets, once, and is done.
+     */
+    private void finishOwedStop(final AgentSlot slot) {
+        if (slot.ending.compareAndSet(STOP_OWED, ENDED)) {
+            // The producer that claimed the end may not yet have marked the agent failed: marked here, before
+            // its stop, nothing more is delivered to it and the handler it is given sends nothing new.
+            slot.failed = true;
+            transition(slot, LifecycleState.FAILED);
+            stopFailedAgent(slot);
+            slot.done = true;
+        }
+    }
+
+    /**
+     * Move the agent to a state from one that is not final, by
+     * compare-and-set, so that a failure a producer has published
+     * meanwhile is never overwritten and whoever finds the agent done
+     * reads {@code FAILED} (T-0155). False if the state was final.
+     */
+    private boolean advance(final AgentSlot slot, final LifecycleState newState) {
+        while (true) {
+            final LifecycleState from = slot.agent.state();
+            if (from == LifecycleState.FAILED || from == LifecycleState.STOPPED) {
+                return false;
+            }
+            if (AgentDriver.compareAndSetLifecycleState(slot.agent, from, newState)) {
+                LOG.debug("Agent {} → {}", slot.agent.id(), newState);
+                return true;
+            }
+        }
+    }
+
+    /**
+     * A step of the start drive: taken only while no producer has
+     * claimed the agent's end for its backlog. The claim comes before
+     * the producer publishes {@code FAILED}, so the state alone could
+     * let an agent failed a moment ago be started (T-0155).
+     */
+    private boolean advanceStart(final AgentSlot slot, final LifecycleState newState) {
+        return slot.ending.get() == LIVE && advance(slot, newState);
+    }
+
     private void transition(final AgentSlot slot, final LifecycleState newState) {
         AgentDriver.setLifecycleState(slot.agent, newState);
         LOG.debug("Agent {} → {}", slot.agent.id(), newState);
     }
 
+    /**
+     * The agent threw starting: it is {@code FAILED}. It is done at once,
+     * unless a producer failed it for its backlog while it was starting:
+     * then the stop it is owed is given when the guard is let go, and it
+     * is done after that (T-0155).
+     */
     private void handleErrorDuringStartup(final AgentSlot slot, final String phase, final Throwable t) {
         LOG.error("Agent {} threw during {}; transitioning to FAILED", slot.agent.id(), phase, t);
         slot.failed = true;
         transition(slot, LifecycleState.FAILED);
+        if (slot.ending.compareAndSet(LIVE, ENDED)) {
+            slot.done = true;
+        }
     }
 
     /**
@@ -590,10 +699,14 @@ public final class AgentKernel implements MailboxSink {
      */
     private void fail(final AgentSlot slot) {
         slot.failed = true;
-        stopFailedAgent(slot);
+        // Its one stop: unless it was failed for its backlog meanwhile and has had it already.
+        if (slot.ending.getAndSet(ENDED) != ENDED) {
+            stopFailedAgent(slot);
+        }
         slot.mustDeliverLane.clear();
         slot.bestEffortLane.clear();
         transition(slot, LifecycleState.FAILED);
+        slot.done = true;
     }
 
     private void stopFailedAgent(final AgentSlot slot) {
@@ -667,9 +780,11 @@ public final class AgentKernel implements MailboxSink {
         volatile boolean stopped;
         final AtomicLong backlogHighWater = new AtomicLong();
         final AtomicBoolean backlogWarned = new AtomicBoolean();
-        /** Set when a producer fails the agent for its backlog; cleared when the agent's stop handler has run. */
-        final AtomicBoolean stopOwed = new AtomicBoolean();
-        /** Set once, under the guard, when the agent fails; read by producers on any thread. */
+        /** How the agent's life ends: {@link #LIVE}, {@link #STOP_OWED} or {@link #ENDED}, claimed once. */
+        final AtomicInteger ending = new AtomicInteger(LIVE);
+        /** Set, under the guard, once the agent's last handler has run; read on any thread (T-0155). */
+        volatile boolean done;
+        /** Set once when the agent fails, under the guard or by a producer for its backlog; read on any thread. */
         volatile boolean failed;
         /** The latest handler error and its simulated time; touched only under the guard. */
         @Nullable String lastError;

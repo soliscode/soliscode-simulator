@@ -41,12 +41,16 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
         this.askQuotes = new OpenOrder[instrumentsArg.size()];
     }
 
-    /** The bid the agent is managing in the instrument, or {@code null}. */
+    /**
+     * The bid the agent is managing in the instrument, or {@code null}. A
+     * working order: the agent's handlers', or another thread's once the
+     * agent has stopped (T-0155).
+     */
     public final @Nullable OpenOrder bidQuote(final int instrument) {
         return managed(bidQuotes[instrument]);
     }
 
-    /** The ask the agent is managing in the instrument, or {@code null}. */
+    /** The ask the agent is managing in the instrument, or {@code null}; read as {@link #bidQuote} is. */
     public final @Nullable OpenOrder askQuote(final int instrument) {
         return managed(askQuotes[instrument]);
     }

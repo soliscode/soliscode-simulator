@@ -22,7 +22,6 @@ import com.soliscode.simulator.agent.api.TimeInForce;
 import com.soliscode.simulator.agent.api.TradingStatusEvent;
 import com.soliscode.simulator.agent.api.TradingStatusEvent.Phase;
 import com.soliscode.simulator.agents.core.MarketMakerAgent;
-import com.soliscode.simulator.agents.core.OpenOrder;
 import com.soliscode.simulator.agents.core.ValueAgent;
 import com.soliscode.simulator.app.LocalScenario;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
@@ -107,23 +106,24 @@ final class TradingPhasesSmokeTest {
                 .pollInterval(50, TimeUnit.MILLISECONDS)
                 .until(() -> value.phase(0) == Phase.CALL && maker.phase(0) == Phase.CALL);
 
-        // In the call: the maker quotes, and the value trader's order for the cross rests, unfilled.
+        // In the call: the maker quotes, and the value trader's order for the cross rests, unfilled. What rests
+        // is read from the ledger, which sees the market's reports: the agent's own orders are its handlers'.
+        final FillLedger ledger = f.ledger();
         @Nullable ClOrdId crossOrder = null;
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(OPEN_WITHIN_SECONDS);
         while (value.phase(0) != Phase.TRADING && System.nanoTime() < deadline) {
             f.runPaced(TimeUnit.MILLISECONDS.toNanos(500), STEP_NANOS);
-            if (value.phase(0) == Phase.CALL && !value.inClosingCall(0)
-                    && value.workingQuantity(0, Side.BUY) > 0L && value.boughtQuantity(0) == 0L
-                    && value.openOrderCount() == 1) {
-                crossOrder = value.openOrder(0).clOrdId();
+            final List<ClOrdId> resting = ledger.working(value.id(), Side.BUY);
+            if (value.phase(0) == Phase.CALL && !value.inClosingCall(0) && resting.size() == 1
+                    && ledger.working(value.id(), Side.SELL).isEmpty() && value.boughtQuantity(0) == 0L) {
+                crossOrder = resting.get(0);
             }
         }
         assertThat(value.phase(0)).as("the instrument opened").isEqualTo(Phase.TRADING);
         assertThat(crossOrder).as("the value trader's own order rested in the opening call").isNotNull();
         final ClOrdId restingOrder = crossOrder;
 
-        final FillLedger ledger = f.ledger();
-        final String atTheOpen = state(value, maker);
+        final String atTheOpen = state(value, maker, ledger);
         Awaitility.await("the value trader's order traded in the cross; at the open: " + atTheOpen)
                 .atMost(15, TimeUnit.SECONDS).pollInterval(100, TimeUnit.MILLISECONDS)
                 .until(() -> ledger.filled(restingOrder) > 0L);
@@ -136,20 +136,12 @@ final class TradingPhasesSmokeTest {
     }
 
     /** What the two agents hold, for a failure's message. */
-    private static String state(final ValueAgent value, final MarketMakerAgent maker) {
-        final StringBuilder orders = new StringBuilder();
-        for (int i = 0; i < value.openOrderCount(); i++) {
-            final OpenOrder o = value.openOrder(i);
-            orders.append(o.side()).append(' ').append(o.leavesQty()).append('@').append(o.priceTicks()).append(' ');
-        }
-        return "value phase=" + value.phase(0) + " bought=" + value.boughtQuantity(0) + " orders=[" + orders
-                + "] book=" + value.bestBid(0) + "/" + value.bestAsk(0) + " maker phase=" + maker.phase(0)
-                + " quotes=" + quote(maker.bidQuote(0)) + "/" + quote(maker.askQuote(0))
-                + " position=" + maker.position(0);
-    }
-
-    private static String quote(final @Nullable OpenOrder order) {
-        return order == null ? "none" : order.leavesQty() + "@" + order.priceTicks();
+    private static String state(final ValueAgent value, final MarketMakerAgent maker, final FillLedger ledger) {
+        return "value phase=" + value.phase(0) + " bought=" + value.boughtQuantity(0) + " working buys="
+                + ledger.working(value.id(), Side.BUY) + " sells=" + ledger.working(value.id(), Side.SELL)
+                + " book=" + value.bestBid(0) + "/" + value.bestAsk(0) + " maker phase=" + maker.phase(0)
+                + " working bids=" + ledger.working(maker.id(), Side.BUY) + " asks="
+                + ledger.working(maker.id(), Side.SELL) + " position=" + maker.position(0);
     }
 
     private static void subscribe(final ArtioMarketConnector connector) {

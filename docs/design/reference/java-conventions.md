@@ -281,8 +281,10 @@ measures thread-allocated bytes while applying fills and market-data updates.
 
 ## Threading idioms
 
-- A class comment says which thread owns the object's state. Agent code uses plain fields
-  because the kernel runs one handler at a time per agent.
+- A class comment says which thread owns the object's state. Agent state needs no locks,
+  because the kernel runs one handler at a time per agent: what another thread reads is
+  published (atomic, or written with release and read with acquire, T-0155), and the rest
+  is plain fields.
 - Locks are taken with `lock()` followed immediately by `try { ... } finally { unlock(); }`.
 - Waiting is `LockSupport.parkNanos(...)` in a deadline loop. `Thread.sleep` is not used
   anywhere, in production or test code.

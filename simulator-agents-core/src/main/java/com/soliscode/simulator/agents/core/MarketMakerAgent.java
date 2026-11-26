@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.jspecify.annotations.Nullable;
 
@@ -53,7 +54,7 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     /** The price of the agent's latest fill in each instrument, and that price with the skew taken back out. */
     private final long[] ownFillPrice;
     private final long[] ownFillUnshaded;
-    private long requotes;
+    private final AtomicLong requotes = new AtomicLong();
 
     /** A market maker in one instrument. */
     public MarketMakerAgent(final AgentId idArg,
@@ -105,7 +106,7 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
 
     /** Number of times the agent has recomputed a quote. */
     public final long requotes() {
-        return requotes;
+        return requotes.get();
     }
 
     /**
@@ -119,6 +120,9 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
      * ask is shaded below fair value, would lower its fair value every
      * time a buyer lifted that ask, and so chase its own quotes down
      * while being bought from.
+     *
+     * <p>It reads the agent's working orders, so it is for the agent's
+     * handlers, or for another thread once the agent has stopped (T-0155).
      */
     public final long fairValue(final int instrument) {
         final long bid = externalBestBid(instrument);
@@ -219,7 +223,7 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
             // A closed instrument takes no order and no cancel; the venue ends day orders at its close.
             return;
         }
-        requotes++;
+        requotes.incrementAndGet();
         final Parameters p = parameters[instrument];
         final long position = position(instrument);
         final long skew = inventorySkewTicks(position, p.skewLotSize(),

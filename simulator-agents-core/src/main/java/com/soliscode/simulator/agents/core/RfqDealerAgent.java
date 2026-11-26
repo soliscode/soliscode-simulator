@@ -1,12 +1,13 @@
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -70,47 +71,50 @@ public class RfqDealerAgent extends TradingAgent {
     private final Settings settings;
     private final Parameters[] parameters;
     private final ValueEstimates values;
-    private final double[] spreadMultiplier;
+    /** Its spread multiplier in each instrument: may be read from any thread (T-0155). */
+    private final PublishedDoubles spreadMultiplier;
     /** Every response, by its key: the request's id and the line's instrument (T-0119). */
     private final Map<String, Response> byRequest = new HashMap<>();
+    /** How many responses it holds, for {@link #openResponses()}: read from any thread (T-0155). */
+    private final AtomicInteger heldResponses = new AtomicInteger();
     /** A list's open responses, by the list's id (T-0119). */
     private final Map<String, List<Response>> byList = new HashMap<>();
     private final Map<String, Response> byQuote = new HashMap<>();
 
-    private long invited;
-    private long quoted;
-    private long passed;
-    private long declined;
-    private long revised;
-    private long withdrawn;
-    private long won;
-    private long lost;
-    private long endedWithoutOutcome;
-    private long quotesRefused;
-    private long forgotten;
-    private long statusRequests;
-    private long statusRefused;
-    private long invitationsRecovered;
-    private long invitationsLost;
-    private long quotesRecovered;
-    private long quotesLost;
-    private long listLinesInvited;
-    private long listLinesQuoted;
-    private long listLinesPassed;
-    private long quotesExpired;
-    private long windowsMissed;
-    private long listLinesWon;
-    private long twoWayInvited;
-    private long twoWayQuoted;
-    private long countersReceived;
-    private long countersAccepted;
-    private long countersRequoted;
-    private long countersDeclined;
-    private long countersExpired;
-    private long counterAnswersRefused;
-    private long covered;
-    private long tradedAway;
-    private long pricedLosses;
+    private final AtomicLong invited = new AtomicLong();
+    private final AtomicLong quoted = new AtomicLong();
+    private final AtomicLong passed = new AtomicLong();
+    private final AtomicLong declined = new AtomicLong();
+    private final AtomicLong revised = new AtomicLong();
+    private final AtomicLong withdrawn = new AtomicLong();
+    private final AtomicLong won = new AtomicLong();
+    private final AtomicLong lost = new AtomicLong();
+    private final AtomicLong endedWithoutOutcome = new AtomicLong();
+    private final AtomicLong quotesRefused = new AtomicLong();
+    private final AtomicLong forgotten = new AtomicLong();
+    private final AtomicLong statusRequests = new AtomicLong();
+    private final AtomicLong statusRefused = new AtomicLong();
+    private final AtomicLong invitationsRecovered = new AtomicLong();
+    private final AtomicLong invitationsLost = new AtomicLong();
+    private final AtomicLong quotesRecovered = new AtomicLong();
+    private final AtomicLong quotesLost = new AtomicLong();
+    private final AtomicLong listLinesInvited = new AtomicLong();
+    private final AtomicLong listLinesQuoted = new AtomicLong();
+    private final AtomicLong listLinesPassed = new AtomicLong();
+    private final AtomicLong quotesExpired = new AtomicLong();
+    private final AtomicLong windowsMissed = new AtomicLong();
+    private final AtomicLong listLinesWon = new AtomicLong();
+    private final AtomicLong twoWayInvited = new AtomicLong();
+    private final AtomicLong twoWayQuoted = new AtomicLong();
+    private final AtomicLong countersReceived = new AtomicLong();
+    private final AtomicLong countersAccepted = new AtomicLong();
+    private final AtomicLong countersRequoted = new AtomicLong();
+    private final AtomicLong countersDeclined = new AtomicLong();
+    private final AtomicLong countersExpired = new AtomicLong();
+    private final AtomicLong counterAnswersRefused = new AtomicLong();
+    private final AtomicLong covered = new AtomicLong();
+    private final AtomicLong tradedAway = new AtomicLong();
+    private final AtomicLong pricedLosses = new AtomicLong();
 
     /** The recovery after a reconnect of order entry, while one runs. */
     private @Nullable RfqRecovery recovery;
@@ -138,30 +142,29 @@ public class RfqDealerAgent extends TradingAgent {
             models[i] = parameters[i].value();
         }
         this.values = new ValueEstimates(models);
-        this.spreadMultiplier = new double[n];
-        Arrays.fill(spreadMultiplier, 1.0);
+        this.spreadMultiplier = new PublishedDoubles(n, 1.0);
     }
 
     // ---- counts -------------------------------------------------------------
 
     /** Invitations in instruments it trades. */
     public final long invited() {
-        return invited;
+        return invited.get();
     }
 
     /** Invitations it quoted. */
     public final long quoted() {
-        return quoted;
+        return quoted.get();
     }
 
     /** Invitations it passed on by its own appetite: at random, or for its limit, or a window it cannot make. */
     public final long passed() {
-        return passed;
+        return passed.get();
     }
 
     /** Its live quotes the market said expired, their life past (T-0129, F-005 R-24). */
     public final long quotesExpired() {
-        return quotesExpired;
+        return quotesExpired.get();
     }
 
     /**
@@ -169,7 +172,7 @@ public class RfqDealerAgent extends TradingAgent {
      * gave (T-0129): among {@link #passed()}.
      */
     public final long windowsMissed() {
-        return windowsMissed;
+        return windowsMissed.get();
     }
 
     /**
@@ -177,72 +180,72 @@ public class RfqDealerAgent extends TradingAgent {
      * trade.
      */
     public final long declined() {
-        return declined;
+        return declined.get();
     }
 
     /** Revisions of a live quote. */
     public final long revised() {
-        return revised;
+        return revised.get();
     }
 
     /** Quotes it withdrew. */
     public final long withdrawn() {
-        return withdrawn;
+        return withdrawn.get();
     }
 
     /** Requests it won: its quote traded. */
     public final long won() {
-        return won;
+        return won.get();
     }
 
     /** Requests it lost: done away, or covered, with a quote of its live. */
     public final long lost() {
-        return lost;
+        return lost.get();
     }
 
     /** Requests that ended without an outcome for it: expired, passed by the requester, removed. */
     public final long endedWithoutOutcome() {
-        return endedWithoutOutcome;
+        return endedWithoutOutcome.get();
     }
 
     /** Quotes the market refused. */
     public final long quotesRefused() {
-        return quotesRefused;
+        return quotesRefused.get();
     }
 
     /** Invitations forgotten after its timeout. */
     public final long forgotten() {
-        return forgotten;
+        return forgotten.get();
     }
 
     /** Status requests sent after a reconnect of order entry (T-0131, F-005 R-18). */
     public final long statusRequests() {
-        return statusRequests;
+        return statusRequests.get();
     }
 
     /** Status requests refused: by the market (5, a business reject), or not sent by the connector. */
     public final long statusRefused() {
-        return statusRefused;
+        return statusRefused.get();
     }
 
     /** Invitations taken up after a reconnect: a quote of its, or the invitation, reported open. */
     public final long invitationsRecovered() {
-        return invitationsRecovered;
+        return invitationsRecovered.get();
     }
 
     /** Invitations ended after a reconnect: reported ended, not reported open, or the market would not say. */
     public final long invitationsLost() {
-        return invitationsLost;
+        return invitationsLost.get();
     }
 
     /** Live quotes the market reported live after a reconnect, and that it kept. */
     public final long quotesRecovered() {
-        return quotesRecovered;
+        return quotesRecovered.get();
     }
 
     /** Live quotes the market did not report live after a reconnect. */
     public final long quotesLost() {
-        return quotesLost;
+        return quotesLost.get();
     }
 
     /**
@@ -250,82 +253,82 @@ public class RfqDealerAgent extends TradingAgent {
      * declined; its other counts include them.
      */
     public final long listLinesInvited() {
-        return listLinesInvited;
+        return listLinesInvited.get();
     }
 
     /** Lines of lists invited whole that it quoted. */
     public final long listLinesQuoted() {
-        return listLinesQuoted;
+        return listLinesQuoted.get();
     }
 
     /** Lines of lists invited whole that it passed on, by appetite, limit or estimate. */
     public final long listLinesPassed() {
-        return listLinesPassed;
+        return listLinesPassed.get();
     }
 
     /** Lines of lists invited whole that it won. */
     public final long listLinesWon() {
-        return listLinesWon;
+        return listLinesWon.get();
     }
 
     /** Two-way invitations it took up to answer (T-0124): among {@link #invited()}. */
     public final long twoWayInvited() {
-        return twoWayInvited;
+        return twoWayInvited.get();
     }
 
     /** Two-way invitations it quoted (T-0124): among {@link #quoted()}. */
     public final long twoWayQuoted() {
-        return twoWayQuoted;
+        return twoWayQuoted.get();
     }
 
     /** Counters on quotes of its (T-0121, F-005 R-22). */
     public final long countersReceived() {
-        return countersReceived;
+        return countersReceived.get();
     }
 
     /** Counters it accepted. */
     public final long countersAccepted() {
-        return countersAccepted;
+        return countersAccepted.get();
     }
 
     /** Counters it answered with a re-quote. */
     public final long countersRequoted() {
-        return countersRequoted;
+        return countersRequoted.get();
     }
 
     /** Counters it declined: at once, after its delay, or a re-quote that would not be a tick better. */
     public final long countersDeclined() {
-        return countersDeclined;
+        return countersDeclined.get();
     }
 
     /** Counters the market's window ended before it answered. */
     public final long countersExpired() {
-        return countersExpired;
+        return countersExpired.get();
     }
 
     /** Its answers to counters the market refused. */
     public final long counterAnswersRefused() {
-        return counterAnswersRefused;
+        return counterAnswersRefused.get();
     }
 
     /** Losses told it was the cover, {@code QuoteResponse} 4 (T-0123, F-005 R-23); also in {@link #lost()}. */
     public final long covered() {
-        return covered;
+        return covered.get();
     }
 
     /** Losses told the request was traded away, {@code QuoteResponse} 5 (T-0123); also in {@link #lost()}. */
     public final long tradedAway() {
-        return tradedAway;
+        return tradedAway.get();
     }
 
     /** Losses learnt from the price traded (T-0123). */
     public final long pricedLosses() {
-        return pricedLosses;
+        return pricedLosses.get();
     }
 
     /** Invitations held: waiting to be quoted, or quoted and not ended. */
     public final int openResponses() {
-        return byRequest.size();
+        return heldResponses.get();
     }
 
     /** Its settings, as built (T-0123: for the tests of what a scenario gives it). */
@@ -335,7 +338,7 @@ public class RfqDealerAgent extends TradingAgent {
 
     /** Its spread multiplier in the instrument, which starts at 1. */
     public final double spreadMultiplier(final int instrument) {
-        return spreadMultiplier[instrument];
+        return spreadMultiplier.get(instrument);
     }
 
     /** Its estimate of the instrument's value, in ticks. */
@@ -346,6 +349,8 @@ public class RfqDealerAgent extends TradingAgent {
     /**
      * The price it would quote now, in ticks, to a requester on {@code
      * requesterSide} for {@code quantity}: an offer to a buyer, a bid to a seller.
+     * Worked out from several figures, so for the agent's handlers, or for
+     * another thread once the agent has stopped (T-0155).
      */
     public final long priceFor(final int instrument, final Side requesterSide, final long quantity) {
         return price(instrument, requesterSide, quantity,
@@ -361,7 +366,7 @@ public class RfqDealerAgent extends TradingAgent {
     private Priced priceFor(final Response r) {
         final double lots = lots(r);
         final Side side = r.side;
-        final double multiplier = spreadMultiplier[r.instrument];
+        final double multiplier = spreadMultiplier.get(r.instrument);
         if (side == null) {
             final TwoWayPrice both = twoWayPrice(r.instrument, r.size, lots);
             return new Priced(both.bidTicks(), both.offerTicks(),
@@ -395,7 +400,8 @@ public class RfqDealerAgent extends TradingAgent {
     /**
      * The bid and offer it would quote now on a two-way request for {@code
      * quantity} (T-0124, F-005 R-21): its one-way half spread for the size
-     * widened by its premium, both sides skewed alike by its inventory.
+     * widened by its premium, both sides skewed alike by its inventory. Read
+     * as {@link #priceFor} is.
      */
     public final TwoWayPrice twoWayPriceFor(final int instrument, final long quantity) {
         return twoWayPrice(instrument, quantity,
@@ -415,7 +421,7 @@ public class RfqDealerAgent extends TradingAgent {
         final Parameters p = parameters[instrument];
         final double sizeRatio = (double) quantity / p.referenceSize();
         return p.halfSpreadTicks() * (1.0 + settings.sizePremium() * Math.max(0.0, sizeRatio - 1.0))
-                * spreadMultiplier[instrument];
+                * spreadMultiplier.get(instrument);
     }
 
     private double skew(final int instrument, final double lots) {
@@ -527,9 +533,9 @@ public class RfqDealerAgent extends TradingAgent {
                              final ClOrdId clOrdId) {
         final Response r = byQuote.get(clOrdId.value());
         if (r != null) {
-            won++;
+            won.incrementAndGet();
             if (r.list != null) {
-                listLinesWon++;
+                listLinesWon.incrementAndGet();
             }
             learn(r.instrument, true);
             end(r);
@@ -544,7 +550,7 @@ public class RfqDealerAgent extends TradingAgent {
         }
         final RfqRecovery recovering = recovery;
         if (recovering != null && recovering.instrumentAskedUnder(ref) >= 0) {
-            statusRefused++;
+            statusRefused.incrementAndGet();
             LOG.debug("Agent {}: status request {} refused by the market ({}): {}", id(), ref, e.reason(),
                     e.text());
             refusedAsk(recovering, recovering.instrumentAskedUnder(ref));
@@ -597,10 +603,10 @@ public class RfqDealerAgent extends TradingAgent {
         for (final int instrument : recovering.instruments()) {
             final QuoteStatusReqId id = requestQuoteStatus(instrument);
             if (id == null) {
-                statusRefused++;
+                statusRefused.incrementAndGet();
                 refusedAsk(recovering, instrument);
             } else {
-                statusRequests++;
+                statusRequests.incrementAndGet();
                 recovering.asked(id, instrument);
             }
         }
@@ -621,7 +627,7 @@ public class RfqDealerAgent extends TradingAgent {
             final Sent live = r.live();
             if (live != null && withdrawQuote(r.request, live.quote, r.instrument)) {
                 live.withdrawn = true;
-                withdrawn++;
+                withdrawn.incrementAndGet();
             }
         }
     }
@@ -653,26 +659,26 @@ public class RfqDealerAgent extends TradingAgent {
         }
         final boolean line = q.list() != null;
         if (line) {
-            listLinesInvited++;
+            listLinesInvited.incrementAndGet();
         }
         final int i = indexOf(q.instrument());
         final Side requesterSide = q.side();
         // A two-way invitation is answered only by a dealer that quotes two-way (T-0124, F-005 R-21).
         if (i < 0 || (requesterSide == null && !settings.quotesTwoWay()) || !q.tradeable()) {
-            declined++;
+            declined.incrementAndGet();
             declineRequest(q.request(), q.instrument());
             return;
         }
-        invited++;
+        invited.incrementAndGet();
         if (requesterSide == null) {
-            twoWayInvited++;
+            twoWayInvited.incrementAndGet();
         }
         final long quantity = q.quantity() > 0L ? q.quantity() : parameters[i].referenceSize();
         final double passing = line ? settings.listPassProbability() : settings.passProbability();
         if (values.observations(i) == 0L || rng.nextDouble() < passing || wouldBreach(i, requesterSide, quantity)) {
-            passed++;
+            passed.incrementAndGet();
             if (line) {
-                listLinesPassed++;
+                listLinesPassed.incrementAndGet();
             }
             declineRequest(q.request(), q.instrument());
             return;
@@ -682,6 +688,7 @@ public class RfqDealerAgent extends TradingAgent {
         // The window's end in simulated time (T-0129, F-005 R-24): the time left of it as the invitation arrived.
         r.closeAt = q.windowNanos() == RfqEvent.NO_WINDOW ? NO_CLOSE : q.deliveredAt() + q.windowNanos();
         byRequest.put(key, r);
+        heldResponses.set(byRequest.size());
         if (list != null) {
             byList.computeIfAbsent(list, k -> new ArrayList<>(4)).add(r);
         }
@@ -695,10 +702,10 @@ public class RfqDealerAgent extends TradingAgent {
         final long delay = Math.max(1L, (long) (seconds * NANOS_PER_SECOND));
         if (!r.reanswer && r.closeAt != NO_CLOSE && kernel().currentTime() + delay >= r.closeAt) {
             // A first answer that would come at or after the window's end: declined at once (T-0129, F-005 R-24).
-            windowsMissed++;
-            passed++;
+            windowsMissed.incrementAndGet();
+            passed.incrementAndGet();
             if (r.list != null) {
-                listLinesPassed++;
+                listLinesPassed.incrementAndGet();
             }
             declineRequest(r.request, instrument(r.instrument));
             end(r);
@@ -714,9 +721,9 @@ public class RfqDealerAgent extends TradingAgent {
         final boolean again = r.reanswer;
         r.reanswer = false;
         if (wouldBreach(r.instrument, r.side, r.size)) {
-            passed++;
+            passed.incrementAndGet();
             if (r.list != null) {
-                listLinesPassed++;
+                listLinesPassed.incrementAndGet();
             }
             declineRequest(r.request, instrument(r.instrument));
             end(r);
@@ -730,14 +737,14 @@ public class RfqDealerAgent extends TradingAgent {
         }
         if (again) {
             // Its answer again after a reconnect, its earlier quote gone: a revision (F-005 R-18).
-            revised++;
+            revised.incrementAndGet();
         } else {
-            quoted++;
+            quoted.incrementAndGet();
             if (r.list != null) {
-                listLinesQuoted++;
+                listLinesQuoted.incrementAndGet();
             }
             if (r.side == null) {
-                twoWayQuoted++;
+                twoWayQuoted.incrementAndGet();
             }
         }
         r.add(id, price);
@@ -766,7 +773,7 @@ public class RfqDealerAgent extends TradingAgent {
             if (wouldBreach(instrument, r.side, r.size)) {
                 if (withdrawQuote(r.request, live.quote, r.instrument)) {
                     live.withdrawn = true;
-                    withdrawn++;
+                    withdrawn.incrementAndGet();
                     // The withdrawal ends a counter on it.
                     r.counter = null;
                 }
@@ -784,7 +791,7 @@ public class RfqDealerAgent extends TradingAgent {
             if (price.movedFrom(live.price) >= parameters[instrument].requoteThresholdTicks()) {
                 final QuoteId id = send(r, price);
                 if (id != null) {
-                    revised++;
+                    revised.incrementAndGet();
                     r.add(id, price);
                     byQuote.put(id.value(), r);
                 }
@@ -801,7 +808,7 @@ public class RfqDealerAgent extends TradingAgent {
         if (s.status() == QuoteStatusEvent.Status.REJECTED && quote != null && quote.equals(r.declined)) {
             // Its decline refused (the counter already over at the market), not its quote, which stands.
             LOG.debug("Agent {}: decline of a counter on quote {} refused: {}", id(), quote, s.text());
-            counterAnswersRefused++;
+            counterAnswersRefused.incrementAndGet();
             r.declined = null;
             return;
         }
@@ -809,14 +816,14 @@ public class RfqDealerAgent extends TradingAgent {
         if (c != null && c.sent.quote.equals(quote)) {
             if (s.status() == QuoteStatusEvent.Status.ACCEPTED && !c.answered) {
                 // The market's window for its answer passed: the counter is over, its quote standing.
-                countersExpired++;
+                countersExpired.incrementAndGet();
                 r.counter = null;
                 return;
             }
             if (s.status() == QuoteStatusEvent.Status.REJECTED && c.answered) {
                 // Its answer refused, not its quote, which stands.
                 LOG.debug("Agent {}: answer to counter on quote {} refused: {}", id(), quote, s.text());
-                counterAnswersRefused++;
+                counterAnswersRefused.incrementAndGet();
                 r.counter = null;
                 return;
             }
@@ -827,7 +834,7 @@ public class RfqDealerAgent extends TradingAgent {
                 final Sent live = r.live();
                 // Only for its latest live quote: a quote it has since revised is removed as a matter of course.
                 if (live != null && live.quote.equals(quote)) {
-                    endedWithoutOutcome++;
+                    endedWithoutOutcome.incrementAndGet();
                     end(r);
                 }
             }
@@ -840,11 +847,11 @@ public class RfqDealerAgent extends TradingAgent {
                     named.expired = true;
                 }
                 if (wasLive != null && wasLive.quote.equals(quote)) {
-                    quotesExpired++;
-                    endedWithoutOutcome++;
+                    quotesExpired.incrementAndGet();
+                    endedWithoutOutcome.incrementAndGet();
                     end(r);
                 } else if (r.live() == null) {
-                    endedWithoutOutcome++;
+                    endedWithoutOutcome.incrementAndGet();
                     end(r);
                 }
             }
@@ -862,14 +869,14 @@ public class RfqDealerAgent extends TradingAgent {
 
     /** A quote of its refused: the one before it, if live, is live again; with none, its part is over. */
     private void refused(final Response r, final QuoteId quote) {
-        quotesRefused++;
+        quotesRefused.incrementAndGet();
         final Sent s = r.find(quote);
         if (s != null) {
             s.refused = true;
         }
         r.revisionsRefused = true;
         if (r.live() == null) {
-            endedWithoutOutcome++;
+            endedWithoutOutcome.incrementAndGet();
             end(r);
         }
     }
@@ -891,19 +898,19 @@ public class RfqDealerAgent extends TradingAgent {
                 // market, unless withdrawn or gone (T-0123, F-005 R-23).
                 final Sent named = r.find(quote);
                 if (named != null && !named.withdrawn && !named.gone) {
-                    lost++;
+                    lost.incrementAndGet();
                     final boolean cover = a.responseType() == QuoteResponseEvent.ResponseType.COVER;
                     if (cover) {
-                        covered++;
+                        covered.incrementAndGet();
                     } else {
-                        tradedAway++;
+                        tradedAway.incrementAndGet();
                     }
                     learnLoss(r, named, a, cover);
                 } else {
-                    endedWithoutOutcome++;
+                    endedWithoutOutcome.incrementAndGet();
                 }
             }
-            default -> endedWithoutOutcome++;
+            default -> endedWithoutOutcome.incrementAndGet();
         }
         end(r);
     }
@@ -920,7 +927,7 @@ public class RfqDealerAgent extends TradingAgent {
             return;
         }
         if (settings.priceWeight() > 0.0 && a.priceTicks() != RfqEvent.NO_PRICE && learnFromPrice(r, named, a)) {
-            pricedLosses++;
+            pricedLosses.incrementAndGet();
             return;
         }
         narrow(r.instrument, cover ? rate * settings.coverWeight() : rate);
@@ -944,7 +951,7 @@ public class RfqDealerAgent extends TradingAgent {
             return false;
         }
         final double target = named.price.multiplier() * Math.max(0.0, h - gap - 1.0) / h;
-        final double m = spreadMultiplier[r.instrument];
+        final double m = spreadMultiplier.get(r.instrument);
         // A loss never widens it: a target above it (other losses since) leaves it.
         set(r.instrument, Math.min(m, m + settings.priceWeight() * (target - m)));
         return true;
@@ -955,7 +962,7 @@ public class RfqDealerAgent extends TradingAgent {
      * it cannot be answered, else answered after its response delay.
      */
     private void onCounter(final Response r, final QuoteResponseEvent a) {
-        countersReceived++;
+        countersReceived.incrementAndGet();
         if (r.counter != null) {
             // A second counter on one response, which the market does not send: the first stands.
             LOG.debug("Agent {}: a second counter on {}; ignored", id(), a.quote());
@@ -1009,7 +1016,7 @@ public class RfqDealerAgent extends TradingAgent {
         final boolean dealerSells = c.side == Side.BUY;
         if (dealerSells ? c.priceTicks >= limit : c.priceTicks <= limit) {
             if (acceptCounter(c.sent.quote, i, c.priceTicks) != null) {
-                countersAccepted++;
+                countersAccepted.incrementAndGet();
                 c.accepted = true;
             } else {
                 // Not sent: the market's window ends it, the quote standing.
@@ -1065,8 +1072,8 @@ public class RfqDealerAgent extends TradingAgent {
             r.counter = null;
             return true;
         }
-        countersRequoted++;
-        revised++;
+        countersRequoted.incrementAndGet();
+        revised.incrementAndGet();
         r.add(id, price);
         byQuote.put(id.value(), r);
         r.counter = null;
@@ -1080,7 +1087,7 @@ public class RfqDealerAgent extends TradingAgent {
      */
     private void decline(final Response r, final QuoteId quote) {
         if (declineCounter(quote, r.instrument)) {
-            countersDeclined++;
+            countersDeclined.incrementAndGet();
             r.declined = quote;
         }
         r.counter = null;
@@ -1092,19 +1099,19 @@ public class RfqDealerAgent extends TradingAgent {
             return;
         }
         if (win) {
-            set(instrument, spreadMultiplier[instrument] * (1.0 + rate));
+            set(instrument, spreadMultiplier.get(instrument) * (1.0 + rate));
         } else {
             narrow(instrument, rate);
         }
     }
 
     private void narrow(final int instrument, final double by) {
-        set(instrument, spreadMultiplier[instrument] * (1.0 - by));
+        set(instrument, spreadMultiplier.get(instrument) * (1.0 - by));
     }
 
     private void set(final int instrument, final double next) {
-        spreadMultiplier[instrument] = Math.max(settings.spreadMultiplierMin(),
-                Math.min(settings.spreadMultiplierMax(), next));
+        spreadMultiplier.set(instrument, Math.max(settings.spreadMultiplierMin(),
+                Math.min(settings.spreadMultiplierMax(), next)));
     }
 
     /**
@@ -1123,7 +1130,7 @@ public class RfqDealerAgent extends TradingAgent {
     private void forgetStale(final long now) {
         for (final Response r : new ArrayList<>(byRequest.values())) {
             if (!isHeld(r) && now - r.invitedAt > settings.requestTimeoutNanos()) {
-                forgotten++;
+                forgotten.incrementAndGet();
                 LOG.warn("Agent {}: invitation {} not ended by the market after {} ms; forgetting it", id(),
                         r.request, settings.requestTimeoutNanos() / 1_000_000L);
                 end(r);
@@ -1134,6 +1141,7 @@ public class RfqDealerAgent extends TradingAgent {
     /** Its part in the request is over: forget it, and every id it went by. */
     private void end(final Response r) {
         byRequest.remove(r.key);
+        heldResponses.set(byRequest.size());
         final @Nullable String list = r.list;
         final List<Response> lines = list == null ? null : byList.get(list);
         if (list != null && lines != null) {
@@ -1208,7 +1216,7 @@ public class RfqDealerAgent extends TradingAgent {
             return;
         }
         if (s.status() == QuoteStatusEvent.Status.REJECTED) {
-            statusRefused++;
+            statusRefused.incrementAndGet();
             LOG.debug("Agent {}: status request {} refused: {}", id(), asked, s.text());
             refusedAsk(recovering, askedIn);
             return;
@@ -1219,8 +1227,8 @@ public class RfqDealerAgent extends TradingAgent {
             // About a quote of its own: only a 0 decides, keeping it (1). Any other waits for the end of the wait.
             if (isHeld(byItsQuote) && s.status() == QuoteStatusEvent.Status.ACCEPTED) {
                 recovering.settle(byItsQuote.key);
-                quotesRecovered++;
-                invitationsRecovered++;
+                quotesRecovered.incrementAndGet();
+                invitationsRecovered.incrementAndGet();
                 LOG.debug("Agent {}: quote {} reported live after the reconnect; kept", id(), quote);
             }
             return;
@@ -1247,15 +1255,15 @@ public class RfqDealerAgent extends TradingAgent {
             // Case 2: the requester passed; ended, the invitation counted neither way, a live quote lost.
             case PASS -> {
                 if (invitation.live() != null) {
-                    quotesLost++;
+                    quotesLost.incrementAndGet();
                 }
                 end(invitation);
             }
             // Case 3: the request is over, and its quotes with it.
             case CANCELED_ALL, REMOVED_FROM_MARKET, EXPIRED -> {
-                invitationsLost++;
+                invitationsLost.incrementAndGet();
                 if (invitation.live() != null) {
-                    quotesLost++;
+                    quotesLost.incrementAndGet();
                 }
                 end(invitation);
             }
@@ -1293,10 +1301,10 @@ public class RfqDealerAgent extends TradingAgent {
         final Sent live = r.live();
         if (recovering.reportedOpen(key)) {
             recovering.settle(key);
-            invitationsRecovered++;
+            invitationsRecovered.incrementAndGet();
             if (live != null) {
                 // The venue withdrew it at the disconnect.
-                quotesLost++;
+                quotesLost.incrementAndGet();
             }
             if (r.quotes.isEmpty()) {
                 // Waiting for its first quote at the drop: quoted at its time, or at once if that has passed.
@@ -1324,10 +1332,10 @@ public class RfqDealerAgent extends TradingAgent {
                         id(), live.quote, r.request);
                 return;
             }
-            withdrawn++;
-            quotesLost++;
+            withdrawn.incrementAndGet();
+            quotesLost.incrementAndGet();
         }
-        invitationsLost++;
+        invitationsLost.incrementAndGet();
         LOG.debug("Agent {}: invitation {} not reported open after the reconnect; ending it", id(), r.request);
         end(r);
     }
@@ -1341,11 +1349,11 @@ public class RfqDealerAgent extends TradingAgent {
             }
             recovering.forget(key);
             final Sent live = r.live();
-            invitationsLost++;
+            invitationsLost.incrementAndGet();
             if (live != null) {
-                quotesLost++;
+                quotesLost.incrementAndGet();
                 if (withdrawQuote(r.request, live.quote, r.instrument)) {
-                    withdrawn++;
+                    withdrawn.incrementAndGet();
                 }
             }
             end(r);

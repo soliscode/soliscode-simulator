@@ -196,7 +196,7 @@ public final class ScenarioRunner {
             if (why != null) {
                 throw why;
             }
-            awaitFinalReports(finals, scenario, local.members());
+            awaitFinalReports(finals, scenario, local.members(), kernel);
             // The summary is taken once the sessions are logged out (T-0077). A trade's two reports
             // come on two sessions, at moments of their own: taken sooner, it could count one side of
             // the last trade and not the other.
@@ -224,11 +224,6 @@ public final class ScenarioRunner {
         }
     }
 
-    /**
-     * Ask every agent to stop and wait until each has: an agent cancels
-     * its working orders in its stop handler, and those cancels must be
-     * on the wire before its sessions are logged out.
-     */
     /** Log out the connectors not yet logged out; each is disconnected once, however the run ends. */
     private static void disconnect(final List<MarketConnector> connectors) {
         for (final MarketConnector connector : connectors) {
@@ -248,14 +243,18 @@ public final class ScenarioRunner {
      * as stranded, or the stop timeout if that is shorter: a market can
      * say an order is finished and never send the report (the sibling
      * market did, through its release 0.1.23: M-19). Orders the agent
-     * already counts as stranded are not waited for. An agent that has not
-     * stopped is not read: its state is its own until it has.
+     * already counts as stranded are not waited for. An agent whose
+     * handlers are not done for good is not read: its working orders are
+     * its own until they are (T-0155). Its state is not enough: an agent
+     * failed for its backlog is {@code FAILED} while it may still be in a
+     * handler, with its stop to come.
      */
-    private void awaitFinalReports(final FinalReports finals, final Scenario scenario, final List<Member> members) {
+    private void awaitFinalReports(final FinalReports finals, final Scenario scenario, final List<Member> members,
+                                   final AgentKernel kernel) {
         final List<ClOrdId> due = new ArrayList<>();
         for (final Member member : members) {
             final TradingAgent agent = member.agent();
-            if (hasStopped(agent)) {
+            if (kernel.isDone(agent.id())) {
                 due.addAll(dueOf(agent));
             }
         }
@@ -294,13 +293,21 @@ public final class ScenarioRunner {
         return due;
     }
 
+    /**
+     * Ask every agent to stop and wait until each has: an agent cancels
+     * its working orders in its stop handler, and those cancels must be
+     * on the wire before its sessions are logged out. The wait is for the
+     * kernel's word that the agent's handlers are done, not its state:
+     * an agent failed for its backlog is {@code FAILED} while its stop,
+     * and the cancels in it, are still to come (T-0155).
+     */
     private void stopAgents(final AgentKernel kernel, final List<Member> members) {
         for (final Member member : members) {
             kernel.requestStop(member.agent().id(), "scenario-end");
         }
         final long deadline = System.nanoTime() + options.stopTimeoutNanos();
         for (final Member member : members) {
-            while (!hasStopped(member.agent())) {
+            while (!kernel.isDone(member.agent().id())) {
                 if (System.nanoTime() - deadline > 0L) {
                     LOG.warn("Agent {} had not stopped after {} ns; logging its sessions out regardless",
                             member.agent().id().value(), options.stopTimeoutNanos());
@@ -309,11 +316,6 @@ public final class ScenarioRunner {
                 LockSupport.parkNanos(STOP_POLL_NANOS);
             }
         }
-    }
-
-    private static boolean hasStopped(final TradingAgent agent) {
-        final LifecycleState state = agent.state();
-        return state == LifecycleState.STOPPED || state == LifecycleState.FAILED;
     }
 
     /** The first reason the run cannot go on ends it; later ones are dropped. */

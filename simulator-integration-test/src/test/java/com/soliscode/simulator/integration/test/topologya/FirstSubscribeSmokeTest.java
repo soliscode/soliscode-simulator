@@ -81,7 +81,8 @@ final class FirstSubscribeSmokeTest {
         Awaitility.await("market data for the first request")
                 .atMost(CONFIRM_TIMEOUT_MS - 1_000L, TimeUnit.MILLISECONDS)
                 .pollInterval(50, TimeUnit.MILLISECONDS)
-                .until(() -> subscriber.receivedMarketData() >= 1L);
+                // Counted before it is kept: wait for both.
+                .until(() -> subscriber.receivedMarketData() >= 1L && subscriber.lastMarketData() != null);
 
         final MarketDataEvent event = subscriber.lastMarketData();
         assertThat(event).isNotNull();

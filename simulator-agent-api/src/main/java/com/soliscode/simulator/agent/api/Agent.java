@@ -91,6 +91,10 @@ public abstract class Agent {
         this.state.set(newState);
     }
 
+    final boolean compareAndSetLifecycleState(final LifecycleState expected, final LifecycleState newState) {
+        return this.state.compareAndSet(expected, newState);
+    }
+
     final void wireKernel(final KernelHandle k) {
         this.kernel = k;
     }

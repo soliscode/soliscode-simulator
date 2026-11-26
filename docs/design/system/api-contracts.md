@@ -382,7 +382,7 @@ Every handler has an empty default. An agent overrides the ones it needs.
 Contract:
 
 - **Threading.** One thread at a time runs an agent's handlers. Agent state may be plain fields.
-- **Errors.** A handler that throws is caught and logged. A second error within 10 simulated seconds of the one before fails the agent: `onStop` is called with reason `failed` and nothing more is delivered. An error from `onInit` or `onStart` fails the agent at once, without `onStop`.
+- **Errors.** A handler that throws is caught and logged. A second error within 10 simulated seconds of the one before fails the agent: `onStop` is called with reason `failed` and nothing more is delivered. An error from `onInit` or `onStart` fails the agent at once, without `onStop`, unless the kernel had already failed it for its backlog while it was starting: it is then given the `onStop` it was owed (F-002 R-04).
 - **No connector on the base class.** `Agent` has no accessor for a `MarketConnector`. An agent is given its connector through its own constructor, as `TradingAgent` is.
 - **A wakeup chain must not break.** An agent that reschedules itself from `onWakeup` should do so in a `finally` block. Otherwise one error leaves it with no timer, and with no second error it is never failed.
 

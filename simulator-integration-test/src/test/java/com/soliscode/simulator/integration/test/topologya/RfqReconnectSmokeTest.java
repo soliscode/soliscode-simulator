@@ -234,7 +234,9 @@ final class RfqReconnectSmokeTest {
                 .orElse(null), Objects::nonNull);
         assertThat(told.status()).as("%s", told).isEqualTo(QuoteStatusEvent.Status.REMOVED_FROM_MARKET);
         assertThat(told.text()).isEqualTo(REQUESTER_DISCONNECTED);
-        await("the request counted lost").until(() -> run.requester.requestsLost() > lost);
+        // Counted lost before ended by the market: wait for both.
+        await("the request counted lost").until(() -> run.requester.requestsLost() > lost
+                && run.requester.endedByMarket() > ended);
         assertThat(run.requester.requestsLost()).isEqualTo(lost + 1);
         assertThat(run.requester.endedByMarket()).as("ended by the market").isEqualTo(ended + 1);
         assertThat(run.requester.statusRequests()).as("one status request").isEqualTo(asked + 1);

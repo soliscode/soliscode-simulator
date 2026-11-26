@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agents.core.MarketMakerAgent;
 import com.soliscode.simulator.agents.core.MomentumAgent;
 import com.soliscode.simulator.agents.core.NoiseAgent;
@@ -78,12 +79,15 @@ final class AgentBehavioursSmokeTest {
         final long momentumMaxPosition = ((KindParameters.Momentum) momentumPopulation.parameters())
                 .instrument(momentumPopulation.instruments().get(0)).maxPosition();
 
-        // The maker first, so there are quotes for the takers to trade against.
+        // The maker first, so there are quotes for the takers to trade against: working as the market says,
+        // since the agent's own record of its orders is its handlers'.
+        final FillLedger ledger = f.ledger();
         f.register(maker);
         Awaitility.await("market maker has a working quote on both sides")
                 .atMost(15, TimeUnit.SECONDS)
                 .pollInterval(50, TimeUnit.MILLISECONDS)
-                .until(() -> maker.bidQuote(0) != null && maker.askQuote(0) != null
+                .until(() -> !ledger.working(maker.id(), Side.BUY).isEmpty()
+                        && !ledger.working(maker.id(), Side.SELL).isEmpty()
                         && maker.bestBid(0) != TradingAgent.NO_PRICE
                         && maker.bestAsk(0) != TradingAgent.NO_PRICE);
         assertThat(maker.bestBid(0)).as("a two-sided book: bid below ask").isLessThan(maker.bestAsk(0));
@@ -95,7 +99,6 @@ final class AgentBehavioursSmokeTest {
         // With the scheduler stopped no taker sends anything more. Wait for
         // the reports still in flight: the books are settled when every
         // agent agrees with the ledger.
-        final FillLedger ledger = f.ledger();
         Awaitility.await("every agent's position matches what the market reported to it")
                 .atMost(15, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)

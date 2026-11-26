@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MarketConnector;
@@ -42,7 +43,7 @@ public class ValueAgent extends LiquidityTakerAgent {
     private final Parameters[] parameters;
     private final int marketDataDepth;
     private final ValueEstimates values;
-    private long ordersSent;
+    private final AtomicLong ordersSent = new AtomicLong();
 
     /** A value trader in one instrument. */
     public ValueAgent(final AgentId idArg,
@@ -106,7 +107,7 @@ public class ValueAgent extends LiquidityTakerAgent {
 
     /** Number of orders the agent has sent. */
     public final long ordersSent() {
-        return ordersSent;
+        return ordersSent.get();
     }
 
     @Override
@@ -159,7 +160,7 @@ public class ValueAgent extends LiquidityTakerAgent {
         final long size = p.orderSize();
         if (withinPositionLimit(instrument, side, size, p.maxPosition())
                 && take(instrument, side, size) != null) {
-            ordersSent++;
+            ordersSent.incrementAndGet();
         }
     }
 

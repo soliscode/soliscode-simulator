@@ -8,20 +8,24 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import com.soliscode.simulator.agent.api.Agent;
+import com.soliscode.simulator.agent.api.AgentDriver;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
+import com.soliscode.simulator.agent.api.InitContext;
 import com.soliscode.simulator.agent.api.LifecycleState;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.PrivateSignal;
 import com.soliscode.simulator.agent.api.Side;
+import com.soliscode.simulator.agent.api.StartContext;
 import com.soliscode.simulator.agent.api.StopContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -141,6 +145,8 @@ final class AgentKernelBacklogTest {
 
         assertThat(agent.state()).as("failed from the producer's side, while still held in a handler")
                 .isEqualTo(LifecycleState.FAILED);
+        // FAILED, but not done: it is still in a handler, with its stop to come (T-0155).
+        assertThat(kernel.isDone(ID)).as("done while still held in a handler").isFalse();
         assertThat(kernel.mustDeliverBacklogHighWater(ID)).isGreaterThan(CEILING);
         final long droppedWhileStuck = kernel.droppedAfterFailure(ID);
         assertThat(droppedWhileStuck).as("events offered after the failure are dropped, not queued").isPositive();
@@ -151,12 +157,115 @@ final class AgentKernelBacklogTest {
 
         assertThat(agent.signals).as("only the one it was already handling").hasSize(1);
         assertThat(agent.stops).containsExactly("failed");
+        assertThat(agent.state()).isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.isDone(ID)).as("done once it has had its stop").isTrue();
         assertThat(kernel.droppedAfterFailure(ID)).as("what was queued is dropped too")
                 .isGreaterThan(droppedWhileStuck);
         kernel.enqueue(ID, signal(0, -1));
         settle();
         assertThat(agent.signals).hasSize(1);
         assertThat(agent.stops).as("not stopped twice").containsExactly("failed");
+    }
+
+    @Test
+    void anAgentFailedForItsBacklogInsideItsStopHandlerHasThatStopAsItsOneStop()
+            throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+        kernel.requestStop(ID, "run-end");
+        agent.awaitEntered();
+
+        final ClOrdId order = new ClOrdId("ORDER-1");
+        for (int i = 1; i < CEILING + 500; i++) {
+            kernel.enqueue(ID, new ExecutionReportEvent(i, order, null, "AAPL", Side.BUY,
+                    ExecType.TRADE, 0L, i, 1L, 100L, null));
+        }
+        assertThat(agent.state()).as("failed from the producer's side").isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.isDone(ID)).as("done while still in its stop handler").isFalse();
+
+        agent.release();
+        settle();
+
+        // The stop it was in is the one it was owed (T-0155): no second stop, and it stays FAILED.
+        assertThat(agent.stops).as("one stop").containsExactly("run-end");
+        assertThat(agent.state()).isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.isDone(ID)).isTrue();
+        assertThat(agent.reports).as("nothing after its failure").isEmpty();
+    }
+
+    @Test
+    void anAgentFailedForItsBacklogWhileStartingAndThenThrowingStillHasItsStop() throws InterruptedException {
+        final StartThrowingAgent starting = new StartThrowingAgent(ID);
+        final Thread registering = new Thread(() -> kernel.register(starting), "registering");
+        registering.start();
+        starting.awaitStarting();
+
+        for (int i = 1; i < CEILING + 500; i++) {
+            kernel.enqueue(ID, signal(0, i));
+        }
+        assertThat(starting.state()).as("failed from the producer's side, while starting")
+                .isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.isDone(ID)).as("done while still in onStart").isFalse();
+
+        starting.throwFromStart();
+        registering.join(TimeUnit.SECONDS.toMillis(10));
+        settle();
+
+        // Its onStart threw, but it was owed its stop before then (T-0155).
+        assertThat(starting.stops).as("its one stop").containsExactly("failed");
+        assertThat(starting.state()).isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.isDone(ID)).as("done once it has had its stop").isTrue();
+        assertThat(starting.signals.get()).as("nothing after its failure").isZero();
+    }
+
+    @Test
+    void anAgentFailedForItsBacklogWhileInitialisingIsNotStartedButHasItsStop() throws InterruptedException {
+        final InitHoldingAgent initialising = new InitHoldingAgent(ID);
+        final Thread registering = new Thread(() -> kernel.register(initialising), "registering");
+        registering.start();
+        initialising.awaitInitialising();
+
+        for (int i = 1; i < CEILING + 500; i++) {
+            kernel.enqueue(ID, signal(0, i));
+        }
+        assertThat(initialising.state()).as("failed from the producer's side, while initialising")
+                .isEqualTo(LifecycleState.FAILED);
+
+        initialising.finishInit();
+        registering.join(TimeUnit.SECONDS.toMillis(10));
+        settle();
+
+        // Its onInit returned, but the failure stands: it is not started, and it has the stop it is owed (T-0155).
+        assertThat(initialising.started).as("onStart is not called").isFalse();
+        assertThat(initialising.stops).as("its one stop").containsExactly("failed");
+        assertThat(initialising.state()).isEqualTo(LifecycleState.FAILED);
+        assertThat(kernel.isDone(ID)).isTrue();
+    }
+
+    @Test
+    void aStopAskedForAfterAFailureIsPublishedLeavesTheAgentFailed() throws InterruptedException {
+        kernel.register(agent);
+        agent.hold();
+        kernel.enqueue(ID, signal(0, 0));
+        agent.awaitEntered();
+        // What a producer failing it has published by the time requestStop has looked at it and found it
+        // live: its state, not yet the flag (T-0155).
+        AgentDriver.setLifecycleState(agent, LifecycleState.FAILED);
+
+        kernel.requestStop(ID, "run-end");
+
+        assertThat(agent.state()).as("the failure is not overwritten").isEqualTo(LifecycleState.FAILED);
+    }
+
+    @Test
+    void anAgentIsDoneOnceItsStopHasRun() throws InterruptedException {
+        kernel.register(agent);
+        assertThat(kernel.isDone(ID)).as("not done while it runs").isFalse();
+        kernel.requestStop(ID, "run-end");
+        settle();
+        assertThat(agent.state()).isEqualTo(LifecycleState.STOPPED);
+        assertThat(kernel.isDone(ID)).as("done once its stop has run").isTrue();
+        assertThat(agent.stops).containsExactly("run-end");
     }
 
     @Test
@@ -250,6 +359,89 @@ final class AgentKernelBacklogTest {
         assertThat(pool.awaitQuiescence(10, TimeUnit.SECONDS)).isTrue();
     }
 
+    /** An agent whose {@code onInit} waits until it is told to finish. */
+    private static final class InitHoldingAgent extends Agent {
+
+        final List<@Nullable String> stops = new CopyOnWriteArrayList<>();
+        volatile boolean started;
+        private final CountDownLatch initialising = new CountDownLatch(1);
+        private final CountDownLatch toFinish = new CountDownLatch(1);
+
+        InitHoldingAgent(final AgentId id) {
+            super(id);
+        }
+
+        void awaitInitialising() throws InterruptedException {
+            assertThat(initialising.await(10, TimeUnit.SECONDS)).as("onInit was entered").isTrue();
+        }
+
+        void finishInit() {
+            toFinish.countDown();
+        }
+
+        @Override
+        public void onInit(final InitContext ctx) {
+            initialising.countDown();
+            try {
+                toFinish.await(30, TimeUnit.SECONDS);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override
+        public void onStart(final StartContext ctx) {
+            started = true;
+        }
+
+        @Override
+        public void onStop(final StopContext ctx) {
+            stops.add(ctx.reason());
+        }
+    }
+
+    /** An agent whose {@code onStart} waits until it is told to throw. */
+    private static final class StartThrowingAgent extends Agent {
+
+        final List<@Nullable String> stops = new CopyOnWriteArrayList<>();
+        final AtomicInteger signals = new AtomicInteger();
+        private final CountDownLatch starting = new CountDownLatch(1);
+        private final CountDownLatch toThrow = new CountDownLatch(1);
+
+        StartThrowingAgent(final AgentId id) {
+            super(id);
+        }
+
+        void awaitStarting() throws InterruptedException {
+            assertThat(starting.await(10, TimeUnit.SECONDS)).as("onStart was entered").isTrue();
+        }
+
+        void throwFromStart() {
+            toThrow.countDown();
+        }
+
+        @Override
+        public void onStart(final StartContext ctx) {
+            starting.countDown();
+            try {
+                toThrow.await(30, TimeUnit.SECONDS);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("failed to start");
+        }
+
+        @Override
+        public void onPrivateSignal(final PrivateSignal s) {
+            signals.incrementAndGet();
+        }
+
+        @Override
+        public void onStop(final StopContext ctx) {
+            stops.add(ctx.reason());
+        }
+    }
+
     /** An agent that takes a little time over each execution report and checks they come in order. */
     private static final class SlowReportAgent extends Agent {
 
@@ -336,6 +528,7 @@ final class AgentKernelBacklogTest {
         @Override
         public void onStop(final StopContext ctx) {
             stops.add(ctx.reason());
+            waitIfHeld();
         }
     }
 }

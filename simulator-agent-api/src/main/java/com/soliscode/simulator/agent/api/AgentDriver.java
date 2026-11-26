@@ -21,6 +21,12 @@ public final class AgentDriver {
         agent.setLifecycleState(newState);
     }
 
+    /** Update the agent's lifecycle state if it is still {@code expected}. Kernel-only. */
+    public static boolean compareAndSetLifecycleState(final Agent agent, final LifecycleState expected,
+                                                      final LifecycleState newState) {
+        return agent.compareAndSetLifecycleState(expected, newState);
+    }
+
     /** Bind the kernel handle the agent will use for time + wakeup access. Kernel-only. */
     public static void wireKernel(final Agent agent, final KernelHandle kernel) {
         agent.wireKernel(kernel);

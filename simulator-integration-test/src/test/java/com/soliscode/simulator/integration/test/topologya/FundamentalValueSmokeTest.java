@@ -12,8 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agents.core.MarketMakerAgent;
-import com.soliscode.simulator.agents.core.OpenOrder;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.agents.core.ValueAgent;
 import com.soliscode.simulator.app.LocalScenario;
@@ -127,11 +127,12 @@ final class FundamentalValueSmokeTest {
                 String.format("%.1f", sharper.estimate(0)), String.format("%.1f", duller.estimate(0)),
                 engine.observationsDelivered(), maker.realisedPnl(0), maker.unrealisedPnl(0));
 
-        LOG.info("Fundamental value smoke: book {}/{} maker bid={} ask={} untrackedReports={} goneAtMarket={} "
-                        + "sendFailures={} openOrders={} stranded={}",
-                maker.bestBid(0), maker.bestAsk(0), describe(maker.bidQuote(0)), describe(maker.askQuote(0)),
-                maker.untrackedReports(), maker.ordersGoneAtMarket(), maker.sendFailures(), maker.openOrderCount(),
-                maker.strandedOrderCount());
+        // The maker's working orders as the market reported them: the agent's own record is its handlers'.
+        LOG.info("Fundamental value smoke: book {}/{} maker bids={} asks={} untrackedReports={} goneAtMarket={} "
+                        + "sendFailures={}",
+                maker.bestBid(0), maker.bestAsk(0), ledger.working(maker.id(), Side.BUY),
+                ledger.working(maker.id(), Side.SELL), maker.untrackedReports(), maker.ordersGoneAtMarket(),
+                maker.sendFailures());
 
         // The value agents were told what the instrument is worth, privately and noisily.
         assertThat(sharper.observations(0)).as("observations delivered to the sharper agent").isPositive();
@@ -155,12 +156,6 @@ final class FundamentalValueSmokeTest {
                     .isEqualTo(ledger.netPosition(agent.id()));
             assertThat(agent.untrackedFills()).as("%s: fills for orders it was not tracking", agent.id()).isZero();
         }
-    }
-
-    private static String describe(final @Nullable OpenOrder order) {
-        return order == null ? "none"
-                : order.clOrdId() + "@" + order.priceTicks() + " leaves=" + order.leavesQty()
-                        + (order.hasPendingRequest() ? " (busy)" : "");
     }
 
     private static double mid(final TradingAgent agent) {

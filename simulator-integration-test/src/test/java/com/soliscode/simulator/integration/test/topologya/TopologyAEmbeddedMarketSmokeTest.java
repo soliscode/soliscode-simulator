@@ -196,11 +196,12 @@ final class TopologyAEmbeddedMarketSmokeTest {
         Awaitility.await("full-refresh subscriber received market data")
                 .atMost(15, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
-                .until(() -> a1.receivedMarketData() >= 1L);
+                // Counted before it is kept: wait for both.
+                .until(() -> a1.receivedMarketData() >= 1L && a1.lastMarketData() != null);
         Awaitility.await("incremental subscriber received market data")
                 .atMost(15, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
-                .until(() -> a2.receivedMarketData() >= 1L);
+                .until(() -> a2.receivedMarketData() >= 1L && a2.lastMarketData() != null);
 
         assertMarketDataForInstrument(a1.lastMarketData());
         assertMarketDataForInstrument(a2.lastMarketData());

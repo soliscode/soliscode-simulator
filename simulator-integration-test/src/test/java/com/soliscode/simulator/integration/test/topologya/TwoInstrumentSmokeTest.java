@@ -124,11 +124,11 @@ final class TwoInstrumentSmokeTest {
                 final double market = mid(maker, i);
                 gaps[i][sample] = market - fundamental;
                 paths[i].append(String.format(" %.1f/%.1f", market, fundamental));
-                // What the maker was doing at this sample, for when a run goes wrong: its position,
-                // the book as it sees it, what it takes as fair, and the last trade.
-                details[i].append(String.format(" [%d pos=%d book=%d/%d fair=%d last=%d]", sample,
-                        maker.position(i), maker.bestBid(i), maker.bestAsk(i), maker.fairValue(i),
-                        maker.lastTradePrice(i)));
+                // What the maker was doing at this sample, for when a run goes wrong: its position, the book
+                // as it sees it, and the last trade. Not its fair value, which reads its working orders, and
+                // those are its handlers' (T-0155).
+                details[i].append(String.format(" [%d pos=%d book=%d/%d last=%d]", sample,
+                        maker.position(i), maker.bestBid(i), maker.bestAsk(i), maker.lastTradePrice(i)));
             }
         }
         engine.stop();
