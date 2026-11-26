@@ -22,7 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (T-0065): the host's real discovery finds both plugins in it, each in an
  * isolated class loader, which checks the manifest's SPI versions against
  * the descriptors, the service entries, and the public constructors; and
- * the jar does not bundle the SPI or any simulator class.
+ * the jar does not bundle the SPI or any simulator class, nor the action
+ * service file of the SPI before 1.0.
  */
 final class PluginJarIT {
 
@@ -40,6 +41,8 @@ final class PluginJarIT {
         final DiscoveredPlugin actions = registry.find(SimulatorCommandPlugin.PLUGIN_ID).orElseThrow(
                 () -> new AssertionError("the host did not discover " + SimulatorCommandPlugin.PLUGIN_ID));
         assertThat(actions.servesActions()).isTrue();
+        assertThat(actions.asAction().descriptor().actionSpiVersion())
+                .isEqualTo(SimulatorCommandPlugin.ACTION_SPI_VERSION);
         assertThat(actions.pluginClass().getClassLoader()).isNotSameAs(getClass().getClassLoader());
     }
 
@@ -55,6 +58,8 @@ final class PluginJarIT {
                     .toList()).isEmpty();
             assertThat(jar.getEntry("com/fasterxml/jackson/databind/ObjectMapper.class"))
                     .as("Jackson travels with the plugins").isNotNull();
+            assertThat(jar.getEntry("META-INF/services/com.soliscode.webui.plugin.spi.ActionPlugin"))
+                    .as("the pre-1.0 action service file, which a 1.0 host refuses (T-0135)").isNull();
         }
     }
 

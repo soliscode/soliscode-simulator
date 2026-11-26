@@ -8,7 +8,7 @@ import org.junit.jupiter.api.AfterAll;
 import com.soliscode.webui.common.field.FieldMap;
 import com.soliscode.webui.datasource.spi.DataSourcePlugin;
 import com.soliscode.webui.datasource.spi.TableSpec;
-import com.soliscode.webui.datasource.spi.tck.AbstractDataSourcePluginTck;
+import com.soliscode.webui.test.datasource.AbstractDataSourcePluginTck;
 
 /**
  * The framework's conformance kit, against the data-source plugin reading

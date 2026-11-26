@@ -197,12 +197,12 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 mkdir -p /tmp/simulator-webui-plugins
 cp simulator-admin-ui/target/simulator-admin-ui-0.1.0-SNAPSHOT-plugin.jar /tmp/simulator-webui-plugins/
 SIMULATOR_SERVICE_URL=http://127.0.0.1:8095 WEBUI_PLUGINS_DIR=/tmp/simulator-webui-plugins \
-    java -jar simulator-integration-test/target/webui/webui-monolith-app-0.1.2.jar \
+    java -jar simulator-integration-test/target/webui/webui-monolith-app-0.1.3.jar \
     --spring.profiles.active=dev --server.port=8090 \
     --webui.metadata.bundled=file:$PWD/simulator-admin-ui/webui/simulator-admin.json
 
 # 3. The release's browser shell, built for the monolith's port in the release's source
-cd ~/.soliscode/webui-src/0.1.2/client/apps/demo && VITE_SWP_URL=ws://localhost:8090/swp pnpm preview
+cd ~/.soliscode/webui-src/0.1.3/client/apps/demo && VITE_SWP_URL=ws://localhost:8090/swp pnpm preview
 # then open http://localhost:4174/shell.html and add the Bundles, Runs, Agents, and Market Log panels
 ```
 

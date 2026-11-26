@@ -11,6 +11,7 @@ import org.jspecify.annotations.Nullable;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.soliscode.webui.common.field.FieldMap;
+import com.soliscode.webui.datasource.spi.ActionPlugin;
 import com.soliscode.webui.datasource.spi.CommandCallback;
 import com.soliscode.webui.datasource.spi.CommandRequest;
 import com.soliscode.webui.datasource.spi.FieldError;
@@ -18,7 +19,6 @@ import com.soliscode.webui.datasource.spi.HealthStatus;
 import com.soliscode.webui.datasource.spi.PluginContext;
 import com.soliscode.webui.datasource.spi.PluginDescriptor;
 import com.soliscode.webui.datasource.spi.Version;
-import com.soliscode.webui.plugin.spi.ActionPlugin;
 
 /**
  * The admin interface's commands (F-010, T-0065), carried out by the
@@ -52,7 +52,7 @@ public final class SimulatorCommandPlugin implements ActionPlugin {
     static final String RUN_ID = "runId";
 
     /** Must equal the manifest's SolisCode-Action-SPI-Version (the pom's solis.action.spi.version). */
-    static final Version ACTION_SPI_VERSION = Version.of(0, 1, 0);
+    static final Version ACTION_SPI_VERSION = Version.of(1, 0, 0);
 
     private static final Version PLUGIN_VERSION = Version.of(0, 1, 0);
 

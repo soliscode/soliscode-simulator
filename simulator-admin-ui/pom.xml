@@ -19,7 +19,9 @@
         <!-- The host's data-source SPI version. Written into the jar's manifest as SolisCode-SPI-Version,
              which the host requires to EQUAL SimulatorDataSourcePlugin's descriptor; PluginJarIT checks. -->
         <solis.spi.version>0.5.0</solis.spi.version>
-        <solis.action.spi.version>0.1.0</solis.action.spi.version>
+        <!-- The host's action SPI version, written as SolisCode-Action-SPI-Version; it must EQUAL
+             SimulatorCommandPlugin.ACTION_SPI_VERSION, and the host refuses another major (T-0135). -->
+        <solis.action.spi.version>1.0.0</solis.action.spi.version>
     </properties>
 
     <dependencies>
@@ -104,6 +106,10 @@
                                         <exclude>META-INF/*.SF</exclude>
                                         <exclude>META-INF/*.DSA</exclude>
                                         <exclude>META-INF/*.RSA</exclude>
+                                        <!-- The action SPI's service file before 1.0 (webui 0.1.2 and earlier),
+                                             which a build without clean leaves in target/classes and a 1.0
+                                             host refuses the jar for (T-0135). It can go at the next major. -->
+                                        <exclude>META-INF/services/com.soliscode.webui.plugin.spi.ActionPlugin</exclude>
                                     </excludes>
                                 </filter>
                             </filters>

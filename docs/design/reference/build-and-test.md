@@ -14,7 +14,7 @@ Related: [dependency-management.md](dependency-management.md),
 | JDK 25 | The compiler is set to `--release 25`. |
 | Maven | No wrapper is checked in, use an installed `mvn`. |
 | The sibling market project, installed | The integration tests depend on a release of `com.soliscode:market-app`, the version `market.version` in the root POM gives (0.1.35), which comes from the market project checked out beside this one at `../market` and installed into `~/.m2` by its release script. See [The embedded market](#the-embedded-market). Nothing else needs it. |
-| A release of the webui framework, and its shell built | `simulator-admin-ui` builds against a release of the framework, `com.soliscode.webui:*:${webui.version}` (0.1.2, set in the root POM), which Maven takes from the framework's local release repository, `~/.soliscode/maven-repo`, through a `webui-release` profile in `~/.m2/settings.xml` (the block is in the framework's `docs/consuming/README.md`, section 1). `AdminUiBrowserTest` in `simulator-integration-test`, which runs in every `verify`, runs the release's monolith, `webui-monolith-app:${webui.version}`, which the build copies to `target/webui/`, and serves the release's browser shell, built for the monolith on port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`): see [The webui framework](#the-webui-framework). It fails naming the release and the commands for whichever is missing. Nothing is read from a webui checkout. |
+| A release of the webui framework, and its shell built | `simulator-admin-ui` builds against a release of the framework, `com.soliscode.webui:*:${webui.version}` (0.1.3, set in the root POM), which Maven takes from the framework's local release repository, `~/.soliscode/maven-repo`, through a `webui-release` profile in `~/.m2/settings.xml` (the block is in the framework's `docs/consuming/README.md`, section 1). `AdminUiBrowserTest` in `simulator-integration-test`, which runs in every `verify`, runs the release's monolith, `webui-monolith-app:${webui.version}`, which the build copies to `target/webui/`, and serves the release's browser shell, built for the monolith on port 8090 in the release's source checked out from its tag at `~/.soliscode/webui-src/<version>` (`webui.dir`): see [The webui framework](#the-webui-framework). It fails naming the release and the commands for whichever is missing. Nothing is read from a webui checkout. |
 | Google Chrome, and ports 8090 and 4174 free | `AdminUiBrowserTest` drives the admin interface in headless Chrome through Playwright for Java, which uses the installed Chrome and downloads no browser. The shell's gateway port is fixed when it is built, so the monolith runs on 8090 and the shell on 4174. |
 
 No database, broker, or container is needed. Every test runs in a single JVM.
@@ -403,7 +403,7 @@ The fixture knows three agents. A scenario file that asks for more fails in
 The admin interface (`simulator-admin-ui`, F-010) is built on the webui framework, a separate project. Since T-0068 the simulator uses one of its releases, named in the root POM:
 
 ```xml
-<webui.version>0.1.2</webui.version>
+<webui.version>0.1.3</webui.version>
 <webui.dir>${user.home}/.soliscode/webui-src/${webui.version}</webui.dir>
 ```
 
@@ -430,16 +430,18 @@ A release (`0.1.N`, listed in the framework's `RELEASES.md` and tagged `v0.1.N`)
 3. **The browser shell.** The shell is not a release artifact: its gateway URL is fixed when it is built. It is built from the release's source, checked out from the tag as a worktree of any webui checkout, never from what a checkout has on it (`buf` must be on the path):
 
    ```bash
-   git -C ~/dev/soliscode-webui worktree add --detach ~/.soliscode/webui-src/0.1.2 v0.1.2
-   cd ~/.soliscode/webui-src/0.1.2 && pnpm install --frozen-lockfile \
-       && SC_CLIENT_VERSION=0.1.2 VITE_SWP_URL=ws://localhost:8090/swp pnpm build
+   git -C ~/dev/soliscode-webui worktree add --detach ~/.soliscode/webui-src/0.1.3 v0.1.3
+   cd ~/.soliscode/webui-src/0.1.3 && pnpm install --frozen-lockfile \
+       && SC_CLIENT_VERSION=0.1.3 VITE_SWP_URL=ws://localhost:8090/swp pnpm build
    ```
 
    `AdminUiBrowserTest` serves `client/apps/demo/dist` there with that worktree's `vite preview`, and asks it over HTTP/1.1: 0.1.2's never answers the h2c upgrade an HTTP/2 client sends over plain http.
 
-The data-source SPI version is separate from the release: `solis.spi.version` in `simulator-admin-ui/pom.xml` (0.5.0) is written into the plugin jar's manifest and must equal what `SimulatorDataSourcePlugin.descriptor()` returns, which `PluginJarIT` checks. Release 0.1.2's SPI is 0.6.0; a plugin loads on a host of the same major and an equal or later minor, so the plugin stays at 0.5.0, which it needs nothing beyond.
+The data-source SPI version is separate from the release: `solis.spi.version` in `simulator-admin-ui/pom.xml` (0.5.0) is written into the plugin jar's manifest and must equal what `SimulatorDataSourcePlugin.descriptor()` returns, which `PluginJarIT` checks. Releases 0.1.2 and 0.1.3 carry SPI 0.6.0; a plugin loads on a host of the same major and an equal or later minor, so the plugin stays at 0.5.0, which it needs nothing beyond.
 
-**Moving to a new release** is a change to `webui.version`, after reading what the framework's `RELEASES.md` says changes for a caller, then the worktree and shell build above for the new tag, then the full `verify`. If the release changes the SPI version, `solis.spi.version` and the plugin's descriptor change with it. `mvn dependency:tree` should show every `com.soliscode.webui` artifact at the new version.
+The action SPI has its own version too: `solis.action.spi.version` (1.0.0), written into the manifest as `SolisCode-Action-SPI-Version`, must equal `SimulatorCommandPlugin.ACTION_SPI_VERSION`, which `PluginJarIT` checks. Release 0.1.3 made it 1.0.0 (webui#355): `ActionPlugin` and `Plugin` moved from `com.soliscode.webui.plugin.spi` to `com.soliscode.webui.datasource.spi`, the service file with them, and the conformance kit from `com.soliscode.webui.datasource.spi.tck` to `com.soliscode.webui.test.datasource`. A 1.0 host refuses a 0.1.0 declaration and a jar that still ships `META-INF/services/com.soliscode.webui.plugin.spi.ActionPlugin`, which `PluginJarIT` also checks. A renamed resource stays in `target/classes` until the module is cleaned, so a checkout built against 0.1.2 still has the old file there; the shade plugin's filter leaves it out of the plugin jar, so a build without `clean` is safe (T-0135). The filter can go at the action SPI's next major.
+
+**Moving to a new release** is a change to `webui.version`, after reading what the framework's `RELEASES.md` says changes for a caller, then the worktree and shell build above for the new tag, then the full `verify`. If the release changes the SPI version, `solis.spi.version` and the plugin's descriptor change with it; if it changes the action SPI version, `solis.action.spi.version` and `SimulatorCommandPlugin.ACTION_SPI_VERSION` do. `mvn dependency:tree` should show every `com.soliscode.webui` artifact at the new version.
 
 ## Coverage
 

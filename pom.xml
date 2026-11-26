@@ -51,8 +51,9 @@
              in the framework cannot break this build. Releases are listed in RELEASES.md in the
              framework's repository and come from a local repository that the webui-release
              profile in ~/.m2/settings.xml names; build-and-test.md says how to move to a new one.
-             The data-source SPI version is separate: solis.spi.version in simulator-admin-ui. -->
-        <webui.version>0.1.2</webui.version>
+             The SPI versions are separate: solis.spi.version (data source) and solis.action.spi.version
+             (actions) in simulator-admin-ui. -->
+        <webui.version>0.1.3</webui.version>
         <!-- The source of that release, checked out from its tag, where the browser shell that
              AdminUiBrowserTest serves is built for port 8090; build-and-test.md gives the commands. -->
         <webui.dir>${user.home}/.soliscode/webui-src/${webui.version}</webui.dir>
