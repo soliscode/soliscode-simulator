@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.kernel;
 
 import java.util.Objects;
@@ -26,6 +31,11 @@ public final class DefaultScheduler implements Scheduler {
 
     private volatile long currentTime;
     private volatile boolean stopRequested;
+
+    /** A scheduler at simulated time zero, with nothing scheduled. */
+    public DefaultScheduler() {
+        // Nothing to set up: the fields start empty, at time zero.
+    }
 
     @Override
     public long currentTime() {

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.List;
@@ -16,6 +21,11 @@ import java.util.Objects;
  * MarketDataIncrementalRefresh} (35=X) updates via {@code MDUpdateType=1};
  * otherwise the market delivers {@code MarketDataSnapshotFullRefresh}
  * (35=W) on each change.
+ *
+ * @param instruments   the instruments' symbols; at least one
+ * @param depth         0 for the top of book, or the number of levels
+ * @param includeTrades whether to ask for trades as well
+ * @param incremental   whether to ask for incremental refreshes rather than full snapshots
  */
 public record MarketDataSubscriptionRequest(
         List<String> instruments,
@@ -24,6 +34,15 @@ public record MarketDataSubscriptionRequest(
         boolean incremental
 ) {
 
+    /**
+     * Checks the request names an instrument and a depth of 0 or more, and copies the list.
+     *
+     * @param instruments   the instruments' symbols; at least one
+     * @param depth         0 for the top of book, or the number of levels
+     * @param includeTrades whether to ask for trades as well
+     * @param incremental   whether to ask for incremental refreshes rather than full snapshots
+     * @throws IllegalArgumentException if there are no instruments or the depth is negative
+     */
     public MarketDataSubscriptionRequest {
         Objects.requireNonNull(instruments, "instruments");
         if (instruments.isEmpty()) {

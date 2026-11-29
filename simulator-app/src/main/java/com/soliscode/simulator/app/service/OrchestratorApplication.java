@@ -1,7 +1,13 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.service;
 
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.ZoneId;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -35,6 +41,10 @@ public class OrchestratorApplication {
     /** The port the service listens on when none is given. */
     public static final int DEFAULT_PORT = 8095;
 
+    /** Made by Spring as the application's configuration; {@link #start} is how the service is started. */
+    public OrchestratorApplication() {
+    }
+
     /**
      * The service's runs.
      *
@@ -51,7 +61,7 @@ public class OrchestratorApplication {
         return new RunService(Path.of(bundles), Path.of(runs),
                 ScenarioRunner.Options.defaults().withStepNanos(stepMs * 1_000_000L)
                         .withReport(ReportSettings.in(Path.of(runs), Map.of()).withIntervalNanos(reportEvery)),
-                markets, Clock.systemDefaultZone());
+                markets, Clock.system(ZoneId.systemDefault()));
     }
 
     /**
@@ -64,6 +74,7 @@ public class OrchestratorApplication {
      * @param stepMs  simulated time per pacing step
      * @param markets opens the link to a market at an address: {@code
      *                ArtioMarketLink::connect}, or a stand-in in tests
+     * @return the service's application context, listening
      */
     public static ConfigurableApplicationContext start(final int port, final Path bundles, final Path runs,
                                                        final long stepMs,
@@ -74,6 +85,14 @@ public class OrchestratorApplication {
     /**
      * As {@link #start(int, Path, Path, long, Function)}, with the
      * interval at which each run writes its report.
+     *
+     * @param port             the port, on 127.0.0.1; 0 for any free port
+     * @param bundles          where bundles are found
+     * @param runs             where run directories are made
+     * @param stepMs           simulated time per pacing step
+     * @param reportEveryNanos how often, in simulated time, each run writes its report
+     * @param markets          opens the link to a market at an address
+     * @return the service's application context, listening
      */
     public static ConfigurableApplicationContext start(final int port, final Path bundles, final Path runs,
                                                        final long stepMs, final long reportEveryNanos,

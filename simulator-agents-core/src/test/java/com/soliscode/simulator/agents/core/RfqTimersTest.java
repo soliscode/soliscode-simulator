@@ -1,9 +1,15 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -294,7 +300,7 @@ final class RfqTimersTest {
         d.onPrivateSignal(new PrivateSignal(kernel.currentTime(), PrivateSignal.FUNDAMENTAL_OBSERVATION, BOND, value));
     }
 
-    private QuoteRequestEvent invitation(final String id, final String list, final long window) {
+    private QuoteRequestEvent invitation(final String id, final @Nullable String list, final long window) {
         return new QuoteRequestEvent(kernel.currentTime(), new QuoteReqId(id), BOND, Side.BUY, SIZE, true, null,
                 list, window);
     }

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
@@ -135,7 +140,7 @@ public abstract class TradingAgent extends Agent {
     private static final int CLOSING_CALL_BIT = 1;
     /** In a published phase: the call reopens the instrument. */
     private static final int REOPENING_CALL_BIT = 2;
-    /** A published phase holds the phase's ordinal above its two call bits. */
+    /** A published phase holds the phase's code, its place in {@link #PHASES}, above its two call bits. */
     private static final int PHASE_SHIFT = 2;
 
     private final MarketConnector connector;
@@ -203,6 +208,8 @@ public abstract class TradingAgent extends Agent {
     private final AtomicLong businessRejects = new AtomicLong();
 
     /**
+     * Creates the agent with no orders, no position, and no market view in any instrument.
+     *
      * @param idArg          agent identifier
      * @param connectorArg   the agent's market connector
      * @param instrumentsArg the instruments this agent trades; fixed for
@@ -243,7 +250,7 @@ public abstract class TradingAgent extends Agent {
         Arrays.fill(phases, Phase.TRADING);
         this.publishedPhases = new AtomicIntegerArray(n);
         for (int i = 0; i < n; i++) {
-            publishedPhases.set(i, Phase.TRADING.ordinal() << PHASE_SHIFT);
+            publishedPhases.set(i, phaseCode(Phase.TRADING) << PHASE_SHIFT);
         }
         this.tradedSinceClosed = new boolean[n];
         this.closingCall = new boolean[n];
@@ -256,12 +263,18 @@ public abstract class TradingAgent extends Agent {
     /**
      * How the agent acts on the market's trading phases (T-0088). Set
      * before the agent starts; {@link PhaseBehaviour#UNAWARE} until then.
+     *
+     * @param behaviour how the agent is to act on phases
      */
     public final void setPhaseBehaviour(final PhaseBehaviour behaviour) {
         this.phaseBehaviour = Objects.requireNonNull(behaviour, "behaviour");
     }
 
-    /** How the agent acts on the market's trading phases. */
+    /**
+     * How the agent acts on the market's trading phases.
+     *
+     * @return the agent's phase behaviour
+     */
     public final PhaseBehaviour phaseBehaviour() {
         return phaseBehaviour;
     }
@@ -270,6 +283,9 @@ public abstract class TradingAgent extends Agent {
      * The instrument's trading phase, as the market last said: {@link
      * Phase#TRADING} until it says otherwise, and always for an agent
      * that is not aware of phases.
+     *
+     * @param instrument the instrument's index
+     * @return the phase, or {@link Phase#TRADING}
      */
     public final Phase phase(final int instrument) {
         return phaseBehaviour.aware() ? PHASES[publishedPhases.getAcquire(instrument) >>> PHASE_SHIFT] : Phase.TRADING;
@@ -284,6 +300,9 @@ public abstract class TradingAgent extends Agent {
      * ({@link #phasesAssumed}). Until then an aware agent sends nothing for
      * it, so that it does not quote or take an instrument that is in fact
      * closed or in a call.
+     *
+     * @param instrument the instrument's index
+     * @return whether the agent may act on the instrument's phase
      */
     public final boolean phaseKnown(final int instrument) {
         if (!phaseBehaviour.aware() || phaseHeard[instrument]) {
@@ -313,6 +332,8 @@ public abstract class TradingAgent extends Agent {
      * continuously because the market had not said their phase within
      * {@link #PHASE_WAIT_NANOS} (T-0088), each counted once, whether or not
      * the market said it later. Safe to read from any thread.
+     *
+     * @return the number of instruments taken to trade continuously
      */
     public final int phasesAssumed() {
         return phasesAssumed.get();
@@ -326,6 +347,9 @@ public abstract class TradingAgent extends Agent {
      * while it was taken to be trading or in a call. A trade seen in a call
      * is a cross, or, after a reconnect, the restored market data showing
      * that the instrument traded while the sessions were down.
+     *
+     * @param instrument the instrument's index
+     * @return whether the instrument is in its closing call
      */
     public final boolean inClosingCall(final int instrument) {
         return inCall(instrument, CLOSING_CALL_BIT);
@@ -335,6 +359,9 @@ public abstract class TradingAgent extends Agent {
      * Whether the instrument is in a call that reopens it: one entered
      * from a halt, or that the market says is an intraday auction ({@code
      * TradingSessionSubID} 6). Neither the opening nor the closing call.
+     *
+     * @param instrument the instrument's index
+     * @return whether the instrument is in a call that reopens it
      */
     public final boolean inReopeningCall(final int instrument) {
         return inCall(instrument, REOPENING_CALL_BIT);
@@ -356,9 +383,11 @@ public abstract class TradingAgent extends Agent {
      * otherwise surface as a wrong price much later, and a spare one is
      * most likely a misspelt symbol.
      *
+     * @param <T>         the type of a setting
      * @param kind        the agent kind, for the error message
      * @param instruments the agent's instruments
      * @param settings    one setting for each of them, by symbol
+     * @return the settings, in the order of {@code instruments}
      * @throws IllegalArgumentException naming the instrument at fault
      */
     protected static <T> List<T> perInstrument(final String kind,
@@ -385,33 +414,64 @@ public abstract class TradingAgent extends Agent {
 
     // ---- instruments -------------------------------------------------------
 
+    /**
+     * How many instruments the agent trades.
+     *
+     * @return the number of instruments, at least one
+     */
     public final int instrumentCount() {
         return instruments.length;
     }
 
+    /**
+     * The symbol of one of the agent's instruments.
+     *
+     * @param index the instrument's index, from zero
+     * @return its symbol
+     */
     public final String instrument(final int index) {
         return instruments[index];
     }
 
-    /** Index of the instrument in this agent's set, or {@code -1} if the agent does not trade it. */
+    /**
+     * Index of the instrument in this agent's set, or {@code -1} if the agent does not trade it.
+     *
+     * @param instrument the symbol
+     * @return its index, or {@code -1}
+     */
     public final int indexOf(final String instrument) {
         return instrumentIndex.getValue(instrument);
     }
 
     // ---- position and P&L --------------------------------------------------
 
-    /** Signed position: positive long, negative short. */
+    /**
+     * Signed position: positive long, negative short.
+     *
+     * @param instrument the instrument's index
+     * @return the position
+     */
     public final long position(final int instrument) {
         return positions.position(instrument);
     }
 
-    /** Signed position in the named instrument; zero for one the agent does not trade. */
+    /**
+     * Signed position in the named instrument; zero for one the agent does not trade.
+     *
+     * @param instrument the symbol
+     * @return the position, or zero
+     */
     public final long position(final String instrument) {
         final int index = indexOf(instrument);
         return index < 0 ? 0L : positions.position(index);
     }
 
-    /** P&amp;L booked by fills that reduced the position, in ticks times shares. */
+    /**
+     * P&amp;L booked by fills that reduced the position, in ticks times shares.
+     *
+     * @param instrument the instrument's index
+     * @return the realised P&amp;L
+     */
     public final long realisedPnl(final int instrument) {
         return positions.realisedPnl(instrument);
     }
@@ -420,34 +480,63 @@ public abstract class TradingAgent extends Agent {
      * P&amp;L on the open position marked at the market: the mid if both
      * sides are quoted, otherwise the last trade. Zero when flat or when
      * there is nothing to mark against.
+     *
+     * @param instrument the instrument's index
+     * @return the unrealised P&amp;L, or zero
      */
     public final long unrealisedPnl(final int instrument) {
         final long mark = markTimesTwo(instrument);
         return mark == NO_PRICE ? 0L : positions.unrealisedPnl(instrument, mark);
     }
 
-    /** Total quantity bought in the instrument since the agent started. */
+    /**
+     * Total quantity bought in the instrument since the agent started.
+     *
+     * @param instrument the instrument's index
+     * @return the quantity bought
+     */
     public final long boughtQuantity(final int instrument) {
         return positions.boughtQuantity(instrument);
     }
 
-    /** Total quantity sold in the instrument since the agent started. */
+    /**
+     * Total quantity sold in the instrument since the agent started.
+     *
+     * @param instrument the instrument's index
+     * @return the quantity sold
+     */
     public final long soldQuantity(final int instrument) {
         return positions.soldQuantity(instrument);
     }
 
     // ---- working orders ----------------------------------------------------
 
+    /**
+     * How many orders the agent has working.
+     *
+     * @return the number of working orders
+     */
     public final int openOrderCount() {
         return orders.openCount();
     }
 
-    /** The {@code index}-th working order, in no particular order; {@code 0 <= index < openOrderCount()}. */
+    /**
+     * The {@code index}-th working order, in no particular order; {@code 0 <= index < openOrderCount()}.
+     *
+     * @param index the order's place, from zero
+     * @return a view of the order
+     */
     public final OpenOrder openOrder(final int index) {
         return orders.openAt(index);
     }
 
-    /** Quantity still working on one side of one instrument, across all the agent's orders. */
+    /**
+     * Quantity still working on one side of one instrument, across all the agent's orders.
+     *
+     * @param instrument the instrument's index
+     * @param side the side
+     * @return the working quantity
+     */
     public final long workingQuantity(final int instrument, final Side side) {
         final boolean buy = PositionBook.isBuy(side);
         long total = 0L;
@@ -460,7 +549,14 @@ public abstract class TradingAgent extends Agent {
         return total;
     }
 
-    /** Quantity the agent has working at one price on one side of one instrument, across all its orders. */
+    /**
+     * Quantity the agent has working at one price on one side of one instrument, across all its orders.
+     *
+     * @param instrument the instrument's index
+     * @param side the side
+     * @param priceTicks the price, in ticks
+     * @return the working quantity at that price
+     */
     public final long workingQuantityAt(final int instrument, final Side side, final long priceTicks) {
         final boolean buy = PositionBook.isBuy(side);
         long total = 0L;
@@ -481,6 +577,10 @@ public abstract class TradingAgent extends Agent {
      * flight could be at either price by the time anything else reaches
      * the market, so it counts at the price the market last confirmed
      * and at the price the replace asks for.
+     *
+     * @param instrument the instrument's index
+     * @param side the side
+     * @return the most aggressive working price, in ticks, or {@link #NO_PRICE}
      */
     public final long bestWorkingPrice(final int instrument, final Side side) {
         final boolean buy = PositionBook.isBuy(side);
@@ -515,6 +615,9 @@ public abstract class TradingAgent extends Agent {
      * or replace for such an order, so the agent cannot manage it. It
      * stays tracked — if it does fill or cancel later, that is counted
      * — but a strategy should stop treating it as its own to steer.
+     *
+     * @param order a view of one of the agent's orders
+     * @return whether the order is stranded
      */
     public final boolean isStranded(final OpenOrder order) {
         final TrackedOrder tracked = orders.findById(order.clOrdId());
@@ -522,7 +625,11 @@ public abstract class TradingAgent extends Agent {
                 && tracked.isStranded(kernel().currentTime(), FINAL_REPORT_PATIENCE_NANOS);
     }
 
-    /** Number of working orders that are {@linkplain #isStranded stranded}. */
+    /**
+     * Number of working orders that are {@linkplain #isStranded stranded}.
+     *
+     * @return the number of stranded orders
+     */
     public final int strandedOrderCount() {
         final long now = kernel().currentTime();
         int stranded = 0;
@@ -545,42 +652,96 @@ public abstract class TradingAgent extends Agent {
         return prices;
     }
 
-    /** Best bid from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders. */
+    /**
+     * Best bid from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders.
+     *
+     * @param instrument the instrument's index
+     * @return the best bid, in ticks, or {@link #NO_PRICE}
+     */
     public final long bestBid(final int instrument) {
         return bestBids.getAcquire(instrument);
     }
 
-    /** Best ask from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders. */
+    /**
+     * Best ask from the latest market data, or {@link #NO_PRICE}. Includes the agent's own orders.
+     *
+     * @param instrument the instrument's index
+     * @return the best ask, in ticks, or {@link #NO_PRICE}
+     */
     public final long bestAsk(final int instrument) {
         return bestAsks.getAcquire(instrument);
     }
 
-    /** Number of bid levels held, at most {@link #MAX_DEPTH}. */
+    /**
+     * Number of bid levels held, at most {@link #MAX_DEPTH}.
+     *
+     * @param instrument the instrument's index
+     * @return the number of bid levels
+     */
     public final int bidLevelCount(final int instrument) {
         return bidLevels[instrument];
     }
 
+    /**
+     * Number of ask levels held, at most {@link #MAX_DEPTH}.
+     *
+     * @param instrument the instrument's index
+     * @return the number of ask levels
+     */
     public final int askLevelCount(final int instrument) {
         return askLevels[instrument];
     }
 
+    /**
+     * The price of one bid level from the latest market data.
+     *
+     * @param instrument the instrument's index
+     * @param level      the level, from zero for the best, below {@link #bidLevelCount}
+     * @return the price, in ticks
+     */
     public final long bidPrice(final int instrument, final int level) {
         return bidPrices[instrument][level];
     }
 
+    /**
+     * The size of one bid level from the latest market data.
+     *
+     * @param instrument the instrument's index
+     * @param level      the level, from zero for the best, below {@link #bidLevelCount}
+     * @return the quantity shown
+     */
     public final long bidSize(final int instrument, final int level) {
         return bidSizes[instrument][level];
     }
 
+    /**
+     * The price of one ask level from the latest market data.
+     *
+     * @param instrument the instrument's index
+     * @param level      the level, from zero for the best, below {@link #askLevelCount}
+     * @return the price, in ticks
+     */
     public final long askPrice(final int instrument, final int level) {
         return askPrices[instrument][level];
     }
 
+    /**
+     * The size of one ask level from the latest market data.
+     *
+     * @param instrument the instrument's index
+     * @param level      the level, from zero for the best, below {@link #askLevelCount}
+     * @return the quantity shown
+     */
     public final long askSize(final int instrument, final int level) {
         return askSizes[instrument][level];
     }
 
-    /** Price of the last trade reported in market data, or {@link #NO_PRICE} if none has been. */
+    /**
+     * Price of the last trade reported in market data, or {@link #NO_PRICE} if none has been.
+     *
+     * @param instrument the instrument's index
+     * @return the last trade's price, in ticks, or {@link #NO_PRICE}
+     */
     public final long lastTradePrice(final int instrument) {
         return lastTrades.getAcquire(instrument);
     }
@@ -590,6 +751,9 @@ public abstract class TradingAgent extends Agent {
      * ask when both exist, else twice the last trade, else {@link
      * #NO_PRICE}. Doubled so that a mid between two integer prices stays
      * an integer.
+     *
+     * @param instrument the instrument's index
+     * @return twice the mark, in ticks, or {@link #NO_PRICE}
      */
     public final long markTimesTwo(final int instrument) {
         return marks.getAcquire(instrument);
@@ -597,7 +761,11 @@ public abstract class TradingAgent extends Agent {
 
     // ---- diagnostics -------------------------------------------------------
 
-    /** Orders, cancels, and replaces the connector refused to send. */
+    /**
+     * Orders, cancels, and replaces the connector refused to send.
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long sendFailures() {
         return sendFailures.get();
     }
@@ -607,12 +775,18 @@ public abstract class TradingAgent extends Agent {
      * stopped, and so did not. A report on one of its orders can still
      * reach a stopping agent, and a strategy's reaction to it must not
      * put new orders into the market.
+     *
+     * @return the count, safe to read from any thread
      */
     public final long sendsRefusedWhileStopping() {
         return sendsRefusedWhileStopping.get();
     }
 
-    /** Fill reports ignored because they repeated a fill already counted. */
+    /**
+     * Fill reports ignored because they repeated a fill already counted.
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long duplicateFillReports() {
         return duplicateFillReports.get();
     }
@@ -621,6 +795,8 @@ public abstract class TradingAgent extends Agent {
      * Execution reports for orders this agent was not tracking. Some
      * are expected: the market can confirm a replace after reporting
      * the fill that finished the replaced order.
+     *
+     * @return the count, safe to read from any thread
      */
     public final long untrackedReports() {
         return untrackedReports.get();
@@ -630,22 +806,36 @@ public abstract class TradingAgent extends Agent {
      * Fills applied to the position for orders this agent was not
      * tracking. Not expected in normal running: each one is a fill
      * whose quantity could not be checked against an order.
+     *
+     * @return the count, safe to read from any thread
      */
     public final long untrackedFills() {
         return untrackedFills.get();
     }
 
-    /** Orders the agent believed were working that the market turned out no longer to have. */
+    /**
+     * Orders the agent believed were working that the market turned out no longer to have.
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long ordersGoneAtMarket() {
         return ordersGoneAtMarket.get();
     }
 
-    /** RFQ fills applied to the position (T-0087, F-005 R-15). */
+    /**
+     * RFQ fills applied to the position (T-0087, F-005 R-15).
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long rfqFills() {
         return rfqFills.get();
     }
 
-    /** Business rejects ({@code BusinessMessageReject}, 35=j) the market sent this agent (T-0087). */
+    /**
+     * Business rejects ({@code BusinessMessageReject}, 35=j) the market sent this agent (T-0087).
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long businessRejects() {
         return businessRejects.get();
     }
@@ -656,6 +846,8 @@ public abstract class TradingAgent extends Agent {
      * acceptance sent and not answered, a quote withdrawn and not
      * confirmed. A run waits for them before logging out, as it waits for
      * orders' final reports. Empty unless a kind says otherwise.
+     *
+     * @return the ids still owed an answer
      */
     public List<ClOrdId> rfqAnswersDue() {
         return List.of();
@@ -663,6 +855,11 @@ public abstract class TradingAgent extends Agent {
 
     // ---- order entry, for subclasses ---------------------------------------
 
+    /**
+     * The agent's connector, for what this class does not send for it.
+     *
+     * @return the connector the agent was built with
+     */
     protected final MarketConnector connector() {
         return connector;
     }
@@ -670,8 +867,12 @@ public abstract class TradingAgent extends Agent {
     /**
      * Send an order and start tracking it.
      *
-     * @param instrument index of the instrument in this agent's set
-     * @param priceTicks limit price; ignored for a market order
+     * @param instrument  index of the instrument in this agent's set
+     * @param side        the order's side
+     * @param type        the order's type
+     * @param timeInForce how long the order is to work
+     * @param quantity    the order quantity
+     * @param priceTicks  limit price; ignored for a market order
      * @return the working order, or {@code null} if the connector did
      *         not send it — it was not ready, or was back-pressured
      */
@@ -700,6 +901,7 @@ public abstract class TradingAgent extends Agent {
      * Ask the market to cancel a working order. The order stays tracked
      * until the market confirms.
      *
+     * @param order the order to cancel
      * @return {@code true} if the request was sent; {@code false} if
      *         the order is not working, already has a request in
      *         flight, or the connector did not send
@@ -715,6 +917,7 @@ public abstract class TradingAgent extends Agent {
     /**
      * Ask the market to restate a working limit order.
      *
+     * @param order         the order to restate
      * @param newQuantity   the new total order quantity, which must
      *                      exceed what has already filled
      * @param newPriceTicks the new limit price
@@ -762,6 +965,7 @@ public abstract class TradingAgent extends Agent {
     /**
      * Subscribe to market data.
      *
+     * @param request what to subscribe to
      * @return {@code true} if the request was sent
      */
     protected final boolean subscribe(final MarketDataSubscriptionRequest request) {
@@ -776,7 +980,14 @@ public abstract class TradingAgent extends Agent {
         }
     }
 
-    /** Subscribe to every instrument this agent trades, in one request. */
+    /**
+     * Subscribe to every instrument this agent trades, in one request.
+     *
+     * @param depth         book levels to ask for
+     * @param includeTrades whether to ask for trades
+     * @param incremental   whether to ask for incremental updates
+     * @return {@code true} if the request was sent
+     */
     protected final boolean subscribeToInstruments(final int depth,
                                                    final boolean includeTrades,
                                                    final boolean incremental) {
@@ -788,6 +999,9 @@ public abstract class TradingAgent extends Agent {
     /**
      * Ask dealers for quotes in an instrument.
      *
+     * @param instrument the instrument's index
+     * @param side       the side the agent would trade on
+     * @param quantity   the quantity to quote for
      * @return the request's id, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteReqId requestQuote(final int instrument, final Side side, final long quantity) {
@@ -798,6 +1012,12 @@ public abstract class TradingAgent extends Agent {
      * Ask for quotes, naming the dealers to ask (T-0122, F-005 R-20); none
      * asks whom the market asks. As {@link #requestQuote(int, Side, long)}
      * otherwise. A null side asks two-way (T-0124, F-005 R-21).
+     *
+     * @param instrument the instrument's index
+     * @param side       the side the agent would trade on, or {@code null} for two-way
+     * @param quantity   the quantity to quote for
+     * @param dealers    the party ids of the dealers to ask, or none
+     * @return the request's id, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteReqId requestQuote(final int instrument, final @Nullable Side side,
                                                       final long quantity,
@@ -809,6 +1029,13 @@ public abstract class TradingAgent extends Agent {
      * Ask for quotes, giving the dealers {@code windowNanos} to answer in
      * (T-0129, F-005 R-24), sent as {@code ExpireTime}; 0 for the market's
      * own window. As {@link #requestQuote(int, Side, long, List)} otherwise.
+     *
+     * @param instrument the instrument's index
+     * @param side        the side the agent would trade on, or {@code null} for two-way
+     * @param quantity    the quantity to quote for
+     * @param dealers     the party ids of the dealers to ask, or none
+     * @param windowNanos the dealers' time to answer, or 0
+     * @return the request's id, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteReqId requestQuote(final int instrument, final @Nullable Side side,
                                                       final long quantity,
@@ -837,6 +1064,7 @@ public abstract class TradingAgent extends Agent {
      * line's instrument. A connector that sends no list is counted as a
      * send failure, as one not ready is.
      *
+     * @param lines the list's lines
      * @return the list's id, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
@@ -861,6 +1089,10 @@ public abstract class TradingAgent extends Agent {
     /**
      * Accept a quote shown.
      *
+     * @param quote      the quote's id
+     * @param instrument the instrument's index
+     * @param side       the side the agent trades on
+     * @param quantity   the quantity to trade
      * @return the acceptance's id, under which its fill comes, or {@code null} if it was not sent
      */
     protected final @Nullable ClOrdId acceptQuote(final QuoteId quote, final int instrument, final Side side,
@@ -885,6 +1117,11 @@ public abstract class TradingAgent extends Agent {
      * A connector that takes no counters is counted as a send failure, as
      * one not ready is.
      *
+     * @param quote      the quote's id
+     * @param instrument the instrument's index
+     * @param side       the side the agent trades on
+     * @param quantity   the quantity to trade
+     * @param priceTicks the agent's price, in ticks
      * @return the counter's id, under which its fill comes if the dealer accepts, or {@code null} if not sent
      */
     protected final @Nullable ClOrdId counterQuote(final QuoteId quote, final int instrument, final Side side,
@@ -908,6 +1145,9 @@ public abstract class TradingAgent extends Agent {
      * Accept a counter on one of the agent's own quotes (T-0121): its fill
      * comes under the quote's id, already expected. Allowed while stopping.
      *
+     * @param ownQuote   the id of the agent's quote that was countered
+     * @param instrument the instrument's index
+     * @param priceTicks the counter's price, in ticks
      * @return the accept's id, or {@code null} if it was not sent
      */
     protected final @Nullable ClOrdId acceptCounter(final QuoteId ownQuote, final int instrument,
@@ -920,7 +1160,13 @@ public abstract class TradingAgent extends Agent {
         }
     }
 
-    /** Decline a counter on one of the agent's own quotes (T-0121). Allowed while stopping. Returns whether sent. */
+    /**
+     * Decline a counter on one of the agent's own quotes (T-0121). Allowed while stopping. Returns whether sent.
+     *
+     * @param ownQuote   the id of the agent's quote that was countered
+     * @param instrument the instrument's index
+     * @return whether it was sent
+     */
     protected final boolean declineCounter(final QuoteId ownQuote, final int instrument) {
         try {
             connector.declineCounter(ownQuote, instruments[instrument]);
@@ -935,6 +1181,13 @@ public abstract class TradingAgent extends Agent {
      * Re-quote in answer to a counter (T-0121): a revision naming the
      * counter, one-way on the requester's side or, with a null side, two-way.
      *
+     * @param request         the request the counter is on
+     * @param instrument      the instrument's index
+     * @param requesterSide   the requester's side, or {@code null} for two-way
+     * @param bidPriceTicks   the bid, in ticks; for one-way, the price
+     * @param offerPriceTicks the offer, in ticks; for one-way, as the bid
+     * @param quantity        the quantity quoted
+     * @param counterId       the id of the counter answered
      * @return the quote's id, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteId sendReQuote(final QuoteReqId request, final int instrument,
@@ -949,7 +1202,13 @@ public abstract class TradingAgent extends Agent {
                 quantity, counterId));
     }
 
-    /** Pass on a quote shown, ending its request. Allowed while stopping. Returns whether it was sent. */
+    /**
+     * Pass on a quote shown, ending its request. Allowed while stopping. Returns whether it was sent.
+     *
+     * @param quote      the quote's id
+     * @param instrument the instrument's index
+     * @return whether it was sent
+     */
     protected final boolean passQuote(final QuoteId quote, final int instrument) {
         try {
             connector.passQuote(quote, instruments[instrument]);
@@ -963,6 +1222,11 @@ public abstract class TradingAgent extends Agent {
     /**
      * Quote, or revise a quote, in answer to an invitation.
      *
+     * @param request       the invitation's id
+     * @param instrument    the instrument's index
+     * @param requesterSide the side the requester trades on
+     * @param priceTicks    the price, in ticks
+     * @param quantity      the quantity quoted
      * @return the quote's id, under which a fill of it comes, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteId sendQuote(final QuoteReqId request, final int instrument,
@@ -979,6 +1243,11 @@ public abstract class TradingAgent extends Agent {
      * Quote, or revise a quote, on both sides, in answer to a two-way
      * invitation (T-0124, F-005 R-21).
      *
+     * @param request         the invitation's id
+     * @param instrument      the instrument's index
+     * @param bidPriceTicks   the bid, in ticks
+     * @param offerPriceTicks the offer, in ticks
+     * @param quantity        the quantity quoted on each side
      * @return the quote's id, under which a fill of it comes, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteId sendTwoWayQuote(final QuoteReqId request, final int instrument,
@@ -996,12 +1265,19 @@ public abstract class TradingAgent extends Agent {
      * nanoseconds, sent as {@code ValidUntilTime} (T-0129, F-005 R-24); 0,
      * the default, for none. Asked of every quote, revision and re-quote
      * the helpers send.
+     *
+     * @param quote the quote about to be sent
+     * @return its life in nanoseconds, or 0 for none
      */
     protected long quoteLifeNanos(final DealerQuote quote) {
         return 0L;
     }
 
-    /** Quotes, revisions and re-quotes it sent with a life (T-0129, F-005 R-24). */
+    /**
+     * Quotes, revisions and re-quotes it sent with a life (T-0129, F-005 R-24).
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long quotesTimed() {
         return quotesTimed.get();
     }
@@ -1026,6 +1302,7 @@ public abstract class TradingAgent extends Agent {
      * (T-0131, F-005 R-18): a {@code QuoteStatusRequest}. Refused while
      * stopping, as a new request is: the stop abandons a recovery.
      *
+     * @param instrument the instrument's index
      * @return the status request's id, which each report of the answer carries, or {@code null} if it was not sent
      */
     protected final @Nullable QuoteStatusReqId requestQuoteStatus(final int instrument) {
@@ -1046,12 +1323,21 @@ public abstract class TradingAgent extends Agent {
      * order-entry session (in shared mode the one session) logged on
      * again (T-0131, F-003 R-25). Read it in {@link #onReconnected}: false
      * there means only the market-data session dropped.
+     *
+     * @return whether order entry logged on again in the latest reconnect
      */
     protected final boolean orderEntryReconnected() {
         return orderEntryReconnected;
     }
 
-    /** Withdraw a quote. Allowed while stopping. Returns whether it was sent. */
+    /**
+     * Withdraw a quote. Allowed while stopping. Returns whether it was sent.
+     *
+     * @param request    the request the quote answered
+     * @param quote      the quote's id
+     * @param instrument the instrument's index
+     * @return whether it was sent
+     */
     protected final boolean withdrawQuote(final QuoteReqId request, final QuoteId quote, final int instrument) {
         try {
             connector.withdrawQuote(request, quote, instruments[instrument]);
@@ -1065,6 +1351,10 @@ public abstract class TradingAgent extends Agent {
     /**
      * Decline an invitation, in an instrument this agent may not trade (a
      * venue invites every dealer). Allowed while stopping. Returns whether it was sent.
+     *
+     * @param request    the invitation's id
+     * @param instrument the invitation's symbol
+     * @return whether it was sent
      */
     protected final boolean declineRequest(final QuoteReqId request, final String instrument) {
         try {
@@ -1079,6 +1369,10 @@ public abstract class TradingAgent extends Agent {
     /**
      * An RFQ fill has been applied to the agent's position (T-0087).
      *
+     * @param instrument the instrument's index
+     * @param side       the agent's side of the fill
+     * @param quantity   the quantity filled
+     * @param priceTicks the fill's price, in ticks
      * @param clOrdId the report's id: an acceptance's, a quote's, or a request's
      */
     protected void onRfqFill(final int instrument,
@@ -1087,7 +1381,11 @@ public abstract class TradingAgent extends Agent {
                              final long priceTicks,
                              final ClOrdId clOrdId) { }
 
-    /** Called after this class has counted a business reject (T-0087). */
+    /**
+     * Called after this class has counted a business reject (T-0087).
+     *
+     * @param e the reject
+     */
     protected void afterBusinessReject(final BusinessRejectEvent e) { }
 
     // ---- hooks, for subclasses ---------------------------------------------
@@ -1095,6 +1393,10 @@ public abstract class TradingAgent extends Agent {
     /**
      * A fill has been applied to the agent's position.
      *
+     * @param instrument the instrument's index
+     * @param side       the agent's side of the fill
+     * @param quantity   the quantity filled
+     * @param priceTicks the fill's price, in ticks
      * @param order the order that filled, or {@code null} if the fill
      *              was for an order this agent was not tracking
      */
@@ -1108,6 +1410,8 @@ public abstract class TradingAgent extends Agent {
      * A working order has finished: filled, cancelled, rejected,
      * expired, or found to be gone from the market. The view is valid
      * for the duration of this call and not after.
+     *
+     * @param order the order that has finished
      */
     protected void onOrderClosed(final OpenOrder order) { }
 
@@ -1134,18 +1438,33 @@ public abstract class TradingAgent extends Agent {
         }
     }
 
-    /** Called after this class has processed an execution report. */
+    /**
+     * Called after this class has processed an execution report.
+     *
+     * @param e the report
+     */
     protected void afterExecutionReport(final ExecutionReportEvent e) { }
 
-    /** Called after this class has processed a cancel reject. */
+    /**
+     * Called after this class has processed a cancel reject.
+     *
+     * @param e the reject
+     */
     protected void afterOrderCancelReject(final OrderCancelRejectEvent e) { }
 
-    /** Called after this class has taken a market-data update into its market view. */
+    /**
+     * Called after this class has taken a market-data update into its market view.
+     *
+     * @param e the update
+     */
     protected void afterMarketData(final MarketDataEvent e) { }
 
     /**
      * Called after this class has recorded a change of an instrument's
      * trading phase, for an agent aware of phases (T-0088).
+     *
+     * @param instrument the instrument's index
+     * @param phase      the instrument's new phase
      */
     protected void afterTradingPhase(final int instrument, final Phase phase) { }
 
@@ -1205,7 +1524,7 @@ public abstract class TradingAgent extends Agent {
             orders.clearPending(order);
             final boolean unknown = e.rejectReason() == CXL_REJ_UNKNOWN_ORDER;
             final boolean finished = e.rejectReason() == CXL_REJ_TOO_LATE;
-            if (unknown || finished && order.isReconciling()) {
+            if (unknown || (finished && order.isReconciling())) {
                 // The market has no such working order, and no report is coming
                 // to say why: either it never knew the order, or the reports
                 // were sent while the session was down. It is gone.
@@ -1283,31 +1602,46 @@ public abstract class TradingAgent extends Agent {
         } else if (phase == Phase.CLOSED) {
             tradedSinceClosed[instrument] = false;
         } else if (phase == Phase.CALL) {
-            if (e.saysOpening() || e.saysClosing() || e.saysIntradayAuction()
-                    || TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
-                // The market's word decides; a call in the pre-trading session is the opening one, of a new day.
-                reopeningCall[instrument] = e.saysIntradayAuction();
-                closingCall[instrument] = e.saysClosing();
-                if (TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
-                    tradedSinceClosed[instrument] = false;
-                }
-            } else {
-                // Without it: a call after a halt reopens the instrument, and one call following another keeps
-                // what it was; otherwise it is the close's if the instrument has traded since it was closed.
-                reopeningCall[instrument] = previous == Phase.HALTED
-                        || (previous == Phase.CALL && reopeningCall[instrument]);
-                closingCall[instrument] = !reopeningCall[instrument] && tradedSinceClosed[instrument];
-            }
+            recordCall(instrument, e, previous);
         } else if (phase == Phase.EXTENDED && TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
             // Pre-market: a new trading day has begun, whether or not the market said it closed.
             tradedSinceClosed[instrument] = false;
         }
-        publishedPhases.setRelease(instrument, phase.ordinal() << PHASE_SHIFT
+        publishedPhases.setRelease(instrument, (phaseCode(phase) << PHASE_SHIFT)
                 | (closingCall[instrument] ? CLOSING_CALL_BIT : 0)
                 | (reopeningCall[instrument] ? REOPENING_CALL_BIT : 0));
         if (phaseBehaviour.aware()) {
             afterTradingPhase(instrument, phase);
         }
+    }
+
+    /** Records what kind of call the instrument has entered, from the market's word or, without it, its history. */
+    private void recordCall(final int instrument, final TradingStatusEvent e, final Phase previous) {
+        if (e.saysOpening() || e.saysClosing() || e.saysIntradayAuction()
+                || TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
+            // The market's word decides; a call in the pre-trading session is the opening one, of a new day.
+            reopeningCall[instrument] = e.saysIntradayAuction();
+            closingCall[instrument] = e.saysClosing();
+            if (TradingStatusEvent.PRE_TRADING.equals(e.tradingSessionSubId())) {
+                tradedSinceClosed[instrument] = false;
+            }
+        } else {
+            // Without it: a call after a halt reopens the instrument, and one call following another keeps
+            // what it was; otherwise it is the close's if the instrument has traded since it was closed.
+            reopeningCall[instrument] = previous == Phase.HALTED
+                    || (previous == Phase.CALL && reopeningCall[instrument]);
+            closingCall[instrument] = !reopeningCall[instrument] && tradedSinceClosed[instrument];
+        }
+    }
+
+    /** A phase's code in a published phase: its place in {@link #PHASES}, which decodes it. */
+    private static int phaseCode(final Phase phase) {
+        for (int code = 0; code < PHASES.length; code++) {
+            if (PHASES[code] == phase) {
+                return code;
+            }
+        }
+        throw new IllegalArgumentException("not a phase: " + phase);
     }
 
     @Override
@@ -1339,7 +1673,11 @@ public abstract class TradingAgent extends Agent {
 
     // ---- internals ---------------------------------------------------------
 
-    /** Whether the kernel is stopping this agent, or has stopped or failed it. Cancels are still allowed then. */
+    /**
+     * Whether the kernel is stopping this agent, or has stopped or failed it. Cancels are still allowed then.
+     *
+     * @return whether the agent is stopping, stopped or failed
+     */
     protected final boolean isWindingDown() {
         final LifecycleState state = state();
         return state == LifecycleState.STOPPING || state == LifecycleState.STOPPED

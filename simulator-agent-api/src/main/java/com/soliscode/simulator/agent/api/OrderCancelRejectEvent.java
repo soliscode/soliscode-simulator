@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -34,6 +39,17 @@ public record OrderCancelRejectEvent(
     /** {@code rejectReason} value when the market supplied no {@code CxlRejReason}. */
     public static final int NO_REASON = -1;
 
+    /**
+     * Checks the request's id and kind are present.
+     *
+     * @param deliveredAt  simulated time the event was enqueued
+     * @param clOrdId      the {@link ClOrdId} the connector returned from the rejected {@code cancel} / {@code
+     *   replace} call
+     * @param origClOrdId  the order the request targeted; null only if the market omitted it
+     * @param responseTo   which kind of request was rejected
+     * @param rejectReason FIX {@code CxlRejReason} (tag 102), or {@link #NO_REASON} if the market sent none
+     * @param text         optional FIX tag-58 free-form text
+     */
     public OrderCancelRejectEvent {
         Objects.requireNonNull(clOrdId, "clOrdId");
         Objects.requireNonNull(responseTo, "responseTo");
@@ -57,10 +73,22 @@ public record OrderCancelRejectEvent(
             this.wireValue = wireValueArg;
         }
 
+        /**
+         * The value's character on the wire.
+         *
+         * @return tag 434's value for this kind
+         */
         public char wireValue() {
             return wireValue;
         }
 
+        /**
+         * The kind a tag-434 value names.
+         *
+         * @param c the value on the wire
+         * @return the kind
+         * @throws IllegalArgumentException if the value is not one FIX 4.4 defines
+         */
         public static ResponseTo fromWire(final char c) {
             for (final ResponseTo r : values()) {
                 if (r.wireValue == c) {

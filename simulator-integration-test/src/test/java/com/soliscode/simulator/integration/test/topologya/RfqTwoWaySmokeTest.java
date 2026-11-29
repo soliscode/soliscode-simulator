@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.util.ArrayList;
@@ -21,6 +26,7 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.DealerQuote;
+import com.soliscode.simulator.agent.api.Event;
 import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MailboxSink;
@@ -223,16 +229,7 @@ final class RfqTwoWaySmokeTest {
         final TopologyAFixture f = fixture();
         f.tap(ledger -> {
             final MailboxSink recording = (target, event) -> {
-                if (event instanceof QuoteEvent q) {
-                    shown.put(target.value() + '\u0000' + q.quote().value(), q);
-                } else if (event instanceof QuoteRequestEvent invitation && dealerIds.contains(target)) {
-                    (invitation.side() == null ? twoWayInvitations : oneWayInvitations).incrementAndGet();
-                } else if (event instanceof ExecutionReportEvent e && e.lastQty() > 0L
-                        && (e.execType() == ExecType.TRADE || e.execType() == ExecType.FILL
-                        || e.execType() == ExecType.PARTIAL_FILL)
-                        && accepted.containsKey(target.value() + '\u0000' + e.clOrdId().value())) {
-                    fills.put(target.value() + '\u0000' + e.clOrdId().value(), e);
-                }
+                observe(target, event);
                 ledger.enqueue(target, event);
             };
             tape = new MarketTape(recording, List.of(TopologyAFixture.RFQ_INSTRUMENT), List.of(0.00390625),
@@ -271,6 +268,23 @@ final class RfqTwoWaySmokeTest {
                     c.twoWaySent(), c.traded(), c.twoWayTraded());
         }
         return new Run(clients, dealers);
+    }
+
+    /** Notes what the test checks of an event on its way to an agent: quotes shown, invitations, fills. */
+    private void observe(final AgentId target, final Event event) {
+        if (event instanceof QuoteEvent q) {
+            shown.put(target.value() + '\u0000' + q.quote().value(), q);
+        } else if (event instanceof QuoteRequestEvent invitation && dealerIds.contains(target)) {
+            (invitation.side() == null ? twoWayInvitations : oneWayInvitations).incrementAndGet();
+        } else if (event instanceof ExecutionReportEvent e && e.lastQty() > 0L && isTrade(e.execType())
+                && accepted.containsKey(target.value() + '\u0000' + e.clOrdId().value())) {
+            fills.put(target.value() + '\u0000' + e.clOrdId().value(), e);
+        }
+    }
+
+    /** Whether an execution report of this type is a trade. */
+    private static boolean isTrade(final ExecType execType) {
+        return execType == ExecType.TRADE || execType == ExecType.FILL || execType == ExecType.PARTIAL_FILL;
     }
 
     private MarketTape tape() {

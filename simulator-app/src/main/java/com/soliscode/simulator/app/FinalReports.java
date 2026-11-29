@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.util.Objects;
@@ -55,31 +60,41 @@ final class FinalReports implements MailboxSink {
     @Override
     public void enqueue(final AgentId target, final Event event) {
         if (armed) {
-            if (event instanceof ExecutionReportEvent report && isFinal(report)) {
-                note(report.clOrdId(), report.origClOrdId());
-            } else if (event instanceof OrderCancelRejectEvent reject && reject.rejectReason() != TOO_LATE) {
-                note(reject.clOrdId(), reject.origClOrdId());
-            } else if (event instanceof QuoteStatusEvent status) {
-                if (status.quote() != null && ends(status)) {
-                    // A withdrawn quote's confirmation, or its refusal, removal or expiry (T-0087); not an
-                    // acknowledgement.
-                    answered.add(new ClOrdId(status.quote().value()));
-                }
-                final String counter = status.responseId();
-                if (counter != null) {
-                    // A counter's decline, expiry or refusal, whatever its status (T-0121, F-005 R-22).
-                    answered.add(new ClOrdId(counter));
-                }
-            } else if (event instanceof QuoteEvent quote && quote.counter() != null) {
-                // A re-quote answering a counter (T-0121).
-                answered.add(new ClOrdId(quote.counter()));
-            } else if (event instanceof QuoteResponseEvent response && response.quote() != null) {
-                answered.add(new ClOrdId(response.quote().value()));
-            } else if (event instanceof BusinessRejectEvent reject && reject.refId() != null) {
-                answered.add(new ClOrdId(reject.refId()));
-            }
+            noteAnswered(event);
         }
         delegate.enqueue(target, event);
+    }
+
+    /** Note what the event answers for, if it is the last the market will say of an order, a quote or a counter. */
+    private void noteAnswered(final Event event) {
+        if (event instanceof ExecutionReportEvent report && isFinal(report)) {
+            note(report.clOrdId(), report.origClOrdId());
+        } else if (event instanceof OrderCancelRejectEvent reject && reject.rejectReason() != TOO_LATE) {
+            note(reject.clOrdId(), reject.origClOrdId());
+        } else if (event instanceof QuoteStatusEvent status) {
+            noteQuoteStatus(status);
+        } else if (event instanceof QuoteEvent quote && quote.counter() != null) {
+            // A re-quote answering a counter (T-0121).
+            answered.add(new ClOrdId(quote.counter()));
+        } else if (event instanceof QuoteResponseEvent response && response.quote() != null) {
+            answered.add(new ClOrdId(response.quote().value()));
+        } else if (event instanceof BusinessRejectEvent reject && reject.refId() != null) {
+            answered.add(new ClOrdId(reject.refId()));
+        }
+    }
+
+    /** Note the quote a status ends, and the counter it answers, if it does either. */
+    private void noteQuoteStatus(final QuoteStatusEvent status) {
+        if (status.quote() != null && ends(status)) {
+            // A withdrawn quote's confirmation, or its refusal, removal or expiry (T-0087); not an
+            // acknowledgement.
+            answered.add(new ClOrdId(status.quote().value()));
+        }
+        final String counter = status.responseId();
+        if (counter != null) {
+            // A counter's decline, expiry or refusal, whatever its status (T-0121, F-005 R-22).
+            answered.add(new ClOrdId(counter));
+        }
     }
 
     /** A report under either id, the order's own or a cancel's, can be the one that answers for it. */

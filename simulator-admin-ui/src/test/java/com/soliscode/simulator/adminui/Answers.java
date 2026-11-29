@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.adminui;
 
 /** What the stub orchestrator service answers in the plugin tests, as the real one does. */

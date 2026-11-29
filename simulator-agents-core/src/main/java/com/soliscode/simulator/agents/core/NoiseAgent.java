@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
@@ -61,6 +66,15 @@ public final class NoiseAgent extends LiquidityTakerAgent {
     /**
      * Construct a noise agent that does not subscribe to market data.
      * Parameters are as for the nine-argument constructor.
+     *
+     * @param idArg               agent identifier
+     * @param connectorArg        the agent's market connector
+     * @param rngArg              source of randomness for side selection and inter-arrival sampling
+     * @param arrivalRateHzArg    Poisson arrival rate in events per simulated second; must be {@code > 0}
+     * @param stopAfterWakeupsArg stop self-scheduling after this many wakeups; {@code <= 0} never stops
+     * @param instrumentArg       instrument symbol to trade
+     * @param quantityArg         order quantity in shares; must be {@code > 0}
+     * @param limitPriceTicksArg  limit price in wire-level integer ticks
      */
     public NoiseAgent(final AgentId idArg,
                       final MarketConnector connectorArg,
@@ -139,6 +153,16 @@ public final class NoiseAgent extends LiquidityTakerAgent {
      * A noise agent that sends market orders, immediate-or-cancel,
      * instead of limit orders at a fixed price. Parameters are as for
      * the nine-argument constructor, without the price.
+     *
+     * @param idArg               agent identifier
+     * @param connectorArg        the agent's market connector
+     * @param rngArg              source of randomness for side selection and inter-arrival sampling
+     * @param arrivalRateHzArg    Poisson arrival rate in events per simulated second; must be {@code > 0}
+     * @param stopAfterWakeupsArg stop self-scheduling after this many wakeups; {@code <= 0} never stops
+     * @param instrumentArg       instrument symbol to trade
+     * @param quantityArg         order quantity in shares; must be {@code > 0}
+     * @param subscriptionArg     market-data subscription to issue from {@code onStart}, or {@code null}
+     * @return the agent
      */
     public static NoiseAgent withMarketOrders(final AgentId idArg,
                                               final MarketConnector connectorArg,
@@ -152,17 +176,29 @@ public final class NoiseAgent extends LiquidityTakerAgent {
                 instrumentArg, quantityArg, 0L, subscriptionArg, OrderType.MARKET);
     }
 
-    /** Total wakeups dispatched to this agent. */
+    /**
+     * Total wakeups dispatched to this agent.
+     *
+     * @return the count, safe to read from any thread
+     */
     public long wakeupCount() {
         return wakeupCount.get();
     }
 
-    /** Total orders the agent attempted to submit (successful sends only). */
+    /**
+     * Total orders the agent attempted to submit (successful sends only).
+     *
+     * @return the count, safe to read from any thread
+     */
     public long submittedOrders() {
         return submittedOrders.get();
     }
 
-    /** Total {@link ExecutionReportEvent}s delivered to the agent's mailbox. */
+    /**
+     * Total {@link ExecutionReportEvent}s delivered to the agent's mailbox.
+     *
+     * @return the count, safe to read from any thread
+     */
     public long receivedReports() {
         return receivedReports.get();
     }
@@ -174,6 +210,8 @@ public final class NoiseAgent extends LiquidityTakerAgent {
      * from {@link #receivedReports} which counts all reports — useful
      * for assertions about the matching engine vs. the FIX session
      * layer.
+     *
+     * @return the count, safe to read from any thread
      */
     public long receivedTrades() {
         return receivedTrades.get();
@@ -182,17 +220,27 @@ public final class NoiseAgent extends LiquidityTakerAgent {
     /**
      * Total submit failures (typically the connector not being ready,
      * or back-pressure).
+     *
+     * @return the count, safe to read from any thread
      */
     public long submitFailures() {
         return submitFailures.get();
     }
 
-    /** Total {@link MarketDataEvent}s delivered to the agent's mailbox. */
+    /**
+     * Total {@link MarketDataEvent}s delivered to the agent's mailbox.
+     *
+     * @return the count, safe to read from any thread
+     */
     public long receivedMarketData() {
         return receivedMarketData.get();
     }
 
-    /** The most recent {@link MarketDataEvent} delivered, or {@code null} if none yet. */
+    /**
+     * The most recent {@link MarketDataEvent} delivered, or {@code null} if none yet.
+     *
+     * @return the latest update, or {@code null}
+     */
     public @Nullable MarketDataEvent lastMarketData() {
         return lastMarketData.get();
     }

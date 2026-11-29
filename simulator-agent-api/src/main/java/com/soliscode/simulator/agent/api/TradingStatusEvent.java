@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -45,6 +50,14 @@ public record TradingStatusEvent(
     /** TradingSessionSubID's post-trading. */
     public static final String POST_TRADING = "5";
 
+    /**
+     * Checks the instrument is present.
+     *
+     * @param deliveredAt           simulated time the event was enqueued
+     * @param instrument            the instrument's symbol
+     * @param securityTradingStatus the value of tag 326, or 0 if absent
+     * @param tradingSessionSubId   tag 625, if the market sent it
+     */
     public TradingStatusEvent {
         Objects.requireNonNull(instrument, "instrument");
     }
@@ -58,6 +71,8 @@ public record TradingStatusEvent(
      * The phase the status puts the instrument in, by FIX 4.4's meaning
      * of tag 326, and continuous trading in a pre- or post-trading
      * session as {@link Phase#EXTENDED}.
+     *
+     * @return the phase
      */
     public Phase phase() {
         return switch (securityTradingStatus) {
@@ -75,17 +90,29 @@ public record TradingStatusEvent(
         };
     }
 
-    /** Whether the market said, by {@code TradingSessionSubID} 4, that this is the closing session. */
+    /**
+     * Whether the market said, by {@code TradingSessionSubID} 4, that this is the closing session.
+     *
+     * @return true if tag 625 is 4
+     */
     public boolean saysClosing() {
         return CLOSING.equals(tradingSessionSubId);
     }
 
-    /** Whether the market said, by {@code TradingSessionSubID} 6, that this is an intraday auction. */
+    /**
+     * Whether the market said, by {@code TradingSessionSubID} 6, that this is an intraday auction.
+     *
+     * @return true if tag 625 is 6
+     */
     public boolean saysIntradayAuction() {
         return INTRADAY_AUCTION.equals(tradingSessionSubId);
     }
 
-    /** Whether the market said, by {@code TradingSessionSubID} 2, that this is the opening session. */
+    /**
+     * Whether the market said, by {@code TradingSessionSubID} 2, that this is the opening session.
+     *
+     * @return true if tag 625 is 2
+     */
     public boolean saysOpening() {
         return OPENING.equals(tradingSessionSubId);
     }

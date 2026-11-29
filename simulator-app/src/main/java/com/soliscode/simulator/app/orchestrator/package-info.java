@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  * Running a scenario bundle from nothing to nothing (F-010 R-07): {@link
  * com.soliscode.simulator.app.orchestrator.BundleRun} starts the market

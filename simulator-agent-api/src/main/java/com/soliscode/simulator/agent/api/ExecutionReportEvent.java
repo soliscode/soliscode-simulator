@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import org.jspecify.annotations.Nullable;
@@ -41,7 +46,21 @@ public record ExecutionReportEvent(
         boolean previouslyQuoted
 ) implements Event {
 
-    /** An order's report: not {@link #previouslyQuoted()}. */
+    /**
+     * An order's report: not {@link #previouslyQuoted()}.
+     *
+     * @param deliveredAtArg    simulated time the event was enqueued
+     * @param clOrdIdArg        the client order id this report relates to
+     * @param origClOrdIdArg    for cancels and replaces, the prior {@code ClOrdId}; null otherwise
+     * @param instrumentArg     instrument id
+     * @param sideArg           order side
+     * @param execTypeArg       FIX tag 150
+     * @param leavesQtyArg      remaining unfilled quantity (FIX tag 151)
+     * @param cumQtyArg         cumulative filled quantity (FIX tag 14)
+     * @param lastQtyArg        last-fill quantity (FIX tag 32); 0 for non-fill reports
+     * @param lastPriceTicksArg last-fill price in ticks (FIX tag 31); 0 for non-fill reports
+     * @param textArg           optional FIX tag-58 free-form text
+     */
     public ExecutionReportEvent(final long deliveredAtArg, final ClOrdId clOrdIdArg,
                                 final @Nullable ClOrdId origClOrdIdArg, final String instrumentArg,
                                 final Side sideArg, final ExecType execTypeArg, final long leavesQtyArg,

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.kernel;
 
 /**
@@ -12,6 +17,10 @@ public interface ScheduleHandle {
      */
     void cancel();
 
-    /** Whether {@link #cancel} has been called. */
+    /**
+     * Whether {@link #cancel} has been called.
+     *
+     * @return true once cancelled
+     */
     boolean isCancelled();
 }

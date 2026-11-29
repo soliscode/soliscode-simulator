@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
@@ -45,7 +50,16 @@ public class ValueAgent extends LiquidityTakerAgent {
     private final ValueEstimates values;
     private final AtomicLong ordersSent = new AtomicLong();
 
-    /** A value trader in one instrument. */
+    /**
+     * A value trader in one instrument.
+     *
+     * @param idArg            the agent's identity
+     * @param connectorArg     the agent's connection to the market
+     * @param instrumentArg    the instrument it trades
+     * @param rngArg           its source of randomness
+     * @param arrivalRateHzArg mean arrivals per simulated second, positive
+     * @param parametersArg    its settings for that instrument
+     */
     public ValueAgent(final AgentId idArg,
                       final MarketConnector connectorArg,
                       final String instrumentArg,
@@ -64,6 +78,11 @@ public class ValueAgent extends LiquidityTakerAgent {
      * Parameters}. The market-data subscription is shared, at the
      * greatest depth any instrument asks for.
      *
+     * @param idArg                  the agent's identity
+     * @param connectorArg           the agent's connection to the market
+     * @param instrumentsArg         the instruments it trades, by index
+     * @param rngArg                 its source of randomness
+     * @param arrivalRateHzArg       mean arrivals per simulated second, positive
      * @param parametersByInstrument settings for each instrument, by
      *                               symbol; exactly the instruments in
      *                               {@code instrumentsArg}
@@ -90,22 +109,41 @@ public class ValueAgent extends LiquidityTakerAgent {
         this.marketDataDepth = depth;
     }
 
-    /** The agent's current estimate of the instrument's fundamental value, in ticks. */
+    /**
+     * The agent's current estimate of the instrument's fundamental value, in ticks.
+     *
+     * @param instrument the instrument's index
+     * @return the estimate, in ticks
+     */
     public final double estimate(final int instrument) {
         return values.estimate(instrument);
     }
 
-    /** Standard deviation of the agent's uncertainty about its estimate, in ticks. */
+    /**
+     * Standard deviation of the agent's uncertainty about its estimate, in ticks.
+     *
+     * @param instrument the instrument's index
+     * @return the standard deviation, in ticks
+     */
     public final double uncertainty(final int instrument) {
         return values.uncertainty(instrument);
     }
 
-    /** Number of observations of the instrument the agent has received. */
+    /**
+     * Number of observations of the instrument the agent has received.
+     *
+     * @param instrument the instrument's index
+     * @return the number of observations
+     */
     public final long observations(final int instrument) {
         return values.observations(instrument);
     }
 
-    /** Number of orders the agent has sent. */
+    /**
+     * Number of orders the agent has sent.
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long ordersSent() {
         return ordersSent.get();
     }
@@ -193,6 +231,19 @@ public class ValueAgent extends LiquidityTakerAgent {
             long maxPosition,
             int marketDataDepth) {
 
+        /**
+         * Checks the settings.
+         *
+         * @param mean               long-term mean of fundamental value, finite
+         * @param reversionPerSecond its mean-reversion rate, zero or positive
+         * @param volatility         its volatility, zero or positive
+         * @param observationNoise   standard deviation of the noise on the agent's observations, zero or positive
+         * @param thresholdTicks     how far the market must be from the estimate to trade, zero or positive
+         * @param orderSize          size of each order, positive
+         * @param maxPosition        largest position the agent will build, at least {@code orderSize}
+         * @param marketDataDepth    book depth to subscribe to, from 1 to {@link TradingAgent#MAX_DEPTH}
+         * @throws IllegalArgumentException if a setting is out of range
+         */
         public Parameters {
             if (!(reversionPerSecond >= 0.0) || !(volatility >= 0.0) || !(observationNoise >= 0.0)
                     || !(thresholdTicks >= 0.0)) {

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  * The per-instrument report of a run (F-010 R-08): {@link
  * com.soliscode.simulator.report.MarketTape} records each instrument's best

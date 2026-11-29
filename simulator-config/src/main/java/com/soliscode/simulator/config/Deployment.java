@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.nio.file.Path;
@@ -76,6 +81,22 @@ public record Deployment(
     /** The address of a market the simulator starts: this machine. */
     public static final String LAUNCHED_MARKET_HOST = "127.0.0.1";
 
+    /**
+     * Checks the deployment is complete and its heartbeat and unreachable limit in range.
+     *
+     * @param source                   what to call this deployment in messages
+     * @param sessionMode              separate order-entry and market-data sessions, or one for both
+     * @param heartbeatIntervalSeconds the FIX heartbeat interval, from 1 to {@value #MAX_HEARTBEAT_INTERVAL_SECONDS}
+     * @param unreachableLimitNanos    how long a run goes on with no agent connected; positive
+     * @param market                   the market's address
+     * @param marketDataRequests       how a subscription to several instruments is requested
+     * @param statusRequests           which session carries the requests for trading status, or none
+     * @param statusRequestType        whether those requests subscribe or ask once
+     * @param naming                   what each agent's sessions are called
+     * @param launch                   how to start the market, or {@code null} to connect to one running
+     * @param protocols                what each population's sessions speak
+     * @throws IllegalArgumentException if the heartbeat or the unreachable limit is out of range
+     */
     public Deployment {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(sessionMode, "sessionMode");
@@ -100,6 +121,12 @@ public record Deployment(
      * given address, agents named by a prefix and a running number,
      * the default heartbeat interval and unreachable limit, status
      * requests on the order-entry session that subscribe to changes.
+     *
+     * @param market             the market's address
+     * @param marketDataRequests how a subscription to several instruments is requested
+     * @param sessionPrefix      the start of every agent's session name, before its number
+     * @param firstNumber        the first agent's number
+     * @return the deployment
      */
     public static Deployment local(final MarketAddress market,
                                    final MarketDataRequests marketDataRequests,
@@ -111,7 +138,12 @@ public record Deployment(
                 Protocols.DEFAULT);
     }
 
-    /** This deployment with the market at another address: a launched market, once its ports are chosen. */
+    /**
+     * This deployment with the market at another address: a launched market, once its ports are chosen.
+     *
+     * @param address the market's address
+     * @return the deployment, otherwise the same
+     */
     public Deployment withMarket(final MarketAddress address) {
         return new Deployment(source, sessionMode, heartbeatIntervalSeconds, unreachableLimitNanos, address,
                 marketDataRequests, statusRequests, statusRequestType, naming, launch, protocols);
@@ -122,6 +154,8 @@ public record Deployment(
      * order: populations in file order, each population by index. An
      * agent's name is its id and the stem of its FIX sessions.
      *
+     * @param scenario the scenario to run
+     * @return each agent's name, in the scenario's order
      * @throws DeploymentException if the deployment does not fit the
      *                             scenario: it names a population or an
      *                             agent the scenario does not have, or
@@ -177,6 +211,7 @@ public record Deployment(
      * (F-010 R-06). It is the agent's party id there (F-009 R-10).
      *
      * @param ordinal the agent's position in the scenario's order, from 0
+     * @return the firm id, from 1
      */
     public static int launchedFirmId(final int ordinal) {
         return ordinal + 1;
@@ -188,6 +223,9 @@ public record Deployment(
      * market, its firm id there ({@link #launchedFirmId}); else null.
      * The deployment is checked against the scenario by {@link
      * #sessionNames} first.
+     *
+     * @param scenario the scenario to run
+     * @return each agent's party id, or {@code null} where it has none
      */
     public List<@Nullable String> partyIds(final Scenario scenario) {
         Objects.requireNonNull(scenario, "scenario");
@@ -215,6 +253,9 @@ public record Deployment(
      * R-11): its population's, for each role it gives, else the default
      * for the role. The deployment is checked against the scenario by
      * {@link #sessionNames} first.
+     *
+     * @param scenario the scenario to run
+     * @return each agent's protocols
      */
     public List<AgentProtocols> protocols(final Scenario scenario) {
         Objects.requireNonNull(scenario, "scenario");
@@ -321,7 +362,11 @@ public record Deployment(
             this.description = descriptionArg;
         }
 
-        /** How messages name it: {@code order-entry}, {@code market-data}. */
+        /**
+         * How messages name it: {@code order-entry}, {@code market-data}.
+         *
+         * @return the role's name in messages
+         */
         public String description() {
             return description;
         }
@@ -342,12 +387,23 @@ public record Deployment(
         /** The market-data setting for one request per instrument or one for all. */
         public static final String REQUESTS = "requests";
 
+        /**
+         * Checks the protocol is named, and copies its settings.
+         *
+         * @param name     the protocol's name
+         * @param settings the settings given, by key
+         */
         public Protocol {
             Objects.requireNonNull(name, "name");
             settings = Map.copyOf(settings);
         }
 
-        /** The market-data request mode this protocol's {@value #REQUESTS} gives, or {@code otherwise}. */
+        /**
+         * The market-data request mode this protocol's {@value #REQUESTS} gives, or {@code otherwise}.
+         *
+         * @param otherwise the mode when the protocol sets none
+         * @return the mode
+         */
         public MarketDataRequests requests(final MarketDataRequests otherwise) {
             final String given = settings.get(REQUESTS);
             if (given == null) {
@@ -367,6 +423,13 @@ public record Deployment(
     public record PopulationProtocols(String population, @Nullable Protocol orderEntry,
                                       @Nullable Protocol marketData) {
 
+        /**
+         * Checks the population is named.
+         *
+         * @param population the population's name
+         * @param orderEntry its order-entry protocol, or {@code null} for the default
+         * @param marketData its market-data protocol, or {@code null} for the default
+         */
         public PopulationProtocols {
             Objects.requireNonNull(population, "population");
         }
@@ -385,6 +448,13 @@ public record Deployment(
         /** No {@code protocols} block: FIX 4.4 for both roles. */
         public static final Protocols DEFAULT = new Protocols(Protocol.FIX_4_4, Protocol.FIX_4_4, List.of());
 
+        /**
+         * Checks both defaults are given, and copies the exceptions.
+         *
+         * @param orderEntry  the default order-entry protocol
+         * @param marketData  the default market-data protocol
+         * @param populations the populations that say otherwise
+         */
         public Protocols {
             Objects.requireNonNull(orderEntry, "orderEntry");
             Objects.requireNonNull(marketData, "marketData");
@@ -413,6 +483,12 @@ public record Deployment(
         /** FIX 4.4 for both. */
         public static final AgentProtocols FIX_4_4 = new AgentProtocols(Protocol.FIX_4_4, Protocol.FIX_4_4);
 
+        /**
+         * Checks both protocols are given.
+         *
+         * @param orderEntry the order-entry session's protocol
+         * @param marketData the market-data session's protocol
+         */
         public AgentProtocols {
             Objects.requireNonNull(orderEntry, "orderEntry");
             Objects.requireNonNull(marketData, "marketData");
@@ -467,6 +543,14 @@ public record Deployment(
      */
     public record MarketAddress(String host, int orderEntryPort, int marketDataPort, String compId) {
 
+        /**
+         * Checks the host and CompID are given.
+         *
+         * @param host           host name or address
+         * @param orderEntryPort its FIX order-entry port
+         * @param marketDataPort its FIX market-data port; zero in shared mode
+         * @param compId         the CompID the market answers to
+         */
         public MarketAddress {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(compId, "compId");
@@ -487,6 +571,13 @@ public record Deployment(
      */
     public record SessionNaming(String pattern, int firstNumber, List<SessionName> names) {
 
+        /**
+         * Checks the pattern is given, and copies the names.
+         *
+         * @param pattern     the rule for an agent with no name of its own
+         * @param firstNumber the first agent's {@code {n}}
+         * @param names       names given to individual agents
+         */
         public SessionNaming {
             Objects.requireNonNull(pattern, "pattern");
             names = List.copyOf(names);
@@ -523,10 +614,25 @@ public record Deployment(
 
         /** The settings file when a deployment names none. */
         public static final String DEFAULT_SETTINGS = "market.yaml";
+        /** How long the market has to become ready when a deployment gives no limit: 60 s. */
         public static final long DEFAULT_READY_TIMEOUT_NANOS = 60_000_000_000L;
+        /** How long the market has to exit when a deployment gives no limit: 30 s. */
         public static final long DEFAULT_STOP_TIMEOUT_NANOS = 30_000_000_000L;
+        /** The market's maximum heap when a deployment gives none. */
         public static final String DEFAULT_HEAP = "1g";
 
+        /**
+         * Checks exactly one of the jar and the release is given, and the timeouts are positive.
+         *
+         * @param jar               the jar, or {@code null} when {@code release} names it
+         * @param release           a release of the market, or {@code null} when {@code jar} names it
+         * @param settings          the market's own settings
+         * @param readyTimeoutNanos how long the market has to become ready; positive
+         * @param stopTimeoutNanos  how long the market has to exit once asked to stop; positive
+         * @param heap              the market's maximum heap, as {@code -Xmx} takes it
+         * @throws IllegalArgumentException if both or neither of the jar and release is given, or a timeout
+         *                                  is not positive
+         */
         public MarketLaunch {
             if ((jar == null) == (release == null)) {
                 throw new IllegalArgumentException("exactly one of jar and release must be given");
@@ -549,12 +655,26 @@ public record Deployment(
      */
     public record SessionName(String population, int index, String name, @Nullable String partyId) {
 
+        /**
+         * Checks the population and name are given.
+         *
+         * @param population the agent's population
+         * @param index      its index in that population
+         * @param name       its name
+         * @param partyId    the id the market knows its firm by, or {@code null} for none
+         */
         public SessionName {
             Objects.requireNonNull(population, "population");
             Objects.requireNonNull(name, "name");
         }
 
-        /** A name with no party id. */
+        /**
+         * A name with no party id.
+         *
+         * @param populationArg the agent's population
+         * @param indexArg      its index in that population
+         * @param nameArg       its name
+         */
         public SessionName(final String populationArg, final int indexArg, final String nameArg) {
             this(populationArg, indexArg, nameArg, null);
         }

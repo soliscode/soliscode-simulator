@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.kernel;
 
 import java.util.ArrayList;
@@ -79,10 +84,24 @@ public final class AgentKernel implements MailboxSink {
     private final long errorWindowNanos;
     private final int mustDeliverCeiling;
 
+    /**
+     * A kernel with the default lane capacities, error window and backlog ceiling.
+     *
+     * @param schedulerArg the scheduler that owns simulated time and fires wakeups
+     * @param fjpArg       the pool the agents' drains run on
+     */
     public AgentKernel(final Scheduler schedulerArg, final ForkJoinPool fjpArg) {
         this(schedulerArg, fjpArg, DEFAULT_LANE_CAPACITY, DEFAULT_LANE_CAPACITY);
     }
 
+    /**
+     * A kernel with the given lane capacities, and the default error window and backlog ceiling.
+     *
+     * @param schedulerArg           the scheduler that owns simulated time and fires wakeups
+     * @param fjpArg                 the pool the agents' drains run on
+     * @param mustDeliverCapacityArg the must-deliver lane's nominal capacity
+     * @param bestEffortCapacityArg  the best-effort lane's capacity
+     */
     public AgentKernel(final Scheduler schedulerArg,
                        final ForkJoinPool fjpArg,
                        final int mustDeliverCapacityArg,
@@ -91,6 +110,13 @@ public final class AgentKernel implements MailboxSink {
     }
 
     /**
+     * A kernel with the given lane capacities and error window, and a backlog ceiling of the
+     * default or the must-deliver capacity, whichever is larger.
+     *
+     * @param schedulerArg           the scheduler that owns simulated time and fires wakeups
+     * @param fjpArg                 the pool the agents' drains run on
+     * @param mustDeliverCapacityArg the must-deliver lane's nominal capacity
+     * @param bestEffortCapacityArg  the best-effort lane's capacity
      * @param errorWindowNanosArg simulated time within which a second
      *                            error thrown from an agent's handlers
      *                            fails the agent (F-002 R-08); zero
@@ -107,6 +133,10 @@ public final class AgentKernel implements MailboxSink {
     }
 
     /**
+     * A kernel with every setting given.
+     *
+     * @param schedulerArg           the scheduler that owns simulated time and fires wakeups
+     * @param fjpArg                 the pool the agents' drains run on
      * @param mustDeliverCapacityArg the must-deliver lane's nominal
      *                            capacity: it grows past this without
      *                            dropping or blocking, and a backlog
@@ -117,6 +147,8 @@ public final class AgentKernel implements MailboxSink {
      * @param mustDeliverCeilingArg must-deliver backlog past which an
      *                            agent is failed as not draining; at
      *                            least the nominal capacity
+     * @throws IllegalArgumentException if the error window is negative, or the ceiling is below the
+     *                                  must-deliver capacity
      */
     public AgentKernel(final Scheduler schedulerArg,
                        final ForkJoinPool fjpArg,
@@ -141,7 +173,11 @@ public final class AgentKernel implements MailboxSink {
 
     // ---- Time and wakeups -------------------------------------------------
 
-    /** Current simulated nanosecond timestamp. */
+    /**
+     * Current simulated nanosecond timestamp.
+     *
+     * @return the scheduler's simulated time now
+     */
     public long currentTime() {
         return scheduler.currentTime();
     }
@@ -152,6 +188,9 @@ public final class AgentKernel implements MailboxSink {
      * agent is given its own when it is registered. A connector made
      * for an agent before the agent is registered takes the same
      * handle, for the time.
+     *
+     * @param agent the agent the handle is for
+     * @return a handle that wakes that agent alone
      */
     public KernelHandle handleFor(final AgentId agent) {
         Objects.requireNonNull(agent, "agent");
@@ -163,6 +202,10 @@ public final class AgentKernel implements MailboxSink {
      * kernel's own method, for whoever runs the kernel. It is not on
      * {@link KernelHandle}, and agent code, which holds only its own
      * handle and never the kernel, cannot reach it (F-002 R-10).
+     *
+     * @param target     the agent to wake
+     * @param delayNanos simulated nanoseconds from now to the wakeup
+     * @param reasonTag  the tag handed back on the wakeup
      */
     public void scheduleWakeup(final AgentId target, final long delayNanos, final String reasonTag) {
         final long when = scheduler.currentTime() + delayNanos;
@@ -184,6 +227,8 @@ public final class AgentKernel implements MailboxSink {
      * subscription phase). {@code onInit} and {@code onStart} fire
      * synchronously here for simplicity; in later sessions the connector
      * phase will be asynchronous.
+     *
+     * @param agent the agent to register
      */
     public void register(final Agent agent) {
         Objects.requireNonNull(agent, "agent");
@@ -255,17 +300,21 @@ public final class AgentKernel implements MailboxSink {
      * reports its state as it opens: those reports, and anything else
      * sent meanwhile, reach the agent after its {@code onStart}, in the
      * order they were sent. Does nothing for an agent already registered.
+     *
+     * @param id the agent that will be registered
      */
     public void expect(final AgentId id) {
         Objects.requireNonNull(id, "id");
         if (!agents.containsKey(id)) {
-            final Held unused = expected.putIfAbsent(id, new Held());
+            final Held _ = expected.putIfAbsent(id, new Held());
         }
     }
 
     /**
      * Events dropped because they were addressed to an agent the kernel
      * had neither registered nor been told to {@link #expect}.
+     *
+     * @return the count, over every agent
      */
     public long droppedForUnknownAgents() {
         return droppedForUnknown.sum();
@@ -275,6 +324,9 @@ public final class AgentKernel implements MailboxSink {
      * Request graceful shutdown of an agent. Enqueues a {@link StopEvent}
      * which the drain task will deliver to {@code onStop}. After the
      * stop event is processed the agent transitions to {@code STOPPED}.
+     *
+     * @param target the agent to stop
+     * @param reason why, handed to {@code onStop}; may be null
      */
     public void requestStop(final AgentId target, final @Nullable String reason) {
         final AgentSlot slot = agents.get(target);
@@ -288,7 +340,7 @@ public final class AgentKernel implements MailboxSink {
         }
         // A failure published since the check above is kept: the stop is then dropped, as the agent has had
         // its one, or is owed it.
-        final boolean unused = advance(slot, LifecycleState.STOPPING);
+        final boolean _ = advance(slot, LifecycleState.STOPPING);
         enqueue(target, new StopEvent(scheduler.currentTime(), reason));
     }
 
@@ -396,13 +448,21 @@ public final class AgentKernel implements MailboxSink {
      * The largest number of must-deliver events that have been waiting
      * for the agent at once, or zero if its backlog never passed the
      * lane's nominal capacity.
+     *
+     * @param target the agent
+     * @return the high-water mark; zero for an agent not registered
      */
     public long mustDeliverBacklogHighWater(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot == null ? 0L : slot.backlogHighWater.get();
     }
 
-    /** Number of errors the agent's handlers have thrown (test/observability use). */
+    /**
+     * Number of errors the agent's handlers have thrown (test/observability use).
+     *
+     * @param target the agent
+     * @return the count; zero for an agent not registered
+     */
     public long errorCount(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot == null ? 0L : slot.errorCount.get();
@@ -431,6 +491,9 @@ public final class AgentKernel implements MailboxSink {
      * Number of events kept from the agent because a stop had been
      * requested or it had stopped. They are dropped without a log line
      * each.
+     *
+     * @param target the agent
+     * @return the count; zero for an agent not registered
      */
     public long droppedAfterStop(final AgentId target) {
         final AgentSlot slot = agents.get(target);
@@ -447,19 +510,32 @@ public final class AgentKernel implements MailboxSink {
      * agent's working orders. Its state does not say so on its own: an
      * agent failed for its backlog is {@code FAILED} while it may still
      * be inside a handler, with its stop to come.
+     *
+     * @param target the agent
+     * @return true once the agent's handlers will not run again; false for an agent not registered
      */
     public boolean isDone(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot != null && slot.done;
     }
 
-    /** Number of events dropped because they were addressed to the agent after it failed. */
+    /**
+     * Number of events dropped because they were addressed to the agent after it failed.
+     *
+     * @param target the agent
+     * @return the count; zero for an agent not registered
+     */
     public long droppedAfterFailure(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot == null ? 0L : slot.droppedAfterFailure.get();
     }
 
-    /** Returns the current per-agent overflow counter value (test/observability use). */
+    /**
+     * Returns the current per-agent overflow counter value (test/observability use).
+     *
+     * @param target the agent
+     * @return the count; zero for an agent not registered
+     */
     public long overflowCount(final AgentId target) {
         final AgentSlot slot = agents.get(target);
         return slot == null ? 0L : slot.overflowCount.get();

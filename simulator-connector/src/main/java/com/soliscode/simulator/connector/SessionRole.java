@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 /**
@@ -8,7 +13,9 @@ package com.soliscode.simulator.connector;
  * MarketDataSnapshotFullRefresh} / {@code MarketDataIncrementalRefresh}.
  */
 public enum SessionRole {
+    /** The order-entry session: orders, cancels and replaces out, execution reports in. */
     ORDER_ENTRY,
+    /** The market-data session: subscriptions out, market data in. */
     MARKET_DATA;
 
     /** {@code SenderCompID} suffix for the order-entry session in split mode. */

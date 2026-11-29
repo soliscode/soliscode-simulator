@@ -669,7 +669,7 @@ Everywhere else. The simulator itself is plain Java wired by constructors:
 
 - `simulator-app` and `simulator-cli` declare Spring Boot starters in their POMs, but no
   class in either imports anything from Spring. There is no `@SpringBootApplication`
-  class, no `application.yml`, and no bean. `SimulatorCli.main` is an ordinary `main`
+  class, no `application.yml`, and no bean. `SimulatorMain.main` is an ordinary `main`
   that parses its own arguments and calls `ScenarioRunner`.
 - Object graphs are assembled by hand: `ScenarioRunner.run` builds the scheduler, thread
   pool, and kernel, `LocalScenario.assemble` builds the agents and the fundamental engine,

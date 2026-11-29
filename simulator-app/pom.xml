@@ -11,6 +11,12 @@
     <artifactId>simulator-app</artifactId>
     <packaging>jar</packaging>
     <description>Runs a scenario in one process: LocalScenario assembles the agents and the fundamental engine, ScenarioRunner runs them against a MarketLink, ArtioMarketLink is that link over FIX, and RunSummary reports the result. Plain Java: there is no Spring application, and the market is not embedded (only the integration tests do that).</description>
+
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.91</jacoco.minimum.coverage>
+    </properties>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-kernel</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agents-core</artifactId></dependency>
@@ -43,6 +49,9 @@
         <!-- Imported by the tests only, but the server needs it at run time: compile, as the starter
              brings it; test scope here would take it off the run-time class path. -->
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-web-server</artifactId></dependency>
+        <!-- T-0156: the org.apache.commons.logging API spring-core 7 logs through, to SLF4J
+             (commons-logging is excluded in the root POM; the parent bans it). -->
+        <dependency><groupId>org.slf4j</groupId><artifactId>jcl-over-slf4j</artifactId><scope>runtime</scope></dependency>
         <!-- The aggregator brings the JUnit engine the tests run on; the tests import from the API
              artifacts declared after it (T-0051). -->
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>

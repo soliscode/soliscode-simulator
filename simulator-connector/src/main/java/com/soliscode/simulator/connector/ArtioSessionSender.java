@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
@@ -18,19 +23,19 @@ import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.Side;
-import com.soliscode.simulator.connector.codec.PartyIDSource;
-import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
-import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.PartiesEncoder.PartyIDsGroupEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteCancelEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteRequestRejectEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteResponseEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteStatusRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.SecurityStatusRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.PartyIDSource;
+import com.soliscode.simulator.connector.artiogen.builder.MarketDataRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.OrderCancelReplaceRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.PartiesEncoder.PartyIDsGroupEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteCancelEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteRequestRejectEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteResponseEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteStatusRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.SecurityStatusRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
 import uk.co.real_logic.artio.session.Session;
@@ -112,14 +117,16 @@ public final class ArtioSessionSender implements SessionSender {
     private final QuoteRequestRejectEncoder quoteRequestRejectEncoder = new QuoteRequestRejectEncoder();
     private final QuoteStatusRequestEncoder quoteStatusRequestEncoder = new QuoteStatusRequestEncoder();
     // A FIX 5.0 SP2 market-data session's (F-003 R-32): their header writes FIXT.1.1, which Artio takes from it.
-    private final com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.builder.MarketDataRequestEncoder
             mdRequestEncoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder();
-    private final com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.builder.MarketDataRequestEncoder();
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.builder.SecurityStatusRequestEncoder
             statusRequestEncoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder();
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.builder.SecurityStatusRequestEncoder();
 
     /**
+     * A sender on one Artio session, holding the library's lock for each use of it.
+     *
      * @param sessionArg     the Artio session to send on
      * @param compIdArg      the session's {@code SenderCompID}
      * @param libraryLockArg the lock serialising all use of the
@@ -357,6 +364,8 @@ public final class ArtioSessionSender implements SessionSender {
      * The {@code BeginString} (8) the session it sends on now speaks, as
      * Artio has it from the session's dictionary: {@code FIXT.1.1} for a
      * FIX 5.0 SP2 session. For tests and diagnostics.
+     *
+     * @return the session's {@code BeginString}
      */
     public String beginString() {
         libraryLock.lock();
@@ -603,7 +612,7 @@ public final class ArtioSessionSender implements SessionSender {
 
     /** {@link #populateSecurityStatusRequest} in FIX 5.0 SP2: the same fields (F-003 R-32). */
     static void populateSecurityStatusRequest(
-            final com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder encoder,
+            final com.soliscode.simulator.connector.artiogen.fix50sp2.builder.SecurityStatusRequestEncoder encoder,
             final FixOutboundMessage.SecurityStatusRequest s) {
         encoder.reset();
         encoder.securityStatusReqID(s.securityStatusReqId())
@@ -617,7 +626,7 @@ public final class ArtioSessionSender implements SessionSender {
      * instruments in {@code InstrmtMDReqGrp} (F-003 R-32).
      */
     static void populateMarketDataRequest(
-            final com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder encoder,
+            final com.soliscode.simulator.connector.artiogen.fix50sp2.builder.MarketDataRequestEncoder encoder,
             final FixOutboundMessage.MarketDataRequest m) {
         encoder.reset();
         encoder.mDReqID(m.mdReqId())

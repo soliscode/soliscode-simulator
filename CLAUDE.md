@@ -55,12 +55,12 @@ Decided with the user on 2026-11-01. Claude recommends clearing the context (`/c
 All commands run from the repository root. Detail and pitfalls are in [`build-and-test.md`](docs/design/reference/build-and-test.md); the `gates` skill says which to run. **Never run two Maven builds at once**: they share `target/` and `~/.m2`.
 
 ```bash
-mvn -Djacoco.check.skip=true -DskipTests install                  # the install gate: compile, Checkstyle, ErrorProne/NullAway
+mvn -Djacoco.check.skip=true -DskipTests install                  # the install gate: enforcer, Checkstyle, licences, ErrorProne/NullAway, Javadoc (architecture and coverage need the tests)
 mvn -pl simulator-integration-test,simulator-admin-ui -am verify  # everything, integration and browser tests (10-16 min)
-mvn -pl <module> -am -Djacoco.check.skip=true install             # one module and its upstream, with tests
+mvn -pl <module> -am install                                      # one module and its upstream, with tests and coverage
 mvn -pl <module> -Djacoco.check.skip=true -Dtest='Class#method' test
 mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=Class -Dsurefire.failIfNoSpecifiedTests=false test
-mvn -pl <module> checkstyle:check@validate
+mvn -pl <module> validate                                         # enforcer, Checkstyle, licences for one module
 ```
 
 - The integration tests boot the market inside the test JVM from its release jars in `~/.m2` (`market.version` in the root POM, 0.1.35 today, released from `../market`; `../market/RELEASES.md` lists them). The root POM's `spring.boot.version` must match the market's.
@@ -69,10 +69,10 @@ mvn -pl <module> checkstyle:check@validate
 
 ### Running the simulator
 
-No launcher: run `com.soliscode.simulator.cli.SimulatorCli` through Maven after an install, with the Artio JVM flags in `MAVEN_OPTS` for `run` and `up` (F-008, Configuration):
+No launcher: run `com.soliscode.simulator.cli.SimulatorMain` through Maven after an install, with the Artio JVM flags in `MAVEN_OPTS` for `run` and `up` (F-008, Configuration):
 
 ```bash
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli -Dexec.args="<command> ..."
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain -Dexec.args="<command> ..."
 ```
 
 Commands: `validate <scenario> [<deployment>] [--expand]` and `validate <bundle> [--expand] [--market-config]` check files and connect to nothing; `up <bundle> [--step-ms n] [--runs dir]` starts the market if the deployment says `market.launch` (from its release jar in `~/.m2`, `launch.release`, or a path, `launch.jar`), runs, and stops everything, writing to `runs/<scenario>-<time>/`; `serve [--port n] [--bundles dir] [--runs dir]` is the orchestrator the admin interface talks to (127.0.0.1:8095; how to run the interface is in the F-010 design, "The admin interface", and what the framework could not do is filed in soliscode-webui, with the record before 2026-10-31 in `docs/design/features/010-scenario-bundles/webui-requests.md`); `run <scenario> <deployment>` or `run <scenario> --host h --oe-port p --md-port p` needs a market already up. Standard output holds only the summary; the log goes to standard error (`-Dsimulator.log.level=DEBUG`, `-Dsimulator.log.libraries=INFO` raise it). Example files are under `simulator-integration-test/src/test/resources/`. See F-008, F-009, F-010.
@@ -81,13 +81,13 @@ Commands: `validate <scenario> [<deployment>] [--expand]` and `validate <bundle>
 
 ## Static-analysis gates
 
-Checkstyle, ErrorProne and NullAway are **gates, not advisories**: a finding fails the task like a compile error, and "the tests pass" is no substitute. Before calling Java work done, run the install gate (or `mvn -pl <modules> -am validate compile`) and confirm zero new violations and warnings. ErrorProne findings print with an `errorprone.info` link and no `[WARNING]` prefix: count them with `grep -c 'errorprone.info' <log>`.
+The build inherits **soliscode-parent 0.1.19** (T-0156; `../soliscode-parent`, its `docs/guide/`), which brings and fixes every gate: the enforcer (dependency upper bounds, banned artifacts such as `commons-logging`), Checkstyle (the parent's rules, plus the simulator's own in `config/checkstyle/simulator-rules.xml`), the licence check, ErrorProne and NullAway (JSpecify mode, warnings fail), the ArchUnit architecture rules, Javadoc (doclint, every public and protected declaration), and JaCoCo coverage. Each is a **gate, not an advisory**: a finding fails the task like a compile error, and "the tests pass" is no substitute. No property or child setting turns one off (the parent refuses the attempt at `validate`). Before calling Java work done, run the install gate and confirm zero violations and warnings. ErrorProne findings print with an `errorprone.info` link and no `[WARNING]` prefix: count them with `grep -c 'errorprone.info' <log>`.
 
-Never use, without the user's approval in the current session (approval on another task doesn't carry over): `-Dcheckstyle.skip=true`, `-Derrorprone.severity=WARN`, `-Dmaven.test.skip=true` (`-DskipTests` is fine), a `<SuppressionSingleFilter>` for one file, or `@SuppressWarnings("NullAway"|"checkstyle:...")` on production code (on tests only where the rule truly doesn't apply). The root POM has no property to demote the checks; don't add one.
+Never use, without the user's approval in the current session (approval on another task doesn't carry over): `-Dcheckstyle.skip=true`, `-Derrorprone.severity=WARN`, `-Dmaven.test.skip=true` (`-DskipTests` is fine), a `<SuppressionSingleFilter>` for one file, or `@SuppressWarnings("NullAway"|"checkstyle:...")` on production code (on tests only where the rule truly doesn't apply). Nor deactivating one of the parent's profiles (`-P '!…'`). Neither POM has a property to demote the checks; don't add one.
 
 If a gate fires on code you didn't touch, pre-existing or not: stop and tell the user the gate, file and count, and offer (a) fix in line, (b) a filed clean-up task (the default recommendation), or (c) a narrow time-boxed suppression, which must come with a filed task to remove it.
 
-ErrorProne and NullAway apply module by module: a module opts in with an empty `.errorprone` file in its root (`ls -a simulator-*/.errorprone`; today `simulator-agent-api`, `simulator-kernel`, `simulator-connector`, `simulator-report`). Write code in the other modules as if they applied.
+Every module with main code has an empty `.errorprone` file in its root, which the parent requires to run ErrorProne and NullAway there (main sources only); a new module gets one, and `.mvn/jvm.config` must stay as the parent's guide gives it. Every Java file starts with the copyright header (`Copyright 2026 Evan Bergstrom`, `SPDX-License-Identifier: Apache-2.0`), and every public and protected declaration in main code has a doc comment with its `@param`, `@return` and `@throws`. Test JVM flags go in the root POM's `simulator.test.jvm.flags`, never a plugin's `<argLine>`.
 
 ## Java tooling
 
@@ -116,7 +116,7 @@ The isolation rules in full, and what enforces each, are in `constitution.md` se
 
 ## Conventions
 
-- **Checkstyle** (`config/checkstyle/checkstyle.xml`, main and test sources): `final` parameters, lines of at most 120 characters, no star imports, import order (`java`, `javax`, `jakarta`, `net`, `org`, `com`, then static), declaration order, no hidden fields (constructor parameters end in `Arg`), no `Thread.sleep` in tests, no `System.out`/`System.err` outside `simulator-cli` and `simulator-integration-test`. No formatter config: match the surrounding code. More in `java-conventions.md`.
+- **Checkstyle** (soliscode-parent's rules and `config/checkstyle/simulator-rules.xml`, main and test sources): the copyright header, `final` parameters, lines of at most 120 characters, no star imports, import order (`java`, `javax`, `jakarta`, `net`, `org`, `com`, then static), declaration order, no hidden fields (constructor parameters end in `Arg`), cyclomatic complexity at most 15 and NPath at most 500 per method (tests too), test methods in plain camelCase, no `Thread.sleep` in tests, no `System.out`/`System.err` anywhere (`SimulatorMain` opens the CLI's streams on the file descriptors), `main` only in a class named `*Main` or `*Application`. No formatter config: match the surrounding code. More in `java-conventions.md`.
 - **Nullness:** JSpecify `@Nullable` in `@NullMarked` packages.
 - **Mermaid:** no semicolons in diagrams (node text, edge labels, `Note over`); Mermaid reads `;` as a statement end.
 - **Commits:** stage explicitly (no `git add -A`, `git commit -a` or bare `git stash`); end the message with the `Co-Authored-By:` trailer.

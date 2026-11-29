@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.util.ArrayList;
@@ -88,6 +93,8 @@ public final class MarketTape implements MailboxSink {
     private final Map<AgentId, LongAdder> bookUpdates = new ConcurrentHashMap<>();
 
     /**
+     * A tape in front of {@code delegateArg}, with nothing recorded yet.
+     *
      * @param delegateArg            where every event goes next
      * @param symbolsArg             the instruments, in report order
      * @param tickSizesArg           each instrument's tick, in currency
@@ -140,6 +147,8 @@ public final class MarketTape implements MailboxSink {
      * scenario with an RFQ population asks for it before any agent's
      * connector opens, and wraps each agent's connector with {@link
      * RfqTape#record}. Its figures then come with every {@link #report}.
+     *
+     * @return the RFQ tape, the same one every time
      */
     public synchronized RfqTape rfq() {
         RfqTape quotes = rfq;
@@ -154,6 +163,13 @@ public final class MarketTape implements MailboxSink {
      * Say who an agent is and what its sessions speak, for the report's
      * {@code report-agents.csv} (T-0136, F-009 R-11), before its
      * connector opens.
+     *
+     * @param agent      the agent
+     * @param population its population
+     * @param member     its index in the population
+     * @param kind       its kind, as the scenario names it
+     * @param orderEntry its order-entry session's protocol
+     * @param marketData its market-data session's protocol
      */
     public synchronized void describe(final AgentId agent, final String population, final int member,
                                       final String kind, final String orderEntry, final String marketData) {
@@ -186,21 +202,42 @@ public final class MarketTape implements MailboxSink {
         }
         final int i = at;
         final boolean twoSided = !event.bids().isEmpty() && !event.asks().isEmpty();
-        final long newBid = event.bids().isEmpty() ? 0L : event.bids().get(0).priceTicks();
-        final long newBidSize = event.bids().isEmpty() ? 0L : event.bids().get(0).quantity();
-        final long newAsk = event.asks().isEmpty() ? 0L : event.asks().get(0).priceTicks();
-        final long newAskSize = event.asks().isEmpty() ? 0L : event.asks().get(0).quantity();
+        final long newBid = topPrice(event.bids());
+        final long newBidSize = topSize(event.bids());
+        final long newAsk = topPrice(event.asks());
+        final long newAskSize = topSize(event.asks());
         synchronized (this) {
             observed[i] = true;
             if (newBid == bid[i] && newAsk == ask[i] && newBidSize == bidSize[i] && newAskSize == askSize[i]) {
                 return;
             }
             advance(i, event.deliveredAt());
-            bid[i] = twoSided ? newBid : 0L;
-            ask[i] = twoSided ? newAsk : 0L;
-            bidSize[i] = twoSided ? newBidSize : 0L;
-            askSize[i] = twoSided ? newAskSize : 0L;
+            if (twoSided) {
+                setTop(i, newBid, newBidSize, newAsk, newAskSize);
+            } else {
+                // A one-sided book is kept as no book.
+                setTop(i, 0L, 0L, 0L, 0L);
+            }
         }
+    }
+
+    /** The best level's price on one side of a book, or 0 for an empty side. */
+    private static long topPrice(final List<MarketDataEvent.DepthLevel> levels) {
+        return levels.isEmpty() ? 0L : levels.get(0).priceTicks();
+    }
+
+    /** The best level's size on one side of a book, or 0 for an empty side. */
+    private static long topSize(final List<MarketDataEvent.DepthLevel> levels) {
+        return levels.isEmpty() ? 0L : levels.get(0).quantity();
+    }
+
+    /** Instrument {@code i}'s best bid and offer from now on; guarded by the tape's lock. */
+    private void setTop(final int i, final long newBid, final long newBidSize, final long newAsk,
+                        final long newAskSize) {
+        bid[i] = newBid;
+        ask[i] = newAsk;
+        bidSize[i] = newBidSize;
+        askSize[i] = newAskSize;
     }
 
     private void trade(final ExecutionReportEvent report) {
@@ -259,6 +296,7 @@ public final class MarketTape implements MailboxSink {
      * @param nowNanos     the simulated time to report as of
      * @param endsInterval whether this report ends an interval, so that
      *                     the next one's interval figures start from here
+     * @return the figures
      */
     public synchronized Report report(final long nowNanos, final boolean endsInterval) {
         for (int i = 0; i < symbols.length; i++) {

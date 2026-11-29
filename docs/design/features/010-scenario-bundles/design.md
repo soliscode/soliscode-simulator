@@ -190,7 +190,7 @@ The ids avoid `soliscode.simulator` and `soliscode.market-simulator`, which the 
 
 ```bash
 # 1. The orchestrator service (with the Artio flags of F-008 in MAVEN_OPTS)
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain \
     -Dexec.args="serve --port 8095 --bundles $PWD/scenarios"
 
 # 2. The webui monolith, with the plugin jar and the definition

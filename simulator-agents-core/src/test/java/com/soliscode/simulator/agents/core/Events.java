@@ -1,7 +1,14 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
 import java.util.List;
+
+import org.jspecify.annotations.Nullable;
 
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.ExecType;
@@ -39,7 +46,7 @@ final class Events {
         return report(newId, oldId, side, ExecType.REPLACED, leaves, 0, 0, 0);
     }
 
-    static ExecutionReportEvent report(final ClOrdId id, final ClOrdId origId, final Side side,
+    static ExecutionReportEvent report(final ClOrdId id, final @Nullable ClOrdId origId, final Side side,
                                        final ExecType type, final long leaves, final long cumQty,
                                        final long lastQty, final long lastPrice) {
         return new ExecutionReportEvent(1L, id, origId, AAPL, side, type, leaves, cumQty, lastQty, lastPrice, null);

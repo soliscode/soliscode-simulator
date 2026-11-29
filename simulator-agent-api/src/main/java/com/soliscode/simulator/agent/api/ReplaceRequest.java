@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -17,6 +22,13 @@ import java.util.Objects;
  * changed by a replace.
  *
  * <p>{@code limitPriceTicks} is ignored for {@link OrderType#MARKET}.
+ *
+ * @param origClOrdId     the order to amend
+ * @param instrument      the order's instrument, unchanged
+ * @param side            the order's side, unchanged
+ * @param type            the order type
+ * @param quantity        the new total order quantity; positive
+ * @param limitPriceTicks the new limit price in whole ticks; ignored for a market order
  */
 public record ReplaceRequest(
         ClOrdId origClOrdId,
@@ -27,6 +39,17 @@ public record ReplaceRequest(
         long limitPriceTicks
 ) {
 
+    /**
+     * Checks the request is complete and its quantity positive.
+     *
+     * @param origClOrdId     the order to amend
+     * @param instrument      the order's instrument, unchanged
+     * @param side            the order's side, unchanged
+     * @param type            the order type
+     * @param quantity        the new total order quantity; positive
+     * @param limitPriceTicks the new limit price in whole ticks; ignored for a market order
+     * @throws IllegalArgumentException if the quantity is not positive
+     */
     public ReplaceRequest {
         Objects.requireNonNull(origClOrdId, "origClOrdId");
         Objects.requireNonNull(instrument, "instrument");

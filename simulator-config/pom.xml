@@ -11,6 +11,12 @@
     <artifactId>simulator-config</artifactId>
     <packaging>jar</packaging>
     <description>Scenario and Deployment, their loaders (Jackson YAML, JSON Schema validation), and the schemas. Per ADR-009, of which F-007 and F-009 say what is implemented.</description>
+
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.95</jacoco.minimum.coverage>
+    </properties>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>

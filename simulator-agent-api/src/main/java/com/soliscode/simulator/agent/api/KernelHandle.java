@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 /**
@@ -10,7 +15,11 @@ package com.soliscode.simulator.agent.api;
  * {@code MarketConnector} (a separate API not visible to this v1 stub).
  */
 public interface KernelHandle {
-    /** Current simulated nanosecond timestamp. */
+    /**
+     * Current simulated nanosecond timestamp.
+     *
+     * @return the simulated time now
+     */
     long currentTime();
 
     /**
@@ -22,6 +31,9 @@ public interface KernelHandle {
      * own, and the method takes no agent to wake, so agent code has no
      * way to schedule a wakeup for another agent: agents affect each
      * other only through the market (T-0049).
+     *
+     * @param delayNanos simulated nanoseconds from now to the wakeup
+     * @param reasonTag  a short tag handed back on the wakeup
      */
     void scheduleWakeup(long delayNanos, String reasonTag);
 }

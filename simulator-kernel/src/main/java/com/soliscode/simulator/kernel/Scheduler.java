@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.kernel;
 
 /**
@@ -16,7 +21,11 @@ package com.soliscode.simulator.kernel;
  */
 public interface Scheduler {
 
-    /** Returns the current simulated time in nanoseconds. */
+    /**
+     * Returns the current simulated time in nanoseconds.
+     *
+     * @return the simulated time now
+     */
     long currentTime();
 
     /**
@@ -34,6 +43,8 @@ public interface Scheduler {
      * Advance simulated time to {@code deadline}, firing every scheduled
      * task whose {@code when ≤ deadline} in non-decreasing time order
      * with FIFO tie-break. After return, {@code currentTime() == deadline}.
+     *
+     * @param deadline absolute simulated time to advance to, in nanoseconds
      */
     void runUntil(long deadline);
 

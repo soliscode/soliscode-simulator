@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -51,6 +56,8 @@ final class BundlesNotNamedInCodeTest {
 
     private static final Set<String> SCANNED = Set.of("java", "json", "yaml", "yml", "xml", "properties", "csv",
             "txt", "md");
+    /** What separates the words of a bundle's name; splitting on it drops trailing empty strings. */
+    private static final Pattern WORD_SEPARATORS = Pattern.compile("[-_ ]+");
     /** Copies of a standard, not the project's own text: scanned for bundle names, not for symbols. */
     private static final Set<String> STANDARDS = Set.of("simulator-connector/src/main/resources/fix/FIX44.xml",
             // The standard FIX 5.0 SP2 dictionary, cut to the market-data messages (T-0136).
@@ -180,7 +187,7 @@ final class BundlesNotNamedInCodeTest {
 
     /** The bundle's name, in any case, with its words joined by a hyphen, an underscore, a space, or nothing. */
     private static Pattern namePattern(final String name) {
-        final String[] words = name.toLowerCase(Locale.ROOT).split("[-_ ]+");
+        final String[] words = WORD_SEPARATORS.split(name.toLowerCase(Locale.ROOT));
         return Pattern.compile("(?i)\\b" + String.join("[-_ ]?", words) + "\\b");
     }
 

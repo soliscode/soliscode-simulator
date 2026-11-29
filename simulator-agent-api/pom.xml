@@ -15,6 +15,12 @@
 
     <description>The agent programming interface: the Agent base class and its thirteen handlers, lifecycle states, the events, MarketConnector, KernelHandle, and MailboxSink. Plain Java, no Spring. Per ADR-004 and ADR-006. The AgentFactory ServiceLoader interface of ADR-004 is not built.</description>
 
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.55</jacoco.minimum.coverage>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.soliscode</groupId>

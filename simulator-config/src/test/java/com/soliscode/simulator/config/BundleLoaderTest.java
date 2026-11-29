@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -26,6 +31,17 @@ final class BundleLoaderTest {
             deployment:
               topology: A
               market: { connect_to: { host: 127.0.0.1, port_a: 9876, port_b: 9877 } }
+            """;
+    private static final String LISTED = """
+            schema_version: 1
+            scenario: { id: listed }
+            instruments: [ { id: AAA, starting_price: 10 } ]
+            populations:
+              noise:
+                kind: NoiseAgent
+                count: 1
+                instruments: ALL
+                parameters: { wakeup_rate_hz: 1, order_size: 1 }
             """;
 
     @TempDir
@@ -108,6 +124,52 @@ final class BundleLoaderTest {
 
         assertThat(problems()).containsExactly("instruments.csv: the scenario does not take its instruments from "
                 + "it; give instruments: { table: instruments.csv }, or remove it");
+    }
+
+    @Test
+    void aStrayFileBesideAScenarioThatListsItsInstrumentsShouldBeRefusedNamingTheTableItMayHave()
+            throws IOException {
+        Files.writeString(directory.resolve(Bundle.SCENARIO), LISTED);
+        Files.writeString(directory.resolve(Bundle.DEPLOYMENT), PLAIN_DEPLOYMENT);
+        Files.writeString(directory.resolve("notes.txt"), "");
+
+        assertThat(problems()).containsExactly("notes.txt: not a bundle file; a bundle holds deployment.yaml, "
+                + "market.yaml, scenario.yaml, and the instrument table its scenario names");
+    }
+
+    @Test
+    void aTableOutsideTheBundleShouldNotBeOneOfItsFiles() throws IOException {
+        final Path bundle = Files.createDirectory(directory.resolve("bundle"));
+        Files.writeString(directory.resolve("figures.csv"), "symbol,price\nAAA,10.00\n");
+        Files.writeString(bundle.resolve(Bundle.SCENARIO), LISTED.replace(
+                "instruments: [ { id: AAA, starting_price: 10 } ]",
+                "instruments: { table: ../figures.csv, tick_size: 0.01 }"));
+        Files.writeString(bundle.resolve(Bundle.DEPLOYMENT), PLAIN_DEPLOYMENT);
+        Files.writeString(bundle.resolve("notes.txt"), "");
+
+        final BundleException refused = catchThrowableOfType(BundleException.class,
+                () -> TestProtocols.loadBundle(bundle));
+
+        assertThat(refused.problems()).extracting(BundleException.Problem::toString).containsExactly(
+                "notes.txt: not a bundle file; a bundle holds deployment.yaml, market.yaml, scenario.yaml");
+    }
+
+    @Test
+    void aTableBesideAMissingScenarioShouldNotBeCalledAStray() throws IOException {
+        Files.writeString(directory.resolve(Bundle.DEPLOYMENT), PLAIN_DEPLOYMENT);
+        copy("instruments.csv");
+
+        assertThat(problems()).containsExactly(
+                "scenario.yaml: missing; every bundle has one, holding the scenario: what runs");
+    }
+
+    @Test
+    void aTableBesideAScenarioThatCannotBeReadShouldNotBeCalledAStray() throws IOException {
+        Files.writeString(directory.resolve(Bundle.SCENARIO), "schema_version: 1\nscenario: { id: broken }\n");
+        Files.writeString(directory.resolve(Bundle.DEPLOYMENT), PLAIN_DEPLOYMENT);
+        copy("instruments.csv");
+
+        assertThat(problems()).isNotEmpty().allSatisfy(p -> assertThat(p).startsWith("scenario.yaml: "));
     }
 
     @Test

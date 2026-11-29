@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.nio.file.Path;
@@ -86,8 +91,6 @@ public final class ScenarioLoader {
     private static final List<String> COUNTER_REQUESTER_KEYS = List.of("counter_reference_size",
             "counter_reference_bid_offer_bps", "counter_size_power", "counter_bid_offer_power", "counter_fraction",
             "counter_margin_ticks", "counter_margin_bps");
-    private static final double DEFAULT_SPREAD_MULTIPLIER_MIN = 0.5;
-    private static final double DEFAULT_SPREAD_MULTIPLIER_MAX = 2.0;
     private static final double NANOS_PER_SECOND = 1e9;
     private static final double SECONDS_PER_HOUR = 3_600.0;
     private static final double PERCENT = 100.0;
@@ -105,6 +108,8 @@ public final class ScenarioLoader {
      * Load a scenario from a file. An instrument table it names is read
      * from beside it.
      *
+     * @param file the {@code scenario.yaml}
+     * @return the scenario, expanded
      * @throws ScenarioException if the file cannot be read or is not a
      *                           valid scenario
      */
@@ -124,6 +129,8 @@ public final class ScenarioLoader {
      *
      * @param source what to call the text in error messages, e.g. a
      *               file or resource name
+     * @param yaml   the text
+     * @return the scenario, expanded
      * @throws ScenarioException if the text is not a valid scenario
      */
     public static Scenario parse(final String source, final String yaml) {
@@ -142,6 +149,9 @@ public final class ScenarioLoader {
      * ({@code instruments: { table: ... }}), resolved against the file's
      * directory; {@code null} if it lists its instruments itself or cannot
      * be read.
+     *
+     * @param file the {@code scenario.yaml}
+     * @return the table's path, or {@code null}
      */
     public static @Nullable Path tableOf(final Path file) {
         return read(file).tableFile();
@@ -225,6 +235,7 @@ public final class ScenarioLoader {
         private @Nullable InstrumentTable table;
         private @Nullable Path tableFile;
         private Forms forms;
+        private final DealerSettings dealerSettings;
         /** The trading day the scenario's fundamental blocks agree on, given or implied by a daily figure. */
         private @Nullable Long dayNanos;
         /** Where {@link #dayNanos} was first set, for a refusal of a block that disagrees. */
@@ -237,6 +248,7 @@ public final class ScenarioLoader {
             this.problems = problemsArg;
             this.directory = directoryArg;
             this.forms = new Forms(null, problemsArg);
+            this.dealerSettings = new DealerSettings(problemsArg);
         }
 
         Scenario resolve() {
@@ -276,67 +288,93 @@ public final class ScenarioLoader {
          */
         private void checkPanels(final List<PopulationSpec> populations) {
             int dealers = 0;
-            boolean twoWayDealers = false;
-            boolean counterDealers = false;
             for (final PopulationSpec population : populations) {
                 if (population.kind() == AgentKind.RFQ_DEALER) {
                     dealers += population.count();
                 }
-                if (population.parameters() instanceof KindParameters.RfqDealer d && d.answersCounters()) {
-                    counterDealers = true;
-                }
-                if (population.parameters() instanceof KindParameters.RfqDealer d && d.quotesTwoWay()) {
-                    twoWayDealers = true;
+            }
+            checkDealersAnswer(populations, dealers);
+            for (final PopulationSpec population : populations) {
+                if (population.parameters() instanceof KindParameters.RfqRequester r && r.choosesDealers()
+                        && !checkPanel(population, r, populations, dealers)) {
+                    return;
                 }
             }
-            // A two-way request none of the simulated dealers quotes is declined by all (T-0124, F-007 R-15); with
-            // no dealer population, the dealers are the market's.
+        }
+
+        /**
+         * A two-way request or a counter none of the simulated dealers
+         * answers is declined by all (T-0124, F-007 R-15; T-0121, R-16);
+         * with no dealer population, the dealers are the market's.
+         */
+        private void checkDealersAnswer(final List<PopulationSpec> populations, final int dealers) {
+            boolean twoWayDealers = false;
+            boolean counterDealers = false;
             for (final PopulationSpec population : populations) {
-                if (population.parameters() instanceof KindParameters.RfqRequester r && r.counters().counters()
-                        && dealers > 0 && !counterDealers) {
+                if (population.parameters() instanceof KindParameters.RfqDealer d) {
+                    counterDealers |= d.answersCounters();
+                    twoWayDealers |= d.quotesTwoWay();
+                }
+            }
+            for (final PopulationSpec population : populations) {
+                if (!(population.parameters() instanceof KindParameters.RfqRequester r) || dealers <= 0) {
+                    continue;
+                }
+                if (r.counters().counters() && !counterDealers) {
                     problem("populations." + population.name() + ".parameters.counter_share", "counters, but no"
                             + " RfqDealerAgent population gives counter_min_edge_ticks or counter_min_edge_bps, so "
                             + "every dealer declines its counters");
                 }
-                if (population.parameters() instanceof KindParameters.RfqRequester r && r.twoWay().asks()
-                        && dealers > 0 && !twoWayDealers) {
+                if (r.twoWay().asks() && !twoWayDealers) {
                     problem("populations." + population.name() + ".parameters.two_way_share", "asks two-way, but"
                             + " no RfqDealerAgent population gives two_way_premium, so every dealer declines it");
                 }
             }
-            for (final PopulationSpec population : populations) {
-                if (!(population.parameters() instanceof KindParameters.RfqRequester r) || !r.choosesDealers()) {
+        }
+
+        /**
+         * One requester's panel: no larger than the dealers, every one of
+         * whom trades what it asks about. False when a dealer does not,
+         * which ends the checking of panels.
+         */
+        private boolean checkPanel(final PopulationSpec population, final KindParameters.RfqRequester r,
+                                   final List<PopulationSpec> populations, final int dealers) {
+            final String at = "populations." + population.name() + ".parameters.panel_size";
+            if (r.panelSize() > dealers) {
+                problem(at, "is " + r.panelSize() + ", but the scenario has " + dealers
+                        + " RfqDealerAgent agent(s) to draw a panel from");
+            }
+            // A panel is drawn from every dealer, so every dealer must trade what the requester asks about.
+            final List<String> asked = askedAbout(population);
+            for (final PopulationSpec dealer : populations) {
+                if (dealer.kind() != AgentKind.RFQ_DEALER) {
                     continue;
                 }
-                final String at = "populations." + population.name() + ".parameters.panel_size";
-                if (r.panelSize() > dealers) {
-                    problem(at, "is " + r.panelSize() + ", but the scenario has " + dealers
-                            + " RfqDealerAgent agent(s) to draw a panel from");
-                }
-                // A panel is drawn from every dealer, so every dealer must trade what the requester asks about.
-                for (final PopulationSpec dealer : populations) {
-                    if (dealer.kind() != AgentKind.RFQ_DEALER) {
-                        continue;
-                    }
-                    for (int index = 0; index < dealer.count(); index++) {
-                        final List<String> missing = new ArrayList<>(population.instrumentsOf(0));
-                        for (int k = 1; k < population.count(); k++) {
-                            for (final String s : population.instrumentsOf(k)) {
-                                if (!missing.contains(s)) {
-                                    missing.add(s);
-                                }
-                            }
-                        }
-                        missing.removeAll(dealer.instrumentsOf(index));
-                        if (!missing.isEmpty()) {
-                            problem(at, "the panel is drawn from every RfqDealerAgent, and " + dealer.name() + "["
-                                    + index + "] does not trade " + missing.size() + " of the instruments "
-                                    + population.name() + " asks about, such as " + missing.get(0));
-                            return;
-                        }
+                for (int index = 0; index < dealer.count(); index++) {
+                    final List<String> missing = new ArrayList<>(asked);
+                    missing.removeAll(dealer.instrumentsOf(index));
+                    if (!missing.isEmpty()) {
+                        problem(at, "the panel is drawn from every RfqDealerAgent, and " + dealer.name() + "["
+                                + index + "] does not trade " + missing.size() + " of the instruments "
+                                + population.name() + " asks about, such as " + missing.get(0));
+                        return false;
                     }
                 }
             }
+            return true;
+        }
+
+        /** Every instrument any agent of a population trades, each once, in the order first met. */
+        private static List<String> askedAbout(final PopulationSpec population) {
+            final List<String> asked = new ArrayList<>(population.instrumentsOf(0));
+            for (int k = 1; k < population.count(); k++) {
+                for (final String s : population.instrumentsOf(k)) {
+                    if (!asked.contains(s)) {
+                        asked.add(s);
+                    }
+                }
+            }
+            return asked;
         }
 
         /**
@@ -495,9 +533,9 @@ public final class ScenarioLoader {
                 start.put(instrument.id(), instrument.startingPriceTicks());
             }
             final Map<String, Double> mean = forms.priceTicks(process, at, "r_bar", null, of,
-                    s -> (double) start.get(s), true);
+                    s -> (double) present(start, s), true);
             final Map<String, Double> initial = forms.priceTicks(process, at, "initial_value", null, of,
-                    s -> (double) start.get(s), true);
+                    s -> (double) present(start, s), true);
             final Map<String, Double> kappa = forms.number(process, at, "kappa", of);
             final Map<String, Double> sigma = volatility(process, at, of);
             final Map<String, JumpSpec> jumps = process.path("jumps").isObject()
@@ -513,36 +551,48 @@ public final class ScenarioLoader {
             final Map<String, FundamentalSpec> result = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : of) {
                 final String id = instrument.id();
-                final double meanTicks = mean.get(id);
-                final double initialTicks = initial.get(id);
+                final double meanTicks = present(mean, id);
+                final double initialTicks = present(initial, id);
                 if (floor && (meanTicks < 0.0 || initialTicks < 0.0)) {
                     problem(at, "a process with reflection NON_NEGATIVE cannot have a negative "
                             + "r_bar or initial_value; set reflection: NONE for a value that may go negative");
                 }
-                final Double reversion = kappa == null ? null : kappa.get(id);
-                if (reversion != null && reversion < 0.0) {
-                    problem(at + ".kappa", "the value " + reversion + " for " + id + " is negative");
-                }
+                final double reversion = reversion(kappa, at, id);
                 final Map<String, Double> factors = loadings.getOrDefault(id, Map.of());
                 final JumpSpec jump = jumps.get(id);
-                double shared = 0.0;
-                for (final double loading : factors.values()) {
-                    shared += loading * loading;
-                }
-                final double jumpVariance = jump == null ? 0.0
-                        : jump.ratePerHour() / SECONDS_PER_HOUR * jump.sizeTicks() * jump.sizeTicks();
-                final double variance = sigma.get(id) * sigma.get(id);
-                if (shared + jumpVariance > variance * (1.0 + 1e-9)) {
-                    problem(at + ".factors", "the factors" + (jump == null ? "" : " and jumps") + " of " + id
-                            + " carry more variance than its volatility (" + (shared + jumpVariance) + " against "
-                            + variance + " a second, in ticks squared); they are part of the volatility, so lower "
-                            + "their loadings or raise the volatility");
-                }
-                result.put(id, new FundamentalSpec(meanTicks,
-                        reversion == null ? 0.0 : Math.max(0.0, reversion),
-                        sigma.get(id), initialTicks, floor, jump, varying.get(id), factors));
+                final double volatility = present(sigma, id);
+                checkVariance(at, id, factors, jump, volatility);
+                result.put(id, new FundamentalSpec(meanTicks, reversion, volatility, initialTicks, floor, jump,
+                        varying.get(id), factors));
             }
             return result;
+        }
+
+        /** An instrument's {@code kappa}, 0 when not given; a negative one is a problem, and taken as 0. */
+        private double reversion(final @Nullable Map<String, Double> kappa, final String at, final String id) {
+            final Double reversion = kappa == null ? null : kappa.get(id);
+            if (reversion != null && reversion < 0.0) {
+                problem(at + ".kappa", "the value " + reversion + " for " + id + " is negative");
+            }
+            return reversion == null ? 0.0 : Math.max(0.0, reversion);
+        }
+
+        /** The factors and jumps of an instrument are part of its volatility, so may not carry more variance. */
+        private void checkVariance(final String at, final String id, final Map<String, Double> factors,
+                                   final @Nullable JumpSpec jump, final double volatility) {
+            double shared = 0.0;
+            for (final double loading : factors.values()) {
+                shared += loading * loading;
+            }
+            final double jumpVariance = jump == null ? 0.0
+                    : jump.ratePerHour() / SECONDS_PER_HOUR * jump.sizeTicks() * jump.sizeTicks();
+            final double variance = volatility * volatility;
+            if (shared + jumpVariance > variance * (1.0 + 1e-9)) {
+                problem(at + ".factors", "the factors" + (jump == null ? "" : " and jumps") + " of " + id
+                        + " carry more variance than its volatility (" + (shared + jumpVariance) + " against "
+                        + variance + " a second, in ticks squared); they are part of the volatility, so lower "
+                        + "their loadings or raise the volatility");
+            }
         }
 
         /** The session a daily volatility is spread over, in seconds: {@code session_length}, or 6h30m. */
@@ -618,7 +668,7 @@ public final class ScenarioLoader {
                         : dailyLoadings(factor.getValue(), where, of, sessionSeconds);
                 loading.forEach((id, value) -> {
                     if (value != 0.0) {
-                        result.get(id).put(name, value);
+                        present(result, id).put(name, value);
                     }
                 });
             }
@@ -712,8 +762,10 @@ public final class ScenarioLoader {
                     problem(at + ".rate_per_hour", "the value " + perHour + " for " + id + " is negative");
                     continue;
                 }
-                final double jumpVariance = perHour / SECONDS_PER_HOUR * size.get(id) * size.get(id);
-                final double variance = sigma.get(id) * sigma.get(id);
+                final double jumpSize = present(size, id);
+                final double volatility = present(sigma, id);
+                final double jumpVariance = perHour / SECONDS_PER_HOUR * jumpSize * jumpSize;
+                final double variance = volatility * volatility;
                 if (jumpVariance > variance * (1.0 + 1e-9)) {
                     problem(at, "the jumps of " + id + " carry more variance than its volatility ("
                             + jumpVariance + " against " + variance + " a second, in ticks squared); their "
@@ -721,7 +773,7 @@ public final class ScenarioLoader {
                             + "variance_share");
                     continue;
                 }
-                result.put(id, new JumpSpec(perHour, size.get(id), distribution));
+                result.put(id, new JumpSpec(perHour, jumpSize, distribution));
             }
             return result;
         }
@@ -746,7 +798,8 @@ public final class ScenarioLoader {
                     problem(at + ".variance_share", "jumps that never arrive carry no variance; give "
                             + id + " a rate_per_hour above zero");
                 } else if (perHour > 0.0) {
-                    size.put(id, Math.sqrt(fraction * sigma.get(id) * sigma.get(id) * SECONDS_PER_HOUR / perHour));
+                    final double volatility = present(sigma, id);
+                    size.put(id, Math.sqrt(fraction * volatility * volatility * SECONDS_PER_HOUR / perHour));
                 }
             }
             return size;
@@ -799,41 +852,52 @@ public final class ScenarioLoader {
                 if (kind == null) {
                     continue;
                 }
-                final boolean rfq = kind == AgentKind.RFQ_REQUESTER || kind == AgentKind.RFQ_DEALER;
-                if (kind != AgentKind.VALUE && !rfq && !node.path("private_signal").isMissingNode()) {
-                    problem(at + ".private_signal", "only a ValueAgent, RfqRequesterAgent or RfqDealerAgent "
-                            + "population takes private_signal");
-                }
-                if (rfq && !node.path("phases").isMissingNode()) {
-                    // The connector asks for an instrument's status with its market data, which these do not read.
-                    problem(at + ".phases", kind.scenarioName() + " acts on no trading phase: it reads no market "
-                            + "data, and the market refuses a request outside continuous trading (F-005 R-16)");
-                }
-                if (rfq && !node.path("market_data").isMissingNode()) {
-                    problem(at + ".market_data", kind.scenarioName() + " reads no market data");
-                }
+                checkKindBlocks(node, kind, at);
                 final int count = Math.max(1, node.path("count").asInt(1));
                 final int perAgent = perAgent(node, kind, count, traded.size(), at);
                 final List<InstrumentSpec> specs = new ArrayList<>();
                 for (final String id : traded) {
-                    specs.add(instruments.get(id));
+                    specs.add(present(instruments, id));
                 }
-                final JsonNode parameters = node.path("parameters");
-                final String in = at + ".parameters";
-                final KindParameters resolved = switch (kind) {
-                    case MARKET_MAKER -> marketMaker(parameters, specs, in);
-                    case MOMENTUM -> momentum(parameters, specs, in);
-                    case NOISE -> noise(parameters, specs, in);
-                    case VALUE -> value(parameters, node.path("private_signal"), specs, at);
-                    case RFQ_REQUESTER -> rfqRequester(parameters, node.path("private_signal"), specs, at);
-                    case RFQ_DEALER -> rfqDealer(parameters, node.path("private_signal"), specs, at);
-                };
+                final KindParameters resolved = parameters(node, kind, specs, at);
                 final int depth = node.path("market_data").path("depth").asInt(DEFAULT_MARKET_DATA_DEPTH);
                 populations.add(new PopulationSpec(field.getKey(), kind, count, traded, perAgent, resolved,
                         Math.max(1, depth), phases(node.path("phases"), kind, at + ".phases"),
                         sessionDrops(node.path("session_drops_per_hour"), at + ".session_drops_per_hour")));
             }
             return populations;
+        }
+
+        /** The blocks beside {@code parameters} a kind does not read: {@code private_signal}, and for RFQ the rest. */
+        private void checkKindBlocks(final JsonNode node, final AgentKind kind, final String at) {
+            final boolean rfq = kind == AgentKind.RFQ_REQUESTER || kind == AgentKind.RFQ_DEALER;
+            if (kind != AgentKind.VALUE && !rfq && !node.path("private_signal").isMissingNode()) {
+                problem(at + ".private_signal", "only a ValueAgent, RfqRequesterAgent or RfqDealerAgent "
+                        + "population takes private_signal");
+            }
+            if (rfq && !node.path("phases").isMissingNode()) {
+                // The connector asks for an instrument's status with its market data, which these do not read.
+                problem(at + ".phases", kind.scenarioName() + " acts on no trading phase: it reads no market "
+                        + "data, and the market refuses a request outside continuous trading (F-005 R-16)");
+            }
+            if (rfq && !node.path("market_data").isMissingNode()) {
+                problem(at + ".market_data", kind.scenarioName() + " reads no market data");
+            }
+        }
+
+        /** The population's {@code parameters}, and its {@code private_signal}, read as its kind takes them. */
+        private KindParameters parameters(final JsonNode node, final AgentKind kind, final List<InstrumentSpec> specs,
+                                          final String at) {
+            final JsonNode parameters = node.path("parameters");
+            final String in = at + ".parameters";
+            return switch (kind) {
+                case MARKET_MAKER -> marketMaker(parameters, specs, in);
+                case MOMENTUM -> momentum(parameters, specs, in);
+                case NOISE -> noise(parameters, specs, in);
+                case VALUE -> value(parameters, node.path("private_signal"), specs, at);
+                case RFQ_REQUESTER -> rfqRequester(parameters, node.path("private_signal"), specs, at);
+                case RFQ_DEALER -> rfqDealer(parameters, node.path("private_signal"), specs, at);
+            };
         }
 
         /**
@@ -868,6 +932,22 @@ public final class ScenarioLoader {
             if (!node.isObject()) {
                 return PhaseSpec.UNAWARE;
             }
+            refuseUnactedPhaseKeys(node, kind, at);
+            final boolean aware = node.path("aware").asBoolean(true);
+            final double probability = unitFraction(node, at, "call_order_probability", 0.0);
+            final String type = node.path("call_order_type").asText("LIMIT");
+            final double extended = unitFraction(node, at, "extended_hours_activity", 1.0);
+            if (!aware && (node.has("call_order_probability") || node.has("call_order_type")
+                    || node.has("extended_hours_activity"))) {
+                problem(at, "call_order_probability, call_order_type and extended_hours_activity need aware: true");
+            }
+            return aware
+                    ? new PhaseSpec(true, clampUnit(probability), type, clampUnit(extended))
+                    : PhaseSpec.UNAWARE;
+        }
+
+        /** The phase keys a kind does not act on: a market maker takes no liquidity, a noise trader no auction. */
+        private void refuseUnactedPhaseKeys(final JsonNode node, final AgentKind kind, final String at) {
             final List<String> unused = switch (kind) {
                 case MARKET_MAKER -> List.of("call_order_probability", "call_order_type", "extended_hours_activity");
                 case NOISE -> List.of("call_order_probability", "call_order_type");
@@ -878,23 +958,15 @@ public final class ScenarioLoader {
                     problem(at + "." + key, kind.scenarioName() + " does not act on it");
                 }
             }
-            final boolean aware = node.path("aware").asBoolean(true);
-            final double probability = node.path("call_order_probability").asDouble(0.0);
-            if (!(probability >= 0.0 && probability <= 1.0)) {
-                problem(at + ".call_order_probability", "must be from 0 to 1, was " + probability);
+        }
+
+        /** A phase key's value, {@code otherwise} when absent; one outside 0 to 1 is a problem, and kept as given. */
+        private double unitFraction(final JsonNode node, final String at, final String key, final double otherwise) {
+            final double value = node.path(key).asDouble(otherwise);
+            if (!(value >= 0.0 && value <= 1.0)) {
+                problem(at + "." + key, "must be from 0 to 1, was " + value);
             }
-            final String type = node.path("call_order_type").asText("LIMIT");
-            final double extended = node.path("extended_hours_activity").asDouble(1.0);
-            if (!(extended >= 0.0 && extended <= 1.0)) {
-                problem(at + ".extended_hours_activity", "must be from 0 to 1, was " + extended);
-            }
-            if (!aware && (node.has("call_order_probability") || node.has("call_order_type")
-                    || node.has("extended_hours_activity"))) {
-                problem(at, "call_order_probability, call_order_type and extended_hours_activity need aware: true");
-            }
-            return aware
-                    ? new PhaseSpec(true, clampUnit(probability), type, clampUnit(extended))
-                    : PhaseSpec.UNAWARE;
+            return value;
         }
 
         private static double clampUnit(final double value) {
@@ -941,36 +1013,50 @@ public final class ScenarioLoader {
                 }
             } else if (node.isTextual()) {
                 final String text = node.asText().trim();
-                final Matcher explicit = EXPLICIT_SELECTOR.matcher(text);
                 final Matcher where = WHERE_SELECTOR.matcher(text);
                 if ("ALL".equals(text)) {
                     return List.copyOf(instruments.keySet());
                 } else if (where.matches()) {
                     return selectWhere(where.group(1), where.group(2), at);
-                } else if (explicit.matches()) {
-                    for (final String id : explicit.group(1).split(",")) {
-                        if (!id.isBlank()) {
-                            named.add(id.trim());
-                        }
-                    }
-                    if (named.isEmpty()) {
-                        problem(at, "EXPLICIT([]) names no instrument");
-                    }
-                } else if (text.startsWith("WHERE(")) {
-                    problem(at, "'" + text + "' is a malformed WHERE: write WHERE(column=value), or "
-                            + "WHERE(column=value1|value2) for any of several values, naming a column of the "
-                            + "instrument table");
-                } else if (text.startsWith("EXPLICIT(")) {
-                    problem(at, "'" + text + "' is a malformed EXPLICIT: write EXPLICIT([A, B]), the instrument "
-                            + "ids in square brackets");
-                } else if (FUNCTION_SELECTOR.matcher(text).matches()) {
-                    problem(at, "the selector " + text + " is not supported in this version; "
-                            + "use ALL, EXPLICIT([A, B]), WHERE(column=value), or a list of instrument ids");
-                } else {
-                    problem(at, "'" + text + "' is not an instrument selection; "
-                            + "use ALL, EXPLICIT([A, B]), WHERE(column=value), or a list of instrument ids");
                 }
+                named.addAll(selectExplicit(text, at));
             }
+            return known(named, at);
+        }
+
+        /** The ids {@code EXPLICIT([A, B])} names; any other selector is a problem, and names none. */
+        private List<String> selectExplicit(final String text, final String at) {
+            final List<String> named = new ArrayList<>();
+            final Matcher explicit = EXPLICIT_SELECTOR.matcher(text);
+            if (explicit.matches()) {
+                // Blank ids are skipped, so trailing empty strings are kept and skipped too.
+                for (final String id : explicit.group(1).split(",", -1)) {
+                    if (!id.isBlank()) {
+                        named.add(id.trim());
+                    }
+                }
+                if (named.isEmpty()) {
+                    problem(at, "EXPLICIT([]) names no instrument");
+                }
+            } else if (text.startsWith("WHERE(")) {
+                problem(at, "'" + text + "' is a malformed WHERE: write WHERE(column=value), or "
+                        + "WHERE(column=value1|value2) for any of several values, naming a column of the "
+                        + "instrument table");
+            } else if (text.startsWith("EXPLICIT(")) {
+                problem(at, "'" + text + "' is a malformed EXPLICIT: write EXPLICIT([A, B]), the instrument "
+                        + "ids in square brackets");
+            } else if (FUNCTION_SELECTOR.matcher(text).matches()) {
+                problem(at, "the selector " + text + " is not supported in this version; "
+                        + "use ALL, EXPLICIT([A, B]), WHERE(column=value), or a list of instrument ids");
+            } else {
+                problem(at, "'" + text + "' is not an instrument selection; "
+                        + "use ALL, EXPLICIT([A, B]), WHERE(column=value), or a list of instrument ids");
+            }
+            return named;
+        }
+
+        /** The ids named that the scenario has, each once; an unknown or repeated id is a problem. */
+        private List<String> known(final List<String> named, final String at) {
             final List<String> traded = new ArrayList<>();
             for (final String id : named) {
                 if (!instruments.containsKey(id)) {
@@ -1001,7 +1087,8 @@ public final class ScenarioLoader {
                 return List.of();
             }
             final List<String> wanted = new ArrayList<>();
-            for (final String value : values.split("\\|")) {
+            // Blank values are skipped, trailing empty strings among them.
+            for (final String value : values.split("\\|", -1)) {
                 if (!value.isBlank()) {
                     wanted.add(value.trim());
                 }
@@ -1035,7 +1122,7 @@ public final class ScenarioLoader {
                     problem(where, "the population does not trade instrument " + override.getKey());
                 } else if (price != null) {
                     reference.put(override.getKey(),
-                            wholeTicks(price, instruments.get(override.getKey()).tickSize(), where));
+                            wholeTicks(price, present(instruments, override.getKey()).tickSize(), where));
                 }
             }
             final Map<String, Long> halfSpread = forms.wholeTicks(p, at, "half_spread_ticks", "half_spread_bps",
@@ -1044,11 +1131,11 @@ public final class ScenarioLoader {
             final Map<String, Long> inventory = forms.shares(p, at, "inventory_limit", "inventory_limit_notional",
                     traded, null);
             final Map<String, Long> skewLot = forms.shares(p, at, "skew_lot_size", "skew_lot_notional", traded,
-                    quoteSize::get);
+                    s -> present(quoteSize, s));
             final Map<String, Long> skewPerLot = forms.wholeTicks(p, at, "skew_ticks_per_lot", "skew_bps_per_lot",
                     traded, 0L, s -> 1L);
             final Map<String, Long> maxSkew = forms.wholeTicks(p, at, "max_skew_ticks", "max_skew_bps",
-                    traded, 0L, halfSpread::get);
+                    traded, 0L, s -> present(halfSpread, s));
             final String interval = p.path("requote_interval").asText(DEFAULT_REQUOTE_INTERVAL);
             long intervalNanos = Durations.parseNanos(interval);
             if (intervalNanos <= 0L) {
@@ -1057,8 +1144,9 @@ public final class ScenarioLoader {
             }
             final Map<String, KindParameters.MarketMaker.Quoting> each = new LinkedHashMap<>();
             for (final String id : symbols) {
-                each.put(id, new KindParameters.MarketMaker.Quoting(reference.get(id), halfSpread.get(id),
-                        quoteSize.get(id), skewLot.get(id), skewPerLot.get(id), maxSkew.get(id), inventory.get(id)));
+                each.put(id, new KindParameters.MarketMaker.Quoting(present(reference, id), present(halfSpread, id),
+                        present(quoteSize, id), present(skewLot, id), present(skewPerLot, id), present(maxSkew, id),
+                        present(inventory, id)));
             }
             return new KindParameters.MarketMaker(intervalNanos, each);
         }
@@ -1086,7 +1174,8 @@ public final class ScenarioLoader {
                 final long limitTicks = price == null
                         ? instrument.startingPriceTicks()
                         : wholeTicks(price, instrument.tickSize(), at + ".limit_price");
-                each.put(instrument.id(), new KindParameters.Noise.Orders(size.get(instrument.id()), limitTicks));
+                each.put(instrument.id(), new KindParameters.Noise.Orders(present(size, instrument.id()),
+                        limitTicks));
             }
             return new KindParameters.Noise(p.path("wakeup_rate_hz").asDouble(1.0), market,
                     p.path("stop_after_wakeups").asLong(0L), each);
@@ -1116,8 +1205,9 @@ public final class ScenarioLoader {
             final Map<String, KindParameters.Value.Trading> each = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
-                each.put(id, new KindParameters.Value.Trading(threshold.get(id), sizing.get(id).orderSize(),
-                        sizing.get(id).maxPosition(), noise.get(id)));
+                final KindParameters.Sizing sized = present(sizing, id);
+                each.put(id, new KindParameters.Value.Trading(present(threshold, id), sized.orderSize(),
+                        sized.maxPosition(), present(noise, id)));
             }
             return new KindParameters.Value(p.path("wakeup_rate_hz").asDouble(1.0),
                     signal.path("observation_rate_hz").asDouble(1.0), each);
@@ -1128,16 +1218,93 @@ public final class ScenarioLoader {
                                             final List<InstrumentSpec> traded, final String at) {
             requireFundamentals(traded, "an RfqRequesterAgent", at);
             final String in = at + ".parameters";
-            final Map<String, Double> cost = forms.fractionalTicks(p, in, "max_cost_ticks", "max_cost_bps", traded,
-                    s -> 0.0);
-            if (!Forms.given(p, "max_cost_ticks") && !Forms.given(p, "max_cost_bps")) {
-                problem(in, "needs max_cost_ticks or max_cost_bps");
-            }
+            final Map<String, Double> cost = maxCost(p, in, traded);
             final Map<String, Double> noise = signalNoise(signal, traded, at);
             final Map<String, KindParameters.Sizing> sizing = sizing(p, traded, in);
             final long wait = duration(p, in, "quote_wait", DEFAULT_QUOTE_WAIT);
             final long gather = duration(p, in, "quote_gather", DEFAULT_QUOTE_GATHER);
             final long timeout = duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT);
+            checkWaits(p, in, wait, timeout);
+            final long statusWait = statusWait(p, in, timeout);
+            // Lists (T-0119, F-007 R-13): only with list_share, which nothing else reads without.
+            final double share = p.path("list_share").asDouble(0.0);
+            if (share <= 0.0) {
+                refuseUnread(p, in, List.of("list_lines_min", "list_lines_max", "list_quote_wait", "list_order_size",
+                        "list_order_notional", "list_response_window"),
+                        "is read only with list_share, which is 0 or absent");
+            }
+            final int linesMin = p.path("list_lines_min").asInt(DEFAULT_LIST_LINES_MIN);
+            final int linesMax = p.path("list_lines_max").asInt(DEFAULT_LIST_LINES_MAX);
+            checkListLines(in, share, linesMin, linesMax);
+            final long listWait = listWait(p, in, share, wait, timeout);
+            final Map<String, Long> lineSize = forms.shares(p, in, "list_order_size", "list_order_notional", traded,
+                    s -> present(sizing, s).orderSize());
+            // Dealer selection (T-0122, F-007 R-14): only with panel_size, which nothing else reads without.
+            final int panel = panelSize(p, in);
+            if (panel == KindParameters.RfqRequester.NO_PANEL) {
+                refuseUnread(p, in, List.of("panel_concentration", "record_weight", "dealers_per_request_min",
+                        "dealers_per_request_max"), "is read only with panel_size, which is absent");
+            }
+            final double concentration = power(p, in, "panel_concentration",
+                    KindParameters.RfqRequester.DEFAULT_PANEL_CONCENTRATION);
+            final double recordWeight = power(p, in, "record_weight",
+                    KindParameters.RfqRequester.DEFAULT_RECORD_WEIGHT);
+            final Map<String, Integer> dealersMin = count(p, in, "dealers_per_request_min", traded,
+                    KindParameters.RfqRequester.DEFAULT_DEALERS_MIN);
+            final Map<String, Integer> dealersMax = count(p, in, "dealers_per_request_max", traded,
+                    KindParameters.RfqRequester.DEFAULT_DEALERS_MAX);
+            if (panel > KindParameters.RfqRequester.NO_PANEL) {
+                checkDealerCounts(in, traded, panel, dealersMin, dealersMax);
+                // A list names its dealers on every line (F-003 R-27): its longest must fit a session's buffer.
+                if (share > 0.0) {
+                    checkListBytes(in, traded, linesMax, dealersMax);
+                }
+            }
+            final KindParameters.RfqRequester.TwoWay twoWay = twoWay(p, in);
+            final KindParameters.RfqRequester.Counters counters = counters(p, in);
+            final KindParameters.RfqRequester.Windows windows = windows(p, in, share);
+            final boolean readsBidOffer = readsBidOffer(p, in, twoWay, counters, windows);
+            final Map<String, Double> bidOffer = bidOffer(p, in, traded, readsBidOffer);
+            final Map<String, Double> margin = counterMargin(p, in, traded, counters.counters());
+            final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
+            final List<String> overLimit = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                final KindParameters.Sizing sized = present(sizing, id);
+                final long line = present(lineSize, id);
+                if (line > sized.maxPosition()) {
+                    overLimit.add(id + " (" + line + " > " + sized.maxPosition() + ")");
+                }
+                each.put(id, new KindParameters.RfqRequester.Requesting(sized.orderSize(), sized.maxPosition(),
+                        present(cost, id), present(noise, id), line, present(dealersMin, id),
+                        present(dealersMax, id), present(bidOffer, id), present(margin, id)));
+            }
+            if (!overLimit.isEmpty()) {
+                problem(in + ".list_order_size", "must be at most max_position; it is not for "
+                        + String.join(", ", overLimit));
+            }
+            checkWindowsEnd(in, traded, each, windows, timeout);
+            if (share > 0.0 && windows.listResponseWindowNanos() >= timeout) {
+                problem(in + ".list_response_window", "must be shorter than request_timeout");
+            }
+            return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
+                    statusWait, share, linesMin, linesMax, listWait,
+                    positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, twoWay,
+                    counters, each, windows);
+        }
+
+        /** A requester's {@code max_cost_ticks} or {@code max_cost_bps}, by instrument; one is needed. */
+        private Map<String, Double> maxCost(final JsonNode p, final String in, final List<InstrumentSpec> traded) {
+            final Map<String, Double> cost = forms.fractionalTicks(p, in, "max_cost_ticks", "max_cost_bps", traded,
+                    s -> 0.0);
+            if (!Forms.given(p, "max_cost_ticks") && !Forms.given(p, "max_cost_bps")) {
+                problem(in, "needs max_cost_ticks or max_cost_bps");
+            }
+            return cost;
+        }
+
+        /** A requester's waits: {@code request_timeout} outlasts {@code quote_wait}, which no window stands beside. */
+        private void checkWaits(final JsonNode p, final String in, final long wait, final long timeout) {
             // With a window it chooses at the window's end (T-0129): quote_wait is unread, and the window is checked.
             if (timeout <= wait && !Forms.given(p, "response_window")) {
                 problem(in + ".request_timeout", "must be longer than quote_wait");
@@ -1151,130 +1318,110 @@ public final class ScenarioLoader {
                 problem(in + ".list_quote_wait", "is not read beside list_response_window: a list is chosen on at "
                         + "its window's end");
             }
-            final long statusWait = statusWait(p, in, timeout);
-            // Lists (T-0119, F-007 R-13): only with list_share, which nothing else reads without.
-            final double share = p.path("list_share").asDouble(0.0);
-            if (share <= 0.0) {
-                for (final String key : List.of("list_lines_min", "list_lines_max", "list_quote_wait",
-                        "list_order_size", "list_order_notional", "list_response_window")) {
-                    if (Forms.given(p, key)) {
-                        problem(in + "." + key, "is read only with list_share, which is 0 or absent");
-                    }
+        }
+
+        /** Each key given of those read only with another setting is a problem, saying {@code why}. */
+        private void refuseUnread(final JsonNode p, final String in, final List<String> keys, final String why) {
+            for (final String key : keys) {
+                if (Forms.given(p, key)) {
+                    problem(in + "." + key, why);
                 }
             }
-            final int linesMin = p.path("list_lines_min").asInt(DEFAULT_LIST_LINES_MIN);
-            final int linesMax = p.path("list_lines_max").asInt(DEFAULT_LIST_LINES_MAX);
+        }
+
+        /** A list's lines, with lists: from 2 to {@link #MOST_LIST_LINES}, the minimum at most the maximum. */
+        private void checkListLines(final String in, final double share, final int linesMin, final int linesMax) {
             if (share > 0.0 && (linesMin < 2 || linesMax > MOST_LIST_LINES || linesMin > linesMax)) {
                 problem(in + ".list_lines_min", "list_lines_min and list_lines_max must be from 2 to "
                         + MOST_LIST_LINES + ", the minimum at most the maximum; were " + linesMin + " and "
                         + linesMax);
             }
+        }
+
+        /** {@code list_quote_wait}, {@code quote_wait} when absent; with lists, shorter than the timeout. */
+        private long listWait(final JsonNode p, final String in, final double share, final long wait,
+                              final long timeout) {
             final long listWait = Forms.given(p, "list_quote_wait") ? duration(p, in, "list_quote_wait", "1s") : wait;
             if (share > 0.0 && listWait >= timeout && !Forms.given(p, "list_response_window")) {
                 problem(in + ".list_quote_wait", "must be shorter than request_timeout");
             }
-            final Map<String, Long> lineSize = forms.shares(p, in, "list_order_size", "list_order_notional", traded,
-                    s -> sizing.get(s).orderSize());
-            // Dealer selection (T-0122, F-007 R-14): only with panel_size, which nothing else reads without.
-            final int panel = panelSize(p, in);
-            if (panel == KindParameters.RfqRequester.NO_PANEL) {
-                for (final String key : List.of("panel_concentration", "record_weight", "dealers_per_request_min",
-                        "dealers_per_request_max")) {
-                    if (Forms.given(p, key)) {
-                        problem(in + "." + key, "is read only with panel_size, which is absent");
-                    }
+            return listWait;
+        }
+
+        /** With a panel, each instrument's dealers per request: the least at most the most, the most in the panel. */
+        private void checkDealerCounts(final String in, final List<InstrumentSpec> traded, final int panel,
+                                       final Map<String, Integer> dealersMin, final Map<String, Integer> dealersMax) {
+            final List<String> outOfOrder = new ArrayList<>();
+            final List<String> overPanel = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                final String id = instrument.id();
+                final int least = present(dealersMin, id);
+                final int most = present(dealersMax, id);
+                if (least > most) {
+                    outOfOrder.add(id + " (" + least + " > " + most + ")");
+                }
+                if (most > panel) {
+                    overPanel.add(id + " (" + most + ")");
                 }
             }
-            final double concentration = power(p, in, "panel_concentration",
-                    KindParameters.RfqRequester.DEFAULT_PANEL_CONCENTRATION);
-            final double recordWeight = power(p, in, "record_weight",
-                    KindParameters.RfqRequester.DEFAULT_RECORD_WEIGHT);
-            final Map<String, Integer> dealersMin = count(p, in, "dealers_per_request_min", traded,
-                    KindParameters.RfqRequester.DEFAULT_DEALERS_MIN);
-            final Map<String, Integer> dealersMax = count(p, in, "dealers_per_request_max", traded,
-                    KindParameters.RfqRequester.DEFAULT_DEALERS_MAX);
-            if (panel > KindParameters.RfqRequester.NO_PANEL) {
-                final List<String> outOfOrder = new ArrayList<>();
-                final List<String> overPanel = new ArrayList<>();
-                for (final InstrumentSpec instrument : traded) {
-                    final String id = instrument.id();
-                    if (dealersMin.get(id) > dealersMax.get(id)) {
-                        outOfOrder.add(id + " (" + dealersMin.get(id) + " > " + dealersMax.get(id) + ")");
-                    }
-                    if (dealersMax.get(id) > panel) {
-                        overPanel.add(id + " (" + dealersMax.get(id) + ")");
-                    }
-                }
-                if (!outOfOrder.isEmpty()) {
-                    problem(in + ".dealers_per_request_min", "must be at most dealers_per_request_max; it is not for "
-                            + String.join(", ", outOfOrder));
-                }
-                if (!overPanel.isEmpty()) {
-                    problem(in + ".panel_size", "must be at least dealers_per_request_max; it is " + panel
-                            + ", below that for " + String.join(", ", overPanel));
-                }
-                // A list names its dealers on every line (F-003 R-27): its longest must fit a session's buffer.
-                if (share > 0.0) {
-                    int most = 0;
-                    for (final InstrumentSpec instrument : traded) {
-                        most = Math.max(most, dealersMax.get(instrument.id()));
-                    }
-                    final long bytes = (long) linesMax * (LIST_LINE_BYTES + (long) most * NAMED_DEALER_BYTES);
-                    if (bytes > MOST_LIST_BYTES) {
-                        problem(in + ".list_lines_max", "a list of " + linesMax + " lines naming " + most
-                                + " dealers on each could be about " + bytes + " bytes, more than the "
-                                + MOST_LIST_BYTES + " a session's 16 KB buffer takes; ask fewer dealers or send "
-                                + "shorter lists");
-                    }
-                }
+            if (!outOfOrder.isEmpty()) {
+                problem(in + ".dealers_per_request_min", "must be at most dealers_per_request_max; it is not for "
+                        + String.join(", ", outOfOrder));
             }
-            final KindParameters.RfqRequester.TwoWay twoWay = twoWay(p, in);
-            final KindParameters.RfqRequester.Counters counters = counters(p, in);
-            final KindParameters.RfqRequester.Windows windows = windows(p, in, share);
-            final boolean readsBidOffer = twoWay.asks() || counters.counters() || windows.bidOfferPower() > 0.0;
-            if (!readsBidOffer && Forms.given(p, "bid_offer_bps")) {
+            if (!overPanel.isEmpty()) {
+                problem(in + ".panel_size", "must be at least dealers_per_request_max; it is " + panel
+                        + ", below that for " + String.join(", ", overPanel));
+            }
+        }
+
+        /** The longest list, naming the most dealers on each line, must fit a session's buffer. */
+        private void checkListBytes(final String in, final List<InstrumentSpec> traded, final int linesMax,
+                                    final Map<String, Integer> dealersMax) {
+            int most = 0;
+            for (final InstrumentSpec instrument : traded) {
+                most = Math.max(most, present(dealersMax, instrument.id()));
+            }
+            final long bytes = (long) linesMax * (LIST_LINE_BYTES + (long) most * NAMED_DEALER_BYTES);
+            if (bytes > MOST_LIST_BYTES) {
+                problem(in + ".list_lines_max", "a list of " + linesMax + " lines naming " + most
+                        + " dealers on each could be about " + bytes + " bytes, more than the "
+                        + MOST_LIST_BYTES + " a session's 16 KB buffer takes; ask fewer dealers or send "
+                        + "shorter lists");
+            }
+        }
+
+        /** Whether anything reads {@code bid_offer_bps}; given when nothing does, it is a problem. */
+        private boolean readsBidOffer(final JsonNode p, final String in,
+                                      final KindParameters.RfqRequester.TwoWay twoWay,
+                                      final KindParameters.RfqRequester.Counters counters,
+                                      final KindParameters.RfqRequester.Windows windows) {
+            final boolean reads = twoWay.asks() || counters.counters() || windows.bidOfferPower() > 0.0;
+            if (!reads && Forms.given(p, "bid_offer_bps")) {
                 problem(in + ".bid_offer_bps", "is read only with two_way_share, counter_share or a "
                         + "response_window_bid_offer_power above 0, which are 0 or absent");
             }
-            final Map<String, Double> bidOffer = bidOffer(p, in, traded, readsBidOffer);
-            final Map<String, Double> margin = counterMargin(p, in, traded, counters.counters());
-            final Map<String, KindParameters.RfqRequester.Requesting> each = new LinkedHashMap<>();
-            final List<String> overLimit = new ArrayList<>();
+            return reads;
+        }
+
+        /** Every window must end before the request is forgotten (T-0129), by the agent's own formula. */
+        private void checkWindowsEnd(final String in, final List<InstrumentSpec> traded,
+                                     final Map<String, KindParameters.RfqRequester.Requesting> each,
+                                     final KindParameters.RfqRequester.Windows windows, final long timeout) {
+            if (windows.responseWindowNanos() <= 0L) {
+                return;
+            }
+            final List<String> tooLong = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
-                final String id = instrument.id();
-                if (lineSize.get(id) > sizing.get(id).maxPosition()) {
-                    overLimit.add(id + " (" + lineSize.get(id) + " > " + sizing.get(id).maxPosition() + ")");
-                }
-                each.put(id, new KindParameters.RfqRequester.Requesting(sizing.get(id).orderSize(),
-                        sizing.get(id).maxPosition(), cost.get(id), noise.get(id), lineSize.get(id),
-                        dealersMin.get(id), dealersMax.get(id), bidOffer.get(id), margin.get(id)));
-            }
-            if (!overLimit.isEmpty()) {
-                problem(in + ".list_order_size", "must be at most max_position; it is not for "
-                        + String.join(", ", overLimit));
-            }
-            // Every window must end before the request is forgotten (T-0129), by the agent's own formula.
-            if (windows.responseWindowNanos() > 0L) {
-                final List<String> tooLong = new ArrayList<>();
-                for (final InstrumentSpec instrument : traded) {
-                    final KindParameters.RfqRequester.Requesting r = each.get(instrument.id());
-                    final long window = windows.windowNanos(r.orderSize(), r.bidOfferBps());
-                    if (window >= timeout) {
-                        tooLong.add(instrument.id() + " (" + window / 1_000_000L + " ms)");
-                    }
-                }
-                if (!tooLong.isEmpty()) {
-                    problem(in + ".request_timeout", "must be longer than every response window; it is not for "
-                            + String.join(", ", tooLong));
+                final KindParameters.RfqRequester.Requesting r = present(each, instrument.id());
+                final long window = windows.windowNanos(r.orderSize(), r.bidOfferBps());
+                if (window >= timeout) {
+                    tooLong.add(instrument.id() + " (" + window / 1_000_000L + " ms)");
                 }
             }
-            if (share > 0.0 && windows.listResponseWindowNanos() >= timeout) {
-                problem(in + ".list_response_window", "must be shorter than request_timeout");
+            if (!tooLong.isEmpty()) {
+                problem(in + ".request_timeout", "must be longer than every response window; it is not for "
+                        + String.join(", ", tooLong));
             }
-            return new KindParameters.RfqRequester(positive(p.path("request_rate_hz"), 1.0), wait, gather, timeout,
-                    statusWait, share, linesMin, linesMax, listWait,
-                    positive(signal.path("observation_rate_hz"), 1.0), panel, concentration, recordWeight, twoWay,
-                    counters, each, windows);
         }
 
         /**
@@ -1287,11 +1434,7 @@ public final class ScenarioLoader {
             final long list = share > 0.0 && Forms.given(p, "list_response_window")
                     ? timer(p, in, "list_response_window") : 0L;
             if (!Forms.given(p, "response_window")) {
-                for (final String key : WINDOW_REQUESTER_KEYS) {
-                    if (Forms.given(p, key)) {
-                        problem(in + "." + key, "is read only with response_window, which is absent");
-                    }
-                }
+                refuseUnread(p, in, WINDOW_REQUESTER_KEYS, "is read only with response_window, which is absent");
                 return list == 0L ? KindParameters.RfqRequester.Windows.NONE
                         : new KindParameters.RfqRequester.Windows(0L, 0L, 0.0,
                                 KindParameters.RfqRequester.Windows.DEFAULT_POWER,
@@ -1300,36 +1443,51 @@ public final class ScenarioLoader {
             final long window = timer(p, in, "response_window");
             final double sizePower = windowPower(p, in, "response_window_size_power");
             final double bidOfferPower = windowPower(p, in, "response_window_bid_offer_power");
-            long size = 0L;
-            final JsonNode sizeNode = p.path("response_window_reference_size");
-            if (!(sizePower > 0.0) && !sizeNode.isMissingNode()) {
-                problem(in + ".response_window_reference_size", "is read only with a response_window_size_power "
-                        + "above 0, which is 0 or absent");
-            } else if (sizePower > 0.0) {
-                if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
-                    problem(in + ".response_window_reference_size", "is needed with a response_window_size_power "
-                            + "above 0, a whole number of at least 1; was "
-                            + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
-                } else {
-                    size = sizeNode.asLong();
-                }
-            }
-            double bidOffer = 0.0;
-            final JsonNode bidOfferNode = p.path("response_window_reference_bid_offer_bps");
-            if (!(bidOfferPower > 0.0) && !bidOfferNode.isMissingNode()) {
-                problem(in + ".response_window_reference_bid_offer_bps", "is read only with a "
-                        + "response_window_bid_offer_power above 0, which is 0 or absent");
-            } else if (bidOfferPower > 0.0) {
-                if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
-                        || Double.isInfinite(bidOfferNode.asDouble())) {
-                    problem(in + ".response_window_reference_bid_offer_bps", "is needed with a "
-                            + "response_window_bid_offer_power above 0, a number above 0; was "
-                            + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
-                } else {
-                    bidOffer = bidOfferNode.asDouble();
-                }
-            }
+            final long size = windowReferenceSize(p, in, sizePower);
+            final double bidOffer = windowReferenceBidOffer(p, in, bidOfferPower);
             return new KindParameters.RfqRequester.Windows(window, size, bidOffer, sizePower, bidOfferPower, list);
+        }
+
+        /** {@code response_window_reference_size}: needed with a size power above 0, refused without; 0 without. */
+        private long windowReferenceSize(final JsonNode p, final String in, final double sizePower) {
+            final JsonNode sizeNode = p.path("response_window_reference_size");
+            if (!(sizePower > 0.0)) {
+                if (!sizeNode.isMissingNode()) {
+                    problem(in + ".response_window_reference_size", "is read only with a "
+                            + "response_window_size_power above 0, which is 0 or absent");
+                }
+                return 0L;
+            }
+            if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
+                problem(in + ".response_window_reference_size", "is needed with a response_window_size_power "
+                        + "above 0, a whole number of at least 1; was "
+                        + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
+                return 0L;
+            }
+            return sizeNode.asLong();
+        }
+
+        /**
+         * {@code response_window_reference_bid_offer_bps}: needed with a bid-offer power above 0, refused
+         * without; 0 without.
+         */
+        private double windowReferenceBidOffer(final JsonNode p, final String in, final double bidOfferPower) {
+            final JsonNode bidOfferNode = p.path("response_window_reference_bid_offer_bps");
+            if (!(bidOfferPower > 0.0)) {
+                if (!bidOfferNode.isMissingNode()) {
+                    problem(in + ".response_window_reference_bid_offer_bps", "is read only with a "
+                            + "response_window_bid_offer_power above 0, which is 0 or absent");
+                }
+                return 0.0;
+            }
+            if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
+                    || Double.isInfinite(bidOfferNode.asDouble())) {
+                problem(in + ".response_window_reference_bid_offer_bps", "is needed with a "
+                        + "response_window_bid_offer_power above 0, a number above 0; was "
+                        + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
+                return 0.0;
+            }
+            return bidOfferNode.asDouble();
         }
 
         /**
@@ -1370,43 +1528,51 @@ public final class ScenarioLoader {
                 return KindParameters.RfqRequester.Counters.NONE;
             }
             if (!(share > 0.0)) {
-                for (final String key : COUNTER_REQUESTER_KEYS) {
-                    if (Forms.given(p, key)) {
-                        problem(in + "." + key, "is read only with counter_share, which is 0 or absent");
-                    }
-                }
+                refuseUnread(p, in, COUNTER_REQUESTER_KEYS, "is read only with counter_share, which is 0 or absent");
                 return KindParameters.RfqRequester.Counters.NONE;
             }
-            final JsonNode sizeNode = p.path("counter_reference_size");
-            long size = 0L;
-            if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
-                problem(in + ".counter_reference_size", "is needed with counter_share, a whole number of at "
-                        + "least 1; was " + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
-            } else {
-                size = sizeNode.asLong();
-            }
-            final JsonNode bidOfferNode = p.path("counter_reference_bid_offer_bps");
-            double bidOffer = 0.0;
-            if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
-                    || Double.isInfinite(bidOfferNode.asDouble())) {
-                problem(in + ".counter_reference_bid_offer_bps", "is needed with counter_share, a number above 0;"
-                        + " was " + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
-            } else {
-                bidOffer = bidOfferNode.asDouble();
-            }
+            final long size = referenceSize(p, in, "counter_reference_size", "counter_share");
+            final double bidOffer = referenceBidOffer(p, in, "counter_reference_bid_offer_bps", "counter_share");
             final double sizePower = twoWayPower(p, in, "counter_size_power");
             final double bidOfferPower = twoWayPower(p, in, "counter_bid_offer_power");
-            final JsonNode fractionNode = p.path("counter_fraction");
-            double fraction = KindParameters.RfqRequester.Counters.DEFAULT_FRACTION;
-            if (!fractionNode.isMissingNode()) {
-                if (fractionNode.isNumber() && fractionNode.asDouble() >= 0.0 && fractionNode.asDouble() < 1.0) {
-                    fraction = fractionNode.asDouble();
-                } else {
-                    problem(in + ".counter_fraction", "must be a number from 0, below 1, was " + fractionNode);
-                }
-            }
             return new KindParameters.RfqRequester.Counters(share, size, bidOffer, sizePower, bidOfferPower,
-                    fraction);
+                    counterFraction(p, in));
+        }
+
+        /** {@code counter_fraction}: from 0, below 1; the default when absent or refused. */
+        private double counterFraction(final JsonNode p, final String in) {
+            final JsonNode fractionNode = p.path("counter_fraction");
+            if (fractionNode.isMissingNode()) {
+                return KindParameters.RfqRequester.Counters.DEFAULT_FRACTION;
+            }
+            if (fractionNode.isNumber() && fractionNode.asDouble() >= 0.0 && fractionNode.asDouble() < 1.0) {
+                return fractionNode.asDouble();
+            }
+            problem(in + ".counter_fraction", "must be a number from 0, below 1, was " + fractionNode);
+            return KindParameters.RfqRequester.Counters.DEFAULT_FRACTION;
+        }
+
+        /** A reference size needed with {@code with}: a whole number of at least 1; 0 when it is not. */
+        private long referenceSize(final JsonNode p, final String in, final String key, final String with) {
+            final JsonNode sizeNode = p.path(key);
+            if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
+                problem(in + "." + key, "is needed with " + with + ", a whole number of at least 1; was "
+                        + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
+                return 0L;
+            }
+            return sizeNode.asLong();
+        }
+
+        /** A reference bid-offer needed with {@code with}: a finite number above 0; 0 when it is not. */
+        private double referenceBidOffer(final JsonNode p, final String in, final String key, final String with) {
+            final JsonNode bidOfferNode = p.path(key);
+            if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
+                    || Double.isInfinite(bidOfferNode.asDouble())) {
+                problem(in + "." + key, "is needed with " + with + ", a number above 0; was "
+                        + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
+                return 0.0;
+            }
+            return bidOfferNode.asDouble();
         }
 
         /**
@@ -1428,7 +1594,7 @@ public final class ScenarioLoader {
                     "counter_margin_bps", traded, s -> 0.0);
             final List<String> notPositive = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
-                if (!(margin.get(instrument.id()) > 0.0)) {
+                if (!(present(margin, instrument.id()) > 0.0)) {
                     notPositive.add(instrument.id());
                 }
             }
@@ -1452,30 +1618,11 @@ public final class ScenarioLoader {
                 return KindParameters.RfqRequester.TwoWay.NONE;
             }
             if (!(share > 0.0)) {
-                for (final String key : TWO_WAY_REQUESTER_KEYS) {
-                    if (Forms.given(p, key)) {
-                        problem(in + "." + key, "is read only with two_way_share, which is 0 or absent");
-                    }
-                }
+                refuseUnread(p, in, TWO_WAY_REQUESTER_KEYS, "is read only with two_way_share, which is 0 or absent");
                 return KindParameters.RfqRequester.TwoWay.NONE;
             }
-            final JsonNode sizeNode = p.path("two_way_reference_size");
-            long size = 0L;
-            if (!sizeNode.isIntegralNumber() || sizeNode.asLong() < 1L) {
-                problem(in + ".two_way_reference_size", "is needed with two_way_share, a whole number of at "
-                        + "least 1; was " + (sizeNode.isMissingNode() ? "absent" : sizeNode.toString()));
-            } else {
-                size = sizeNode.asLong();
-            }
-            final JsonNode bidOfferNode = p.path("two_way_reference_bid_offer_bps");
-            double bidOffer = 0.0;
-            if (!bidOfferNode.isNumber() || !(bidOfferNode.asDouble() > 0.0)
-                    || Double.isInfinite(bidOfferNode.asDouble())) {
-                problem(in + ".two_way_reference_bid_offer_bps", "is needed with two_way_share, a number above 0;"
-                        + " was " + (bidOfferNode.isMissingNode() ? "absent" : bidOfferNode.toString()));
-            } else {
-                bidOffer = bidOfferNode.asDouble();
-            }
+            final long size = referenceSize(p, in, "two_way_reference_size", "two_way_share");
+            final double bidOffer = referenceBidOffer(p, in, "two_way_reference_bid_offer_bps", "two_way_share");
             final double sizePower = twoWayPower(p, in, "two_way_size_power");
             final double bidOfferPower = twoWayPower(p, in, "two_way_bid_offer_power");
             return new KindParameters.RfqRequester.TwoWay(share, size, bidOffer, sizePower, bidOfferPower);
@@ -1525,82 +1672,42 @@ public final class ScenarioLoader {
                                          final String at) {
             requireFundamentals(traded, "an RfqDealerAgent", at);
             final String in = at + ".parameters";
-            final Map<String, Double> halfSpread = forms.fractionalTicks(p, in, "half_spread_ticks",
-                    "half_spread_bps", traded, s -> 1.0);
-            if (!Forms.given(p, "half_spread_ticks") && !Forms.given(p, "half_spread_bps")) {
-                problem(in, "needs half_spread_ticks or half_spread_bps");
-            }
-            final List<String> notPositive = new ArrayList<>();
-            for (final InstrumentSpec instrument : traded) {
-                if (!(halfSpread.get(instrument.id()) > 0.0)) {
-                    notPositive.add(instrument.id());
-                }
-            }
-            if (!notPositive.isEmpty()) {
-                problem(in + ".half_spread_ticks", "the half spread must be positive; it is not for "
-                        + String.join(", ", notPositive));
-            }
+            final Map<String, Double> halfSpread = dealerHalfSpread(p, in, traded);
             final Map<String, Long> reference = forms.shares(p, in, "reference_size", "reference_notional", traded,
                     null);
             final Map<String, Long> inventory = forms.shares(p, in, "inventory_limit", "inventory_limit_notional",
                     traded, null);
-            final List<String> shortOf = new ArrayList<>();
-            for (final InstrumentSpec instrument : traded) {
-                if (inventory.get(instrument.id()) < reference.get(instrument.id())) {
-                    shortOf.add(instrument.id());
-                }
-            }
-            if (!shortOf.isEmpty()) {
-                problem(in + ".inventory_limit", "inventory_limit must be at least reference_size; it is not for "
-                        + String.join(", ", shortOf));
-            }
+            checkInventory(in, traded, reference, inventory);
             final Map<String, Long> skewLot = forms.shares(p, in, "skew_lot_size", "skew_lot_notional", traded,
-                    reference::get);
+                    s -> present(reference, s));
             final Map<String, Double> skewPerLot = forms.fractionalTicks(p, in, "skew_ticks_per_lot",
                     "skew_bps_per_lot", traded, s -> 0.0);
             final Map<String, Double> maxSkew = forms.fractionalTicks(p, in, "max_skew_ticks", "max_skew_bps",
-                    traded, halfSpread::get);
-            final Map<String, Double> threshold = forms.fractionalTicks(p, in, "requote_threshold_ticks",
-                    "requote_threshold_bps", traded, halfSpread::get);
-            final List<String> noThreshold = new ArrayList<>();
-            for (final InstrumentSpec instrument : traded) {
-                if (!(threshold.get(instrument.id()) > 0.0)) {
-                    noThreshold.add(instrument.id());
-                }
-            }
-            if (!noThreshold.isEmpty()) {
-                problem(in + ".requote_threshold_ticks", "the requote threshold must be positive; it is not for "
-                        + String.join(", ", noThreshold));
-            }
+                    traded, s -> present(halfSpread, s));
+            final Map<String, Double> threshold = requoteThreshold(p, in, traded, halfSpread);
             final Map<String, Double> noise = signalNoise(signal, traded, at);
-            final double min = p.path("spread_multiplier_min").asDouble(DEFAULT_SPREAD_MULTIPLIER_MIN);
-            final double max = p.path("spread_multiplier_max").asDouble(DEFAULT_SPREAD_MULTIPLIER_MAX);
-            if (!(min > 0.0 && min <= 1.0)) {
-                problem(in + ".spread_multiplier_min", "must be above 0 and at most 1, was " + min);
-            }
-            if (!(max >= 1.0)) {
-                problem(in + ".spread_multiplier_max", "must be at least 1, was " + max);
-            }
+            final double min = dealerSettings.spreadMultiplierMin(p, in);
+            final double max = dealerSettings.spreadMultiplierMax(p, in);
             final long timeout = duration(p, in, "request_timeout", DEFAULT_RFQ_TIMEOUT);
             final long statusWait = statusWait(p, in, timeout);
             // Counters (T-0121, F-007 R-16): a least edge answers them; without one the dealer declines each.
             final boolean answers = Forms.given(p, "counter_min_edge_ticks") || Forms.given(p, "counter_min_edge_bps");
-            final Map<String, Double> edge = answers ? forms.fractionalTicks(p, in, "counter_min_edge_ticks",
-                    "counter_min_edge_bps", traded, s -> 0.0) : null;
+            final Map<String, Double> edge = counterEdge(p, in, traded, answers);
             final Map<String, KindParameters.RfqDealer.Dealing> each = new LinkedHashMap<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
-                each.put(id, new KindParameters.RfqDealer.Dealing(halfSpread.get(id), reference.get(id),
-                        inventory.get(id), skewLot.get(id), skewPerLot.get(id), maxSkew.get(id),
-                        threshold.get(id) > 0.0 ? threshold.get(id) : 1.0, noise.get(id),
-                        edge == null ? Double.NaN : edge.get(id)));
+                final double requoteAt = present(threshold, id);
+                each.put(id, new KindParameters.RfqDealer.Dealing(present(halfSpread, id), present(reference, id),
+                        present(inventory, id), present(skewLot, id), present(skewPerLot, id), present(maxSkew, id),
+                        requoteAt > 0.0 ? requoteAt : 1.0, present(noise, id),
+                        edge == null ? Double.NaN : present(edge, id)));
             }
-            final double requote = counterRequote(p, in, answers);
+            final double requote = dealerSettings.counterRequote(p, in, answers);
             // What a dealer learns (T-0123, F-007 R-17): read only where it learns.
             final double learning = p.path("learning_rate").asDouble(0.0);
-            final double coverWeight = learningWeight(p, in, "cover_weight",
+            final double coverWeight = dealerSettings.learningWeight(p, in, "cover_weight",
                     KindParameters.RfqDealer.DEFAULT_COVER_WEIGHT, learning);
-            final double priceWeight = learningWeight(p, in, "price_weight",
+            final double priceWeight = dealerSettings.learningWeight(p, in, "price_weight",
                     KindParameters.RfqDealer.DEFAULT_PRICE_WEIGHT, learning);
             final double pass = p.path("pass_probability").asDouble(0.0);
             final long response = duration(p, in, "response_time", DEFAULT_RESPONSE_TIME);
@@ -1611,63 +1718,71 @@ public final class ScenarioLoader {
             final long life = Forms.given(p, "quote_life") ? timer(p, in, "quote_life") : 0L;
             final long listLife = Forms.given(p, "list_quote_life") ? timer(p, in, "list_quote_life") : life;
             return new KindParameters.RfqDealer(p.path("size_premium").asDouble(0.0), pass, response,
-                    learning, min > 0.0 && min <= 1.0 ? min : 1.0,
-                    max >= 1.0 ? max : 1.0, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
-                    listResponse, positive(signal.path("observation_rate_hz"), 1.0), twoWayPremium(p, in), requote,
-                    coverWeight, priceWeight, each, life, listLife);
+                    learning, min, max, timeout, statusWait, p.path("list_pass_probability").asDouble(pass),
+                    listResponse, positive(signal.path("observation_rate_hz"), 1.0),
+                    dealerSettings.twoWayPremium(p, in), requote, coverWeight, priceWeight, each, life, listLife);
         }
 
-        /**
-         * A dealer's {@code cover_weight} or {@code price_weight} (T-0123, F-007 R-17): 0 to 1, {@code
-         * absent} when not given, and read only with a {@code learning_rate} above 0, which nothing else reads.
-         */
-        private double learningWeight(final JsonNode p, final String in, final String key, final double absent,
-                                      final double learning) {
-            final JsonNode node = p.path(key);
-            if (node.isMissingNode()) {
-                return absent;
-            }
-            if (!(learning > 0.0)) {
-                problem(in + "." + key, "is read only with a learning_rate above 0, which is "
-                        + (Forms.given(p, "learning_rate") ? "0" : "absent"));
-                return absent;
-            }
-            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= 1.0)) {
-                problem(in + "." + key, "must be a number from 0 to 1, was " + node);
-                return absent;
-            }
-            return node.asDouble();
+        /** A dealer's least edge to accept a counter, by instrument; {@code null} when it answers none. */
+        private @Nullable Map<String, Double> counterEdge(final JsonNode p, final String in,
+                                                          final List<InstrumentSpec> traded, final boolean answers) {
+            return answers ? forms.fractionalTicks(p, in, "counter_min_edge_ticks", "counter_min_edge_bps", traded,
+                    s -> 0.0) : null;
         }
 
-        /** A dealer's {@code counter_requote_probability} (T-0121): 0 to 1, default 0.5, only with a least edge. */
-        private double counterRequote(final JsonNode p, final String in, final boolean answers) {
-            final JsonNode node = p.path("counter_requote_probability");
-            if (node.isMissingNode()) {
-                return KindParameters.RfqDealer.DEFAULT_COUNTER_REQUOTE_PROBABILITY;
+        /** A dealer's half spread, {@code half_spread_ticks} or {@code half_spread_bps}: needed, and positive. */
+        private Map<String, Double> dealerHalfSpread(final JsonNode p, final String in,
+                                                     final List<InstrumentSpec> traded) {
+            final Map<String, Double> halfSpread = forms.fractionalTicks(p, in, "half_spread_ticks",
+                    "half_spread_bps", traded, s -> 1.0);
+            if (!Forms.given(p, "half_spread_ticks") && !Forms.given(p, "half_spread_bps")) {
+                problem(in, "needs half_spread_ticks or half_spread_bps");
             }
-            if (!answers) {
-                problem(in + ".counter_requote_probability", "is read only with counter_min_edge_ticks or "
-                        + "counter_min_edge_bps, which is absent");
-                return KindParameters.RfqDealer.DEFAULT_COUNTER_REQUOTE_PROBABILITY;
+            final List<String> notPositive = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (!(present(halfSpread, instrument.id()) > 0.0)) {
+                    notPositive.add(instrument.id());
+                }
             }
-            if (!node.isNumber() || !(node.asDouble() >= 0.0 && node.asDouble() <= 1.0)) {
-                problem(in + ".counter_requote_probability", "must be a number from 0 to 1, was " + node);
-                return KindParameters.RfqDealer.DEFAULT_COUNTER_REQUOTE_PROBABILITY;
+            if (!notPositive.isEmpty()) {
+                problem(in + ".half_spread_ticks", "the half spread must be positive; it is not for "
+                        + String.join(", ", notPositive));
             }
-            return node.asDouble();
+            return halfSpread;
         }
 
-        /** A dealer's {@code two_way_premium} (T-0124, F-007 R-15): 0 or more; {@code NaN}, none, when absent. */
-        private double twoWayPremium(final JsonNode p, final String in) {
-            final JsonNode node = p.path("two_way_premium");
-            if (node.isMissingNode()) {
-                return Double.NaN;
+        /** A dealer's {@code inventory_limit} must be at least its {@code reference_size} in every instrument. */
+        private void checkInventory(final String in, final List<InstrumentSpec> traded,
+                                    final Map<String, Long> reference, final Map<String, Long> inventory) {
+            final List<String> shortOf = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (present(inventory, instrument.id()) < present(reference, instrument.id())) {
+                    shortOf.add(instrument.id());
+                }
             }
-            if (!node.isNumber() || !(node.asDouble() >= 0.0) || Double.isInfinite(node.asDouble())) {
-                problem(in + ".two_way_premium", "must be a number, 0 or more, was " + node);
-                return Double.NaN;
+            if (!shortOf.isEmpty()) {
+                problem(in + ".inventory_limit", "inventory_limit must be at least reference_size; it is not for "
+                        + String.join(", ", shortOf));
             }
-            return node.asDouble();
+        }
+
+        /** A dealer's requote threshold, the half spread when absent; one not positive is a problem. */
+        private Map<String, Double> requoteThreshold(final JsonNode p, final String in,
+                                                     final List<InstrumentSpec> traded,
+                                                     final Map<String, Double> halfSpread) {
+            final Map<String, Double> threshold = forms.fractionalTicks(p, in, "requote_threshold_ticks",
+                    "requote_threshold_bps", traded, s -> present(halfSpread, s));
+            final List<String> noThreshold = new ArrayList<>();
+            for (final InstrumentSpec instrument : traded) {
+                if (!(present(threshold, instrument.id()) > 0.0)) {
+                    noThreshold.add(instrument.id());
+                }
+            }
+            if (!noThreshold.isEmpty()) {
+                problem(in + ".requote_threshold_ticks", "the requote threshold must be positive; it is not for "
+                        + String.join(", ", noThreshold));
+            }
+            return threshold;
         }
 
         private void requireFundamentals(final List<InstrumentSpec> traded, final String who, final String at) {
@@ -1721,10 +1836,12 @@ public final class ScenarioLoader {
             final List<String> shortOf = new ArrayList<>();
             for (final InstrumentSpec instrument : traded) {
                 final String id = instrument.id();
-                if (limit.get(id) < size.get(id)) {
-                    shortOf.add(id + " (" + limit.get(id) + " < " + size.get(id) + ")");
+                final long orderSize = present(size, id);
+                final long maxPosition = present(limit, id);
+                if (maxPosition < orderSize) {
+                    shortOf.add(id + " (" + maxPosition + " < " + orderSize + ")");
                 }
-                each.put(id, new KindParameters.Sizing(size.get(id), limit.get(id)));
+                each.put(id, new KindParameters.Sizing(orderSize, maxPosition));
             }
             if (!shortOf.isEmpty()) {
                 problem(at + ".max_position", "max_position must be at least order_size; it is not for "
@@ -1790,6 +1907,15 @@ public final class ScenarioLoader {
                 problem(in + "." + key, "must be at least 1 once rounded; it is not for " + String.join(", ", low));
             }
             return counts;
+        }
+
+        /** The value resolved for an instrument, which every map built per instrument while parsing holds. */
+        private static <V> V present(final Map<String, V> values, final String id) {
+            final V value = values.get(id);
+            if (value == null) {
+                throw new IllegalStateException("no value resolved for instrument " + id);
+            }
+            return value;
         }
 
         private static @Nullable Double number(final JsonNode node) {

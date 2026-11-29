@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.cli;
 
 import java.io.IOException;
@@ -7,14 +12,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 
@@ -89,7 +93,6 @@ public final class SimulatorCli {
     /** The command line itself is wrong. */
     public static final int EXIT_USAGE = 2;
 
-    private static final long SHUTDOWN_WAIT_SECONDS = 150L;
     private static final long SERVE_POLL_NANOS = 100_000_000L;
     private static final String USAGE = """
             usage:
@@ -118,44 +121,6 @@ public final class SimulatorCli {
             """;
 
     private SimulatorCli() { }
-
-    /**
-     * Run a command and exit with its status. An interrupt or
-     * termination signal during {@code run} ends the run in order and
-     * still exits with the run's own status.
-     */
-    public static void main(final String[] args) {
-        CliLogging.configure();
-        final StopSignal stop = new StopSignal();
-        final CountDownLatch finished = new CountDownLatch(1);
-        final AtomicInteger status = new AtomicInteger(EXIT_FAILED);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> awaitOrderlyEnd(stop, finished, status),
-                "simulator-shutdown"));
-        status.set(execute(args, System.out, System.err, stop, ArtioMarketLink::connect));
-        finished.countDown();
-        System.exit(status.get());
-    }
-
-    /**
-     * On a signal the JVM starts shutting down while the run is still
-     * going. Ask the run to stop, wait for it to finish its own
-     * shutdown, then end the process with the run's status rather than
-     * the signal's.
-     */
-    private static void awaitOrderlyEnd(final StopSignal stop, final CountDownLatch finished,
-                                        final AtomicInteger status) {
-        if (finished.getCount() == 0L) {
-            return;
-        }
-        stop.request();
-        try {
-            if (finished.await(SHUTDOWN_WAIT_SECONDS, TimeUnit.SECONDS)) {
-                Runtime.getRuntime().halt(status.get());
-            }
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
 
     /**
      * Run a command.
@@ -187,42 +152,28 @@ public final class SimulatorCli {
         if (arguments.bundle()) {
             return validateBundle(arguments, out, err);
         }
-        // Both files are read before anything is reported, so one attempt shows every problem in each.
-        final List<String> refusals = new ArrayList<>();
-        Scenario scenario = null;
-        try {
-            scenario = ScenarioLoader.load(arguments.scenario());
-        } catch (final ScenarioException e) {
-            refusals.add(e.getMessage());
-        }
-        Deployment deployment = arguments.local();
-        final Path deploymentFile = arguments.deploymentFile();
-        if (deploymentFile != null) {
-            try {
-                deployment = DeploymentLoader.load(deploymentFile, BuiltProtocols.CATALOG);
-            } catch (final DeploymentException e) {
-                refusals.add(e.getMessage());
-            }
-        }
-        List<String> sessions = List.of();
-        if (scenario != null && deployment != null && refusals.isEmpty()) {
-            try {
-                sessions = deployment.sessionNames(scenario);
-            } catch (final DeploymentException e) {
-                refusals.add(e.getMessage() + System.lineSeparator() + "  (checked against "
-                        + arguments.scenario() + ")");
-            }
-        }
-        if (!refusals.isEmpty() || scenario == null) {
-            refusals.forEach(err::println);
+        return validateOrRunFiles(arguments, out, err, stop, markets);
+    }
+
+    /** {@code validate} or {@code run} given a scenario file, and a deployment file or the options. */
+    private static int validateOrRunFiles(final Arguments arguments, final PrintStream out, final PrintStream err,
+                                          final StopSignal stop,
+                                          final Function<ArtioMarketLink.Address, MarketLink> markets) {
+        final LoadedFiles loaded = LoadedFiles.load(arguments);
+        final @Nullable Scenario scenario = loaded.scenario();
+        if (!loaded.refusals().isEmpty() || scenario == null) {
+            loaded.refusals().forEach(err::println);
             return EXIT_FAILED;
         }
+        final @Nullable Deployment deployment = loaded.deployment();
         if (arguments.command() == Command.VALIDATE) {
             final List<String> lines = new ArrayList<>();
             lines.add(arguments.scenario() + ": valid (" + describe(scenario) + ")");
+            final @Nullable Path deploymentFile = arguments.deploymentFile();
             if (deploymentFile != null && deployment != null) {
                 lines.add(deploymentFile + ": valid, and fits the scenario (" + describe(deployment)
-                        + "; sessions " + String.join(", ", sessions) + protocols(deployment, scenario) + ")");
+                        + "; sessions " + String.join(", ", loaded.sessions()) + protocols(deployment, scenario)
+                        + ")");
             }
             report(lines, scenario, arguments.expand(), out);
             return EXIT_OK;
@@ -231,6 +182,13 @@ public final class SimulatorCli {
             // Unreachable: run without a deployment file always has a local deployment.
             return EXIT_USAGE;
         }
+        return run(arguments, scenario, deployment, out, err, stop, markets);
+    }
+
+    /** {@code run}: connect to the market the deployment names and run the scenario to its end. */
+    private static int run(final Arguments arguments, final Scenario scenario, final Deployment deployment,
+                           final PrintStream out, final PrintStream err, final StopSignal stop,
+                           final Function<ArtioMarketLink.Address, MarketLink> markets) {
         try {
             final ScenarioRunner.Options options = ScenarioRunner.Options.defaults()
                     .withSessionNames(deployment::sessionNames)
@@ -256,7 +214,8 @@ public final class SimulatorCli {
      */
     private static ReportSettings runReport(final Arguments arguments, final Scenario scenario) {
         // Named now, made when the report is first written: a run refused before it starts leaves nothing.
-        final Path directory = RunDirectories.next(arguments.runs(), scenario.id(), Clock.systemDefaultZone());
+        final Path directory = RunDirectories.next(arguments.runs(), scenario.id(),
+                Clock.system(ZoneId.systemDefault()));
         Map<String, Map<String, String>> targets = Map.of();
         final Path table = ScenarioLoader.tableOf(arguments.scenario());
         if (table != null) {
@@ -321,7 +280,7 @@ public final class SimulatorCli {
                     ScenarioRunner.Options.defaults().withStepNanos(arguments.stepNanos())
                             .withReport(ReportSettings.in(arguments.runs(), Map.of())
                                     .withIntervalNanos(arguments.reportEveryNanos())),
-                    markets, stop, Clock.systemDefaultZone());
+                    markets, stop, Clock.system(ZoneId.systemDefault()));
         } catch (final IllegalStateException e) {
             err.println("cannot run " + arguments.scenario() + ": " + e.getMessage());
             return EXIT_FAILED;
@@ -356,7 +315,8 @@ public final class SimulatorCli {
             err.println("cannot start the orchestrator service on port " + arguments.port() + ": " + rootMessage(e));
             return EXIT_FAILED;
         }
-        final int port = ((WebServerApplicationContext) service).getWebServer().getPort();
+        final int port = Objects.requireNonNull(((WebServerApplicationContext) service).getWebServer(),
+                "the orchestrator service started without a web server").getPort();
         out.println("Orchestrator service on http://127.0.0.1:" + port + "/api, running bundles from "
                 + arguments.bundles().toAbsolutePath() + "; interrupt to stop");
         while (!stop.isRequested()) {
@@ -369,8 +329,9 @@ public final class SimulatorCli {
 
     private static String rootMessage(final Throwable e) {
         Throwable cause = e;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
+        // Throwable's equals is identity: this stops at a cause that names itself.
+        for (Throwable next = cause.getCause(); next != null && !next.equals(cause); next = cause.getCause()) {
+            cause = next;
         }
         return cause.getMessage() == null ? cause.toString() : cause.getMessage();
     }
@@ -388,6 +349,24 @@ public final class SimulatorCli {
         lines.add("  " + Bundle.DEPLOYMENT + ": fits the scenario (" + describe(bundle.deployment())
                 + "; sessions " + String.join(", ", bundle.sessionNames())
                 + protocols(bundle.deployment(), bundle.scenario()) + ")");
+        if (!describeMarket(arguments, bundle, lines, err)) {
+            return EXIT_FAILED;
+        }
+        if (arguments.marketConfig()) {
+            return printMarketConfiguration(arguments, bundle, lines, out, err);
+        }
+        report(lines, bundle.scenario(), arguments.expand(), out);
+        return EXIT_OK;
+    }
+
+    /**
+     * Add {@code validate}'s lines on the bundle's market: where it is
+     * launched from and how {@code market.yaml} covers the release's
+     * settings. Reports to {@code err} and returns false if {@code
+     * market.yaml} cannot be read.
+     */
+    private static boolean describeMarket(final Arguments arguments, final Bundle bundle, final List<String> lines,
+                                          final PrintStream err) {
         final Deployment.MarketLaunch launch = bundle.deployment().launch();
         final Path marketYaml = bundle.marketSettings();
         if (launch != null && marketYaml != null) {
@@ -398,7 +377,7 @@ public final class SimulatorCli {
                 check = settings.check(Files.readString(marketYaml, StandardCharsets.UTF_8));
             } catch (final IOException e) {
                 err.println(arguments.scenario() + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
-                return EXIT_FAILED;
+                return false;
             }
             lines.add("  the deployment launches the market from " + MarketProcess.jar(launch));
             lines.add("  " + Bundle.MARKET + ": every one of " + settings.release() + "'s " + settings.size()
@@ -408,36 +387,43 @@ public final class SimulatorCli {
             lines.add("  " + Bundle.MARKET + ": settings passed through to the market when the simulator starts it "
                     + "(this deployment connects to a market already running)");
         }
-        if (arguments.marketConfig()) {
-            if (launch == null) {
-                err.println(arguments.scenario() + ": the deployment connects to a market already running, so "
-                        + "there is no market configuration to print");
-                return EXIT_FAILED;
-            }
-            final String configuration;
-            try {
-                final Path settings = bundle.marketSettings();
-                configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
-                        bundle.agentProtocols(), bundle.deployment().market().compId(),
-                        settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8),
-                        new MarketConfiguration.Ports(bundle.deployment().market().orderEntryPort(),
-                                bundle.deployment().market().marketDataPort(), 0, 0),
-                        Path.of("<run directory>", MarketProcess.VENUE, "market.ready"),
-                        Path.of("<run directory>", MarketProcess.VENUE, "work"), Instant.now());
-            } catch (final IOException e) {
-                err.println(arguments.scenario() + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
-                return EXIT_FAILED;
-            }
-            lines.add("the market's configuration follows; a port of 0 is chosen when the market starts");
-            lines.forEach(line -> out.println("# " + line));
-            if (arguments.expand()) {
-                report(new ArrayList<>(), bundle.scenario(), true, out);
-                out.println("---");
-            }
-            out.print(configuration);
-            return EXIT_OK;
+        return true;
+    }
+
+    /**
+     * {@code validate --market-config}: the lines so far as YAML comments,
+     * the scenario in full with {@code --expand}, then the configuration a
+     * market the bundle launches is started with.
+     */
+    private static int printMarketConfiguration(final Arguments arguments, final Bundle bundle,
+                                                final List<String> lines, final PrintStream out,
+                                                final PrintStream err) {
+        if (bundle.deployment().launch() == null) {
+            err.println(arguments.scenario() + ": the deployment connects to a market already running, so "
+                    + "there is no market configuration to print");
+            return EXIT_FAILED;
         }
-        report(lines, bundle.scenario(), arguments.expand(), out);
+        final String configuration;
+        try {
+            final Path settings = bundle.marketSettings();
+            configuration = MarketConfiguration.write(bundle.scenario(), bundle.sessionNames(),
+                    bundle.agentProtocols(), bundle.deployment().market().compId(),
+                    settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8),
+                    new MarketConfiguration.Ports(bundle.deployment().market().orderEntryPort(),
+                            bundle.deployment().market().marketDataPort(), 0, 0),
+                    Path.of("<run directory>", MarketProcess.VENUE, "market.ready"),
+                    Path.of("<run directory>", MarketProcess.VENUE, "work"), Instant.now());
+        } catch (final IOException e) {
+            err.println(arguments.scenario() + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
+            return EXIT_FAILED;
+        }
+        lines.add("the market's configuration follows; a port of 0 is chosen when the market starts");
+        lines.forEach(line -> out.println("# " + line));
+        if (arguments.expand()) {
+            report(new ArrayList<>(), bundle.scenario(), true, out);
+            out.println("---");
+        }
+        out.print(configuration);
         return EXIT_OK;
     }
 
@@ -527,6 +513,48 @@ public final class SimulatorCli {
                 + (deployment.sessionMode() == SessionMode.SPLIT ? " and :" + market.marketDataPort() : "");
     }
 
+    /**
+     * The scenario file and the deployment, read before anything is
+     * reported, so that one attempt shows every problem in each.
+     *
+     * @param scenario   the scenario, unless it was refused
+     * @param deployment the deployment file's, or the options', unless it was refused
+     * @param sessions   the agents' session names, when both were read and fit
+     * @param refusals   what was wrong, in the order found
+     */
+    private record LoadedFiles(@Nullable Scenario scenario, @Nullable Deployment deployment, List<String> sessions,
+                               List<String> refusals) {
+
+        static LoadedFiles load(final Arguments arguments) {
+            final List<String> refusals = new ArrayList<>();
+            Scenario scenario = null;
+            try {
+                scenario = ScenarioLoader.load(arguments.scenario());
+            } catch (final ScenarioException e) {
+                refusals.add(e.getMessage());
+            }
+            Deployment deployment = arguments.local();
+            final Path deploymentFile = arguments.deploymentFile();
+            if (deploymentFile != null) {
+                try {
+                    deployment = DeploymentLoader.load(deploymentFile, BuiltProtocols.CATALOG);
+                } catch (final DeploymentException e) {
+                    refusals.add(e.getMessage());
+                }
+            }
+            List<String> sessions = List.of();
+            if (scenario != null && deployment != null && refusals.isEmpty()) {
+                try {
+                    sessions = deployment.sessionNames(scenario);
+                } catch (final DeploymentException e) {
+                    refusals.add(e.getMessage() + System.lineSeparator() + "  (checked against "
+                            + arguments.scenario() + ")");
+                }
+            }
+            return new LoadedFiles(scenario, deployment, sessions, refusals);
+        }
+    }
+
     private enum Command {
         VALIDATE,
         RUN,
@@ -583,18 +611,46 @@ public final class SimulatorCli {
         private static final String REPORT_OPTION = "--report-every";
         private static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
         private static final int MAX_PORT = 65_535;
+        /** The options that take a value, besides the market's, for {@code run} and {@code up}. */
+        private static final List<String> RUN_OPTIONS = List.of(STEP_OPTION, RUNS_OPTION, REPORT_OPTION);
+        /** The options {@code serve} takes, each with a value. */
+        private static final List<String> SERVE_OPTIONS = List.of(STEP_OPTION, RUNS_OPTION, PORT_OPTION,
+                BUNDLES_OPTION, REPORT_OPTION);
 
         static Arguments parse(final String[] args) throws UsageException {
             if (args.length == 0) {
                 throw new UsageException("no command given");
             }
-            final Command command = switch (args[0]) {
+            final Command command = command(args[0]);
+            final Tokens tokens = tokens(command, args);
+            final Map<String, String> named = tokens.named();
+            final long reportEvery = duration(named, REPORT_OPTION, ReportSettings.DEFAULT_INTERVAL_NANOS);
+            if (command == Command.SERVE) {
+                if (!tokens.positional().isEmpty()) {
+                    throw new UsageException("serve takes no files, got " + tokens.positional().size()
+                            + " argument(s)");
+                }
+                return new Arguments(command, Path.of(""), null, null,
+                        number(named, STEP_OPTION, 50, 1, 60_000) * NANOS_PER_MILLI, false, false, false,
+                        Path.of(named.getOrDefault(RUNS_OPTION, DEFAULT_RUNS)),
+                        number(named, PORT_OPTION, OrchestratorApplication.DEFAULT_PORT, 0, MAX_PORT),
+                        Path.of(named.getOrDefault(BUNDLES_OPTION, DEFAULT_BUNDLES)), reportEvery);
+            }
+            return withFiles(command, args[0], tokens, reportEvery);
+        }
+
+        private static Command command(final String name) throws UsageException {
+            return switch (name) {
                 case "validate" -> Command.VALIDATE;
                 case "run" -> Command.RUN;
                 case "up" -> Command.UP;
                 case "serve" -> Command.SERVE;
-                default -> throw new UsageException("unknown command: " + args[0]);
+                default -> throw new UsageException("unknown command: " + name);
             };
+        }
+
+        /** Sort the words after the command into files, options with their values, and flags. */
+        private static Tokens tokens(final Command command, final String[] args) throws UsageException {
             final List<String> positional = new ArrayList<>();
             final Map<String, String> named = new LinkedHashMap<>();
             boolean expand = false;
@@ -606,12 +662,7 @@ public final class SimulatorCli {
                     expand = true;
                 } else if (command == Command.VALIDATE && MARKET_CONFIG_OPTION.equals(args[i])) {
                     marketConfig = true;
-                } else if (!(command == Command.RUN && (MARKET_OPTIONS.contains(args[i])
-                        || List.of(STEP_OPTION, RUNS_OPTION, REPORT_OPTION).contains(args[i])))
-                        && !(command == Command.UP && List.of(STEP_OPTION, RUNS_OPTION, REPORT_OPTION)
-                                .contains(args[i]))
-                        && !(command == Command.SERVE && List.of(STEP_OPTION, RUNS_OPTION, PORT_OPTION,
-                                BUNDLES_OPTION, REPORT_OPTION).contains(args[i]))) {
+                } else if (!takesValue(command, args[i])) {
                     throw new UsageException("unknown option for " + args[0] + ": " + args[i]);
                 } else if (i + 1 >= args.length) {
                     throw new UsageException("option " + args[i] + " needs a value");
@@ -621,59 +672,91 @@ public final class SimulatorCli {
                     i++;
                 }
             }
-            final long reportEvery = duration(named, REPORT_OPTION, ReportSettings.DEFAULT_INTERVAL_NANOS);
-            if (command == Command.SERVE) {
-                if (!positional.isEmpty()) {
-                    throw new UsageException("serve takes no files, got " + positional.size() + " argument(s)");
-                }
-                return new Arguments(command, Path.of(""), null, null,
-                        number(named, STEP_OPTION, 50, 1, 60_000) * NANOS_PER_MILLI, false, false, false,
-                        Path.of(named.getOrDefault(RUNS_OPTION, DEFAULT_RUNS)),
-                        number(named, PORT_OPTION, OrchestratorApplication.DEFAULT_PORT, 0, MAX_PORT),
-                        Path.of(named.getOrDefault(BUNDLES_OPTION, DEFAULT_BUNDLES)), reportEvery);
-            }
-            if (command == Command.UP && positional.size() != 1) {
-                throw new UsageException("up takes one bundle directory, got " + positional.size() + " argument(s)");
-            }
-            if (positional.isEmpty() || positional.size() > 2) {
-                throw new UsageException(args[0] + " takes a scenario file and optionally a deployment file, got "
-                        + positional.size() + " file(s)");
-            }
+            return new Tokens(positional, named, expand, marketConfig);
+        }
+
+        /** Whether the command takes the option, followed by its value. */
+        private static boolean takesValue(final Command command, final String option) {
+            return switch (command) {
+                case RUN -> MARKET_OPTIONS.contains(option) || RUN_OPTIONS.contains(option);
+                case UP -> RUN_OPTIONS.contains(option);
+                case SERVE -> SERVE_OPTIONS.contains(option);
+                case VALIDATE -> false;
+            };
+        }
+
+        /** The arguments of a command given a bundle directory, or a scenario file and perhaps a deployment file. */
+        private static Arguments withFiles(final Command command, final String name, final Tokens tokens,
+                                           final long reportEvery) throws UsageException {
+            final List<String> positional = tokens.positional();
+            final Map<String, String> named = tokens.named();
+            refuseFileCount(command, name, positional.size());
             final Path scenario = Path.of(positional.get(0));
-            final Path deploymentFile = positional.size() == 2 ? Path.of(positional.get(1)) : null;
+            final @Nullable Path deploymentFile = positional.size() == 2 ? Path.of(positional.get(1)) : null;
             final long stepNanos = number(named, STEP_OPTION, 50, 1, 60_000) * NANOS_PER_MILLI;
             final Path runs = Path.of(named.getOrDefault(RUNS_OPTION, DEFAULT_RUNS));
-            if (command == Command.UP && !BundleLoader.isBundle(scenario)) {
+            final boolean bundle = BundleLoader.isBundle(scenario);
+            if (command == Command.UP && !bundle) {
                 throw new UsageException("up takes a bundle directory, holding scenario.yaml and deployment.yaml; "
                         + "a scenario file is run by run");
             }
-            if (marketConfig && !BundleLoader.isBundle(scenario)) {
+            if (tokens.marketConfig() && !bundle) {
                 throw new UsageException(MARKET_CONFIG_OPTION + " needs a bundle directory");
             }
-            if (BundleLoader.isBundle(scenario)) {
-                if (command == Command.RUN) {
-                    throw new UsageException("run takes a scenario file; a bundle directory is run by up");
-                }
-                if (deploymentFile != null) {
-                    throw new UsageException("a bundle holds its own deployment.yaml; give the directory alone");
-                }
-                return new Arguments(command, scenario, null, null, stepNanos, true, expand, marketConfig, runs, 0,
-                        Path.of(""), reportEvery);
+            if (bundle) {
+                refuseWithBundle(command, deploymentFile);
+                return new Arguments(command, scenario, null, null, stepNanos, true, tokens.expand(),
+                        tokens.marketConfig(), runs, 0, Path.of(""), reportEvery);
             }
             if (deploymentFile != null) {
-                for (final String option : MARKET_OPTIONS) {
-                    if (named.containsKey(option)) {
-                        throw new UsageException(option + " cannot be given with a deployment file, which says "
-                                + "where the market is and what the sessions are called");
-                    }
-                }
-                return new Arguments(command, scenario, deploymentFile, null, stepNanos, false, expand, false, runs, 0,
-                        Path.of(""), reportEvery);
+                refuseMarketOptions(named);
+                return new Arguments(command, scenario, deploymentFile, null, stepNanos, false, tokens.expand(),
+                        false, runs, 0, Path.of(""), reportEvery);
             }
             if (command == Command.VALIDATE) {
-                return new Arguments(command, scenario, null, null, stepNanos, false, expand, false, runs, 0,
+                return new Arguments(command, scenario, null, null, stepNanos, false, tokens.expand(), false, runs, 0,
                         Path.of(""), reportEvery);
             }
+            return withOptions(command, scenario, named, stepNanos, runs, reportEvery);
+        }
+
+        /** Refuse a number of files the command does not take. */
+        private static void refuseFileCount(final Command command, final String name, final int files)
+                throws UsageException {
+            if (command == Command.UP && files != 1) {
+                throw new UsageException("up takes one bundle directory, got " + files + " argument(s)");
+            }
+            if (files == 0 || files > 2) {
+                throw new UsageException(name + " takes a scenario file and optionally a deployment file, got "
+                        + files + " file(s)");
+            }
+        }
+
+        /** Refuse the options that say where the market is, which a deployment file says instead. */
+        private static void refuseMarketOptions(final Map<String, String> named) throws UsageException {
+            for (final String option : MARKET_OPTIONS) {
+                if (named.containsKey(option)) {
+                    throw new UsageException(option + " cannot be given with a deployment file, which says "
+                            + "where the market is and what the sessions are called");
+                }
+            }
+        }
+
+        /** Refuse what a bundle directory cannot be given with. */
+        private static void refuseWithBundle(final Command command, final @Nullable Path deploymentFile)
+                throws UsageException {
+            if (command == Command.RUN) {
+                throw new UsageException("run takes a scenario file; a bundle directory is run by up");
+            }
+            if (deploymentFile != null) {
+                throw new UsageException("a bundle holds its own deployment.yaml; give the directory alone");
+            }
+        }
+
+        /** The arguments of a {@code run} whose market and sessions the options describe. */
+        private static Arguments withOptions(final Command command, final Path scenario,
+                                             final Map<String, String> named, final long stepNanos, final Path runs,
+                                             final long reportEvery) throws UsageException {
             final String prefix = named.getOrDefault("--session-prefix", DEFAULT_SESSION_PREFIX);
             if (prefix.isBlank()) {
                 throw new UsageException("--session-prefix must not be blank");
@@ -741,5 +824,17 @@ public final class SimulatorCli {
             }
             throw new UsageException(option + " must be a whole number from " + min + " to " + max + ", was: " + text);
         }
+    }
+
+    /**
+     * The words of a command line after the command.
+     *
+     * @param positional   the files, in order
+     * @param named        each option given with a value, by name
+     * @param expand       whether {@code --expand} was given
+     * @param marketConfig whether {@code --market-config} was given
+     */
+    private record Tokens(List<String> positional, Map<String, String> named, boolean expand,
+                          boolean marketConfig) {
     }
 }

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.orchestrator;
 
 import java.io.IOException;
@@ -31,8 +36,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Unit tests for {@link BundleRun} with a market it does not start: its
- * directory, its status as it moves, and a failure. Runs that start the
- * market are covered by the integration tests ({@code UpCommandTest}).
+ * directory, its status as it moves, and a failure. How a run that starts
+ * a market ends is in {@code BundleRunEndTest}, against a stand-in jar;
+ * runs that start the real market, in the integration tests
+ * ({@code UpCommandTest}).
  */
 final class BundleRunTest {
 

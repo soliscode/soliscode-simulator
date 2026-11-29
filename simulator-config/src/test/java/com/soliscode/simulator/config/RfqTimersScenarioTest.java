@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -57,7 +62,8 @@ final class RfqTimersScenarioTest {
                 parameters: { request_rate_hz: 1, order_size: 1000000, max_position: 5000000, max_cost_ticks: 3,
                               %s }
             """ + SIGNAL;
-    private static final String LISTS = "list_share: 0.1, list_lines_min: 2, list_lines_max: 2, ";
+    private static final String REFERENCE = "response_window_reference_bid_offer_bps";
+    private static final String LISTS ="list_share: 0.1, list_lines_min: 2, list_lines_max: 2, ";
 
     @TempDir
     private Path directory;
@@ -175,6 +181,18 @@ final class RfqTimersScenarioTest {
                 + DEALERS.formatted(", quote_life: 500us, list_quote_life: 900us"))).as("under a millisecond")
                 .contains(at + "list_response_window", "populations.dealers.parameters.quote_life",
                         "populations.dealers.parameters.list_quote_life");
+    }
+
+    @Test
+    void theBidOfferReferenceIsNeededWithItsPowerAsAFiniteNumberAbove0() {
+        final String at = "populations.clients.parameters.response_window_reference_bid_offer_bps";
+        final String needed = at + ": is needed with a response_window_bid_offer_power above 0, a number above 0; was ";
+        for (final List<String> given : List.of(List.of("", "absent"), List.of(", " + REFERENCE + ": 0", "0"),
+                List.of(", " + REFERENCE + ": x", "\"x\""), List.of(", " + REFERENCE + ": 1e400", "1E+400"))) {
+            assertThat(problems(BOND + CLIENTS.formatted("bid_offer_bps: 2, response_window: 5s, "
+                    + "response_window_bid_offer_power: 1" + given.get(0)) + DEALERS.formatted("")))
+                    .as("given %s", given.get(0)).extracting(Problem::toString).contains(needed + given.get(1));
+        }
     }
 
     @Test

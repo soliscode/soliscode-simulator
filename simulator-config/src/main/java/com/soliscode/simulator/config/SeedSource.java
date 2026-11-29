@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.util.Objects;
@@ -22,11 +27,21 @@ public final class SeedSource {
         this.seed = seedArg;
     }
 
-    /** A source for the given scenario seed, or an unseeded one for {@code null}. */
+    /**
+     * A source for the given scenario seed, or an unseeded one for {@code null}.
+     *
+     * @param seed the scenario's seed, or {@code null} for none
+     * @return the source
+     */
     public static SeedSource of(final @Nullable Long seed) {
         return new SeedSource(seed);
     }
 
+    /**
+     * Whether the source has a seed, and so gives the same generators on every run.
+     *
+     * @return whether it is seeded
+     */
     public boolean isSeeded() {
         return seed != null;
     }
@@ -37,6 +52,7 @@ public final class SeedSource {
      * @param stream what the generator is for, e.g. a population name
      * @param index  which of several, e.g. the agent's index in its
      *               population
+     * @return the generator: the same on every run for a seeded source
      */
     public Random random(final String stream, final int index) {
         Objects.requireNonNull(stream, "stream");

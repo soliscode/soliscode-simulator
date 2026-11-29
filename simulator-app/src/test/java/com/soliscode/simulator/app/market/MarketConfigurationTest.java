@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.market;
 
 import java.nio.file.Path;
@@ -288,6 +293,21 @@ final class MarketConfigurationTest {
                 .isEqualTo(ANCHOR.plus(Duration.ofMinutes(30)));
     }
 
+    /** Every unit of Spring's short form moves the clock by that unit, as the market reads it. */
+    @Test
+    void shouldReadAnOffsetInEachUnitOfTheShortForm() {
+        assertThat(offsetBy("1500ns")).isEqualTo(Duration.ofNanos(1_500));
+        assertThat(offsetBy("250us")).isEqualTo(Duration.ofNanos(250_000));
+        assertThat(offsetBy("750ms")).isEqualTo(Duration.ofMillis(750));
+        assertThat(offsetBy("-45s")).isEqualTo(Duration.ofSeconds(-45));
+        assertThat(offsetBy("+20m")).isEqualTo(Duration.ofMinutes(20));
+        assertThat(offsetBy("3h")).isEqualTo(Duration.ofHours(3));
+        assertThat(offsetBy("2d")).isEqualTo(Duration.ofDays(2));
+        assertThatThrownBy(() -> offsetBy("soon"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("market.clock.offset is not a duration: soon");
+    }
+
     @Test
     void shouldLeaveAClockOnTheMachinesTimeUnanchoredAtARateOfOne() throws Exception {
         final JsonNode clock = write(null).path("market").path("clock");
@@ -487,6 +507,12 @@ final class MarketConfigurationTest {
         return YAML.readTree(MarketConfiguration.write(SCENARIO, List.of("AGENT_A", "AGENT_B"), fix44(2),
                 "VENUE", settings,
                 PORTS, Path.of("/run/venue/market.ready"), Path.of("/run/venue/work"), ANCHOR));
+    }
+
+    /** How far a {@code market.clock.offset} of {@code offset} puts the market's clock from the machine's. */
+    private static Duration offsetBy(final String offset) {
+        final String settings = "market:\n  clock: { offset: \"" + offset + "\" }\n";
+        return Duration.between(ANCHOR, MarketConfiguration.venueClock(settings, ANCHOR, 1.0).at(ANCHOR));
     }
 
     /** Each of {@code agents} agents' sessions speaking FIX 4.4. */

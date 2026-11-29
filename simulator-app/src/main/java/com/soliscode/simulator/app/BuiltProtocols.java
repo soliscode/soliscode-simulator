@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.util.ArrayList;
@@ -38,7 +43,13 @@ public final class BuiltProtocols {
 
     private BuiltProtocols() { }
 
-    /** The connector's protocol a deployment's names; the loader has checked that the build has it. */
+    /**
+     * The connector's protocol a deployment's names; the loader has checked that the build has it.
+     *
+     * @param protocol the protocol as the deployment names it
+     * @return the connector's protocol of that name
+     * @throws IllegalArgumentException if the build has no protocol of that name
+     */
     public static WireProtocol of(final Deployment.Protocol protocol) {
         return WireProtocol.byName(protocol.name()).orElseThrow(() -> new IllegalArgumentException(
                 "this build has no protocol " + protocol.name()));

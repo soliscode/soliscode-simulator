@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
@@ -69,6 +74,8 @@ public final class MarketSettings {
     /**
      * The list a market's jar publishes.
      *
+     * @param jar the market's executable jar
+     * @return the settings the jar's release reads
      * @throws MarketSettingsException if the jar cannot be read or
      *                                 publishes no list
      */
@@ -98,6 +105,7 @@ public final class MarketSettings {
      *
      * @param source where it came from, for messages
      * @param json   the list
+     * @return the settings the list gives
      * @throws MarketSettingsException if it is not in that format
      */
     static MarketSettings parse(final String source, final byte[] json) {
@@ -134,6 +142,7 @@ public final class MarketSettings {
      * @param marketYaml the file's text, or {@code null} if the bundle has none
      * @param launch     the deployment's launch, or {@code null} if it
      *                   connects to a market already running
+     * @return each thing wrong, as a line beginning with the setting it is about
      */
     public static List<String> refusals(final @Nullable String marketYaml,
                                         final Deployment.@Nullable MarketLaunch launch) {
@@ -152,12 +161,20 @@ public final class MarketSettings {
         }
     }
 
-    /** The release the list is of, as {@code market 0.1.22}. */
+    /**
+     * The release the list is of.
+     *
+     * @return the release's venue and version, as {@code market 0.1.22}
+     */
     public String release() {
         return release;
     }
 
-    /** How many settings the release has. */
+    /**
+     * How many settings the release has.
+     *
+     * @return the number of settings in the list
+     */
     public int size() {
         return settings.size();
     }
@@ -165,6 +182,9 @@ public final class MarketSettings {
     /**
      * How a {@code market.yaml} covers the release's settings. It must
      * already have no {@link MarketConfiguration#refusals}.
+     *
+     * @param marketYaml the file's text
+     * @return what is wrong, and how many settings it sets, leaves out, and leaves to the simulator
      */
     public Check check(final String marketYaml) {
         Objects.requireNonNull(marketYaml, "marketYaml");
@@ -175,14 +195,29 @@ public final class MarketSettings {
             return new Check(List.of("is not YAML: " + e.getOriginalMessage()), 0, 0, 0);
         }
         final List<String> refusals = new ArrayList<>();
+        final @Nullable JsonNode market = root == null ? null : root.get("market");
+        final Set<String> set = setKeys(market, refusals);
+        final Set<String> owned = ownedKeys(market, set);
+        final Set<String> leftOut = leftOut(root == null ? null : root.get(LEFT_OUT), set, refusals);
+        refuseUncovered(set, owned, leftOut, refusals);
+        leftOut.removeAll(set);
+        return new Check(refusals, set.size(), leftOut.size(), owned.size());
+    }
+
+    /** The settings {@code market.yaml}'s {@code market} gives a value, in the file's order. */
+    private Set<String> setKeys(final @Nullable JsonNode market, final List<String> refusals) {
         final Set<String> set = new LinkedHashSet<>();
-        final JsonNode market = root == null ? null : root.get("market");
         if (market != null && market.isObject()) {
             for (final Iterator<Map.Entry<String, JsonNode>> fields = market.fields(); fields.hasNext(); ) {
                 final Map.Entry<String, JsonNode> field = fields.next();
                 walk("market." + field.getKey(), field.getValue(), set, refusals);
             }
         }
+        return set;
+    }
+
+    /** The settings the simulator writes itself, of those {@code market.yaml} does not set. */
+    private Set<String> ownedKeys(final @Nullable JsonNode market, final Set<String> set) {
         final Set<String> owned = new LinkedHashSet<>();
         for (final String key : MarketConfiguration.ownedKeys(market)) {
             final Setting setting = setting(key);
@@ -190,7 +225,12 @@ public final class MarketSettings {
                 owned.add(setting.key());
             }
         }
-        final Set<String> leftOut = leftOut(root == null ? null : root.get(LEFT_OUT), set, refusals);
+        return owned;
+    }
+
+    /** Refuse each of the release's settings that is neither set, written by the simulator, nor left out. */
+    private void refuseUncovered(final Set<String> set, final Set<String> owned, final Set<String> leftOut,
+                                 final List<String> refusals) {
         for (final Setting setting : settings) {
             if (!set.contains(setting.key()) && !owned.contains(setting.key()) && !leftOut.contains(setting.key())) {
                 refusals.add(setting.key() + ": not set; set it, or name it under " + LEFT_OUT + ": with the reason ("
@@ -198,8 +238,6 @@ public final class MarketSettings {
                         : release + "'s default: " + setting.defaultValue()) + ")");
             }
         }
-        leftOut.removeAll(set);
-        return new Check(refusals, set.size(), leftOut.size(), owned.size());
     }
 
     /** Note the setting at {@code path} as set, or find the settings under it. */
@@ -299,6 +337,14 @@ public final class MarketSettings {
      */
     public record Check(List<String> refusals, int set, int leftOut, int owned) {
 
+        /**
+         * Keeps a copy of the refusals.
+         *
+         * @param refusals what is wrong; empty if nothing is
+         * @param set      the settings it gives a value
+         * @param leftOut  the settings it names as left out, and does not set
+         * @param owned    the settings the simulator writes, which it does not set
+         */
         public Check {
             refusals = List.copyOf(refusals);
         }

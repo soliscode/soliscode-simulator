@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.adminui;
 
 import java.util.ArrayList;
@@ -107,6 +112,39 @@ final class SimulatorDataSourcePluginTest {
         assertThat(plugin.refuseScope(TableSpec.of("agents", List.of("runId", "agentId")), run)).isEmpty();
         assertThatThrownBy(() -> read("runs", run)).hasMessage(SimulatorDataSourcePlugin.REFUSED);
         assertThatThrownBy(() -> read("nothing", FieldMap.empty())).hasMessageContaining("serves no table");
+    }
+
+    @Test
+    void aReadScopedToABlankRunShouldBeRefused() {
+        start(Map.of());
+        final FieldMap blank = FieldMap.builder().string(SimulatorDataSourcePlugin.RUN_ID, " ").build();
+
+        assertThatThrownBy(() -> read("agents", blank)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(SimulatorDataSourcePlugin.REFUSED);
+    }
+
+    @Test
+    void aReadShouldStopAtTheRowsAskedForAndSaySo() {
+        start(Map.of());
+
+        try (SnapshotResult result = plugin.snapshot(TableSpec.of("bundles", List.of("key")),
+                SnapshotRequest.of(FieldMap.empty(), 1))) {
+            final List<String> keys = new ArrayList<>();
+            result.rows().forEachRemaining(row -> keys.add(row.getKey().value()));
+
+            assertThat(keys).as("the first of two bundles").containsExactly("broken");
+            assertThat(result.truncated()).isTrue();
+        }
+        try (SnapshotResult result = plugin.snapshot(TableSpec.of("bundles", List.of("key")),
+                SnapshotRequest.of(FieldMap.empty(), 2))) {
+            assertThat(result.truncated()).as("exactly as many as asked for").isFalse();
+        }
+    }
+
+    @Test
+    void aReadBeforeTheStartShouldBeRefused() {
+        assertThatThrownBy(() -> read("runs", FieldMap.empty())).isInstanceOf(IllegalStateException.class)
+                .hasMessage(SimulatorDataSourcePlugin.PLUGIN_ID + " is not running");
     }
 
     @Test

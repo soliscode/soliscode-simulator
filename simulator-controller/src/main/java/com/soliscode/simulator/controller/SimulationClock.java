@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.controller;
 
 /**
@@ -11,12 +16,19 @@ package com.soliscode.simulator.controller;
  */
 public interface SimulationClock {
 
-    /** Current simulated time in nanoseconds. */
+    /**
+     * Current simulated time in nanoseconds.
+     *
+     * @return the simulated time now, in nanoseconds
+     */
     long currentTime();
 
     /**
      * Run {@code task} when simulated time reaches {@code whenNanos}.
      * Tasks run one at a time, on the thread that advances the clock.
+     *
+     * @param whenNanos the simulated time to run it at, in nanoseconds
+     * @param task      what to run
      */
     void scheduleAt(long whenNanos, Runnable task);
 }

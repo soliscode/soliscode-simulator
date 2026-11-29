@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.ByteArrayOutputStream;
@@ -238,7 +243,7 @@ final class UpCommandTest {
     void aFailedLogonStopsTheMarket() {
         final Path bundle = bundle("duration: 5s", READY_TIMEOUT);
 
-        final int status = up(bundle, new StopSignal(), address -> new RefusingLink());
+        final int status = up(bundle, new StopSignal(), _ -> new RefusingLink());
 
         assertThat(status).isEqualTo(SimulatorCli.EXIT_FAILED);
         assertThat(text(err)).contains("cannot run").contains("refused by the test");

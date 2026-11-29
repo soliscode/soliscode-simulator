@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
@@ -27,13 +32,13 @@ import com.soliscode.simulator.agent.api.QuoteStatusEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
-import com.soliscode.simulator.connector.codec.decoder.BusinessMessageRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteRequestDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteRequestRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteResponseDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteStatusReportDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.BusinessMessageRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteRequestDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteRequestRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteResponseDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteStatusReportDecoder;
 
 import uk.co.real_logic.artio.library.OnMessageInfo;
 import uk.co.real_logic.artio.session.Session;

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.ByteArrayOutputStream;
@@ -217,7 +222,7 @@ final class ClOrdIdsNeverRepeatTest {
 
         @Override
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
-            final List<ClOrdId> sent = sentByAgent.computeIfAbsent(agent, a -> new CopyOnWriteArrayList<>());
+            final List<ClOrdId> sent = sentByAgent.computeIfAbsent(agent, _ -> new CopyOnWriteArrayList<>());
             final MailboxSink watching = (target, event) -> {
                 if (event instanceof ExecutionReportEvent report && report.execType() == ExecType.REJECTED) {
                     onRejected.accept(report);

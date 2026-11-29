@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.util.ArrayList;
@@ -23,6 +28,7 @@ import com.soliscode.simulator.agent.api.MailboxSink;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agents.core.OpenOrder;
 import com.soliscode.simulator.agents.core.RfqDealerAgent;
+import com.soliscode.simulator.agents.core.ScenarioAgents.ConnectorSource;
 import com.soliscode.simulator.agents.core.ScenarioAgents.Member;
 import com.soliscode.simulator.agents.core.TradingAgent;
 import com.soliscode.simulator.config.AgentKind;
@@ -67,11 +73,21 @@ public final class ScenarioRunner {
     private final Options options;
     private final WallClockPacer.WallClock wallClock;
 
+    /**
+     * A runner pacing against the system's wall clock.
+     *
+     * @param optionsArg how its runs are carried out
+     */
     public ScenarioRunner(final Options optionsArg) {
         this(optionsArg, WallClockPacer.SYSTEM);
     }
 
-    /** As the one-argument constructor, pacing against a wall clock the caller supplies; for tests. */
+    /**
+     * As the one-argument constructor, pacing against a wall clock the caller supplies; for tests.
+     *
+     * @param optionsArg   how its runs are carried out
+     * @param wallClockArg the wall clock simulated time is paced against
+     */
     public ScenarioRunner(final Options optionsArg, final WallClockPacer.WallClock wallClockArg) {
         this.options = Objects.requireNonNull(optionsArg, "options");
         this.wallClock = Objects.requireNonNull(wallClockArg, "wallClock");
@@ -85,6 +101,7 @@ public final class ScenarioRunner {
      *                 returns or throws
      * @param stop     ends the run early when requested; the only way an
      *                 ongoing scenario ends
+     * @return what the run did
      * @throws ScenarioRunException if the scenario cannot be run; no
      *                              agent has been started
      */
@@ -96,7 +113,17 @@ public final class ScenarioRunner {
      * As {@link #run(Scenario, MarketLink, StopSignal)}, telling an
      * observer as the run moves from one stage to the next.
      *
+     * @param scenario a loaded scenario
+     * @param link     the market to run it against; closed before this
+     *                 returns or throws
+     * @param stop     ends the run early when requested; the only way an
+     *                 ongoing scenario ends
      * @param observer told on the thread that runs the scenario
+     * @return what the run did
+     * @throws ScenarioRunException if the scenario cannot be run, before
+     *                              any agent is started, or the run cannot
+     *                              go on: the link is lost, or the market
+     *                              stops answering
      */
     public RunSummary run(final Scenario scenario, final MarketLink link, final StopSignal stop,
                           final Observer observer) {
@@ -113,49 +140,17 @@ public final class ScenarioRunner {
         final AtomicReference<@Nullable ScenarioRunException> lost = new AtomicReference<>();
         link.onLost(why -> lose(lost, new ScenarioRunException(why), scenario, stop));
         try {
-            if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED && !options.marketAtScenarioRate()) {
-                throw new ScenarioRunException("scenario " + scenario.id() + " asks for time_mode ACCELERATED, "
-                        + "which needs a market whose clock runs at its time_rate: one that up launches, and sets "
-                        + "the clock of; this market's is its own");
-            }
-            refuseDropsWithoutReconnect(scenario, link);
+            refuseUnrunnable(scenario, link);
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final FillTally tally = new FillTally(kernel);
             tape = reporting == null ? null : tape(scenario, tally, scheduler, reporting);
             final FinalReports finals = new FinalReports(tape == null ? tally : tape);
             // A scenario with RFQ reports on it from what each agent's connector is asked as well (#116).
             final RfqTape quotes = tape != null && hasRfq(scenario) ? tape.rfq() : null;
-            final MailboxSink sink = finals;
-            final List<String> names = options.sessionNames().apply(scenario);
-            final List<@Nullable String> parties = options.parties().apply(scenario);
-            final List<AgentProtocols> protocols = options.protocols().apply(scenario);
-            final Map<String, AgentProtocols> protocolsByAgent = new HashMap<>();
-            final MarketTape described = tape;
-            final int[] next = {0};
-            final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
-                    (population, index) -> {
-                        final @Nullable String party = parties.get(next[0]);
-                        final AgentProtocols spoken = protocols.get(next[0]);
-                        final AgentId id = new AgentId(names.get(next[0]++));
-                        protocolsByAgent.put(id.value(), spoken);
-                        if (described != null) {
-                            // Who it is and what its sessions speak, for report-agents.csv (T-0136).
-                            described.describe(id, population.name(), index, population.kind().scenarioName(),
-                                    spoken.orderEntry().name(), spoken.marketData().name());
-                        }
-                        // The connector reports its state as it opens, before the agent is registered:
-                        // the kernel holds that for the agent until after its onStart (T-0067).
-                        kernel.expect(id);
-                        final MarketConnector connector = link.open(id, spoken, kernel.handleFor(id), sink);
-                        connectors.add(connector);
-                        final RfqTape.Role role = rfqRole(population.kind());
-                        if (quotes != null && role != null) {
-                            // By dealer and by client (T-0122): who each agent is, and its party id.
-                            quotes.describe(id, population.name(), party);
-                        }
-                        return quotes == null || role == null ? connector
-                                : quotes.record(connector, role, scheduler::currentTime);
-                    }, parties);
+            final Connecting connecting = new Connecting(options, scenario, link, kernel, finals, connectors, tape,
+                    quotes, scheduler);
+            final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), finals, connecting,
+                    connecting.parties());
             if (quotes != null) {
                 // The value as the engine last computed it: reading it draws nothing, so the run is the seed's.
                 quotes.valueFrom(local.fundamentals()::lastValue);
@@ -163,30 +158,12 @@ public final class ScenarioRunner {
             LOG.info("Scenario {}: {} agents connected; starting", scenario.id(), local.members().size());
             observer.running(local.members().size());
             observer.started(() -> agentStatuses(scenario, local, tally));
-            for (final Member member : local.members()) {
-                kernel.register(member.agent());
-            }
-            local.startObservations();
-            final SessionDrops drops = SessionDrops.start(scenario, targets(local.members()), scheduler, link::drop);
+            final SessionDrops drops = startAgents(scenario, link, kernel, local, scheduler);
             started = true;
             watchReach(scheduler, new MarketReachWatch(() -> connectors, options.unreachableLimitNanos(),
                     wallClock), lost, scenario, stop);
-            if (tape != null && reporting != null) {
-                reportEvery(scheduler, tape, new ReportWriter(reporting.directory(), reporting.targets()),
-                        reporting.intervalNanos());
-                LOG.info("Scenario {}: reporting on its instruments to {}", scenario.id(), reporting.directory());
-            }
-
-            final long duration = scenario.durationNanos() == null ? Long.MAX_VALUE : scenario.durationNanos();
-            // ACCELERATED: simulated time runs at the scenario's rate, as the market's clock does (T-0081).
-            final WallClockPacer pacer = new WallClockPacer(scheduler, options.stepNanos(), wallClock,
-                    RunSummary.BEHIND_MARGIN_NANOS, behindWatcher(scenario.id()), scenario.timeRate());
-            final long simulated = pacer.run(duration, stop::isRequested);
-            final boolean stopped = simulated < duration;
-            final WallClockPacer.Pacing pacing = pacer.pacing();
-            LOG.info("Scenario {}: {} after {} ns of simulated time in {} ns, at most {} ns behind the wall clock; "
-                            + "shutting down", scenario.id(), stopped ? "stopped" : "duration reached", simulated,
-                    pacing.wallNanos(), pacing.mostBehindNanos());
+            reportEvery(scenario, scheduler, tape, reporting);
+            final Paced paced = pace(scenario, scheduler, stop);
             observer.stopping();
 
             local.fundamentals().stop();
@@ -205,23 +182,75 @@ public final class ScenarioRunner {
                 LOG.warn("Scenario {}: a session was still open after its logout timeout; the summary may not "
                         + "count every fill", scenario.id());
             }
-            return summarise(scenario, local, tally, pacing, stopped, drops, protocolsByAgent);
+            return summarise(scenario, local, tally, paced.pacing(), paced.stopped(), drops,
+                    connecting.protocolsByAgent());
         } finally {
             disconnect(connectors);
             // Once the sessions are logged out, so that it counts every fill the summary does, and
             // before the link closes, which a dead FIX runtime can keep from returning.
-            final MarketTape ended = tape;
-            if (started && ended != null && reporting != null) {
-                if (hasRfq(scenario)) {
-                    // Every request that has ended is settled for the last report; the sessions are logged out.
-                    ended.rfq().settleAll();
-                }
-                new ReportWriter(reporting.directory(), reporting.targets())
-                        .write(ended.report(scheduler.currentTime(), true), true);
+            if (started) {
+                writeFinalReport(scenario, scheduler, tape, reporting);
             }
             quietly("close market link", link::close);
             pool.shutdownNow();
         }
+    }
+
+    /**
+     * Refuse, before any session is opened, a scenario this run cannot
+     * carry out: an accelerated one against a market whose clock is its
+     * own, or one that drops connections that would not come back.
+     */
+    private void refuseUnrunnable(final Scenario scenario, final MarketLink link) {
+        if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED && !options.marketAtScenarioRate()) {
+            throw new ScenarioRunException("scenario " + scenario.id() + " asks for time_mode ACCELERATED, "
+                    + "which needs a market whose clock runs at its time_rate: one that up launches, and sets "
+                    + "the clock of; this market's is its own");
+        }
+        refuseDropsWithoutReconnect(scenario, link);
+    }
+
+    /**
+     * Register the agents with the kernel, which starts them, start the
+     * value traders' observations, and schedule the drops of connections
+     * the scenario asks for.
+     */
+    private static SessionDrops startAgents(final Scenario scenario, final MarketLink link, final AgentKernel kernel,
+                                            final LocalScenario local, final DefaultScheduler scheduler) {
+        for (final Member member : local.members()) {
+            kernel.register(member.agent());
+        }
+        local.startObservations();
+        return SessionDrops.start(scenario, targets(local.members()), scheduler, link::drop);
+    }
+
+    /** Advance simulated time in step with the wall clock to the scenario's duration, or until asked to stop. */
+    private Paced pace(final Scenario scenario, final DefaultScheduler scheduler, final StopSignal stop) {
+        final long duration = scenario.durationNanos() == null ? Long.MAX_VALUE : scenario.durationNanos();
+        // ACCELERATED: simulated time runs at the scenario's rate, as the market's clock does (T-0081).
+        final WallClockPacer pacer = new WallClockPacer(scheduler, options.stepNanos(), wallClock,
+                RunSummary.BEHIND_MARGIN_NANOS, behindWatcher(scenario.id()), scenario.timeRate());
+        final long simulated = pacer.run(duration, stop::isRequested);
+        final boolean stopped = simulated < duration;
+        final WallClockPacer.Pacing pacing = pacer.pacing();
+        LOG.info("Scenario {}: {} after {} ns of simulated time in {} ns, at most {} ns behind the wall clock; "
+                        + "shutting down", scenario.id(), stopped ? "stopped" : "duration reached", simulated,
+                pacing.wallNanos(), pacing.mostBehindNanos());
+        return new Paced(pacing, stopped);
+    }
+
+    /** The last report, of a run that started its agents and reports. */
+    private static void writeFinalReport(final Scenario scenario, final DefaultScheduler scheduler,
+                                         final @Nullable MarketTape tape, final @Nullable ReportSettings reporting) {
+        if (tape == null || reporting == null) {
+            return;
+        }
+        if (hasRfq(scenario)) {
+            // Every request that has ended is settled for the last report; the sessions are logged out.
+            tape.rfq().settleAll();
+        }
+        new ReportWriter(reporting.directory(), reporting.targets())
+                .write(tape.report(scheduler.currentTime(), true), true);
     }
 
     /** Log out the connectors not yet logged out; each is disconnected once, however the run ends. */
@@ -403,6 +432,16 @@ public final class ScenarioRunner {
                 reporting.sessionNanos());
     }
 
+    /** For a run that reports, write the report every interval of simulated time. */
+    private static void reportEvery(final Scenario scenario, final DefaultScheduler scheduler,
+                                    final @Nullable MarketTape tape, final @Nullable ReportSettings reporting) {
+        if (tape != null && reporting != null) {
+            reportEvery(scheduler, tape, new ReportWriter(reporting.directory(), reporting.targets()),
+                    reporting.intervalNanos());
+            LOG.info("Scenario {}: reporting on its instruments to {}", scenario.id(), reporting.directory());
+        }
+    }
+
     /**
      * Write the report every interval of simulated time, on the pacing
      * thread; each report ends an interval. A failure to write is logged by
@@ -501,16 +540,104 @@ public final class ScenarioRunner {
         }
     }
 
+    /**
+     * How a run went at the pace of the wall clock.
+     *
+     * @param pacing  simulated time run, the wall-clock time it took, and how far it fell behind
+     * @param stopped whether it was asked to stop before its duration
+     */
+    private record Paced(WallClockPacer.Pacing pacing, boolean stopped) { }
+
+    /**
+     * Opens each agent's connector as the scenario is assembled, in the
+     * scenario's order: its sessions in the protocols the deployment
+     * gives it, described to the report, and recorded for the RFQ report
+     * if the agent trades by RFQ.
+     */
+    private static final class Connecting implements ConnectorSource {
+
+        private final List<String> names;
+        private final List<@Nullable String> parties;
+        private final List<AgentProtocols> protocols;
+        private final Map<String, AgentProtocols> protocolsByAgent = new HashMap<>();
+        private final MarketLink link;
+        private final AgentKernel kernel;
+        private final MailboxSink sink;
+        private final List<MarketConnector> connectors;
+        private final @Nullable MarketTape described;
+        private final @Nullable RfqTape quotes;
+        private final DefaultScheduler scheduler;
+        private int next;
+
+        Connecting(final Options optionsArg, final Scenario scenarioArg, final MarketLink linkArg,
+                   final AgentKernel kernelArg, final MailboxSink sinkArg, final List<MarketConnector> connectorsArg,
+                   final @Nullable MarketTape describedArg, final @Nullable RfqTape quotesArg,
+                   final DefaultScheduler schedulerArg) {
+            this.names = optionsArg.sessionNames().apply(scenarioArg);
+            this.parties = optionsArg.parties().apply(scenarioArg);
+            this.protocols = optionsArg.protocols().apply(scenarioArg);
+            this.link = linkArg;
+            this.kernel = kernelArg;
+            this.sink = sinkArg;
+            this.connectors = connectorsArg;
+            this.described = describedArg;
+            this.quotes = quotesArg;
+            this.scheduler = schedulerArg;
+        }
+
+        /** Every agent's party id, in the scenario's order; null for none. */
+        List<@Nullable String> parties() {
+            return parties;
+        }
+
+        /** What each agent opened so far speaks, by its id. */
+        Map<String, AgentProtocols> protocolsByAgent() {
+            return protocolsByAgent;
+        }
+
+        @Override
+        public MarketConnector connectorFor(final Scenario.PopulationSpec population, final int index) {
+            final @Nullable String party = parties.get(next);
+            final AgentProtocols spoken = protocols.get(next);
+            final AgentId id = new AgentId(names.get(next));
+            next++;
+            protocolsByAgent.put(id.value(), spoken);
+            if (described != null) {
+                // Who it is and what its sessions speak, for report-agents.csv (T-0136).
+                described.describe(id, population.name(), index, population.kind().scenarioName(),
+                        spoken.orderEntry().name(), spoken.marketData().name());
+            }
+            // The connector reports its state as it opens, before the agent is registered:
+            // the kernel holds that for the agent until after its onStart (T-0067).
+            kernel.expect(id);
+            final MarketConnector connector = link.open(id, spoken, kernel.handleFor(id), sink);
+            connectors.add(connector);
+            final RfqTape.Role role = rfqRole(population.kind());
+            if (quotes != null && role != null) {
+                // By dealer and by client (T-0122): who each agent is, and its party id.
+                quotes.describe(id, population.name(), party);
+            }
+            return quotes == null || role == null ? connector
+                    : quotes.record(connector, role, scheduler::currentTime);
+        }
+    }
+
     /** Told as a run moves on. Each method does nothing unless overridden. */
     public interface Observer {
 
-        /** Every agent's sessions are logged on and the agents are started. */
+        /**
+         * Every agent's sessions are logged on and the agents are started.
+         *
+         * @param agents how many agents the run has
+         */
         default void running(final int agents) { }
 
         /**
          * Right after {@link #running}: how to read every agent as it is
          * at any moment from now on, from any thread, even after the run
          * has ended.
+         *
+         * @param agents reads every agent's status, in the scenario's order
          */
         default void started(final Supplier<List<AgentStatus>> agents) { }
 
@@ -549,11 +676,27 @@ public final class ScenarioRunner {
                           boolean marketAtScenarioRate, Function<Scenario, List<@Nullable String>> parties,
                           Function<Scenario, List<AgentProtocols>> protocols) {
 
+        /** What the default sessions' names start with: {@code SIM_AGENT1}, {@code SIM_AGENT2} and so on. */
         public static final String DEFAULT_SESSION_PREFIX = "SIM_AGENT";
+        /** Simulated time per pacing step by default: 50 ms. */
         public static final long DEFAULT_STEP_NANOS = 50_000_000L;
         private static final long DEFAULT_STOP_TIMEOUT_NANOS = 10_000_000_000L;
         private static final int DEFAULT_KERNEL_THREADS = 2;
 
+        /**
+         * Checks that the functions are given and the durations and thread count are positive.
+         *
+         * @param sessionNames          gives each agent's id, and so its session name
+         * @param stepNanos             simulated time per pacing step
+         * @param stopTimeoutNanos      how long to wait for agents to stop
+         * @param kernelThreads         threads that run agent handlers
+         * @param report                how the run reports on its instruments, or {@code null} for no report
+         * @param unreachableLimitNanos how long the run goes on with no agent holding its sessions
+         * @param marketAtScenarioRate  whether the market's clock runs at the scenario's time rate
+         * @param parties               gives each agent's party id, null for none
+         * @param protocols             gives what each agent's sessions speak
+         * @throws IllegalArgumentException if a duration or the thread count is not positive
+         */
         public Options {
             Objects.requireNonNull(sessionNames, "sessionNames");
             Objects.requireNonNull(parties, "parties");
@@ -564,7 +707,17 @@ public final class ScenarioRunner {
             }
         }
 
-        /** Options as before T-0122: no agent has a party id. */
+        /**
+         * Options as before T-0122: no agent has a party id, and every agent's sessions speak FIX 4.4.
+         *
+         * @param sessionNamesArg          gives each agent's id, and so its session name
+         * @param stepNanosArg             simulated time per pacing step
+         * @param stopTimeoutNanosArg      how long to wait for agents to stop
+         * @param kernelThreadsArg         threads that run agent handlers
+         * @param reportArg                how the run reports on its instruments, or {@code null} for no report
+         * @param unreachableLimitNanosArg how long the run goes on with no agent holding its sessions
+         * @param marketAtScenarioRateArg  whether the market's clock runs at the scenario's time rate
+         */
         public Options(final Function<Scenario, List<String>> sessionNamesArg, final long stepNanosArg,
                        final long stopTimeoutNanosArg, final int kernelThreadsArg,
                        final @Nullable ReportSettings reportArg, final long unreachableLimitNanosArg,
@@ -576,53 +729,97 @@ public final class ScenarioRunner {
         /**
          * Sessions {@code SIM_AGENT1}, {@code SIM_AGENT2}, ..., 50 ms steps,
          * and the deployment's default unreachable limit.
+         *
+         * @return the default options, with no report
          */
         public static Options defaults() {
             return new Options(numbered(DEFAULT_SESSION_PREFIX, 1), DEFAULT_STEP_NANOS, DEFAULT_STOP_TIMEOUT_NANOS,
                     DEFAULT_KERNEL_THREADS, null, Deployment.DEFAULT_UNREACHABLE_LIMIT_NANOS, false);
         }
 
-        /** Agents named by a prefix and a running number from {@code firstNumber}. */
+        /**
+         * Agents named by a prefix and a running number from {@code firstNumber}.
+         *
+         * @param prefix      what every name starts with
+         * @param firstNumber the first agent's number
+         * @return these options with those names
+         */
         public Options withSessions(final String prefix, final int firstNumber) {
             return withSessionNames(numbered(prefix, firstNumber));
         }
 
-        /** Agents named as the function says, e.g. {@code deployment::sessionNames}. */
+        /**
+         * Agents named as the function says, e.g. {@code deployment::sessionNames}.
+         *
+         * @param names gives one name per agent, in the scenario's order
+         * @return these options with those names
+         */
         public Options withSessionNames(final Function<Scenario, List<String>> names) {
             return new Options(names, stepNanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
                     marketAtScenarioRate, parties, protocols);
         }
 
+        /**
+         * Pace in steps of this much simulated time.
+         *
+         * @param nanos simulated time per pacing step
+         * @return these options with that step
+         */
         public Options withStepNanos(final long nanos) {
             return new Options(sessionNames, nanos, stopTimeoutNanos, kernelThreads, report, unreachableLimitNanos,
                     marketAtScenarioRate, parties, protocols);
         }
 
-        /** Report on the instruments as the settings say. */
+        /**
+         * Report on the instruments as the settings say.
+         *
+         * @param settings how to report, or {@code null} for no report
+         * @return these options with that report
+         */
         public Options withReport(final @Nullable ReportSettings settings) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, settings,
                     unreachableLimitNanos, marketAtScenarioRate, parties, protocols);
         }
 
-        /** Fail the run once no agent has held its sessions with the market for this long. */
+        /**
+         * Fail the run once no agent has held its sessions with the market for this long.
+         *
+         * @param nanos the limit, of wall-clock time
+         * @return these options with that limit
+         */
         public Options withUnreachableLimitNanos(final long nanos) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report, nanos,
                     marketAtScenarioRate, parties, protocols);
         }
 
-        /** Say whether the market's clock runs at the scenario's time rate: true for a market up launches. */
+        /**
+         * Say whether the market's clock runs at the scenario's time rate: true for a market up launches.
+         *
+         * @param atRate whether it does
+         * @return these options saying so
+         */
         public Options withMarketAtScenarioRate(final boolean atRate) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
                     unreachableLimitNanos, atRate, parties, protocols);
         }
 
-        /** Agents' party ids as the function says (T-0122), e.g. {@code deployment::partyIds}. */
+        /**
+         * Agents' party ids as the function says (T-0122), e.g. {@code deployment::partyIds}.
+         *
+         * @param ids gives each agent's party id, in the scenario's order, null for none
+         * @return these options with those party ids
+         */
         public Options withParties(final Function<Scenario, List<@Nullable String>> ids) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
                     unreachableLimitNanos, marketAtScenarioRate, ids, protocols);
         }
 
-        /** What agents' sessions speak, as the function says (T-0136), e.g. {@code deployment::protocols}. */
+        /**
+         * What agents' sessions speak, as the function says (T-0136), e.g. {@code deployment::protocols}.
+         *
+         * @param spoken gives what each agent's sessions speak, in the scenario's order
+         * @return these options with those protocols
+         */
         public Options withProtocols(final Function<Scenario, List<AgentProtocols>> spoken) {
             return new Options(sessionNames, stepNanos, stopTimeoutNanos, kernelThreads, report,
                     unreachableLimitNanos, marketAtScenarioRate, parties, spoken);

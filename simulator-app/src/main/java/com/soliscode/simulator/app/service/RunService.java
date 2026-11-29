@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.service;
 
 import java.io.IOException;
@@ -66,6 +71,8 @@ public final class RunService implements AutoCloseable {
     private @Nullable BundleRun active;
 
     /**
+     * A service with no runs yet.
+     *
      * @param bundlesDirectoryArg where bundles are found
      * @param runsDirectoryArg    where run directories are made
      * @param optionsArg          how scenarios are run
@@ -87,7 +94,11 @@ public final class RunService implements AutoCloseable {
         });
     }
 
-    /** Every bundle in the bundles directory, by name, each checked as {@code validate} checks it. */
+    /**
+     * Every bundle in the bundles directory, by name, each checked as {@code validate} checks it.
+     *
+     * @return each bundle, in its name's order; none if the directory does not exist
+     */
     public List<BundleInfo> bundles() {
         if (!Files.isDirectory(bundlesDirectory)) {
             return List.of();
@@ -106,6 +117,8 @@ public final class RunService implements AutoCloseable {
     /**
      * One bundle, checked.
      *
+     * @param name the bundle's directory's name
+     * @return the bundle, with its problems if it has any
      * @throws NotFoundException if there is no bundle of that name
      */
     public BundleInfo validate(final String name) {
@@ -115,6 +128,7 @@ public final class RunService implements AutoCloseable {
     /**
      * Start a run of a bundle and return at once.
      *
+     * @param name the bundle's directory's name
      * @return the run's status, in {@code CREATED} or later
      * @throws NotFoundException if there is no bundle of that name
      * @throws ConflictException if a run is already active, or the bundle
@@ -142,7 +156,11 @@ public final class RunService implements AutoCloseable {
         return run.status();
     }
 
-    /** Every run this service has started, oldest first. */
+    /**
+     * Every run this service has started, oldest first.
+     *
+     * @return each run's status as it is now
+     */
     public synchronized List<RunStatus> runs() {
         return runs.values().stream().map(BundleRun::status).toList();
     }
@@ -150,6 +168,8 @@ public final class RunService implements AutoCloseable {
     /**
      * One run.
      *
+     * @param runId the run's id
+     * @return its status as it is now
      * @throws NotFoundException if there is no run of that id
      */
     public RunStatus run(final String runId) {
@@ -160,6 +180,8 @@ public final class RunService implements AutoCloseable {
      * Ask a run to stop, and return at once. Stopping a run that has
      * ended does nothing.
      *
+     * @param runId the run's id
+     * @return its status as it is now
      * @throws NotFoundException if there is no run of that id
      */
     public RunStatus stop(final String runId) {
@@ -171,6 +193,8 @@ public final class RunService implements AutoCloseable {
     /**
      * Every agent of a run as it is now; empty before they start.
      *
+     * @param runId the run's id
+     * @return each agent's status, in the scenario's order
      * @throws NotFoundException if there is no run of that id
      */
     public List<AgentStatus> agents(final String runId) {
@@ -181,7 +205,9 @@ public final class RunService implements AutoCloseable {
      * The last lines of a run's market log, oldest first; empty if the
      * run started no market or it has written nothing yet.
      *
+     * @param runId the run's id
      * @param lines at most this many, and never more than {@value #MAX_LOG_LINES}
+     * @return the log's last lines, oldest first
      * @throws NotFoundException if there is no run of that id
      */
     public List<String> marketLog(final String runId, final int lines) {
@@ -303,6 +329,17 @@ public final class RunService implements AutoCloseable {
     public record BundleInfo(String name, boolean valid, List<String> problems, @Nullable String scenarioId,
                              int instruments, int agents, boolean launches) {
 
+        /**
+         * Keeps a copy of the problems.
+         *
+         * @param name        its directory's name, by which it is chosen
+         * @param valid       whether it can be run
+         * @param problems    what is wrong with it, each as {@code validate} reports it
+         * @param scenarioId  its scenario's id, or {@code null} if not valid
+         * @param instruments its scenario's instruments
+         * @param agents      its scenario's agents
+         * @param launches    whether its deployment starts the market
+         */
         public BundleInfo {
             Objects.requireNonNull(name, "name");
             problems = List.copyOf(problems);
@@ -334,6 +371,7 @@ public final class RunService implements AutoCloseable {
 
         private static final long serialVersionUID = 1L;
 
+        /** The stable code the caller reads, beside the message for a person. */
         private final String code;
 
         ServiceException(final String codeArg, final String message) {
@@ -341,6 +379,11 @@ public final class RunService implements AutoCloseable {
             this.code = codeArg;
         }
 
+        /**
+         * The refusal's code, such as {@code NO_SUCH_RUN}.
+         *
+         * @return the code, stable for the caller to act on
+         */
         public String code() {
             return code;
         }

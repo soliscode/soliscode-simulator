@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
@@ -25,6 +30,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -115,40 +121,16 @@ final class ScaleHarness {
 
     /** Start the market, connect and run the agents for the run's time, stop everything, and report. */
     ScaleResult execute(final Path workDirectory) throws IOException {
-        final Path profile = workDirectory.resolve("application-scale.yml");
         final String bundleDirectory = run.bundle();
         final Bundle bundle = bundleDirectory == null ? null
                 : BundleLoader.load(Path.of(bundleDirectory), BuiltProtocols.CATALOG);
-        final Scenario scenario;
-        final ScaleRun measured;
-        final List<String> names = new ArrayList<>();
-        // The moment the market's time counts from, if the bundle moves its clock (T-0080).
-        final Instant anchor = Instant.now();
-        VenueClock venueClock = VenueClock.MACHINE;
-        if (bundle == null) {
-            scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
-            measured = run;
-            for (int a = 0; a < run.agents(); a++) {
-                names.add(ScaleRun.agentName(a));
-            }
-            Files.writeString(profile, marketProfile(scenario, names, ScaleConfigFiles.marketSettings(run),
-                    workDirectory, anchor));
-        } else {
-            scenario = bundle.scenario();
-            measured = run.describing(scenario);
-            names.addAll(bundle.sessionNames());
-            final Path settings = Objects.requireNonNull(bundle.marketSettings(),
-                    "a bundle run needs the bundle's market.yaml");
-            final String settingsText = Files.readString(settings);
-            Files.writeString(profile, marketProfile(scenario, names, settingsText, workDirectory, anchor));
-            venueClock = MarketConfiguration.venueClock(settingsText, anchor, scenario.timeRate());
-            LOG.info("Scale run of bundle {}: {} instruments, {} agents, for {} s", bundle.directory(),
-                    measured.instruments(), measured.agents(), run.seconds());
-        }
+        final Prepared prepared = prepare(bundle, workDirectory);
+        final Scenario scenario = prepared.scenario();
+        final List<String> names = prepared.names();
         final InstrumentTape tape = new InstrumentTape(
                 scenario.instruments().stream().map(InstrumentSpec::id).toList(), scenario.sessionNanos());
 
-        final ScaleResult result = new ScaleResult(measured);
+        final ScaleResult result = new ScaleResult(prepared.measured());
         final long marketStart = System.nanoTime();
         final TopologyAFixture market = TopologyAFixture.startWithoutConnectors(
                 ArtioConnectorBootstrap.BootstrapConfig.defaults(),
@@ -158,16 +140,7 @@ final class ScaleHarness {
 
         final DefaultScheduler scheduler = new DefaultScheduler();
         final ForkJoinPool pool = new ForkJoinPool(run.kernelThreads(), namedWorkers(), null, false);
-        final ArtioConnectorBootstrap.BootstrapConfig defaults = ArtioConnectorBootstrap.BootstrapConfig.defaults();
-        final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
-                new ArtioConnectorBootstrap.BootstrapConfig(
-                defaults.engineLogDir(), Integer.getInteger("scale.pollFragments", defaults.pollFragmentLimit()),
-                defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
-                defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
-                defaults.subscriptionRequestMode(), defaults.tradingStatusRequests(),
-                defaults.tradingStatusRequestType(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
-                Integer.getInteger("scale.libraries", defaults.libraries()), venueClock,
-                ArtioMarketLink.Address.prices(scenario)));
+        final ArtioConnectorBootstrap bootstrap = bootstrap(prepared.venueClock(), scenario);
         final List<CountingConnector> connectors = new ArrayList<>();
         try {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
@@ -178,13 +151,9 @@ final class ScaleHarness {
             final SessionEndpoint marketData = new SessionEndpoint(LOOPBACK, market.marketDataPort(), MARKET_COMP_ID);
 
             final long connectStart = System.nanoTime();
-            // A bundle's market has the firms MarketConfiguration writes, whose ids are the party ids (T-0122).
-            final List<String> parties = new ArrayList<>();
-            for (int i = 0; i < names.size(); i++) {
-                parties.add(bundle == null ? null : Integer.toString(Deployment.launchedFirmId(i)));
-            }
+            final List<@Nullable String> parties = parties(bundle != null, names.size());
             final LocalScenario local = LocalScenario.assemble(scenario, clockOver(scheduler), sink,
-                    (population, index) -> {
+                    (population, _) -> {
                         final AgentId id = new AgentId(names.get(connectors.size()));
                         final CountingConnector connector = new CountingConnector(bootstrap.createSplitConnector(
                                 id, kernel.handleFor(id), sink, orderEntry, marketData),
@@ -225,10 +194,7 @@ final class ScaleHarness {
             result.cpuCoresByGroup = coresUsed(cpuBefore, cpuByGroup(), wallNanos);
             collect(result, kernel, bootstrap, local, connectors, sink, sampler);
             if (bundle != null) {
-                final Path file = TAPES.resolve("instruments-"
-                        + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv");
-                LOG.info("Scale run, per instrument after {} s of settling, written to {}: {}", run.settleSeconds(),
-                        file.toAbsolutePath(), tape.write(file, bundle.table()));
+                writeInstruments(bundle, tape);
             }
 
             local.fundamentals().stop();
@@ -245,6 +211,73 @@ final class ScaleHarness {
             pool.shutdownNow();
         }
         return result;
+    }
+
+    /**
+     * The run's scenario, its agents' session names, and the market's
+     * clock, from the bundle or, with none, generated from the run; the
+     * market's profile file is written to the work directory.
+     */
+    private Prepared prepare(final @Nullable Bundle bundle, final Path workDirectory) throws IOException {
+        final Path profile = workDirectory.resolve("application-scale.yml");
+        final List<String> names = new ArrayList<>();
+        // The moment the market's time counts from, if the bundle moves its clock (T-0080).
+        final Instant anchor = Instant.now();
+        if (bundle == null) {
+            final Scenario scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
+            for (int a = 0; a < run.agents(); a++) {
+                names.add(ScaleRun.agentName(a));
+            }
+            Files.writeString(profile, marketProfile(scenario, names, ScaleConfigFiles.marketSettings(run),
+                    workDirectory, anchor));
+            return new Prepared(scenario, run, names, VenueClock.MACHINE);
+        }
+        final Scenario scenario = bundle.scenario();
+        final ScaleRun measured = run.describing(scenario);
+        names.addAll(bundle.sessionNames());
+        final Path settings = Objects.requireNonNull(bundle.marketSettings(),
+                "a bundle run needs the bundle's market.yaml");
+        final String settingsText = Files.readString(settings);
+        Files.writeString(profile, marketProfile(scenario, names, settingsText, workDirectory, anchor));
+        final VenueClock venueClock = MarketConfiguration.venueClock(settingsText, anchor, scenario.timeRate());
+        LOG.info("Scale run of bundle {}: {} instruments, {} agents, for {} s", bundle.directory(),
+                measured.instruments(), measured.agents(), run.seconds());
+        return new Prepared(scenario, measured, names, venueClock);
+    }
+
+    /** The Artio bootstrap: the defaults, with the poll fragments and library count the run's properties may set. */
+    private static ArtioConnectorBootstrap bootstrap(final VenueClock venueClock, final Scenario scenario) {
+        final ArtioConnectorBootstrap.BootstrapConfig defaults = ArtioConnectorBootstrap.BootstrapConfig.defaults();
+        return new ArtioConnectorBootstrap(
+                new ArtioConnectorBootstrap.BootstrapConfig(
+                defaults.engineLogDir(), Integer.getInteger("scale.pollFragments", defaults.pollFragmentLimit()),
+                defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
+                defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
+                defaults.subscriptionRequestMode(), defaults.tradingStatusRequests(),
+                defaults.tradingStatusRequestType(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
+                Integer.getInteger("scale.libraries", defaults.libraries()), venueClock,
+                ArtioMarketLink.Address.prices(scenario)));
+    }
+
+    /**
+     * Each agent's party id, by position: a bundle's market has the firms
+     * MarketConfiguration writes, whose ids are the party ids (T-0122);
+     * a generated run's agents have none.
+     */
+    private static List<@Nullable String> parties(final boolean fromBundle, final int agents) {
+        final List<@Nullable String> parties = new ArrayList<>();
+        for (int i = 0; i < agents; i++) {
+            parties.add(fromBundle ? Integer.toString(Deployment.launchedFirmId(i)) : null);
+        }
+        return parties;
+    }
+
+    /** Write the per-instrument figures, after the settling time, to a file under {@link #TAPES}. */
+    private void writeInstruments(final Bundle bundle, final InstrumentTape tape) throws IOException {
+        final Path file = TAPES.resolve("instruments-"
+                + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv");
+        LOG.info("Scale run, per instrument after {} s of settling, written to {}: {}", run.settleSeconds(),
+                file.toAbsolutePath(), tape.write(file, bundle.table()));
     }
 
     /**
@@ -449,6 +482,9 @@ final class ScaleHarness {
             LOG.warn("Scale run: {} threw", what, e);
         }
     }
+
+    /** What a run is of: its scenario, the run as measured, the agents' session names, and the market's clock. */
+    private record Prepared(Scenario scenario, ScaleRun measured, List<String> names, VenueClock venueClock) { }
 
     // ---- measuring wrappers ------------------------------------------------
 
@@ -699,7 +735,7 @@ final class ScaleHarness {
 
         /** Reasons with their order ids and other numbers taken out, so that like is counted with like. */
         private void count(final String reason) {
-            reasons.computeIfAbsent(reason.replaceAll("[0-9]+", "N"), key -> new LongAdder()).increment();
+            reasons.computeIfAbsent(reason.replaceAll("[0-9]+", "N"), _ -> new LongAdder()).increment();
         }
 
         String topReasons(final int limit) {

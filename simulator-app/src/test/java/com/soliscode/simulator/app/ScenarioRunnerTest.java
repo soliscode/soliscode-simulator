@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.io.IOException;
@@ -11,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
@@ -73,6 +79,31 @@ final class ScenarioRunnerTest {
                 count: 2
                 instruments: ALL
                 parameters: { wakeup_rate_hz: 20, order_size: 5, order_type: LIMIT }
+            """;
+
+    private static final String RFQ_SCENARIO = """
+            schema_version: 1
+            scenario: { id: rfq, seed: 7 }
+            instruments:
+              - { id: UST10Y, tick_size: 0.00390625, starting_price: 100, fundamental: { kappa: 0, sigma_s: 0.01 } }
+            populations:
+              clients:
+                kind: RfqRequesterAgent
+                count: 1
+                instruments: ALL
+                parameters: { request_rate_hz: 1, order_size: 1000, max_position: 5000, max_cost_ticks: 3 }
+                private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+              dealers:
+                kind: RfqDealerAgent
+                count: 1
+                instruments: ALL
+                parameters: { half_spread_ticks: 2, reference_size: 1000, inventory_limit: 10000 }
+                private_signal: { sigma_n: 0, observation_rate_hz: 1 }
+              noise:
+                kind: NoiseAgent
+                count: 1
+                instruments: ALL
+                parameters: { wakeup_rate_hz: 1, order_size: 5, order_type: LIMIT }
             """;
 
     private final List<String> log = new CopyOnWriteArrayList<>();
@@ -184,6 +215,43 @@ final class ScenarioRunnerTest {
         assertThat(stop.isRequested()).isTrue();
         assertThat(log).contains("close link");
         assertThat(directory.resolve(ReportWriter.INSTRUMENTS)).as("the report of what ran").exists();
+    }
+
+    /**
+     * T-0122, T-0136: a scenario with RFQ reports on its RFQ agents by
+     * role, as dealer and as client, and on no other agent; every agent is
+     * described, with its sessions' protocols, to the report on agents.
+     */
+    @Test
+    void anRfqScenariosReportShouldNameItsRfqAgentsByRole(@TempDir final Path directory) throws IOException {
+        stop.request();
+        final ScenarioRunner reporting = new ScenarioRunner(ScenarioRunner.Options.defaults().withSessions("TEST", 7)
+                .withReport(ReportSettings.in(directory, Map.of())), wall);
+
+        reporting.run(ScenarioLoader.parse("rfq", RFQ_SCENARIO), link, stop);
+
+        assertThat(Files.readAllLines(directory.resolve(ReportWriter.AGENTS))).containsSubsequence(
+                "TEST7,clients,0,RfqRequesterAgent,fix-4.4,fix-4.4,0",
+                "TEST8,dealers,0,RfqDealerAgent,fix-4.4,fix-4.4,0",
+                "TEST9,noise,0,NoiseAgent,fix-4.4,fix-4.4,0");
+        final List<String> dealers = Files.readAllLines(directory.resolve(ReportWriter.RFQ_DEALERS));
+        assertThat(dealers).as("the dealer, and neither the client nor the noise trader").hasSize(2);
+        assertThat(dealers.get(1)).startsWith("TEST8,dealers,,0,");
+    }
+
+    @Test
+    void optionsShouldRefuseAStepTimeoutThreadCountOrLimitThatIsNotPositive() {
+        final Function<Scenario, List<String>> names = scenario -> List.of();
+
+        assertThat(new ScenarioRunner.Options(names, 1L, 1L, 1, null, 1L, false).kernelThreads()).isEqualTo(1);
+        assertThatThrownBy(() -> new ScenarioRunner.Options(names, 0L, 1L, 1, null, 1L, false))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must be positive");
+        assertThatThrownBy(() -> new ScenarioRunner.Options(names, 1L, 0L, 1, null, 1L, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ScenarioRunner.Options(names, 1L, 1L, 0, null, 1L, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ScenarioRunner.Options(names, 1L, 1L, 1, null, 0L, false))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

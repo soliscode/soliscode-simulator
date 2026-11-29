@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.Objects;
@@ -48,6 +53,15 @@ public record PhaseBehaviour(boolean aware, double callOrderProbability, OrderTy
     /** Not aware: every instrument is taken to trade continuously, always. */
     public static final PhaseBehaviour UNAWARE = new PhaseBehaviour(false, 0.0, OrderType.LIMIT, 1.0);
 
+    /**
+     * Checks the behaviour's settings.
+     *
+     * @param aware                 whether the agent acts on the phases
+     * @param callOrderProbability  the chance of an auction order at an arrival in a call, from 0 to 1
+     * @param callOrderType         {@code LIMIT} or {@code MARKET}
+     * @param extendedHoursActivity the chance of acting at an arrival in extended hours, from 0 to 1
+     * @throws IllegalArgumentException if a chance is outside 0 to 1 or the order type is neither
+     */
     public PhaseBehaviour {
         Objects.requireNonNull(callOrderType, "callOrderType");
         if (!(callOrderProbability >= 0.0 && callOrderProbability <= 1.0)) {

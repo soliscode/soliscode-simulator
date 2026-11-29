@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.util.ArrayList;
@@ -204,7 +209,7 @@ final class RfqDealerSelectionSmokeTest {
         f.tap(ledger -> {
             final MailboxSink recording = (target, event) -> {
                 if (event instanceof QuoteEvent q) {
-                    shown.computeIfAbsent(target, k -> new CopyOnWriteArrayList<>()).add(q);
+                    shown.computeIfAbsent(target, _ -> new CopyOnWriteArrayList<>()).add(q);
                 }
                 ledger.enqueue(target, event);
             };

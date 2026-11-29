@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-metrics</artifactId>
     <packaging>jar</packaging>
-    <description>Reserved for the metrics of ADR-010. Holds nothing yet but a package description.</description>
+    <description>Reserved for the metrics of ADR-010. Holds nothing yet: no sources (T-0156), since the parent's Javadoc gate refuses a module with no public classes.</description>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>
         <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId></dependency>

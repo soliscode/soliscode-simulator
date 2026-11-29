@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -10,6 +15,12 @@ import java.util.Objects;
 public final class AgentId {
     private final String value;
 
+    /**
+     * An agent id.
+     *
+     * @param valueArg the id's text; not empty
+     * @throws IllegalArgumentException if it is empty
+     */
     public AgentId(final String valueArg) {
         this.value = Objects.requireNonNull(valueArg, "value");
         if (valueArg.isEmpty()) {
@@ -17,6 +28,11 @@ public final class AgentId {
         }
     }
 
+    /**
+     * The id's text.
+     *
+     * @return the text the id was made from
+     */
     public String value() {
         return value;
     }

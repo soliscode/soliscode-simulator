@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 /**
@@ -20,16 +25,25 @@ public interface SessionSender {
      * if accepted; {@code false} if the outbound buffer cannot accept
      * the message (back-pressure). Throws if the transport fails; the
      * message was not sent.
+     *
+     * @param message the message to send
+     * @return true if the session took the message, false under back-pressure
      */
     boolean send(FixOutboundMessage message);
 
-    /** Whether the session is currently in the FIX {@code LoggedOn} state. */
+    /**
+     * Whether the session is currently in the FIX {@code LoggedOn} state.
+     *
+     * @return true while logged on
+     */
     boolean isLoggedOn();
 
     /**
      * Whether the session's connection is open. A session that has sent
      * a {@code Logout} and is waiting for the reply is connected and not
      * logged on.
+     *
+     * @return true while the connection is open
      */
     boolean isConnected();
 
@@ -44,6 +58,10 @@ public interface SessionSender {
     /** Drop the session's connection at once, without a {@code Logout}. Does nothing if it is not connected. */
     void requestDisconnect();
 
-    /** Session identity (typically the {@code SenderCompID}). */
+    /**
+     * Session identity (typically the {@code SenderCompID}).
+     *
+     * @return the session's {@code SenderCompID}
+     */
     String compId();
 }

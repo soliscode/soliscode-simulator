@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.market;
 
 import java.math.BigDecimal;
@@ -156,6 +161,7 @@ public final class MarketConfiguration {
      * check.
      *
      * @param marketYaml the file's text
+     * @return each thing wrong, as a line beginning with where it is
      */
     public static List<String> refusals(final String marketYaml) {
         Objects.requireNonNull(marketYaml, "marketYaml");
@@ -172,6 +178,23 @@ public final class MarketConfiguration {
         if (!root.isObject()) {
             return List.of("must be a mapping holding market:");
         }
+        refusals.addAll(partRefusals(root));
+        refusals.addAll(leftOutRefusals(root.path(MarketSettings.LEFT_OUT)));
+        refusals.addAll(eachInstrumentRefusals(root.path(EACH_INSTRUMENT)));
+        refusals.addAll(byInstrumentRefusals(root.path(BY_INSTRUMENT)));
+        final JsonNode market = root.path("market");
+        if (!market.isMissingNode() && !market.isObject()) {
+            refusals.add("market: must be a mapping of the market's settings");
+            return refusals;
+        }
+        refusals.addAll(clockRefusals(market.path("clock")));
+        refusals.addAll(derivedRefusals(market));
+        return refusals;
+    }
+
+    /** The parts of {@code market.yaml} other than those it may have. */
+    private static List<String> partRefusals(final JsonNode root) {
+        final List<String> refusals = new ArrayList<>();
         for (final Iterator<String> keys = root.fieldNames(); keys.hasNext(); ) {
             final String key = keys.next();
             if (!"market".equals(key) && !MarketSettings.LEFT_OUT.equals(key) && !EACH_INSTRUMENT.equals(key)
@@ -179,50 +202,65 @@ public final class MarketConfiguration {
                 refusals.add(key + ": only market: settings are passed to the market");
             }
         }
-        final JsonNode leftOut = root.path(MarketSettings.LEFT_OUT);
-        if (!leftOut.isMissingNode()) {
-            if (!leftOut.isObject()) {
-                refusals.add(MarketSettings.LEFT_OUT + ": must be a mapping of settings to why each is left out");
-            } else {
-                for (final Iterator<Map.Entry<String, JsonNode>> names = leftOut.fields(); names.hasNext(); ) {
-                    final Map.Entry<String, JsonNode> name = names.next();
-                    if (!name.getValue().isTextual()) {
-                        refusals.add(MarketSettings.LEFT_OUT + ": " + name.getKey() + ": must be the reason, as text");
-                    }
-                }
-            }
-        }
-        final JsonNode each = root.path(EACH_INSTRUMENT);
-        if (!each.isMissingNode()) {
-            if (!each.isObject()) {
-                refusals.add(EACH_INSTRUMENT + ": must be a mapping of the market's settings for an instrument");
-            } else {
-                refusals.addAll(ownedRefusals(each, EACH_INSTRUMENT));
-            }
-        }
-        final JsonNode by = root.path(BY_INSTRUMENT);
-        if (!by.isMissingNode()) {
-            if (!by.isObject()) {
-                refusals.add(BY_INSTRUMENT + ": must be a mapping of instruments' symbols to the market's settings "
-                        + "for each");
-            } else {
-                for (final Iterator<Map.Entry<String, JsonNode>> symbols = by.fields(); symbols.hasNext(); ) {
-                    final Map.Entry<String, JsonNode> symbol = symbols.next();
-                    final String at = BY_INSTRUMENT + "." + symbol.getKey();
-                    if (!symbol.getValue().isObject()) {
-                        refusals.add(at + ": must be a mapping of the market's settings for the instrument");
-                    } else {
-                        refusals.addAll(ownedRefusals(symbol.getValue(), at));
-                    }
-                }
-            }
-        }
-        final JsonNode market = root.path("market");
-        if (!market.isMissingNode() && !market.isObject()) {
-            refusals.add("market: must be a mapping of the market's settings");
+        return refusals;
+    }
+
+    /** What is wrong with the {@value MarketSettings#LEFT_OUT} part: anything but names, each with a reason. */
+    private static List<String> leftOutRefusals(final JsonNode leftOut) {
+        final List<String> refusals = new ArrayList<>();
+        if (leftOut.isMissingNode()) {
             return refusals;
         }
-        refusals.addAll(clockRefusals(market.path("clock")));
+        if (!leftOut.isObject()) {
+            refusals.add(MarketSettings.LEFT_OUT + ": must be a mapping of settings to why each is left out");
+            return refusals;
+        }
+        for (final Iterator<Map.Entry<String, JsonNode>> names = leftOut.fields(); names.hasNext(); ) {
+            final Map.Entry<String, JsonNode> name = names.next();
+            if (!name.getValue().isTextual()) {
+                refusals.add(MarketSettings.LEFT_OUT + ": " + name.getKey() + ": must be the reason, as text");
+            }
+        }
+        return refusals;
+    }
+
+    /** What is wrong with the {@value #EACH_INSTRUMENT} part: not a mapping, or a field the simulator writes. */
+    private static List<String> eachInstrumentRefusals(final JsonNode each) {
+        if (each.isMissingNode()) {
+            return List.of();
+        }
+        if (!each.isObject()) {
+            return List.of(EACH_INSTRUMENT + ": must be a mapping of the market's settings for an instrument");
+        }
+        return ownedRefusals(each, EACH_INSTRUMENT);
+    }
+
+    /** What is wrong with the {@value #BY_INSTRUMENT} part: not mappings by symbol, or a field the simulator writes. */
+    private static List<String> byInstrumentRefusals(final JsonNode by) {
+        final List<String> refusals = new ArrayList<>();
+        if (by.isMissingNode()) {
+            return refusals;
+        }
+        if (!by.isObject()) {
+            refusals.add(BY_INSTRUMENT + ": must be a mapping of instruments' symbols to the market's settings "
+                    + "for each");
+            return refusals;
+        }
+        for (final Iterator<Map.Entry<String, JsonNode>> symbols = by.fields(); symbols.hasNext(); ) {
+            final Map.Entry<String, JsonNode> symbol = symbols.next();
+            final String at = BY_INSTRUMENT + "." + symbol.getKey();
+            if (!symbol.getValue().isObject()) {
+                refusals.add(at + ": must be a mapping of the market's settings for the instrument");
+            } else {
+                refusals.addAll(ownedRefusals(symbol.getValue(), at));
+            }
+        }
+        return refusals;
+    }
+
+    /** The settings under {@code market:} that the simulator derives ({@link #OWNED}), in their keys' order. */
+    private static List<String> derivedRefusals(final JsonNode market) {
+        final List<String> refusals = new ArrayList<>();
         // Written nested or with dots in its keys alike (md-fix: { dialects: ... } or md-fix.dialects.[A.MD]),
         // which the market binds to one setting: either is a second source for it (T-0136).
         final List<String> given = new ArrayList<>();
@@ -273,6 +311,7 @@ public final class MarketConfiguration {
      * @throws IllegalArgumentException if {@code marketYaml} has {@link
      *                                  #refusals}, or the scenario {@link
      *                                  #tickRefusals}
+     * @return the configuration file's text, in YAML
      */
     public static String write(final Scenario scenario, final List<String> sessionNames,
                                final List<Deployment.AgentProtocols> protocols, final String marketCompId,
@@ -403,7 +442,9 @@ public final class MarketConfiguration {
      * #BY_INSTRUMENT} that the scenario does not list. Each names the file
      * it is in. Empty if nothing is.
      *
+     * @param scenario   the bundle's scenario
      * @param marketYaml the bundle's {@code market.yaml}, or {@code null}
+     * @return each thing wrong, as a line beginning with the file it is in
      */
     public static List<String> scenarioRefusals(final Scenario scenario, final @Nullable String marketYaml) {
         final List<String> refusals = new ArrayList<>();
@@ -431,6 +472,9 @@ public final class MarketConfiguration {
      * The scenario's instruments whose tick the launched market cannot
      * hold, each named with its tick: one with more than {@value
      * #PRICE_DECIMALS} decimals. Empty if every tick can be held.
+     *
+     * @param scenario the scenario
+     * @return a line for each instrument whose tick cannot be held, beginning with its id
      */
     public static List<String> tickRefusals(final Scenario scenario) {
         final List<String> refusals = new ArrayList<>();
@@ -513,6 +557,7 @@ public final class MarketConfiguration {
      * @param anchor     the anchor {@link #write} was given
      * @param rate       the scenario's time rate, which {@link #write} gave
      *                   the market
+     * @return the market's clock as this machine's clock sees it
      */
     public static VenueClock venueClock(final @Nullable String marketYaml, final Instant anchor, final double rate) {
         Objects.requireNonNull(anchor, "anchor");

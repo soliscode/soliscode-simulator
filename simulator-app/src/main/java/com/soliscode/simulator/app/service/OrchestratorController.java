@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.service;
 
 import java.util.List;
@@ -43,25 +48,52 @@ public class OrchestratorController {
 
     private final RunService service;
 
+    /**
+     * The API over the service's runs.
+     *
+     * @param serviceArg the service that holds the runs
+     */
     public OrchestratorController(final RunService serviceArg) {
         this.service = Objects.requireNonNull(serviceArg, "service");
     }
 
+    /**
+     * {@code GET /api/bundles}: every bundle, checked.
+     *
+     * @return each bundle under the service's bundles directory, by name
+     */
     @GetMapping("/bundles")
     public List<RunService.BundleInfo> bundles() {
         return service.bundles();
     }
 
+    /**
+     * {@code POST /api/bundles/{name}/validate}: one bundle, checked.
+     *
+     * @param name the bundle's name
+     * @return the bundle, with its problems if it has any
+     */
     @PostMapping("/bundles/{name}/validate")
     public RunService.BundleInfo validate(@PathVariable("name") final String name) {
         return service.validate(name);
     }
 
+    /**
+     * {@code GET /api/runs}: every run's status.
+     *
+     * @return the status of every run the service holds
+     */
     @GetMapping("/runs")
     public List<RunStatus> runs() {
         return service.runs();
     }
 
+    /**
+     * {@code POST /api/runs}: start a run of a bundle.
+     *
+     * @param request names the bundle
+     * @return the new run's status, as {@code 201 Created}
+     */
     @PostMapping("/runs")
     public ResponseEntity<RunStatus> start(@RequestBody final StartRequest request) {
         final String bundle = request.bundle();
@@ -71,21 +103,46 @@ public class OrchestratorController {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.start(bundle));
     }
 
+    /**
+     * {@code GET /api/runs/{id}}: one run's status.
+     *
+     * @param id the run's id
+     * @return its status
+     */
     @GetMapping("/runs/{id}")
     public RunStatus run(@PathVariable("id") final String id) {
         return service.run(id);
     }
 
+    /**
+     * {@code POST /api/runs/{id}/stop}: ask a run to stop.
+     *
+     * @param id the run's id
+     * @return its status
+     */
     @PostMapping("/runs/{id}/stop")
     public RunStatus stop(@PathVariable("id") final String id) {
         return service.stop(id);
     }
 
+    /**
+     * {@code GET /api/runs/{id}/agents}: every agent of a run.
+     *
+     * @param id the run's id
+     * @return each agent's status, in the scenario's order
+     */
     @GetMapping("/runs/{id}/agents")
     public List<AgentStatus> agents(@PathVariable("id") final String id) {
         return service.agents(id);
     }
 
+    /**
+     * {@code GET /api/runs/{id}/market-log}: the end of a run's market log.
+     *
+     * @param id    the run's id
+     * @param lines how many lines from the end, 100 by default
+     * @return the log's last lines, oldest first
+     */
     @GetMapping("/runs/{id}/market-log")
     public List<String> marketLog(@PathVariable("id") final String id,
                                   @RequestParam(name = "lines", defaultValue = "" + DEFAULT_LOG_LINES)
@@ -95,17 +152,17 @@ public class OrchestratorController {
 
     @ExceptionHandler(RunService.NotFoundException.class)
     ResponseEntity<Map<String, String>> notFound(final RunService.ServiceException e) {
-        return refused(HttpStatus.NOT_FOUND, e.code(), e.getMessage());
+        return refused(HttpStatus.NOT_FOUND, e.code(), Objects.requireNonNullElse(e.getMessage(), e.toString()));
     }
 
     @ExceptionHandler(RunService.ConflictException.class)
     ResponseEntity<Map<String, String>> conflict(final RunService.ServiceException e) {
-        return refused(HttpStatus.CONFLICT, e.code(), e.getMessage());
+        return refused(HttpStatus.CONFLICT, e.code(), Objects.requireNonNullElse(e.getMessage(), e.toString()));
     }
 
     @ExceptionHandler(BadRequestException.class)
     ResponseEntity<Map<String, String>> badRequest(final BadRequestException e) {
-        return refused(HttpStatus.BAD_REQUEST, e.code, e.getMessage());
+        return refused(HttpStatus.BAD_REQUEST, e.code, Objects.requireNonNullElse(e.getMessage(), e.toString()));
     }
 
     private static ResponseEntity<Map<String, String>> refused(final HttpStatus status, final String code,

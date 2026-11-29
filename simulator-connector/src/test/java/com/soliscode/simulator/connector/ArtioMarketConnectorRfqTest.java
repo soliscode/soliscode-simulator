@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
@@ -36,12 +41,12 @@ import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
-import com.soliscode.simulator.connector.codec.builder.QuoteCancelEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteRequestRejectEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteResponseEncoder;
-import com.soliscode.simulator.connector.codec.builder.QuoteStatusRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteCancelEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteRequestRejectEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteResponseEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.QuoteStatusRequestEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;

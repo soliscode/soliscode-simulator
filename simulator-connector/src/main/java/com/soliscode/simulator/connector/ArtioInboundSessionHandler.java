@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.time.Duration;
@@ -31,22 +36,22 @@ import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TradingStatusEvent;
-import com.soliscode.simulator.connector.codec.OrdType;
-import com.soliscode.simulator.connector.codec.decoder.BusinessMessageRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
-import com.soliscode.simulator.connector.codec.decoder.HeaderDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
-import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.PartiesDecoder.PartyIDsGroupDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteRequestDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteRequestRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteResponseDecoder;
-import com.soliscode.simulator.connector.codec.decoder.QuoteStatusReportDecoder;
-import com.soliscode.simulator.connector.codec.decoder.SecurityStatusDecoder;
-import com.soliscode.simulator.connector.codec.fix50sp2.decoder.LogonDecoder;
+import com.soliscode.simulator.connector.artiogen.OrdType;
+import com.soliscode.simulator.connector.artiogen.decoder.BusinessMessageRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.HeaderDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataIncrementalRefreshDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataRequestRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataSnapshotFullRefreshDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.OrderCancelRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.PartiesDecoder.PartyIDsGroupDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteRequestDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteRequestRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteResponseDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.QuoteStatusReportDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.SecurityStatusDecoder;
+import com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.LogonDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.dictionary.generation.CodecUtil;
@@ -142,18 +147,18 @@ final class ArtioInboundSessionHandler implements SessionHandler {
     /** The protocol the session speaks (F-003 R-32): which decoders read it. */
     private final WireProtocol protocol;
     // A FIX 5.0 SP2 market-data session's decoders (F-003 R-32).
-    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.HeaderDecoder
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.HeaderDecoder
             headerDecoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.HeaderDecoder();
-    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataRequestRejectDecoder
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.HeaderDecoder();
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.MarketDataRequestRejectDecoder
             mdRejectDecoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataRequestRejectDecoder();
-    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.SecurityStatusDecoder
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.MarketDataRequestRejectDecoder();
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.SecurityStatusDecoder
             securityStatusDecoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.SecurityStatusDecoder();
-    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.BusinessMessageRejectDecoder
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.SecurityStatusDecoder();
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.BusinessMessageRejectDecoder
             businessRejectDecoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.BusinessMessageRejectDecoder();
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.BusinessMessageRejectDecoder();
     private final LogonDecoder logonDecoder50 = new LogonDecoder();
     /**
      * Whether the market's latest Logon on this FIX 5.0 SP2 session said
@@ -276,6 +281,16 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             onDuplicate.run();
             return Action.CONTINUE;
         }
+        dispatchFix44(messageType, possDup, buffer, offset, length, session);
+        return Action.CONTINUE;
+    }
+
+    /**
+     * A FIX 4.4 application message taken in, to its handler by type; resent market data is dropped
+     * ({@code possDup}).
+     */
+    private void dispatchFix44(final long messageType, final boolean possDup, final DirectBuffer buffer,
+                               final int offset, final int length, final Session session) {
         if (messageType == EXECUTION_REPORT_MSG_TYPE) {
             onExecutionReport(buffer, offset, length, session);
         } else if (messageType == ORDER_CANCEL_REJECT_MSG_TYPE) {
@@ -297,7 +312,6 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             // An RFQ message or a business reject (T-0087, R-23): isApplicationMessage admits nothing else.
             onRfqMessage(messageType, buffer, offset, length, session);
         }
-        return Action.CONTINUE;
     }
 
     /**
@@ -310,10 +324,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
      */
     private void onFix50Sp2Message(final DirectBuffer buffer, final int offset, final int length,
                                    final Session session, final long messageType) {
-        final boolean marketData = messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE
-                || messageType == MD_REQUEST_REJECT_MSG_TYPE || messageType == SECURITY_STATUS_MSG_TYPE
-                || messageType == BusinessMessageRejectDecoder.MESSAGE_TYPE;
-        if (!marketData) {
+        if (!isFix50Sp2Message(messageType)) {
             onDecodeFailure.run();
             LOG.warn("Dropping a message a FIX 5.0 SP2 market-data session does not take on session.id={}: raw=[{}]",
                     session.id(), rawMessage(buffer, offset, length));
@@ -342,6 +353,21 @@ final class ArtioInboundSessionHandler implements SessionHandler {
             onDuplicate.run();
             return;
         }
+        dispatchFix50Sp2(messageType, possDup, buffer, offset, length, session);
+    }
+
+    /** Whether a FIX 5.0 SP2 market-data session reads this type: market data and business rejects. */
+    private static boolean isFix50Sp2Message(final long messageType) {
+        return messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE
+                || messageType == MD_REQUEST_REJECT_MSG_TYPE || messageType == SECURITY_STATUS_MSG_TYPE
+                || messageType == BusinessMessageRejectDecoder.MESSAGE_TYPE;
+    }
+
+    /**
+     * A FIX 5.0 SP2 message taken in, to its handler by type; resent market data is dropped ({@code possDup}).
+     */
+    private void dispatchFix50Sp2(final long messageType, final boolean possDup, final DirectBuffer buffer,
+                                  final int offset, final int length, final Session session) {
         if (messageType == MD_SNAPSHOT_MSG_TYPE || messageType == MD_INCREMENTAL_MSG_TYPE) {
             if (!possDup) {
                 onMarketData(buffer, offset, length, session, messageType == MD_SNAPSHOT_MSG_TYPE);
@@ -533,13 +559,21 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final long bidSize = d.hasBidSize() ? FixDecimals.wholeNumber(d.bidSize(), "BidSize (134)") : 0L;
         final long offerSize = d.hasOfferSize() ? FixDecimals.wholeNumber(d.offerSize(), "OfferSize (135)") : 0L;
         final boolean tradeable = !d.hasQuoteType() || isTradeable(d.quoteType());
-        final @Nullable Instant validUntil = d.hasValidUntilTime()
-                ? timestamp(d.validUntilTime(), d.validUntilTimeLength()) : null;
-        // A re-quote names the requester's counter it answers (T-0121, F-003 R-29).
-        final @Nullable String counter = d.hasQuoteRespID() && d.quoteRespIDLength() > 0
-                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
+        final @Nullable Instant validUntil = validUntilOf(d);
+        final @Nullable String counter = counterOf(d);
         return new QuoteEvent(now, request, quote, instrument, bid, bidSize, offer, offerSize, tradeable, validUntil,
                 dealerOf(d), counter);
+    }
+
+    /** A quote's {@code ValidUntilTime} (62), or null if it has none or it cannot be read. */
+    private static @Nullable Instant validUntilOf(final QuoteDecoder d) {
+        return d.hasValidUntilTime() ? timestamp(d.validUntilTime(), d.validUntilTimeLength()) : null;
+    }
+
+    /** A re-quote names the requester's counter it answers (T-0121, F-003 R-29): its {@code QuoteRespID}, or null. */
+    private static @Nullable String counterOf(final QuoteDecoder d) {
+        return d.hasQuoteRespID() && d.quoteRespIDLength() > 0
+                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
     }
 
     /**
@@ -571,24 +605,53 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         // 117 is required by FIX 4.4; the market project's venue leaves it off for a whole request, read leniently.
         final @Nullable QuoteId quote = d.quoteIDLength() > 0 ? new QuoteId(extractString(d.quoteID(),
                 d.quoteIDLength())) : null;
-        final @Nullable QuoteReqId request = d.hasQuoteReqID() && d.quoteReqIDLength() > 0
-                ? new QuoteReqId(extractString(d.quoteReqID(), d.quoteReqIDLength())) : null;
+        final @Nullable QuoteReqId request = quoteReqIdOf(d);
         final @Nullable String instrument = d.symbolLength() > 0 ? extractString(d.symbol(), d.symbolLength()) : null;
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
         final int code = d.quoteStatus();
         // T-0131 (F-003 R-24): an answer to the agent's QuoteStatusRequest carries 649, and may show a quote,
         // with its prices, type and life, as a 35=S would. Prices need the instrument to be put on its tick.
-        final @Nullable QuoteStatusReqId statusRequest = d.hasQuoteStatusReqID() && d.quoteStatusReqIDLength() > 0
-                ? new QuoteStatusReqId(extractString(d.quoteStatusReqID(), d.quoteStatusReqIDLength())) : null;
+        final @Nullable QuoteStatusReqId statusRequest = statusRequestOf(d);
         // They are read leniently (R-24, "Malformed"): one that cannot be read is taken as absent and logged, and
         // the report is still delivered, so a venue that adds them to a report the agent relies on is still heard.
-        final long bid = instrument != null && d.hasBidPx()
-                ? lenientPrice(d.bidPx(), instrument, "BidPx (132)") : RfqEvent.NO_PRICE;
-        final long offer = instrument != null && d.hasOfferPx()
-                ? lenientPrice(d.offerPx(), instrument, "OfferPx (133)") : RfqEvent.NO_PRICE;
+        final long bid = lenientBid(d, instrument);
+        final long offer = lenientOffer(d, instrument);
         final long bidSize = d.hasBidSize() ? lenientSize(d.bidSize(), "BidSize (134)") : 0L;
         final long offerSize = d.hasOfferSize() ? lenientSize(d.offerSize(), "OfferSize (135)") : 0L;
         final boolean tradeable = !d.hasQuoteType() || isTradeable(d.quoteType());
+        final @Nullable Instant validUntil = lenientValidUntil(d);
+        // The counter a report is about (T-0121, F-003 R-29).
+        final @Nullable String responseId = responseIdOf(d);
+        return new QuoteStatusEvent(now, request, quote, instrument, QuoteStatusEvent.Status.fromWire(code), code,
+                text, statusRequest, bid, bidSize, offer, offerSize, tradeable, validUntil, responseId);
+    }
+
+    /** A status report's {@code QuoteReqID} (131), or null if it has none. */
+    private static @Nullable QuoteReqId quoteReqIdOf(final QuoteStatusReportDecoder d) {
+        return d.hasQuoteReqID() && d.quoteReqIDLength() > 0
+                ? new QuoteReqId(extractString(d.quoteReqID(), d.quoteReqIDLength())) : null;
+    }
+
+    /** A status report's {@code QuoteStatusReqID} (649), or null if it answers no request of the agent's. */
+    private static @Nullable QuoteStatusReqId statusRequestOf(final QuoteStatusReportDecoder d) {
+        return d.hasQuoteStatusReqID() && d.quoteStatusReqIDLength() > 0
+                ? new QuoteStatusReqId(extractString(d.quoteStatusReqID(), d.quoteStatusReqIDLength())) : null;
+    }
+
+    /** A status report's {@code BidPx} (132), read leniently; none without an instrument to put it on its tick. */
+    private long lenientBid(final QuoteStatusReportDecoder d, final @Nullable String instrument) {
+        return instrument != null && d.hasBidPx()
+                ? lenientPrice(d.bidPx(), instrument, "BidPx (132)") : RfqEvent.NO_PRICE;
+    }
+
+    /** A status report's {@code OfferPx} (133), read leniently; none without an instrument to put it on its tick. */
+    private long lenientOffer(final QuoteStatusReportDecoder d, final @Nullable String instrument) {
+        return instrument != null && d.hasOfferPx()
+                ? lenientPrice(d.offerPx(), instrument, "OfferPx (133)") : RfqEvent.NO_PRICE;
+    }
+
+    /** A status report's {@code ValidUntilTime} (62); one that cannot be read is taken as absent, and logged. */
+    private static @Nullable Instant lenientValidUntil(final QuoteStatusReportDecoder d) {
         @Nullable Instant validUntil = null;
         if (d.hasValidUntilTime()) {
             validUntil = timestamp(d.validUntilTime(), d.validUntilTimeLength());
@@ -596,11 +659,13 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 LOG.warn("QuoteStatusReport: ValidUntilTime (62) cannot be read; taken as absent");
             }
         }
-        // The counter a report is about (T-0121, F-003 R-29).
-        final @Nullable String responseId = d.hasQuoteRespID() && d.quoteRespIDLength() > 0
+        return validUntil;
+    }
+
+    /** The {@code QuoteRespID} of the counter a status report is about, or null. */
+    private static @Nullable String responseIdOf(final QuoteStatusReportDecoder d) {
+        return d.hasQuoteRespID() && d.quoteRespIDLength() > 0
                 ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
-        return new QuoteStatusEvent(now, request, quote, instrument, QuoteStatusEvent.Status.fromWire(code), code,
-                text, statusRequest, bid, bidSize, offer, offerSize, tradeable, validUntil, responseId);
     }
 
     private static QuoteRequestRejectEvent toQuoteRequestReject(final QuoteRequestRejectDecoder d, final long now) {
@@ -627,14 +692,32 @@ final class ArtioInboundSessionHandler implements SessionHandler {
         final @Nullable QuoteId quote = d.hasQuoteID() && d.quoteIDLength() > 0
                 ? new QuoteId(extractString(d.quoteID(), d.quoteIDLength())) : null;
         final @Nullable String instrument = d.symbolLength() > 0 ? extractString(d.symbol(), d.symbolLength()) : null;
-        final long price = d.hasPrice() && instrument != null && prices.tick(instrument) != null
-                ? priceTicks(d.price(), instrument, "Price (44)") : RfqEvent.NO_PRICE;
+        final long price = priceOf(d, instrument);
         final @Nullable String text = d.hasText() ? extractString(d.text(), d.textLength()) : null;
         final int code = d.quoteRespType();
         if (code == MISSING_INT) {
             throw new IllegalArgumentException("QuoteRespType (694) missing");
         }
         // A counter's side, size and id (T-0121, F-003 R-29), read leniently: each is optional in FIX 4.4.
+        final @Nullable Side side = lenientSide(d);
+        long quantity = 0L;
+        if (d.hasOrderQty()) {
+            quantity = lenientSize(d.orderQty(), "OrderQty (38)");
+        }
+        final @Nullable String responseId = d.quoteRespIDLength() > 0
+                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
+        return new QuoteResponseEvent(now, quote, instrument, QuoteResponseEvent.ResponseType.fromWire(code), code,
+                price, text, side, quantity, responseId);
+    }
+
+    /** A response's {@code Price} (44) on its instrument's tick; none without an instrument whose tick is known. */
+    private long priceOf(final QuoteResponseDecoder d, final @Nullable String instrument) {
+        return d.hasPrice() && instrument != null && prices.tick(instrument) != null
+                ? priceTicks(d.price(), instrument, "Price (44)") : RfqEvent.NO_PRICE;
+    }
+
+    /** A counter's {@code Side} (54), or null if it has none or one that is not buy or sell, which is logged. */
+    private static @Nullable Side lenientSide(final QuoteResponseDecoder d) {
         @Nullable Side side = null;
         if (d.hasSide()) {
             if (d.side() == Side.BUY.wireValue()) {
@@ -645,14 +728,7 @@ final class ArtioInboundSessionHandler implements SessionHandler {
                 LOG.warn("QuoteResponse: Side (54) {} is not buy or sell; taken as absent", d.side());
             }
         }
-        long quantity = 0L;
-        if (d.hasOrderQty()) {
-            quantity = lenientSize(d.orderQty(), "OrderQty (38)");
-        }
-        final @Nullable String responseId = d.quoteRespIDLength() > 0
-                ? extractString(d.quoteRespID(), d.quoteRespIDLength()) : null;
-        return new QuoteResponseEvent(now, quote, instrument, QuoteResponseEvent.ResponseType.fromWire(code), code,
-                price, text, side, quantity, responseId);
+        return side;
     }
 
     /** {@code QuoteType} 1, Tradeable, or 3, Counter, which FIX 4.4 has as a tradeable counter quote (T-0121). */

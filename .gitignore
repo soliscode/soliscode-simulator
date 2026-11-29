@@ -11,6 +11,7 @@
 
 # Maven
 target/
+.flattened-pom.xml
 build/
 *.jar
 *.war

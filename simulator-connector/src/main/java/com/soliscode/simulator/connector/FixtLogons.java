@@ -1,6 +1,11 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
-import com.soliscode.simulator.connector.codec.fix50sp2.builder.LogonEncoder;
+import com.soliscode.simulator.connector.artiogen.fix50sp2.builder.LogonEncoder;
 
 import uk.co.real_logic.artio.builder.AbstractLogonEncoder;
 import uk.co.real_logic.artio.builder.AbstractLogoutEncoder;

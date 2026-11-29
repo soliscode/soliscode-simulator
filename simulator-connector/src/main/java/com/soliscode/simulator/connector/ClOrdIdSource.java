@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.Objects;
@@ -61,7 +66,11 @@ public final class ClOrdIdSource {
         this.base = takeBase();
     }
 
-    /** The next ID. */
+    /**
+     * The next ID.
+     *
+     * @return an id this source has not given before
+     */
     public synchronized ClOrdId next() {
         if (counter == MAX_COUNTER) {
             base = takeBase();

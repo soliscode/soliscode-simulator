@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.time.Duration;
@@ -385,7 +390,7 @@ final class RfqReconnectSmokeTest {
         }
 
         <T extends Event> Optional<T> last(final AgentId to, final Class<T> type, final Predicate<T> matching) {
-            return matches(0, to, type, matching).reduce((a, b) -> b);
+            return matches(0, to, type, matching).reduce((_, b) -> b);
         }
 
         /** Every match delivered from {@code from} up to, not including, {@code to}'s index {@code until}. */

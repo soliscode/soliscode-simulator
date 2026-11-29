@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.ArrayList;
@@ -11,8 +16,8 @@ import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataEvent.DepthLevel;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataIncrementalRefreshDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataSnapshotFullRefreshDecoder;
 
 import uk.co.real_logic.artio.fields.DecimalFloat;
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
@@ -77,12 +82,12 @@ final class InboundMarketDataDecoder {
     private final MarketDataIncrementalRefreshDecoder incrementalDecoder =
             new MarketDataIncrementalRefreshDecoder();
     // FIX 5.0 SP2's, for a market-data session over FIXT.1.1 (F-003 R-32).
-    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataSnapshotFullRefreshDecoder
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.MarketDataSnapshotFullRefreshDecoder
             snapshotDecoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataSnapshotFullRefreshDecoder();
-    private final com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataIncrementalRefreshDecoder
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.MarketDataSnapshotFullRefreshDecoder();
+    private final com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.MarketDataIncrementalRefreshDecoder
             incrementalDecoder50 =
-            new com.soliscode.simulator.connector.codec.fix50sp2.decoder.MarketDataIncrementalRefreshDecoder();
+            new com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.MarketDataIncrementalRefreshDecoder();
     private final MutableAsciiBuffer asciiBuffer = new MutableAsciiBuffer();
     private final DecimalFloat priceScratch = new DecimalFloat();
     private final List<InstrumentBook> books = new ArrayList<>();

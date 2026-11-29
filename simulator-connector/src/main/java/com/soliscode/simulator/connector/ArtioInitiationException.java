@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import org.jspecify.annotations.Nullable;
@@ -17,6 +22,8 @@ public final class ArtioInitiationException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
     /**
+     * The bootstrap could not initiate a session, or could not start.
+     *
      * @param message human-readable detail
      * @param cause optional underlying Artio error
      */

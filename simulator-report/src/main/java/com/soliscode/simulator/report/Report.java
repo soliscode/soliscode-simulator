@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.util.List;
@@ -32,6 +37,7 @@ public record Report(long startNanos, long intervalStartNanos, long atNanos, lon
                      List<RfqLine> rfqRun, List<RfqLine> rfqInterval, long unmatchedRequests,
                      long unmatchedFills, RfqLists rfqLists, RfqDealers rfqDealers, List<AgentRow> agents) {
 
+    /** Copies the lists and checks that the RFQ lists and dealers are given. */
     public Report {
         agents = List.copyOf(agents);
         run = List.copyOf(run);
@@ -42,7 +48,23 @@ public record Report(long startNanos, long intervalStartNanos, long atNanos, lon
         Objects.requireNonNull(rfqDealers, "rfqDealers");
     }
 
-    /** A report with nothing by agent (T-0122's fields). */
+    /**
+     * A report with nothing by agent (T-0122's fields).
+     *
+     * @param startNanosArg          when the tape started
+     * @param intervalStartNanosArg  when the interval started
+     * @param atNanosArg             the moment reported
+     * @param returnIntervalNanosArg how far apart the mid was sampled for volatility
+     * @param sessionNanosArg        the trading day volatility is scaled to
+     * @param runArg                 each instrument, since the tape started
+     * @param intervalArg            each instrument, over the interval
+     * @param rfqRunArg              each instrument's RFQ figures since the tape started
+     * @param rfqIntervalArg         the same over the interval
+     * @param unmatchedRequestsArg   RFQ records no client's call confirmed
+     * @param unmatchedFillsArg      RFQ reports and rejects to a client that no call claimed
+     * @param rfqListsArg            RFQ lists over the whole run
+     * @param rfqDealersArg          RFQ by dealer and by client over the whole run
+     */
     public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
                   final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
                   final List<InstrumentLine> intervalArg, final List<RfqLine> rfqRunArg,
@@ -53,7 +75,22 @@ public record Report(long startNanos, long intervalStartNanos, long atNanos, lon
                 rfqDealersArg, List.of());
     }
 
-    /** A report with RFQ lists and nothing by dealer (T-0119's fields). */
+    /**
+     * A report with RFQ lists and nothing by dealer (T-0119's fields).
+     *
+     * @param startNanosArg          when the tape started
+     * @param intervalStartNanosArg  when the interval started
+     * @param atNanosArg             the moment reported
+     * @param returnIntervalNanosArg how far apart the mid was sampled for volatility
+     * @param sessionNanosArg        the trading day volatility is scaled to
+     * @param runArg                 each instrument, since the tape started
+     * @param intervalArg            each instrument, over the interval
+     * @param rfqRunArg              each instrument's RFQ figures since the tape started
+     * @param rfqIntervalArg         the same over the interval
+     * @param unmatchedRequestsArg   RFQ records no client's call confirmed
+     * @param unmatchedFillsArg      RFQ reports and rejects to a client that no call claimed
+     * @param rfqListsArg            RFQ lists over the whole run
+     */
     public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
                   final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
                   final List<InstrumentLine> intervalArg, final List<RfqLine> rfqRunArg,
@@ -64,7 +101,21 @@ public record Report(long startNanos, long intervalStartNanos, long atNanos, lon
                 RfqDealers.NONE);
     }
 
-    /** A report with RFQ and no list (#116's fields). */
+    /**
+     * A report with RFQ and no list (#116's fields).
+     *
+     * @param startNanosArg          when the tape started
+     * @param intervalStartNanosArg  when the interval started
+     * @param atNanosArg             the moment reported
+     * @param returnIntervalNanosArg how far apart the mid was sampled for volatility
+     * @param sessionNanosArg        the trading day volatility is scaled to
+     * @param runArg                 each instrument, since the tape started
+     * @param intervalArg            each instrument, over the interval
+     * @param rfqRunArg              each instrument's RFQ figures since the tape started
+     * @param rfqIntervalArg         the same over the interval
+     * @param unmatchedRequestsArg   RFQ records no client's call confirmed
+     * @param unmatchedFillsArg      RFQ reports and rejects to a client that no call claimed
+     */
     public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
                   final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
                   final List<InstrumentLine> intervalArg, final List<RfqLine> rfqRunArg,
@@ -73,7 +124,17 @@ public record Report(long startNanos, long intervalStartNanos, long atNanos, lon
                 intervalArg, rfqRunArg, rfqIntervalArg, unmatchedRequestsArg, unmatchedFillsArg, RfqLists.NONE);
     }
 
-    /** A report without RFQ. */
+    /**
+     * A report without RFQ.
+     *
+     * @param startNanosArg          when the tape started
+     * @param intervalStartNanosArg  when the interval started
+     * @param atNanosArg             the moment reported
+     * @param returnIntervalNanosArg how far apart the mid was sampled for volatility
+     * @param sessionNanosArg        the trading day volatility is scaled to
+     * @param runArg                 each instrument, since the tape started
+     * @param intervalArg            each instrument, over the interval
+     */
     public Report(final long startNanosArg, final long intervalStartNanosArg, final long atNanosArg,
                   final long returnIntervalNanosArg, final long sessionNanosArg, final List<InstrumentLine> runArg,
                   final List<InstrumentLine> intervalArg) {

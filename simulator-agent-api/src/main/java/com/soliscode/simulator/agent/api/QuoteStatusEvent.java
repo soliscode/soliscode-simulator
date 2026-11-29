@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.time.Instant;
@@ -48,7 +53,17 @@ public record QuoteStatusEvent(
         @Nullable String responseId
 ) implements RfqEvent {
 
-    /** A report sent unasked, with no prices (T-0087's fields). */
+    /**
+     * A report sent unasked, with no prices (T-0087's fields).
+     *
+     * @param deliveredAtArg   simulated time the event was enqueued
+     * @param requestArg       the request's id, if sent
+     * @param quoteArg         the quote's id, if sent
+     * @param instrumentArg    the instrument's symbol, if sent
+     * @param statusArg        {@code QuoteStatus} (297) by name
+     * @param statusCodeArg    {@code QuoteStatus} as sent
+     * @param textArg          tag 58, if sent
+     */
     public QuoteStatusEvent(final long deliveredAtArg, final @Nullable QuoteReqId requestArg,
                             final @Nullable QuoteId quoteArg, final @Nullable String instrumentArg,
                             final Status statusArg, final int statusCodeArg, final @Nullable String textArg) {
@@ -56,7 +71,24 @@ public record QuoteStatusEvent(
                 NO_PRICE, 0, NO_PRICE, 0, true, null, null);
     }
 
-    /** A report about no counter (T-0131's fields). */
+    /**
+     * A report about no counter (T-0131's fields).
+     *
+     * @param deliveredAtArg   simulated time the event was enqueued
+     * @param requestArg       the request's id, if sent
+     * @param quoteArg         the quote's id, if sent
+     * @param instrumentArg    the instrument's symbol, if sent
+     * @param statusArg        {@code QuoteStatus} (297) by name
+     * @param statusCodeArg    {@code QuoteStatus} as sent
+     * @param textArg          tag 58, if sent
+     * @param statusRequestArg tag 649, when the report answers the agent's {@code QuoteStatusRequest}; else null
+     * @param bidPriceTicksArg   tag 132 in ticks, or {@link RfqEvent#NO_PRICE}
+     * @param bidSizeArg         tag 134, or 0
+     * @param offerPriceTicksArg tag 133 in ticks, or {@link RfqEvent#NO_PRICE}
+     * @param offerSizeArg       tag 135, or 0
+     * @param tradeableArg       tag 537 absent or 1
+     * @param validUntilArg      tag 62 on the market's clock, or null
+     */
     public QuoteStatusEvent(final long deliveredAtArg, final @Nullable QuoteReqId requestArg,
                             final @Nullable QuoteId quoteArg, final @Nullable String instrumentArg,
                             final Status statusArg, final int statusCodeArg, final @Nullable String textArg,
@@ -68,21 +100,34 @@ public record QuoteStatusEvent(
                 validUntilArg, null);
     }
 
-    /** Whether the report carries a price on either side. */
+    /**
+     * Whether the report carries a price on either side.
+     *
+     * @return true if the bid or the offer is not {@link RfqEvent#NO_PRICE}
+     */
     public boolean hasPrice() {
         return bidPriceTicks != NO_PRICE || offerPriceTicks != NO_PRICE;
     }
 
     /** FIX 4.4's {@code QuoteStatus} values the simulator acts on; any other is {@link #OTHER}. */
     public enum Status {
+        /** Accepted (0). */
         ACCEPTED(0),
+        /** Canceled for symbol (1). */
         CANCELED_FOR_SYMBOL(1),
+        /** Canceled all (4). */
         CANCELED_ALL(4),
+        /** Rejected (5). */
         REJECTED(5),
+        /** Removed from market (6). */
         REMOVED_FROM_MARKET(6),
+        /** Expired (7). */
         EXPIRED(7),
+        /** Quote not found (9). */
         QUOTE_NOT_FOUND(9),
+        /** Pass (11). */
         PASS(11),
+        /** A value not listed here. */
         OTHER(-1);
 
         private final int code;
@@ -91,12 +136,21 @@ public record QuoteStatusEvent(
             this.code = codeArg;
         }
 
-        /** The value of 297. */
+        /**
+         * The value of 297.
+         *
+         * @return the code on the wire; -1 for {@link #OTHER}
+         */
         public int code() {
             return code;
         }
 
-        /** The status a 297 value names, or {@link #OTHER}. */
+        /**
+         * The status a 297 value names, or {@link #OTHER}.
+         *
+         * @param value the value on the wire
+         * @return the status
+         */
         public static Status fromWire(final int value) {
             for (final Status status : values()) {
                 if (status.code == value && status != OTHER) {

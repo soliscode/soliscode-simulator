@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.adminui;
 
 import java.io.IOException;
@@ -45,8 +50,11 @@ public final class SimulatorCommandPlugin implements ActionPlugin {
 
     /** The plugin id an application definition's data source names. */
     public static final String PLUGIN_ID = "soliscode.agent-simulator-admin";
+    /** The command that checks a bundle, given its name in {@code bundle}. */
     public static final String VALIDATE = "sim.bundle.validate";
+    /** The command that starts a run of the bundle named in {@code bundle}. */
     public static final String START = "sim.run.start";
+    /** The command that asks the run named in {@code runId} to stop. */
     public static final String STOP = "sim.run.stop";
     static final String BUNDLE = "bundle";
     static final String RUN_ID = "runId";
@@ -132,11 +140,7 @@ public final class SimulatorCommandPlugin implements ActionPlugin {
 
     @Override
     public void execute(final CommandRequest command, final CommandCallback callback) {
-        final String param = switch (command.commandId()) {
-            case VALIDATE, START -> BUNDLE;
-            case STOP -> RUN_ID;
-            default -> null;
-        };
+        final @Nullable String param = paramOf(command.commandId());
         if (param == null) {
             callback.reject("NO_SUCH_COMMAND", "unknown simulator command " + command.commandId(), List.of());
             return;
@@ -154,22 +158,14 @@ public final class SimulatorCommandPlugin implements ActionPlugin {
         callback.ack();
         final OrchestratorClient.Reply reply;
         try {
-            reply = switch (command.commandId()) {
-                case VALIDATE -> service.post("/bundles/" + OrchestratorClient.segment(value) + "/validate", "");
-                case START -> service.post("/runs", "{\"bundle\": " + OrchestratorClient.quote(value) + "}");
-                default -> service.post("/runs/" + OrchestratorClient.segment(value) + "/stop", "");
-            };
+            reply = send(service, command.commandId(), value);
         } catch (final IOException e) {
             callback.reject("UNAVAILABLE", "the orchestrator service cannot be reached: " + e.getMessage(),
                     List.of());
             return;
         }
         if (!reply.ok()) {
-            callback.reject(reply.code(), reply.message(),
-                    "NO_SUCH_BUNDLE".equals(reply.code()) || "BUNDLE_INVALID".equals(reply.code())
-                            ? List.of(new FieldError(BUNDLE, reply.message()))
-                            : "NO_SUCH_RUN".equals(reply.code()) ? List.of(new FieldError(RUN_ID, reply.message()))
-                            : List.of());
+            callback.reject(reply.code(), reply.message(), fieldErrors(reply));
             return;
         }
         final JsonNode body = reply.body();
@@ -181,6 +177,36 @@ public final class SimulatorCommandPlugin implements ActionPlugin {
             return;
         }
         callback.result(result(command.commandId(), value, body));
+    }
+
+    /** The parameter a command names its bundle or run by, or {@code null} for a command there is not. */
+    private static @Nullable String paramOf(final String commandId) {
+        return switch (commandId) {
+            case VALIDATE, START -> BUNDLE;
+            case STOP -> RUN_ID;
+            default -> null;
+        };
+    }
+
+    /** Ask the service to carry out a known command on the bundle or run {@code value} names. */
+    private static OrchestratorClient.Reply send(final OrchestratorClient service, final String commandId,
+                                                 final String value) throws IOException {
+        return switch (commandId) {
+            case VALIDATE -> service.post("/bundles/" + OrchestratorClient.segment(value) + "/validate", "");
+            case START -> service.post("/runs", "{\"bundle\": " + OrchestratorClient.quote(value) + "}");
+            default -> service.post("/runs/" + OrchestratorClient.segment(value) + "/stop", "");
+        };
+    }
+
+    /** A refusal's field error, on the parameter its code is about, if it is about one. */
+    private static List<FieldError> fieldErrors(final OrchestratorClient.Reply reply) {
+        if ("NO_SUCH_BUNDLE".equals(reply.code()) || "BUNDLE_INVALID".equals(reply.code())) {
+            return List.of(new FieldError(BUNDLE, reply.message()));
+        }
+        if ("NO_SUCH_RUN".equals(reply.code())) {
+            return List.of(new FieldError(RUN_ID, reply.message()));
+        }
+        return List.of();
     }
 
     private static FieldMap result(final String commandId, final String value, final JsonNode body) {

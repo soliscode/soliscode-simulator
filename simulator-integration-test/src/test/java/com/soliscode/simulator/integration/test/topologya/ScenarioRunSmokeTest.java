@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.ByteArrayOutputStream;
@@ -92,7 +97,7 @@ final class ScenarioRunSmokeTest {
         final Queue<String> reports = ObservedMarketLink.newRecord();
         final long started = System.nanoTime();
         final int status = run(f, scenarioFile("scenarios/short-run.yaml"), new StopSignal(),
-                ObservedMarketLink.observing(reports, agent -> { }));
+                ObservedMarketLink.observing(reports, _ -> { }));
         final double wallSeconds = (System.nanoTime() - started) / 1e9;
         final String printed = out.toString(StandardCharsets.UTF_8);
         LOG.info("Run-command smoke: exit={} wall={}s output:\n{}{}", status, String.format("%.1f", wallSeconds),
@@ -187,7 +192,7 @@ final class ScenarioRunSmokeTest {
                     dropped[0] = f.dropSessionFromMarket("SIM_AGENT1.OE");
                     pause(6_000_000_000L);
                 }
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
             } finally {
                 stop.request();
@@ -261,7 +266,7 @@ final class ScenarioRunSmokeTest {
     private static void joinQuietly(final Thread thread) {
         try {
             thread.join();
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }

@@ -1031,10 +1031,10 @@ With the `value_traders` population's market data on FIX 5.0 SP2, one request pe
 
 ## 6. Command line
 
-Class `com.soliscode.simulator.cli.SimulatorCli`, module `simulator-cli`. There is no installed `simulator` script: the command is run as a class. From the repository root, after `mvn install`:
+Class `com.soliscode.simulator.cli.SimulatorMain`, module `simulator-cli`. There is no installed `simulator` script: the command is run as a class. From the repository root, after `mvn install`:
 
 ```
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain \
     -Dexec.args="validate path/to/scenario.yaml"
 ```
 

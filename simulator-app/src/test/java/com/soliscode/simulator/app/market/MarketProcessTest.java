@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
@@ -19,9 +24,9 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 /**
  * Unit tests for the parts of {@link MarketProcess} that start nothing:
  * finding the jar, reading the readiness file and the ports it gives, and
- * reading the end of the log. Starting
- * and stopping the market is covered by the integration tests ({@code
- * UpCommandTest}).
+ * reading the end of the log. Starting and stopping a process is in
+ * {@code MarketProcessStartTest}, against a stand-in jar; starting the
+ * real market, in the integration tests ({@code UpCommandTest}).
  */
 final class MarketProcessTest {
 

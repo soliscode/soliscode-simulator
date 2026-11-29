@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
@@ -49,6 +54,7 @@ public final class PriceGrid {
      * A grid of the given ticks.
      *
      * @param ticksBySymbol each instrument's tick, in its price unit
+     * @return the grid
      * @throws IllegalArgumentException if a tick is not positive, or has
      *         more than {@value #MAX_TICK_SCALE} decimals
      */
@@ -62,6 +68,9 @@ public final class PriceGrid {
      * A bid or offer below one tick is then no price an order could meet,
      * and market data showing one is not taken as a level ({@link
      * Tick#positive()}).
+     *
+     * @param ticksBySymbol each instrument's tick, in its price unit
+     * @return the grid, every instrument's prices positive
      */
     public static PriceGrid positive(final Map<String, BigDecimal> ticksBySymbol) {
         return grid(ticksBySymbol, true);
@@ -99,13 +108,22 @@ public final class PriceGrid {
         }
     }
 
-    /** Whether the grid lists the instrument with positive prices (see {@link #positive}). */
+    /**
+     * Whether the grid lists the instrument with positive prices (see {@link #positive}).
+     *
+     * @param symbol the instrument's symbol
+     * @return true if it is listed and its prices are positive
+     */
     public boolean isPositive(final String symbol) {
         final Tick tick = ticks.get(symbol);
         return tick != null && tick.positive();
     }
 
-    /** How many instruments the grid lists. */
+    /**
+     * How many instruments the grid lists.
+     *
+     * @return the number of instruments
+     */
     public int size() {
         return ticks.size();
     }

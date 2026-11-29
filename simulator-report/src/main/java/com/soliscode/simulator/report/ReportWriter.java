@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.io.IOException;
@@ -90,6 +95,8 @@ public final class ReportWriter {
     private final Map<String, Map<String, String>> targets;
 
     /**
+     * A writer to {@code directoryArg}, comparing with the table's targets.
+     *
      * @param directoryArg where the files go; created if missing
      * @param targetsArg   the instrument table's figures by symbol, or
      *                     empty if the scenario has no table
@@ -103,6 +110,8 @@ public final class ReportWriter {
      * Write a report: the whole run and the summary, and, if it ended an
      * interval, the interval's rows.
      *
+     * @param report       the report to write
+     * @param endsInterval whether it ends an interval, so that its interval rows are added
      * @return whether everything was written
      */
     public boolean write(final Report report, final boolean endsInterval) {
@@ -308,165 +317,109 @@ public final class ReportWriter {
         if (report.rfqRun().isEmpty()) {
             return;
         }
-        long sent = 0L;
-        long refused = 0L;
-        long traded = 0L;
-        long passed = 0L;
-        long expired = 0L;
-        long forgotten = 0L;
-        long open = 0L;
-        long quoted = 0L;
-        long drawn = 0L;
-        long answered = 0L;
-        long requestsRecovered = 0L;
-        long requestsLost = 0L;
-        long quotesRecovered = 0L;
-        long quotesLost = 0L;
-        long linesRefused = 0L;
-        long linesTraded = 0L;
-        long linesPassed = 0L;
-        long linesExpired = 0L;
-        long linesForgotten = 0L;
-        long linesQuoted = 0L;
-        final List<Double> hits = new ArrayList<>();
-        final List<Double> quotedRatios = new ArrayList<>();
-        final List<Double> tradedRatios = new ArrayList<>();
-        long twoWaySent = 0L;
-        long twoWayQuoted = 0L;
-        long twoWayTraded = 0L;
-        final List<Double> widths = new ArrayList<>();
-        final List<Double> widthRatios = new ArrayList<>();
-        long countersSent = 0L;
-        long countersAccepted = 0L;
-        long countersRequoted = 0L;
-        long countersDeclined = 0L;
-        long countersUnanswered = 0L;
-        long linesSent = 0L;
-        final List<Double> counterShares = new ArrayList<>();
-        final List<Double> improvements = new ArrayList<>();
-        final List<Double> requoteImprovements = new ArrayList<>();
-        long coveredTrades = 0L;
-        final List<Double> coverDistances = new ArrayList<>();
-        long timedRequests = 0L;
-        double windowSeconds = 0.0;
-        long endedUnquoted = 0L;
-        long endedQuotesExpired = 0L;
-        long timedQuotes = 0L;
-        long quotesExpired = 0L;
+        final RfqTotals t = new RfqTotals();
         for (final RfqLine line : report.rfqRun()) {
-            final RfqLine.Timers timers = line.timers();
-            timedRequests += timers.requests();
-            if (timers.requests() > 0L) {
-                windowSeconds += timers.windowSeconds() * timers.requests();
-            }
-            endedUnquoted += timers.endedUnquoted();
-            endedQuotesExpired += timers.endedQuotesExpired();
-            timedQuotes += timers.quotes();
-            quotesExpired += timers.quotesExpired();
-            coveredTrades += line.covers().trades();
-            add(coverDistances, line.covers().distanceBps());
-            final RfqLine.Counters counters = line.counters();
-            countersSent += counters.sent();
-            countersAccepted += counters.accepted();
-            countersRequoted += counters.requoted();
-            countersDeclined += counters.declined();
-            countersUnanswered += counters.unanswered();
-            linesSent += line.lists().linesSent();
-            add(counterShares, line.counteredShare());
-            add(improvements, counters.improvementBps());
-            add(requoteImprovements, counters.requoteImprovementBps());
-            twoWaySent += line.twoWay().sent();
-            twoWayQuoted += line.twoWay().quoted();
-            twoWayTraded += line.twoWay().traded();
-            add(widths, line.twoWay().widthBps());
-            add(widthRatios, line.twoWay().widthBps() / (2.0 * line.quotedToValueBps()));
-            sent += line.sent();
-            refused += line.refused();
-            traded += line.traded();
-            passed += line.passed();
-            expired += line.expired();
-            forgotten += line.forgotten();
-            open += line.open();
-            quoted += line.quoted();
-            drawn += line.drawnQuotes();
-            answered += line.settledAnswered();
-            requestsRecovered += line.requestsRecovered();
-            requestsLost += line.requestsLost();
-            quotesRecovered += line.quotesRecovered();
-            quotesLost += line.quotesLost();
-            linesRefused += line.lists().linesRefused();
-            linesTraded += line.lists().linesTraded();
-            linesPassed += line.lists().linesPassed();
-            linesExpired += line.lists().linesExpired();
-            linesForgotten += line.lists().linesForgotten();
-            linesQuoted += line.lists().linesQuoted();
-            add(hits, line.hitRatio());
-            final Double spread = InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN);
-            if (spread != null) {
-                add(quotedRatios, line.quotedToValueBps() / (spread / 2.0));
-                add(tradedRatios, line.tradedToValueBps() / (spread / 2.0));
-            }
+            t.add(line, InstrumentFigures.number(targets, line.symbol(), RFQ_SPREAD_COLUMN));
         }
-        lines.add(String.format(Locale.ROOT, "RFQ: %d request(s) sent; %d refused, %d traded, %d passed, %d expired, "
+        lines.add(requestsLine(t));
+        lines.add(listsLine(t, report.rfqLists()));
+        twoWayLines(t, lines);
+        counterLines(t, lines);
+        final RfqDealers dealers = report.rfqDealers();
+        lines.add(coversLine(t, dealers));
+        lines.add("  cover distance by instrument, bp: " + quantiles(t.coverDistances));
+        timersLine(t, lines);
+        dealerLines(dealers, lines);
+        lines.add("  hit ratio by instrument:          " + quantiles(t.hits));
+        lines.add("  quoted to value / half the table's RFQ spread: " + quantiles(t.quotedRatios));
+        lines.add("  traded to value / half the table's RFQ spread: " + quantiles(t.tradedRatios));
+        lines.add(String.format(Locale.ROOT, "  unmatched: %d request record(s), %d report(s) or reject(s)",
+                report.unmatchedRequests(), report.unmatchedFills()));
+    }
+
+    /** The summary's {@code RFQ:} line: the single requests' outcomes, and the recoveries at reconnects. */
+    private static String requestsLine(final RfqTotals t) {
+        return String.format(Locale.ROOT, "RFQ: %d request(s) sent; %d refused, %d traded, %d passed, %d expired, "
                         + "%d forgotten, %d open; %d quoted, %s quote(s) a request, hit ratio %s. At reconnects: "
-                        + "%d request(s) recovered, %d lost; %d dealer quote(s) recovered, %d lost.", sent, refused,
-                traded, passed, expired, forgotten, open, quoted,
-                answered == 0L ? "no" : String.format(Locale.ROOT, "%.2f", (double) drawn / answered),
-                quoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) traded / quoted),
-                requestsRecovered, requestsLost, quotesRecovered, quotesLost));
-        final RfqLists lists = report.rfqLists();
-        lines.add(String.format(Locale.ROOT, "  lists: %d sent, %s line(s) a list; their lines %d refused, %d traded, "
+                        + "%d request(s) recovered, %d lost; %d dealer quote(s) recovered, %d lost.", t.sent,
+                t.refused, t.traded, t.passed, t.expired, t.forgotten, t.open, t.quoted,
+                t.answered == 0L ? "no" : String.format(Locale.ROOT, "%.2f", (double) t.drawn / t.answered),
+                t.quoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) t.traded / t.quoted),
+                t.requestsRecovered, t.requestsLost, t.quotesRecovered, t.quotesLost);
+    }
+
+    /** The summary's lists line (T-0119): the lists sent, their lines' outcomes, and the dealers they traded with. */
+    private static String listsLine(final RfqTotals t, final RfqLists lists) {
+        return String.format(Locale.ROOT, "  lists: %d sent, %s line(s) a list; their lines %d refused, %d traded, "
                         + "%d passed, %d expired, %d forgotten; %d quoted, hit ratio %s; %s.", lists.listsSent(),
                 lists.listsSent() == 0L ? "no" : String.format(Locale.ROOT, "%.2f", lists.meanLength()),
-                linesRefused, linesTraded, linesPassed, linesExpired, linesForgotten, linesQuoted,
-                linesQuoted == 0L ? "none" : String.format(Locale.ROOT, "%.3f", (double) linesTraded / linesQuoted),
-                tradedWith(lists)));
-        // Two-way (T-0124): its share of single requests, and its hit ratio against the one-way requests'.
-        final long oneWayQuoted = quoted - twoWayQuoted;
+                t.linesRefused, t.linesTraded, t.linesPassed, t.linesExpired, t.linesForgotten, t.linesQuoted,
+                t.linesQuoted == 0L ? "none"
+                        : String.format(Locale.ROOT, "%.3f", (double) t.linesTraded / t.linesQuoted),
+                tradedWith(lists));
+    }
+
+    /** Two-way (T-0124): its share of single requests, and its hit ratio against the one-way requests'. */
+    private static void twoWayLines(final RfqTotals t, final List<String> lines) {
+        final long oneWayQuoted = t.quoted - t.twoWayQuoted;
         lines.add(String.format(Locale.ROOT, "  two-way: %d of %d single request(s) (%s); hit ratio %s, one-way %s.",
-                twoWaySent, sent,
-                sent == 0L ? "none" : String.format(Locale.ROOT, "%.1f%%", PERCENT * twoWaySent / sent),
-                twoWayQuoted == 0L ? "none"
-                        : String.format(Locale.ROOT, "%.3f", (double) twoWayTraded / twoWayQuoted),
+                t.twoWaySent, t.sent,
+                t.sent == 0L ? "none" : String.format(Locale.ROOT, "%.1f%%", PERCENT * t.twoWaySent / t.sent),
+                t.twoWayQuoted == 0L ? "none"
+                        : String.format(Locale.ROOT, "%.3f", (double) t.twoWayTraded / t.twoWayQuoted),
                 oneWayQuoted == 0L ? "none"
-                        : String.format(Locale.ROOT, "%.3f", (double) (traded - twoWayTraded) / oneWayQuoted)));
-        lines.add("  two-way width, bp of value:       " + quantiles(widths));
-        lines.add("  two-way width / one-way spread:   " + quantiles(widthRatios));
-        // Counters (T-0121): how many, their share of requests and lines, the dealers' answers.
-        final long asked = sent + linesSent;
+                        : String.format(Locale.ROOT, "%.3f", (double) (t.traded - t.twoWayTraded) / oneWayQuoted)));
+        lines.add("  two-way width, bp of value:       " + quantiles(t.widths));
+        lines.add("  two-way width / one-way spread:   " + quantiles(t.widthRatios));
+    }
+
+    /** Counters (T-0121): how many, their share of requests and lines, the dealers' answers. */
+    private static void counterLines(final RfqTotals t, final List<String> lines) {
+        final long asked = t.sent + t.linesSent;
         lines.add(String.format(Locale.ROOT, "  counters: %d of %d request(s) and line(s) (%s); %d accepted, "
-                        + "%d re-quoted, %d declined, %d unanswered.", countersSent, asked,
-                asked == 0L ? "none" : String.format(Locale.ROOT, "%.2f%%", PERCENT * countersSent / asked),
-                countersAccepted, countersRequoted, countersDeclined, countersUnanswered));
-        lines.add("  countered share by instrument:    " + quantiles(counterShares));
-        lines.add("  counter improvement, bp of value: " + quantiles(improvements));
-        lines.add("  re-quote improvement, bp:         " + quantiles(requoteImprovements));
-        final RfqDealers dealers = report.rfqDealers();
-        // Covers (T-0123): the clients' trades with one, and what the dealers were told.
+                        + "%d re-quoted, %d declined, %d unanswered.", t.countersSent, asked,
+                asked == 0L ? "none" : String.format(Locale.ROOT, "%.2f%%", PERCENT * t.countersSent / asked),
+                t.countersAccepted, t.countersRequoted, t.countersDeclined, t.countersUnanswered));
+        lines.add("  countered share by instrument:    " + quantiles(t.counterShares));
+        lines.add("  counter improvement, bp of value: " + quantiles(t.improvements));
+        lines.add("  re-quote improvement, bp:         " + quantiles(t.requoteImprovements));
+    }
+
+    /** Covers (T-0123): the clients' trades with one, and what the dealers were told. */
+    private static String coversLine(final RfqTotals t, final RfqDealers dealers) {
         long dealersCovered = 0L;
         long dealersTradedAway = 0L;
-        final List<Double> dealerSpreads = new ArrayList<>();
         for (final RfqDealers.Dealer d : dealers.dealers()) {
             dealersCovered += d.covered();
             dealersTradedAway += d.tradedAway();
+        }
+        return String.format(Locale.ROOT, "  covers: %d trade(s) with a cover; dealers told %d cover(s) and %d "
+                + "traded away.", t.coveredTrades, dealersCovered, dealersTradedAway);
+    }
+
+    /** Timers (T-0129): the windows asked and what ended by them, and the quotes' lives; nothing if none was timed. */
+    private static void timersLine(final RfqTotals t, final List<String> lines) {
+        final long requestsAndLines = t.sent + t.linesSent;
+        if (t.timedRequests > 0L || t.timedQuotes > 0L) {
+            lines.add(String.format(Locale.ROOT, "  timers: %d of %d request(s) and line(s) with a window (%s), %s s "
+                    + "on average; %s ended with no quote, %s after their quotes expired; %d of %d timed quote(s) "
+                    + "expired (%s).", t.timedRequests, requestsAndLines, percent(t.timedRequests, requestsAndLines),
+                    t.timedRequests == 0L ? "none"
+                            : String.format(Locale.ROOT, "%.2f", t.windowSeconds / t.timedRequests),
+                    percent(t.endedUnquoted, t.timedRequests), percent(t.endedQuotesExpired, t.timedRequests),
+                    t.quotesExpired, t.timedQuotes, percent(t.quotesExpired, t.timedQuotes)));
+        }
+    }
+
+    /** The dealers' spreads to value, over the run and the last interval quoted, and how many a request named. */
+    private static void dealerLines(final RfqDealers dealers, final List<String> lines) {
+        final List<Double> dealerSpreads = new ArrayList<>();
+        for (final RfqDealers.Dealer d : dealers.dealers()) {
             add(dealerSpreads, d.spreadToValueBps());
         }
         final List<Double> lastSpreads = new ArrayList<>();
         for (final RfqDealers.Dealer d : dealers.quotedInterval()) {
             add(lastSpreads, d.spreadToValueBps());
-        }
-        lines.add(String.format(Locale.ROOT, "  covers: %d trade(s) with a cover; dealers told %d cover(s) and %d "
-                + "traded away.", coveredTrades, dealersCovered, dealersTradedAway));
-        lines.add("  cover distance by instrument, bp: " + quantiles(coverDistances));
-        // Timers (T-0129): the windows asked and what ended by them, and the quotes' lives.
-        final long requestsAndLines = sent + linesSent;
-        if (timedRequests > 0L || timedQuotes > 0L) {
-            lines.add(String.format(Locale.ROOT, "  timers: %d of %d request(s) and line(s) with a window (%s), %s s "
-                    + "on average; %s ended with no quote, %s after their quotes expired; %d of %d timed quote(s) "
-                    + "expired (%s).", timedRequests, requestsAndLines, percent(timedRequests, requestsAndLines),
-                    timedRequests == 0L ? "none" : String.format(Locale.ROOT, "%.2f", windowSeconds / timedRequests),
-                    percent(endedUnquoted, timedRequests), percent(endedQuotesExpired, timedRequests), quotesExpired,
-                    timedQuotes, percent(quotesExpired, timedQuotes)));
         }
         lines.add("  dealer spread to value, bp, run:  " + quantiles(dealerSpreads));
         lines.add("  the same, last interval quoted:   " + quantiles(lastSpreads));
@@ -476,11 +429,6 @@ public final class ReportWriter {
                 Double.isNaN(dealers.meanListDealers()) ? "none"
                         : String.format(Locale.ROOT, "%.2f", dealers.meanListDealers()),
                 invitationRange(dealers)));
-        lines.add("  hit ratio by instrument:          " + quantiles(hits));
-        lines.add("  quoted to value / half the table's RFQ spread: " + quantiles(quotedRatios));
-        lines.add("  traded to value / half the table's RFQ spread: " + quantiles(tradedRatios));
-        lines.add(String.format(Locale.ROOT, "  unmatched: %d request record(s), %d report(s) or reject(s)",
-                report.unmatchedRequests(), report.unmatchedFills()));
     }
 
     /** The fewest and most invitations a dealer had, or none. */
@@ -535,8 +483,8 @@ public final class ReportWriter {
         lines.add(String.format(Locale.ROOT, "Spread and top size are weighted by time while the book had both "
                         + "sides; volatility is from mid returns every %s s, scaled to a %s s day.",
                 seconds(report.returnIntervalNanos()), seconds(report.sessionNanos())));
-        lines.add("Unobserved (nobody subscribed): " + (unobserved.isEmpty() ? "none" : String.join(" ", unobserved)));
-        lines.add("Observed but not traded: " + (untraded.isEmpty() ? "none" : String.join(" ", untraded)));
+        lines.add("Unobserved (nobody subscribed): " + symbolsOrNone(unobserved));
+        lines.add("Observed but not traded: " + symbolsOrNone(untraded));
         if (!spreadRatios.isEmpty() || !priceMoves.isEmpty() || !volatilityRatios.isEmpty()) {
             lines.add("Against the instrument table, over the instruments that have both:");
             lines.add("  |last price vs table price| %: " + quantiles(priceMoves));
@@ -548,6 +496,11 @@ public final class ReportWriter {
         }
         rfqSummary(report, lines);
         return lines;
+    }
+
+    /** The symbols, space-separated; or "none". */
+    private static String symbolsOrNone(final List<String> symbols) {
+        return symbols.isEmpty() ? "none" : String.join(" ", symbols);
     }
 
     private void replace(final Path file, final List<String> lines) throws IOException {
@@ -588,5 +541,127 @@ public final class ReportWriter {
     private static String number(final @Nullable Double value, final int decimals) {
         return value == null || value.isNaN() || value.isInfinite() ? ""
                 : String.format(Locale.ROOT, "%." + decimals + "f", value);
+    }
+
+    /**
+     * The RFQ figures of the whole run's lines, summed over the instruments or
+     * gathered one by instrument, for the summary.
+     */
+    private static final class RfqTotals {
+
+        long sent;
+        long refused;
+        long traded;
+        long passed;
+        long expired;
+        long forgotten;
+        long open;
+        long quoted;
+        long drawn;
+        long answered;
+        long requestsRecovered;
+        long requestsLost;
+        long quotesRecovered;
+        long quotesLost;
+        long linesRefused;
+        long linesTraded;
+        long linesPassed;
+        long linesExpired;
+        long linesForgotten;
+        long linesQuoted;
+        final List<Double> hits = new ArrayList<>();
+        final List<Double> quotedRatios = new ArrayList<>();
+        final List<Double> tradedRatios = new ArrayList<>();
+        long twoWaySent;
+        long twoWayQuoted;
+        long twoWayTraded;
+        final List<Double> widths = new ArrayList<>();
+        final List<Double> widthRatios = new ArrayList<>();
+        long countersSent;
+        long countersAccepted;
+        long countersRequoted;
+        long countersDeclined;
+        long countersUnanswered;
+        long linesSent;
+        final List<Double> counterShares = new ArrayList<>();
+        final List<Double> improvements = new ArrayList<>();
+        final List<Double> requoteImprovements = new ArrayList<>();
+        long coveredTrades;
+        final List<Double> coverDistances = new ArrayList<>();
+        long timedRequests;
+        double windowSeconds;
+        long endedUnquoted;
+        long endedQuotesExpired;
+        long timedQuotes;
+        long quotesExpired;
+
+        /** Take in one instrument's line; {@code spread} is the table's RFQ spread for it, or null. */
+        void add(final RfqLine line, final @Nullable Double spread) {
+            addTimers(line.timers());
+            coveredTrades += line.covers().trades();
+            ReportWriter.add(coverDistances, line.covers().distanceBps());
+            addCounters(line);
+            twoWaySent += line.twoWay().sent();
+            twoWayQuoted += line.twoWay().quoted();
+            twoWayTraded += line.twoWay().traded();
+            ReportWriter.add(widths, line.twoWay().widthBps());
+            ReportWriter.add(widthRatios, line.twoWay().widthBps() / (2.0 * line.quotedToValueBps()));
+            sent += line.sent();
+            refused += line.refused();
+            traded += line.traded();
+            passed += line.passed();
+            expired += line.expired();
+            forgotten += line.forgotten();
+            open += line.open();
+            quoted += line.quoted();
+            drawn += line.drawnQuotes();
+            answered += line.settledAnswered();
+            requestsRecovered += line.requestsRecovered();
+            requestsLost += line.requestsLost();
+            quotesRecovered += line.quotesRecovered();
+            quotesLost += line.quotesLost();
+            addLists(line.lists());
+            ReportWriter.add(hits, line.hitRatio());
+            if (spread != null) {
+                ReportWriter.add(quotedRatios, line.quotedToValueBps() / (spread / 2.0));
+                ReportWriter.add(tradedRatios, line.tradedToValueBps() / (spread / 2.0));
+            }
+        }
+
+        /** The timed requests and quotes, and the windows weighted by the requests they were asked for. */
+        private void addTimers(final RfqLine.Timers timers) {
+            timedRequests += timers.requests();
+            if (timers.requests() > 0L) {
+                windowSeconds += timers.windowSeconds() * timers.requests();
+            }
+            endedUnquoted += timers.endedUnquoted();
+            endedQuotesExpired += timers.endedQuotesExpired();
+            timedQuotes += timers.quotes();
+            quotesExpired += timers.quotesExpired();
+        }
+
+        /** The counters and their answers, and the lines sent they are a share of. */
+        private void addCounters(final RfqLine line) {
+            final RfqLine.Counters counters = line.counters();
+            countersSent += counters.sent();
+            countersAccepted += counters.accepted();
+            countersRequoted += counters.requoted();
+            countersDeclined += counters.declined();
+            countersUnanswered += counters.unanswered();
+            linesSent += line.lists().linesSent();
+            ReportWriter.add(counterShares, line.counteredShare());
+            ReportWriter.add(improvements, counters.improvementBps());
+            ReportWriter.add(requoteImprovements, counters.requoteImprovementBps());
+        }
+
+        /** The lists' lines' outcomes. */
+        private void addLists(final RfqLine.Lists lists) {
+            linesRefused += lists.linesRefused();
+            linesTraded += lists.linesTraded();
+            linesPassed += lists.linesPassed();
+            linesExpired += lists.linesExpired();
+            linesForgotten += lists.linesForgotten();
+            linesQuoted += lists.linesQuoted();
+        }
     }
 }

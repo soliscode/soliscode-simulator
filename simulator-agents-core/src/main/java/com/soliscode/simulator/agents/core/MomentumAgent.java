@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.HashMap;
@@ -48,6 +53,13 @@ public class MomentumAgent extends LiquidityTakerAgent {
      * of the settings is a price, so one set can serve instruments at
      * any level; give each its own where order size or position limit
      * should differ.
+     *
+     * @param idArg            the agent's identity
+     * @param connectorArg     the agent's connection to the market
+     * @param instrumentsArg   the instruments it trades, by index
+     * @param rngArg           its source of randomness
+     * @param arrivalRateHzArg mean arrivals per simulated second, positive
+     * @param parametersArg    its settings, for every instrument
      */
     public MomentumAgent(final AgentId idArg,
                          final MarketConnector connectorArg,
@@ -64,6 +76,11 @@ public class MomentumAgent extends LiquidityTakerAgent {
      * market-data subscription is shared, at the greatest depth any
      * instrument asks for.
      *
+     * @param idArg                  the agent's identity
+     * @param connectorArg           the agent's connection to the market
+     * @param instrumentsArg         the instruments it trades, by index
+     * @param rngArg                 its source of randomness
+     * @param arrivalRateHzArg       mean arrivals per simulated second, positive
      * @param parametersByInstrument settings for each instrument, by
      *                               symbol; exactly the instruments in
      *                               {@code instrumentsArg}
@@ -103,17 +120,31 @@ public class MomentumAgent extends LiquidityTakerAgent {
         return byInstrument;
     }
 
-    /** Number of price samples taken for the instrument. */
+    /**
+     * Number of price samples taken for the instrument.
+     *
+     * @param instrument the instrument's index
+     * @return the number of samples taken
+     */
     public final int samples(final int instrument) {
         return samples.getAcquire(instrument);
     }
 
-    /** The latest signal: {@code 1} to buy, {@code -1} to sell, {@code 0} for none or not enough samples yet. */
+    /**
+     * The latest signal: {@code 1} to buy, {@code -1} to sell, {@code 0} for none or not enough samples yet.
+     *
+     * @param instrument the instrument's index
+     * @return the signal, from {@code -1} to {@code 1}
+     */
     public final int signal(final int instrument) {
         return signal.getAcquire(instrument);
     }
 
-    /** Number of orders the agent has sent. */
+    /**
+     * Number of orders the agent has sent.
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long ordersSent() {
         return ordersSent.get();
     }
@@ -195,6 +226,16 @@ public class MomentumAgent extends LiquidityTakerAgent {
      */
     public record Parameters(int shortWindow, int longWindow, long orderSize, long maxPosition, int marketDataDepth) {
 
+        /**
+         * Checks the settings.
+         *
+         * @param shortWindow     samples in the short moving average, at least 1
+         * @param longWindow      samples in the long moving average, more than {@code shortWindow}
+         * @param orderSize       size of each order, positive
+         * @param maxPosition     largest position the agent will build, at least {@code orderSize}
+         * @param marketDataDepth book depth to subscribe to, from 1 to {@link TradingAgent#MAX_DEPTH}
+         * @throws IllegalArgumentException if a setting is out of range
+         */
         public Parameters {
             if (shortWindow < 1) {
                 throw new IllegalArgumentException("shortWindow must be at least 1, was: " + shortWindow);

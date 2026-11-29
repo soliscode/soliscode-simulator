@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.util.Objects;
@@ -30,6 +35,7 @@ public record InstrumentLine(String symbol, boolean observed, long trades, long 
                              double vwap, double spreadTicks, double spreadBps, double topSize,
                              double quotedFraction, double volatilityDailyPct, long returns) {
 
+    /** Checks that the symbol is given. */
     public InstrumentLine {
         Objects.requireNonNull(symbol, "symbol");
     }

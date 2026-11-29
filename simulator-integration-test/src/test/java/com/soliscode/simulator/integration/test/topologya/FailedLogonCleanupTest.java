@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
@@ -67,7 +72,7 @@ final class FailedLogonCleanupTest {
         final long began;
         try (ServerSocket mute = new ServerSocket(0)) {
             began = System.nanoTime();
-            assertThatThrownBy(() -> f.createSplitConnector(AGENT, mute.getLocalPort(), (target, event) -> { }))
+            assertThatThrownBy(() -> f.createSplitConnector(AGENT, mute.getLocalPort(), (_, _) -> { }))
                     .isInstanceOf(ArtioInitiationException.class)
                     .as("the exception names the logon that failed")
                     .hasMessageContaining(MD);
@@ -79,7 +84,7 @@ final class FailedLogonCleanupTest {
         staysGone("the order-entry session that had logged on was logged out at once",
                 () -> f.marketHasOrderEntrySession(OE));
 
-        final ArtioMarketConnector again = f.createSplitConnector(AGENT, f.marketDataPort(), (target, event) -> { });
+        final ArtioMarketConnector again = f.createSplitConnector(AGENT, f.marketDataPort(), (_, _) -> { });
 
         assertThat(again.state()).isEqualTo(MarketConnectorState.READY);
         // The market records a session on its own poll thread just after it sends the Logon reply,
@@ -101,7 +106,7 @@ final class FailedLogonCleanupTest {
 
         staysGone("order entry logged out", () -> f.marketHasOrderEntrySession(OE));
         staysGone("market data logged out", () -> f.marketHasMarketDataSession(MD));
-        final ArtioMarketConnector again = f.createSplitConnector(AGENT, f.marketDataPort(), (target, event) -> { });
+        final ArtioMarketConnector again = f.createSplitConnector(AGENT, f.marketDataPort(), (_, _) -> { });
         assertThat(again.state()).isEqualTo(MarketConnectorState.READY);
     }
 
@@ -125,7 +130,7 @@ final class FailedLogonCleanupTest {
             mute.setSoTimeout(READ_TIMEOUT_MILLIS);
             final CompletableFuture<Boolean> closed = CompletableFuture.supplyAsync(() -> closedByPeer(mute));
 
-            assertThatThrownBy(() -> f.createSharedConnector(AGENT, mute.getLocalPort(), (target, event) -> { }))
+            assertThatThrownBy(() -> f.createSharedConnector(AGENT, mute.getLocalPort(), (_, _) -> { }))
                     .isInstanceOf(ArtioInitiationException.class)
                     .hasMessageContaining(AGENT);
 
@@ -164,7 +169,7 @@ final class FailedLogonCleanupTest {
                 // Whatever the session sends (its Logon) is not answered.
             }
             return true;
-        } catch (final IOException e) {
+        } catch (final IOException _) {
             return false;
         }
     }

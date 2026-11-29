@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.util.ArrayList;
@@ -179,7 +184,7 @@ final class OrderAtReadyTest {
                 Awaitility.await("an answer to " + sent).atMost(ANSWER_WAIT_MS, TimeUnit.MILLISECONDS)
                         .pollInterval(5, TimeUnit.MILLISECONDS).until(() -> answered.contains(sent));
                 return true;
-            } catch (final ConditionTimeoutException e) {
+            } catch (final ConditionTimeoutException _) {
                 return false;
             }
         }

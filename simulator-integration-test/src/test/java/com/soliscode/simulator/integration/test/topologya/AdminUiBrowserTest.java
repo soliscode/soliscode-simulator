@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
@@ -168,7 +173,7 @@ final class AdminUiBrowserTest {
                 if (!process.waitFor(30, TimeUnit.SECONDS)) {
                     process.destroyForcibly();
                 }
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }
@@ -237,7 +242,7 @@ final class AdminUiBrowserTest {
         for (final String text : agents.locator(".sc-cell[data-col=\"fills\"]").allInnerTexts()) {
             try {
                 most = Math.max(most, Long.parseLong(text.trim().replace(",", "")));
-            } catch (final NumberFormatException e) {
+            } catch (final NumberFormatException _) {
                 // A cell not yet filled in: read again.
             }
         }
@@ -358,7 +363,7 @@ final class AdminUiBrowserTest {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(host, port), 500);
                 return false;
-            } catch (final IOException e) {
+            } catch (final IOException _) {
                 // Nothing there.
             }
         }

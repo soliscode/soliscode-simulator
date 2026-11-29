@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.List;
@@ -24,12 +29,29 @@ public record QuoteRequestRejectEvent(
         @Nullable String text
 ) implements RfqEvent {
 
+    /**
+     * Checks the request's id is present, and copies the instruments.
+     *
+     * @param deliveredAt simulated time the event was enqueued
+     * @param request     the requester's id of the request
+     * @param instruments the instruments its {@code NoRelatedSym} entries name, in order; perhaps none
+     * @param reason      {@code QuoteRequestRejectReason} (658), 0 if absent
+     * @param text        tag 58, if sent
+     */
     public QuoteRequestRejectEvent {
         Objects.requireNonNull(request, "request");
         instruments = List.copyOf(instruments);
     }
 
-    /** A refusal naming one instrument, or none (T-0087's fields). */
+    /**
+     * A refusal naming one instrument, or none (T-0087's fields).
+     *
+     * @param deliveredAtArg simulated time the event was enqueued
+     * @param requestArg     the requester's id of the request
+     * @param instrumentArg  the instrument named, or null if none
+     * @param reasonArg      {@code QuoteRequestRejectReason} (658), 0 if absent
+     * @param textArg        tag 58, if sent
+     */
     public QuoteRequestRejectEvent(final long deliveredAtArg, final QuoteReqId requestArg,
                                    final @Nullable String instrumentArg, final int reasonArg,
                                    final @Nullable String textArg) {
@@ -37,7 +59,11 @@ public record QuoteRequestRejectEvent(
                 textArg);
     }
 
-    /** The first instrument named, if any. */
+    /**
+     * The first instrument named, if any.
+     *
+     * @return the first of {@link #instruments()}, or null if it is empty
+     */
     public @Nullable String instrument() {
         return instruments.isEmpty() ? null : instruments.get(0);
     }

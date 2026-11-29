@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.concurrent.atomic.AtomicLong;
@@ -24,6 +29,11 @@ public final class LibraryLockTimes {
     private final LongAdder sendHeldNanos = new LongAdder();
     private final AtomicLong longestSendWaitNanos = new AtomicLong();
 
+    /** Counters at zero. */
+    public LibraryLockTimes() {
+        // Every counter starts at zero.
+    }
+
     /** One poll: how long it waited for the lock, how long it held it, and how many fragments it read. */
     void poll(final long waitNanos, final long heldNanos, final int fragments) {
         polls.increment();
@@ -44,7 +54,11 @@ public final class LibraryLockTimes {
         longestSendWaitNanos.accumulateAndGet(waitNanos, Math::max);
     }
 
-    /** The totals so far. */
+    /**
+     * The totals so far.
+     *
+     * @return each counter's value now
+     */
     public Snapshot snapshot() {
         return new Snapshot(polls.sum(), busyPolls.sum(), pollFragments.sum(), pollWaitNanos.sum(),
                 busyPollHeldNanos.sum(), longestPollHeldNanos.get(), sends.sum(), sendWaitNanos.sum(),

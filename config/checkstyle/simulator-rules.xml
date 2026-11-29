@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE module PUBLIC
+        "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+        "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<!--
+    The simulator's own Checkstyle rules, the ones soliscode-parent's rules lack (T-0156). They run in the
+    simulator-rules execution, beside the parent's gate, which keeps every other rule
+    (docs/design/reference/build-and-test.md, "Static analysis").
+-->
+<module name="Checker">
+    <property name="severity" value="error"/>
+    <property name="fileExtensions" value="java"/>
+
+    <!-- Spring annotations are allowed in simulator-app, simulator-cli (operator entry points) and the
+         integration tests. Other simulator modules are annotation-free. -->
+    <module name="SuppressionSingleFilter">
+        <property name="id" value="NoSpringAnnotationsOutsideApp"/>
+        <property name="files" value="[\\/]simulator-app[\\/]|[\\/]simulator-cli[\\/]|[\\/]simulator-integration-test[\\/]"/>
+    </module>
+
+    <module name="TreeWalker">
+        <!-- No javax.inject / jakarta.inject imports anywhere -->
+        <module name="IllegalImport">
+            <property name="illegalPkgs" value="javax.inject, jakarta.inject"/>
+            <message key="import.illegal"
+                     value="Import of ''{0}'' is not allowed. Use Spring DI confined to simulator-app only."/>
+        </module>
+
+        <!-- Spring annotation confinement: only in simulator-app -->
+        <module name="IllegalImport">
+            <property name="id" value="NoSpringAnnotationsOutsideApp"/>
+            <property name="illegalClasses"
+                      value="org.springframework.stereotype.Component,
+                             org.springframework.stereotype.Service,
+                             org.springframework.stereotype.Repository,
+                             org.springframework.context.annotation.Bean,
+                             org.springframework.beans.factory.annotation.Autowired,
+                             org.springframework.scheduling.annotation.Scheduled"/>
+            <message key="import.illegal"
+                     value="Spring annotation ''{0}'' is not allowed outside simulator-app. Confine Spring wiring to com.soliscode.simulator.app."/>
+        </module>
+    </module>
+</module>

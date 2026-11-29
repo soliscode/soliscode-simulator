@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.orchestrator;
 
 /**
@@ -22,7 +27,11 @@ public enum RunState {
     /** Ended by a failure, which the run's status names. */
     FAILED;
 
-    /** Whether the run has ended. */
+    /**
+     * Whether the run has ended.
+     *
+     * @return true for {@link #FINISHED} and {@link #FAILED}
+     */
     public boolean isFinal() {
         return this == FINISHED || this == FAILED;
     }

@@ -25,20 +25,20 @@ integration tests add one sub-package, `topologya`. Package names are all lowerc
 
 | Module | Package | Types in `src/main` |
 |--------|---------|---------------------|
-| `simulator-api` | `com.soliscode.simulator.api` | Placeholder: `package-info.java` only |
+| `simulator-api` | `com.soliscode.simulator.api` | Reserved: no sources (T-0156) |
 | `simulator-agent-api` | `com.soliscode.simulator.agent.api` | `Agent` (abstract base), `AgentDriver`, `AgentId`, `ClOrdId`, `KernelHandle`, `MailboxSink`, `MarketConnector`, `MarketConnectorState`, `LifecycleState`, `SessionMode`. Events: sealed `Event` with `WakeupEvent`, `MarketDataEvent`, `ExecutionReportEvent`, `OrderCancelRejectEvent`, `MarketDataSubscriptionFailedEvent`, `SessionStateEvent`, `MarketEvent`, `PrivateSignal`, `ControlEvent`, `StopEvent`. Handler contexts: `InitContext`, `StartContext`, `WakeupContext`, `StopContext`. Requests: `Order`, `CancelRequest`, `ReplaceRequest`, `MarketDataSubscriptionRequest`. FIX enums: `Side`, `OrderType`, `TimeInForce`, `ExecType`. `ConnectorNotReadyException` |
 | `simulator-kernel` | `com.soliscode.simulator.kernel` | `AgentKernel`, `Scheduler`, `DefaultScheduler`, `ScheduleHandle`, `WallClockPacer` |
 | `simulator-agents-core` | `com.soliscode.simulator.agents.core` | `TradingAgent` (abstract), `LiquidityProviderAgent`, `LiquidityTakerAgent` (abstract), `MarketMakerAgent`, `MomentumAgent`, `NoiseAgent`, `ValueAgent`, `RfqRequesterAgent`, `RfqDealerAgent`, `ScenarioAgents`, `OpenOrder`, and the package-private `OrderTracker` and `PositionBook` |
-| `simulator-connector` | `com.soliscode.simulator.connector` | `ArtioConnectorBootstrap`, `ArtioMarketConnector`, `ArtioSessionSender`, `SessionSender`, `FixOutboundMessage`, `Reconnector`, `ReconnectPolicy`, `ReconnectScheduler`, `SessionRole`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`, `ArtioInitiationException`, and the package-private `ArtioInboundSessionHandler` and `InboundMarketDataDecoder`. Generated FIX codecs are in `com.soliscode.simulator.connector.codec` (see [build-and-test.md](build-and-test.md#fix-codec-generation)) |
+| `simulator-connector` | `com.soliscode.simulator.connector` | `ArtioConnectorBootstrap`, `ArtioMarketConnector`, `ArtioSessionSender`, `SessionSender`, `FixOutboundMessage`, `Reconnector`, `ReconnectPolicy`, `ReconnectScheduler`, `SessionRole`, `SubscriptionConfirmPolicy`, `SubscriptionRequestMode`, `ArtioInitiationException`, and the package-private `ArtioInboundSessionHandler` and `InboundMarketDataDecoder`. Generated FIX codecs are in `com.soliscode.simulator.connector.artiogen` (see [build-and-test.md](build-and-test.md#fix-codec-generation)) |
 | `simulator-config` | `com.soliscode.simulator.config` | `Scenario`, `ScenarioLoader`, `ScenarioException`, `Deployment`, `DeploymentLoader`, `DeploymentException`, `AgentKind`, `KindParameters`, `SeedSource`, and the package-private `Documents` and `Durations` |
 | `simulator-controller` | `com.soliscode.simulator.controller` | `FundamentalEngine`, `FundamentalParameters`, `ScenarioFundamentals`, `SimulationClock`, and the package-private `FundamentalProcess` |
 | `simulator-app` | `com.soliscode.simulator.app` | `ScenarioRunner`, `LocalScenario`, `MarketLink`, `ArtioMarketLink`, `RunSummary`, `StopSignal`, `ScenarioRunException`, and the package-private `FillTally` |
-| `simulator-cli` | `com.soliscode.simulator.cli` | `SimulatorCli` |
-| `simulator-control` | `com.soliscode.simulator.control` | Placeholder: `package-info.java` only |
-| `simulator-metrics` | `com.soliscode.simulator.metrics` | Placeholder: `package-info.java` only |
+| `simulator-cli` | `com.soliscode.simulator.cli` | `SimulatorMain` (the entry point), `SimulatorCli` |
+| `simulator-control` | `com.soliscode.simulator.control` | Reserved: no sources (T-0156) |
+| `simulator-metrics` | `com.soliscode.simulator.metrics` | Reserved: no sources (T-0156) |
 | `simulator-report` | `com.soliscode.simulator.report` | Placeholder: `package-info.java` only |
-| `simulator-dashboards` | `com.soliscode.simulator.dashboards` | Placeholder: `package-info.java` only |
-| `simulator-integration-test` | `com.soliscode.simulator.integration.test` | `package-info.java` only in `src/main`. The tests are in `src/test`, package `...integration.test.topologya` |
+| `simulator-dashboards` | `com.soliscode.simulator.dashboards` | Reserved: no sources (T-0156) |
+| `simulator-integration-test` | `com.soliscode.simulator.integration.test` | No main sources (T-0156). The tests are in `src/test`, package `...integration.test.topologya` |
 
 Some `package-info.java` and POM descriptions run ahead of the code. Names they mention
 that do not exist as classes today: `AgentFactory`, `LatencyApplier`,
@@ -51,7 +51,7 @@ JCTools `SpscArrayQueue`, but `AgentKernel` uses `MpscArrayQueue`.
 | Element | Convention | Enforced by |
 |---------|------------|-------------|
 | Types | PascalCase, no `I` prefix, no `Impl` suffix | Checkstyle `TypeName` (pattern is PascalCase only, the prefix and suffix are convention) |
-| Methods | camelCase | Checkstyle `MethodName` (suppressed under `src/test`) |
+| Methods | camelCase | Checkstyle `MethodName`, and `TestMethodName` for test methods |
 | Parameters, locals, fields | camelCase | `ParameterName`, `LocalVariableName`, `MemberName` |
 | Constants | `UPPER_SNAKE_CASE` | `ConstantName` |
 | Loggers | `private static final Logger LOG` | `ConstantName` also allows `log`, but every logger in the code is `LOG` |
@@ -151,18 +151,21 @@ connector turns ticks into the decimal prices of the wire (`PriceGrid`, T-0086).
 - Everything is non-null unless marked `@Nullable`. Four packages state this with
   `@NullMarked` in `package-info.java`:
 
-  | Package | `@NullMarked` | NullAway runs |
-  |---------|---------------|---------------|
-  | `com.soliscode.simulator.agent.api` | yes | yes |
-  | `com.soliscode.simulator.kernel` | yes | yes |
-  | `com.soliscode.simulator.connector` | yes | yes |
-  | `com.soliscode.simulator.config` | yes | no |
-  | all others | no | no |
+  | Package | `@NullMarked` |
+  |---------|---------------|
+  | `com.soliscode.simulator.agent.api` | yes |
+  | `com.soliscode.simulator.kernel` | yes |
+  | `com.soliscode.simulator.connector` | yes |
+  | `com.soliscode.simulator.config` | yes |
+  | all others | no |
 
-  NullAway is configured with `AnnotatedPackages=com.soliscode.simulator`, so in the three
-  modules where it runs it treats all simulator code as annotated whether or not the
-  package says `@NullMarked`. The other modules still use `@Nullable` consistently, but
-  nothing checks it there.
+  NullAway runs on every module's main sources (T-0156), configured by soliscode-parent with
+  `AnnotatedPackages=com.soliscode,org.soliscode`, so it treats all simulator code as annotated
+  whether or not the package says `@NullMarked`. It runs in JSpecify mode: `Map.get`,
+  `Map.remove`, `Deque.poll` and the like return `@Nullable`, so a lookup whose key is known to
+  be present says so (`Objects.requireNonNull(map.get(id), ...)`) or is restructured so the value
+  is in hand, and unboxing a `@Nullable` wrapper is a finding. An array that holds nulls is
+  declared `@Nullable T[]`. Test sources are not checked.
 - `@Nullable` goes on fields, parameters, return types, record components, and type
   arguments:
 
@@ -193,9 +196,20 @@ connector turns ticks into the decimal prices of the wire (`PriceGrid`, T-0086).
 ## Javadoc and comments
 
 - Doc comments are classic `/** ... */` Javadoc with `<p>` paragraphs, `{@code ...}`, and
-  `{@link ...}`. Every Checkstyle Javadoc rule is switched off. The comment in
-  `checkstyle.xml` says the project uses `///` Markdown doc comments, but the code does
-  not: `///` appears only on a few constants in three integration tests.
+  `{@link ...}`; `///` appears only on a few constants in three integration tests.
+- The Javadoc gate (doclint `all`, warnings fail the build, since T-0156) requires a doc
+  comment on every public and protected declaration in main code, enum constants and
+  fields included, with `@param` for each parameter (and each record component), `@return`
+  unless void, and `@throws` for each declared exception. A public class declares and
+  documents its constructor rather than leaving the default one.
+- Every Java file, main and test, starts with the copyright header:
+
+  ```java
+  /*
+   * Copyright 2026 Evan Bergstrom
+   * SPDX-License-Identifier: Apache-2.0
+   */
+  ```
 - Every top-level type has a class comment. It says what the type is for, then its
   threading rule if it has one ("Not thread-safe. One instance per Artio session, owned by
   the library poll thread."), and cites the ADR, feature requirement, or task behind a
@@ -232,7 +246,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.agent.api.OrderType;
-import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.NewOrderSingleEncoder;
 
 import uk.co.real_logic.artio.builder.Encoder;
 import uk.co.real_logic.artio.session.Session;
@@ -305,8 +319,10 @@ measures thread-allocated bytes while applying fills and market-data updates.
   `ScenarioRunException`.
 - The configuration loaders collect every problem before throwing, so one attempt reports
   them all. See [framework-patterns.md](framework-patterns.md#jackson-yaml-and-json-schema).
-- `System.out` and `System.err` are banned by Checkstyle except in `simulator-cli` and
-  `simulator-integration-test`. `SimulatorCli` takes its `PrintStream`s as parameters.
+- `System.out` and `System.err` are banned in all code, by Checkstyle in main and test
+  sources and by the architecture rule `noStandardStreams` in main classes. `SimulatorCli`
+  takes its `PrintStream`s as parameters; `SimulatorMain` opens them on the process's file
+  descriptors (`FileDescriptor.out`, `FileDescriptor.err`).
 
 ## Tests
 
@@ -321,8 +337,8 @@ measures thread-allocated bytes while applying fills and market-data updates.
 - **Method names.** camelCase, no underscores. About two thirds start with `should`
   (`shouldHoldLibraryLockWhileSending`, `shouldRejectTruncatedMessage`). The rest read as
   a sentence about the subject (`aSecondErrorWithinTheWindowFailsTheAgent`,
-  `validateShouldListEveryProblemAndExitNonZero`). Checkstyle's `MethodName` is suppressed
-  under `src/test`, so underscores would pass, but none are used.
+  `validateShouldListEveryProblemAndExitNonZero`). Checkstyle's `TestMethodName` holds a
+  test method to plain camelCase, with no underscores.
 - **Structure.** Arrange, act, assert, separated by blank lines. Fixtures are built in
   `@BeforeEach` and released in `@AfterEach`. There are no `@Nested` classes, no
   `@DisplayName`, and no `@Disabled` tests.
@@ -347,8 +363,8 @@ measures thread-allocated bytes while applying fills and market-data updates.
   scans the connector's sources, and `FundamentalEngineTest.agentCodeHasNoRouteToTheEngine`
   checks that the agent modules' POMs do not depend on `simulator-controller`.
 - **Test code is checked.** Checkstyle runs on test sources with the same rules as main
-  sources, apart from the two suppressions noted above. ErrorProne and NullAway skip
-  `src/test`.
+  sources, and a test method is kept under the same complexity limits (cyclomatic 15,
+  NPath 500). ErrorProne and NullAway skip `src/test`.
 
 ## How the static-analysis rules shape the code
 
@@ -359,10 +375,13 @@ measures thread-allocated bytes while applying fills and market-data updates.
 | `DeclarationOrder` | Checkstyle | Statics, fields, constructors, methods, in that order |
 | `ImportOrder`, `AvoidStarImport`, `UnusedImports` | Checkstyle | The import layout above |
 | `HideUtilityClassConstructor`, `FinalClass` | Checkstyle | `final` utility classes with `private Foo() { }` |
-| `NoSystemOutErr` | Checkstyle | Logging through SLF4J everywhere except the command line |
+| `NoSystemOutErr` | Checkstyle | Logging through SLF4J everywhere; the command line writes to the streams it is given |
 | `NoThreadSleepInTests` | Checkstyle | Awaitility or simulated time in tests |
 | `NoSpringAnnotationsOutsideApp` | Checkstyle | Library modules stay free of Spring |
-| `UncommentedMain` | Checkstyle | `main` only in `simulator-cli` and `simulator-app` (suppressed there), or in classes named `*Main` or `*Application` |
+| `UncommentedMain` | Checkstyle | `main` only in classes named `*Main` or `*Application`: `SimulatorMain` |
+| `CyclomaticComplexity`, `NPathComplexity`, `MethodLength` | Checkstyle | Long parsing and decision methods split into named private steps (T-0156) |
+| `CopyrightHeader` | Checkstyle | The header at the top of every Java file |
+| `noStandardStreams`, `noPackageCycles` and the other architecture rules | ArchUnit | No `System.out` or `System.err` in main classes; packages that do not use each other in a cycle |
 | `SealedShouldHavePermitsList` | Checkstyle | Explicit `permits` on every sealed type |
 | `NullAway` | ErrorProne | `@Nullable` on everything that can be null, copy-to-local before a null test, `requireNonNull` in constructors |
 | `ArrayRecordComponent` | ErrorProne | `List` components, copied with `List.copyOf`, never arrays |
@@ -370,8 +389,8 @@ measures thread-allocated bytes while applying fills and market-data updates.
 | `UnusedVariable` | ErrorProne | A value that must be received and ignored is assigned to a local named `unused`, as in `ArtioConnectorBootstrap.scheduleOnTimer` |
 | `UnnecessarilyFullyQualified`, `RedundantControlFlow`, `BooleanLiteral` | ErrorProne | Imports instead of inline qualified names, no trailing `return` or `continue`, no `Boolean.TRUE` |
 
-The ErrorProne rows apply to `simulator-agent-api`, `simulator-kernel`, and
-`simulator-connector` only. See [build-and-test.md](build-and-test.md#static-analysis-gates)
+The ErrorProne rows apply to every module's main sources, where every other ErrorProne
+check runs too, warnings included. See [build-and-test.md](build-and-test.md#static-analysis-gates)
 for how the gates are switched on and which flags must not be used to get past them.
 
 ## Formatting

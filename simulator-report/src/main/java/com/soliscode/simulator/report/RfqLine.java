@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.util.List;
@@ -71,6 +76,11 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
     /** How many counts {@link #drew} has: 0 to 4 quotes, and 5 or more. */
     public static final int DREW_BUCKETS = 6;
 
+    /**
+     * Copies the counts and checks that every part is given.
+     *
+     * @throws IllegalArgumentException if {@code drew} does not have {@link #DREW_BUCKETS} counts
+     */
     public RfqLine {
         Objects.requireNonNull(symbol, "symbol");
         Objects.requireNonNull(lists, "lists");
@@ -84,7 +94,40 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         }
     }
 
-    /** An instrument's figures with no timer (T-0123's fields). */
+    /**
+     * An instrument's figures with no timer (T-0123's fields).
+     *
+     * @param symbolArg             the instrument
+     * @param sentArg               requests the clients sent
+     * @param refusedArg            requests refused by the market
+     * @param tradedArg             requests traded on the client's acceptance
+     * @param passedArg             requests the client passed on
+     * @param expiredArg            requests the market ended without a trade
+     * @param forgottenArg          requests still open when the client asked again
+     * @param openArg               single requests sent and not yet settled
+     * @param quotedArg             settled requests, other than refused, shown a quote
+     * @param quotesShownArg        quotes shown to the clients, revisions included
+     * @param drewArg               settled requests by the quotes they drew
+     * @param drawnQuotesArg        the quotes those requests drew, in all
+     * @param acceptedArg           acceptances the clients sent
+     * @param acceptancesRefusedArg acceptances the market refused
+     * @param invitationsArg        invitations to dealers
+     * @param dealerQuotedArg       invitations a dealer quoted
+     * @param dealerDeclinedArg     invitations a dealer declined
+     * @param revisionsArg          quotes sent for an invitation already quoted
+     * @param withdrawalsArg        quotes withdrawn
+     * @param quotedToValueBpsArg   the mean distance of a quote shown from value, in bp
+     * @param tradedToValueBpsArg   the same for an RFQ fill to a client
+     * @param rfqVolumeArg          quantity traded by RFQ
+     * @param requestsRecoveredArg  requests open at a reconnect found still open
+     * @param requestsLostArg       requests open at a reconnect not found open
+     * @param quotesRecoveredArg    quotes live at a reconnect found still live
+     * @param quotesLostArg         quotes live at a reconnect found not live
+     * @param listsArg              the lists' lines in the instrument
+     * @param twoWayArg             the single requests asked two-way
+     * @param countersArg           the clients' counters and the dealers' answers
+     * @param coversArg             the clients' trades that had a cover
+     */
     public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
                    final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
                    final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
@@ -102,7 +145,39 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                 quotesLostArg, listsArg, twoWayArg, countersArg, coversArg, Timers.NONE);
     }
 
-    /** An instrument's figures with no cover measured (T-0121's fields). */
+    /**
+     * An instrument's figures with no cover measured (T-0121's fields).
+     *
+     * @param symbolArg             the instrument
+     * @param sentArg               requests the clients sent
+     * @param refusedArg            requests refused by the market
+     * @param tradedArg             requests traded on the client's acceptance
+     * @param passedArg             requests the client passed on
+     * @param expiredArg            requests the market ended without a trade
+     * @param forgottenArg          requests still open when the client asked again
+     * @param openArg               single requests sent and not yet settled
+     * @param quotedArg             settled requests, other than refused, shown a quote
+     * @param quotesShownArg        quotes shown to the clients, revisions included
+     * @param drewArg               settled requests by the quotes they drew
+     * @param drawnQuotesArg        the quotes those requests drew, in all
+     * @param acceptedArg           acceptances the clients sent
+     * @param acceptancesRefusedArg acceptances the market refused
+     * @param invitationsArg        invitations to dealers
+     * @param dealerQuotedArg       invitations a dealer quoted
+     * @param dealerDeclinedArg     invitations a dealer declined
+     * @param revisionsArg          quotes sent for an invitation already quoted
+     * @param withdrawalsArg        quotes withdrawn
+     * @param quotedToValueBpsArg   the mean distance of a quote shown from value, in bp
+     * @param tradedToValueBpsArg   the same for an RFQ fill to a client
+     * @param rfqVolumeArg          quantity traded by RFQ
+     * @param requestsRecoveredArg  requests open at a reconnect found still open
+     * @param requestsLostArg       requests open at a reconnect not found open
+     * @param quotesRecoveredArg    quotes live at a reconnect found still live
+     * @param quotesLostArg         quotes live at a reconnect found not live
+     * @param listsArg              the lists' lines in the instrument
+     * @param twoWayArg             the single requests asked two-way
+     * @param countersArg           the clients' counters and the dealers' answers
+     */
     public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
                    final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
                    final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
@@ -119,7 +194,38 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                 quotesLostArg, listsArg, twoWayArg, countersArg, Covers.NONE);
     }
 
-    /** An instrument's figures with no counter among them (T-0124's fields). */
+    /**
+     * An instrument's figures with no counter among them (T-0124's fields).
+     *
+     * @param symbolArg             the instrument
+     * @param sentArg               requests the clients sent
+     * @param refusedArg            requests refused by the market
+     * @param tradedArg             requests traded on the client's acceptance
+     * @param passedArg             requests the client passed on
+     * @param expiredArg            requests the market ended without a trade
+     * @param forgottenArg          requests still open when the client asked again
+     * @param openArg               single requests sent and not yet settled
+     * @param quotedArg             settled requests, other than refused, shown a quote
+     * @param quotesShownArg        quotes shown to the clients, revisions included
+     * @param drewArg               settled requests by the quotes they drew
+     * @param drawnQuotesArg        the quotes those requests drew, in all
+     * @param acceptedArg           acceptances the clients sent
+     * @param acceptancesRefusedArg acceptances the market refused
+     * @param invitationsArg        invitations to dealers
+     * @param dealerQuotedArg       invitations a dealer quoted
+     * @param dealerDeclinedArg     invitations a dealer declined
+     * @param revisionsArg          quotes sent for an invitation already quoted
+     * @param withdrawalsArg        quotes withdrawn
+     * @param quotedToValueBpsArg   the mean distance of a quote shown from value, in bp
+     * @param tradedToValueBpsArg   the same for an RFQ fill to a client
+     * @param rfqVolumeArg          quantity traded by RFQ
+     * @param requestsRecoveredArg  requests open at a reconnect found still open
+     * @param requestsLostArg       requests open at a reconnect not found open
+     * @param quotesRecoveredArg    quotes live at a reconnect found still live
+     * @param quotesLostArg         quotes live at a reconnect found not live
+     * @param listsArg              the lists' lines in the instrument
+     * @param twoWayArg             the single requests asked two-way
+     */
     public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
                    final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
                    final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
@@ -136,7 +242,37 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                 quotesLostArg, listsArg, twoWayArg, Counters.NONE);
     }
 
-    /** An instrument's figures with no two-way request among them (T-0119's fields). */
+    /**
+     * An instrument's figures with no two-way request among them (T-0119's fields).
+     *
+     * @param symbolArg             the instrument
+     * @param sentArg               requests the clients sent
+     * @param refusedArg            requests refused by the market
+     * @param tradedArg             requests traded on the client's acceptance
+     * @param passedArg             requests the client passed on
+     * @param expiredArg            requests the market ended without a trade
+     * @param forgottenArg          requests still open when the client asked again
+     * @param openArg               single requests sent and not yet settled
+     * @param quotedArg             settled requests, other than refused, shown a quote
+     * @param quotesShownArg        quotes shown to the clients, revisions included
+     * @param drewArg               settled requests by the quotes they drew
+     * @param drawnQuotesArg        the quotes those requests drew, in all
+     * @param acceptedArg           acceptances the clients sent
+     * @param acceptancesRefusedArg acceptances the market refused
+     * @param invitationsArg        invitations to dealers
+     * @param dealerQuotedArg       invitations a dealer quoted
+     * @param dealerDeclinedArg     invitations a dealer declined
+     * @param revisionsArg          quotes sent for an invitation already quoted
+     * @param withdrawalsArg        quotes withdrawn
+     * @param quotedToValueBpsArg   the mean distance of a quote shown from value, in bp
+     * @param tradedToValueBpsArg   the same for an RFQ fill to a client
+     * @param rfqVolumeArg          quantity traded by RFQ
+     * @param requestsRecoveredArg  requests open at a reconnect found still open
+     * @param requestsLostArg       requests open at a reconnect not found open
+     * @param quotesRecoveredArg    quotes live at a reconnect found still live
+     * @param quotesLostArg         quotes live at a reconnect found not live
+     * @param listsArg              the lists' lines in the instrument
+     */
     public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
                    final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
                    final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
@@ -153,7 +289,36 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                 quotesLostArg, listsArg, TwoWay.NONE);
     }
 
-    /** An instrument's figures with no list's line among them (#116's and T-0131's fields). */
+    /**
+     * An instrument's figures with no list's line among them (#116's and T-0131's fields).
+     *
+     * @param symbolArg             the instrument
+     * @param sentArg               requests the clients sent
+     * @param refusedArg            requests refused by the market
+     * @param tradedArg             requests traded on the client's acceptance
+     * @param passedArg             requests the client passed on
+     * @param expiredArg            requests the market ended without a trade
+     * @param forgottenArg          requests still open when the client asked again
+     * @param openArg               single requests sent and not yet settled
+     * @param quotedArg             settled requests, other than refused, shown a quote
+     * @param quotesShownArg        quotes shown to the clients, revisions included
+     * @param drewArg               settled requests by the quotes they drew
+     * @param drawnQuotesArg        the quotes those requests drew, in all
+     * @param acceptedArg           acceptances the clients sent
+     * @param acceptancesRefusedArg acceptances the market refused
+     * @param invitationsArg        invitations to dealers
+     * @param dealerQuotedArg       invitations a dealer quoted
+     * @param dealerDeclinedArg     invitations a dealer declined
+     * @param revisionsArg          quotes sent for an invitation already quoted
+     * @param withdrawalsArg        quotes withdrawn
+     * @param quotedToValueBpsArg   the mean distance of a quote shown from value, in bp
+     * @param tradedToValueBpsArg   the same for an RFQ fill to a client
+     * @param rfqVolumeArg          quantity traded by RFQ
+     * @param requestsRecoveredArg  requests open at a reconnect found still open
+     * @param requestsLostArg       requests open at a reconnect not found open
+     * @param quotesRecoveredArg    quotes live at a reconnect found still live
+     * @param quotesLostArg         quotes live at a reconnect found not live
+     */
     public RfqLine(final String symbolArg, final long sentArg, final long refusedArg, final long tradedArg,
                    final long passedArg, final long expiredArg, final long forgottenArg, final long openArg,
                    final long quotedArg, final long quotesShownArg, final List<Long> drewArg,
@@ -169,18 +334,30 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
                 quotesLostArg, Lists.NONE, TwoWay.NONE);
     }
 
-    /** Settled requests other than refused: those {@link #drew} counts. */
+    /**
+     * Settled requests other than refused: those {@link #drew} counts.
+     *
+     * @return traded, passed, expired and forgotten requests
+     */
     public long settledAnswered() {
         return traded + passed + expired + forgotten;
     }
 
-    /** The mean of the quotes each settled request, other than refused, drew; {@code NaN} if none settled. */
+    /**
+     * The mean of the quotes each settled request, other than refused, drew; {@code NaN} if none settled.
+     *
+     * @return quotes drawn a settled request, or {@code NaN}
+     */
     public double quotesPerRequest() {
         final long n = settledAnswered();
         return n == 0L ? Double.NaN : (double) drawnQuotes / n;
     }
 
-    /** Traded over quoted; {@code NaN} if none was quoted. */
+    /**
+     * Traded over quoted; {@code NaN} if none was quoted.
+     *
+     * @return the share of quoted requests traded, or {@code NaN}
+     */
     public double hitRatio() {
         return quoted == 0L ? Double.NaN : (double) traded / quoted;
     }
@@ -206,7 +383,11 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         /** No two-way request. */
         public static final TwoWay NONE = new TwoWay(0L, 0L, 0L, 0L, 0L, 0L, Double.NaN, Double.NaN);
 
-        /** Traded over quoted; {@code NaN} if none was quoted. */
+        /**
+         * Traded over quoted; {@code NaN} if none was quoted.
+         *
+         * @return the share of quoted two-way requests traded, or {@code NaN}
+         */
         public double hitRatio() {
             return quoted == 0L ? Double.NaN : (double) traded / quoted;
         }
@@ -232,7 +413,11 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         /** No counter. */
         public static final Counters NONE = new Counters(0L, 0L, 0L, 0L, Double.NaN, Double.NaN);
 
-        /** Counters with none of the three answers: expired, refused, their quote gone; at least 0. */
+        /**
+         * Counters with none of the three answers: expired, refused, their quote gone; at least 0.
+         *
+         * @return counters sent less those accepted, re-quoted and declined, at least 0
+         */
         public long unanswered() {
             return Math.max(0L, sent - accepted - requoted - declined);
         }
@@ -272,13 +457,21 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         /** No timer. */
         public static final Timers NONE = new Timers(0L, Double.NaN, 0L, 0L, 0L, 0L);
 
-        /** Whether anything was timed: else the columns are left empty. */
+        /**
+         * Whether anything was timed: else the columns are left empty.
+         *
+         * @return whether a request or a quote was sent with a timer
+         */
         public boolean any() {
             return requests > 0L || quotes > 0L;
         }
     }
 
-    /** Counters over the requests and lines sent (T-0121); {@code NaN} if none was sent. */
+    /**
+     * Counters over the requests and lines sent (T-0121); {@code NaN} if none was sent.
+     *
+     * @return the share of requests and lines countered, or {@code NaN}
+     */
     public double counteredShare() {
         final long requests = sent + lists.linesSent();
         return requests == 0L ? Double.NaN : (double) counters.sent() / requests;
@@ -319,18 +512,30 @@ public record RfqLine(String symbol, long sent, long refused, long traded, long 
         public static final Lists NONE = new Lists(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, Double.NaN,
                 Double.NaN, 0L);
 
-        /** Settled lines other than refused. */
+        /**
+         * Settled lines other than refused.
+         *
+         * @return traded, passed, expired and forgotten lines
+         */
         public long settledAnswered() {
             return linesTraded + linesPassed + linesExpired + linesForgotten;
         }
 
-        /** The mean of the quotes each settled line, other than refused, drew; {@code NaN} if none settled. */
+        /**
+         * The mean of the quotes each settled line, other than refused, drew; {@code NaN} if none settled.
+         *
+         * @return quotes drawn a settled line, or {@code NaN}
+         */
         public double quotesPerLine() {
             final long n = settledAnswered();
             return n == 0L ? Double.NaN : (double) drawnQuotes / n;
         }
 
-        /** Lines traded over lines quoted; {@code NaN} if none was quoted. */
+        /**
+         * Lines traded over lines quoted; {@code NaN} if none was quoted.
+         *
+         * @return the share of quoted lines traded, or {@code NaN}
+         */
         public double hitRatio() {
             return linesQuoted == 0L ? Double.NaN : (double) linesTraded / linesQuoted;
         }

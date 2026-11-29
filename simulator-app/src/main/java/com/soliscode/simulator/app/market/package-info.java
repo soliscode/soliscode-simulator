@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  * A market the simulator starts itself (F-010 R-05 to R-07): {@link
  * com.soliscode.simulator.app.market.MarketConfiguration}, the one class

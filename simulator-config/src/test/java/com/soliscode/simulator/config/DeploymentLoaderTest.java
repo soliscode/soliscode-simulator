@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -300,6 +305,13 @@ final class DeploymentLoaderTest {
                 .startsWith("deployment.controller: the controller block places a run across processes"));
         assertThat(problems).anySatisfy(p -> assertThat(p.toString())
                 .startsWith("deployment.processes: the processes block places a run across processes"));
+    }
+
+    @Test
+    void shouldRefuseAnyOtherUnknownKeyInTheValidatorsWords() {
+        assertThat(problemsOf(MINIMAL.replace("deployment:\n", "deployment:\n  scale: 2\n")))
+                .extracting(Problem::toString).containsExactly("deployment: property 'scale' is not defined in the "
+                        + "schema and the schema does not allow additional properties");
     }
 
     @Test

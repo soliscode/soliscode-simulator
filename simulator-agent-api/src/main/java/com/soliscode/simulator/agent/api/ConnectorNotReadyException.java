@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -15,12 +20,24 @@ public final class ConnectorNotReadyException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    /** The connector's state when the send was refused. */
     private final MarketConnectorState observedState;
 
+    /**
+     * The connector was in a state that sends nothing.
+     *
+     * @param observedStateArg the state it was in
+     */
     public ConnectorNotReadyException(final MarketConnectorState observedStateArg) {
         this(observedStateArg, null);
     }
 
+    /**
+     * The message was not sent, for the reason {@code detail} gives.
+     *
+     * @param observedStateArg the connector's state at the time
+     * @param detail           what stopped the send, or null
+     */
     public ConnectorNotReadyException(final MarketConnectorState observedStateArg,
                                       final @Nullable String detail) {
         super(buildMessage(observedStateArg, detail));
@@ -29,6 +46,10 @@ public final class ConnectorNotReadyException extends RuntimeException {
 
     /**
      * The transport failed while sending; {@code cause} is the failure.
+     *
+     * @param observedStateArg the connector's state at the time
+     * @param detail           what was being sent, or null
+     * @param cause            the transport's failure
      */
     public ConnectorNotReadyException(final MarketConnectorState observedStateArg,
                                       final @Nullable String detail,
@@ -37,6 +58,11 @@ public final class ConnectorNotReadyException extends RuntimeException {
         this.observedState = Objects.requireNonNull(observedStateArg, "observedState");
     }
 
+    /**
+     * The connector's state when the send was refused.
+     *
+     * @return the state
+     */
     public MarketConnectorState observedState() {
         return observedState;
     }

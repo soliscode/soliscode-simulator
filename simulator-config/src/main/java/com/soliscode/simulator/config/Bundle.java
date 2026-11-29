@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.nio.file.Path;
@@ -42,6 +47,16 @@ public record Bundle(
     /** The instrument table's usual name in a bundle. */
     public static final String INSTRUMENTS = "instruments.csv";
 
+    /**
+     * Checks the bundle is complete, and copies its session names.
+     *
+     * @param directory      the bundle's directory
+     * @param scenario       the scenario, expanded
+     * @param deployment     the deployment
+     * @param sessionNames   each agent's session name, in agent order
+     * @param table          the instrument table the scenario reads, or {@code null}
+     * @param marketSettings the bundle's {@code market.yaml}, or {@code null}
+     */
     public Bundle {
         Objects.requireNonNull(directory, "directory");
         Objects.requireNonNull(scenario, "scenario");
@@ -49,7 +64,11 @@ public record Bundle(
         sessionNames = List.copyOf(sessionNames);
     }
 
-    /** Each agent's protocols, in agent order, as the deployment gives them for the scenario (F-009 R-11). */
+    /**
+     * Each agent's protocols, in agent order, as the deployment gives them for the scenario (F-009 R-11).
+     *
+     * @return one entry for each agent
+     */
     public List<Deployment.AgentProtocols> agentProtocols() {
         return deployment.protocols(scenario);
     }

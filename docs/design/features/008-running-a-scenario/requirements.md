@@ -86,7 +86,7 @@ This rule belongs to F-005. It is recorded and delivered here because the run su
 
 Added by T-0060. Run from the command line, the tool's log lines go to standard error, never to standard output, which holds only what the command prints: the summary of `run` and `up`, what `validate` reports. The simulator's own packages (`com.soliscode.simulator`) log at INFO and every library (Artio, Aeron, Spring) at WARN. The levels are raised without rebuilding, by system properties: `-Dsimulator.log.level=<level>` for the simulator's packages and `-Dsimulator.log.libraries=<level>` for the rest, given on the `mvn` line under `exec:java` or to `java` otherwise. `-Dlogback.configurationFile=<file>` uses a Logback configuration of the user's own in its place.
 
-The configuration is the resource `com/soliscode/simulator/cli/logging.xml` in `simulator-cli`, applied by `SimulatorCli.main` (`CliLogging`) before anything else. Logback does not find it on its own, so a caller of `SimulatorCli.execute`, such as an integration test with the market embedded beside it, keeps the logging it has. `main` also tells Spring Boot to leave logging alone (`org.springframework.boot.logging.LoggingSystem=none`), so `serve` logs the same way.
+The configuration is the resource `com/soliscode/simulator/cli/logging.xml` in `simulator-cli`, applied by `SimulatorMain.main` (`CliLogging`) before anything else. Logback does not find it on its own, so a caller of `SimulatorCli.execute`, such as an integration test with the market embedded beside it, keeps the logging it has. `main` also tells Spring Boot to leave logging alone (`org.springframework.boot.logging.LoggingSystem=none`), so `serve` logs the same way.
 
 `run` was first run this way in T-0060, against a market started by hand from its release jar. Before the change standard output held 26 log lines, INFO from the connector's session handler and WARN from the kernel, ahead of the four lines of summary, and standard error held nothing.
 
@@ -159,10 +159,10 @@ Added by T-0131 (2026-11-03), decided with the user that day: drops come at a re
 
 Exit status: 0 for a valid scenario or a completed run, 1 for an invalid scenario or a run that could not start, 2 for a wrong command line.
 
-The command is the class `com.soliscode.simulator.cli.SimulatorCli`. From the repository root, after `mvn install`:
+The command is the class `com.soliscode.simulator.cli.SimulatorMain`. From the repository root, after `mvn install`:
 
 ```
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain \
     -Dexec.args="validate path/to/scenario.yaml"
 ```
 
@@ -172,7 +172,7 @@ mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.
 MAVEN_OPTS="--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading \
     --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED \
     --add-opens java.base/sun.nio.ch=ALL-UNNAMED" \
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain \
     -Dexec.args="up scenarios/nasdaq-mini"
 ```
 

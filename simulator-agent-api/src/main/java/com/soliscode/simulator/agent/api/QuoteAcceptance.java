@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -15,6 +20,15 @@ import java.util.Objects;
  */
 public record QuoteAcceptance(QuoteId quote, String instrument, Side side, long quantity) {
 
+    /**
+     * Checks the acceptance is complete and its side and size are valid.
+     *
+     * @param quote      the market's id of the quote shown
+     * @param instrument the instrument's symbol
+     * @param side       the requester's side
+     * @param quantity   positive
+     * @throws IllegalArgumentException if the side is not buy or sell, or the size is not positive
+     */
     public QuoteAcceptance {
         Objects.requireNonNull(quote, "quote");
         Objects.requireNonNull(instrument, "instrument");

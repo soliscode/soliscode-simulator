@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
@@ -174,6 +179,31 @@ final class MarketSettingsTest {
         // market.md-fix.dialects, in the list, is one the simulator writes (T-0136), so it counts as given.
         assertThat(MarketSettings.refusals("market:\n  market-data: { depth: 5 }\n", launch))
                 .hasSize(4).allMatch(refusal -> refusal.contains(": not set;"));
+    }
+
+    @Test
+    void shouldRefuseAListNotInTheMarketsFormat() {
+        assertThatThrownBy(() -> parse("{ not json")).isInstanceOf(MarketSettingsException.class)
+                .hasMessageStartingWith("list.json is not JSON: ");
+        assertThatThrownBy(() -> parse("")).hasMessage("list.json holds no settings list");
+        assertThatThrownBy(() -> parse("{ \"venue\": \"market\" }")).hasMessage("list.json holds no settings list");
+        assertThatThrownBy(() -> parse("{ \"settings\": { \"key\": \"market.a\" } }"))
+                .hasMessage("list.json holds no settings list");
+        assertThatThrownBy(() -> parse("{ \"settings\": [ { \"key\": \"server.port\" } ] }"))
+                .hasMessage("list.json: a setting's key does not start market.: {\"key\":\"server.port\"}");
+    }
+
+    @Test
+    void shouldReadASettingWithNoDefaultInAListThatDoesNotNameItsRelease() {
+        final MarketSettings unnamed = parse("{ \"settings\": [ { \"key\": \"market.a\" } ] }");
+
+        assertThat(unnamed.release()).isEqualTo("market ?");
+        assertThat(unnamed.check("").refusals()).containsExactly(
+                "market.a: not set; set it, or name it under left-out: with the reason (market ? gives it no default)");
+    }
+
+    private static MarketSettings parse(final String json) {
+        return MarketSettings.parse("list.json", json.getBytes(StandardCharsets.UTF_8));
     }
 
     /** A jar holding the list, or nothing much. */

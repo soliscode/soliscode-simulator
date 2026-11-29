@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.io.ByteArrayOutputStream;
@@ -24,8 +29,8 @@ import com.soliscode.simulator.agent.api.OrderCancelRejectEvent.ResponseTo;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.Side;
-import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
-import com.soliscode.simulator.connector.codec.decoder.OrderCancelRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.OrderCancelRejectDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.library.OnMessageInfo;

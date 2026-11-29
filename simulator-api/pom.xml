@@ -13,7 +13,7 @@
     <artifactId>simulator-api</artifactId>
     <packaging>jar</packaging>
 
-    <description>Reserved for shared cross-tier domain types. Holds nothing yet but a package description: the types agents and the kernel share are in simulator-agent-api.</description>
+    <description>Reserved for shared cross-tier domain types. Holds nothing yet (T-0156: no sources, since the parent's Javadoc gate refuses a module with no public classes): the types agents and the kernel share are in simulator-agent-api.</description>
 
     <dependencies>
         <dependency>

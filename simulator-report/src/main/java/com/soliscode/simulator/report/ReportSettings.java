@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.nio.file.Path;
@@ -28,6 +33,11 @@ public record ReportSettings(Path directory, long intervalNanos, long returnInte
      */
     public static final long DEFAULT_SESSION_NANOS = 23_400_000_000_000L;
 
+    /**
+     * Copies the targets and checks the times.
+     *
+     * @throws IllegalArgumentException if an interval or the session is not positive
+     */
     public ReportSettings {
         Objects.requireNonNull(directory, "directory");
         targets = Map.copyOf(targets);
@@ -36,17 +46,34 @@ public record ReportSettings(Path directory, long intervalNanos, long returnInte
         }
     }
 
-    /** A report to a directory, at the default intervals. */
+    /**
+     * A report to a directory, at the default intervals.
+     *
+     * @param directory where the report files go
+     * @param targets   the instrument table's figures by symbol, or empty
+     * @return the settings
+     */
     public static ReportSettings in(final Path directory, final Map<String, Map<String, String>> targets) {
         return new ReportSettings(directory, DEFAULT_INTERVAL_NANOS, DEFAULT_RETURN_INTERVAL_NANOS,
                 DEFAULT_SESSION_NANOS, targets);
     }
 
+    /**
+     * These settings with this much simulated time between reports.
+     *
+     * @param nanos the interval, in nanoseconds; positive
+     * @return a copy with the interval replaced
+     */
     public ReportSettings withIntervalNanos(final long nanos) {
         return new ReportSettings(directory, nanos, returnIntervalNanos, sessionNanos, targets);
     }
 
-    /** These settings scaling volatility to a trading day of this length: the scenario's {@code session_length}. */
+    /**
+     * These settings scaling volatility to a trading day of this length: the scenario's {@code session_length}.
+     *
+     * @param nanos the trading day, in nanoseconds; positive
+     * @return a copy with the session replaced
+     */
     public ReportSettings withSessionNanos(final long nanos) {
         return new ReportSettings(directory, intervalNanos, returnIntervalNanos, nanos, targets);
     }

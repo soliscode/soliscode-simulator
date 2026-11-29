@@ -11,6 +11,12 @@
     <artifactId>simulator-cli</artifactId>
     <packaging>jar</packaging>
     <description>SimulatorCli: the validate and run commands (F-008, F-009). The report and stitch commands of ADR-009 are not built.</description>
+
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.88</jacoco.minimum.coverage>
+    </properties>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-config</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-app</artifactId></dependency>

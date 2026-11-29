@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.nio.file.InvalidPathException;
@@ -59,8 +64,10 @@ public final class DeploymentLoader {
     /**
      * Load a deployment from a file.
      *
+     * @param file    the {@code deployment.yaml}
      * @param catalog the protocols the build has, which the deployment's
      *                {@code protocols} are checked against (F-009 R-11)
+     * @return the deployment, with every default applied
      * @throws DeploymentException if the file cannot be read or is not
      *                             a valid deployment
      */
@@ -79,7 +86,9 @@ public final class DeploymentLoader {
      * Load a deployment from YAML text.
      *
      * @param source  what to call the text in error messages
+     * @param yaml    the text
      * @param catalog the protocols the build has (F-009 R-11)
+     * @return the deployment, with every default applied
      * @throws DeploymentException if the text is not a valid deployment
      */
     public static Deployment parse(final String source, final String yaml, final ProtocolCatalog catalog) {
@@ -108,26 +117,27 @@ public final class DeploymentLoader {
     /** A schema finding, saying outright when it is a part of ADR-009 this version leaves out. */
     private static Problem describe(final ValidationMessage message, final JsonNode root) {
         final String location = Documents.locationOf(message);
-        final String keyword = message.getType();
-        final String property = message.getProperty();
-        if ("schema_version".equals(location) && "const".equals(keyword)) {
-            return Documents.unsupportedVersion(root, SCHEMA_VERSION);
-        }
-        if ("deployment.topology".equals(location) && "enum".equals(keyword)) {
-            return new Problem(location, "topology " + root.path("deployment").path("topology").asText()
+        // The keyword and where it failed, together: each special message is for one such pair.
+        return switch (message.getType() + " " + location) {
+            case "const schema_version" -> Documents.unsupportedVersion(root, SCHEMA_VERSION);
+            case "enum deployment.topology" -> new Problem(location, "topology "
+                    + root.path("deployment").path("topology").asText()
                     + " is not supported in this version; only topology A, one process, can be deployed");
-        }
-        if ("pattern".equals(keyword) && "deployment.market.launch.release".equals(location)) {
-            return new Problem(location, "a release of the market is three numbers, like 0.1.13");
-        }
-        if ("pattern".equals(keyword) && "deployment.market.launch.heap".equals(location)) {
-            return new Problem(location, "a heap size is a number of megabytes or gigabytes, like 512m or 2g");
-        }
-        if ("additionalProperties".equals(keyword) && property != null) {
-            if ("deployment".equals(location) && ("controller".equals(property) || "processes".equals(property))) {
-                return new Problem(location + "." + property, "the " + property + " block places a run across "
-                        + "processes, which is not supported in this version; a run is one process");
-            }
+            case "pattern deployment.market.launch.release" ->
+                    new Problem(location, "a release of the market is three numbers, like 0.1.13");
+            case "pattern deployment.market.launch.heap" ->
+                    new Problem(location, "a heap size is a number of megabytes or gigabytes, like 512m or 2g");
+            case "additionalProperties deployment" -> unsupportedBlock(message);
+            default -> Documents.problemOf(message);
+        };
+    }
+
+    /** A key under {@code deployment} the schema does not allow, saying so outright for ADR-009's placement blocks. */
+    private static Problem unsupportedBlock(final ValidationMessage message) {
+        final String property = message.getProperty();
+        if ("controller".equals(property) || "processes".equals(property)) {
+            return new Problem("deployment." + property, "the " + property + " block places a run across "
+                    + "processes, which is not supported in this version; a run is one process");
         }
         return Documents.problemOf(message);
     }
@@ -140,67 +150,19 @@ public final class DeploymentLoader {
         final JsonNode market = deployment.path("market");
         final JsonNode address = market.path("connect_to");
         final JsonNode launchNode = market.path("launch");
-        if (address.isObject() == launchNode.isObject() && market.isObject()) {
-            problems.add(new Problem("deployment.market", address.isObject()
-                    ? "give either connect_to, for a market already running, or launch, for one the simulator "
-                            + "starts, not both"
-                    : "give connect_to, for a market already running, or launch, for one the simulator starts"));
-        }
+        checkConnectOrLaunch(market, address, launchNode, problems);
         final MarketLaunch launch = launchNode.isObject() ? launch(launchNode, mode, problems) : null;
-        final boolean hasPortB = address.path("port_b").isInt();
-        if (address.isObject()) {
-            if (mode == SessionMode.SPLIT && !hasPortB) {
-                problems.add(new Problem("deployment.market.connect_to", "split session mode needs port_b, the "
-                        + "market-data port, as well as port_a"));
-            } else if (mode == SessionMode.SHARED && hasPortB) {
-                problems.add(new Problem("deployment.market.connect_to.port_b", "shared session mode has one "
-                        + "session per agent, on port_a; remove port_b or use mode: split"));
-            }
-        }
+        checkPortB(address, mode, problems);
         final String pattern = sessions.path("name_pattern").asText(Deployment.DEFAULT_NAME_PATTERN);
         checkPattern(pattern, problems);
-        final List<SessionName> names = new ArrayList<>();
-        final JsonNode given = sessions.path("names");
-        for (int i = 0; i < given.size(); i++) {
-            final JsonNode entry = given.get(i);
-            if (entry.path("population").isTextual() && entry.path("index").isInt()
-                    && entry.path("name").isTextual()) {
-                final String name = entry.path("name").asText();
-                checkName(name, "deployment.sessions.names[" + i + "].name", problems);
-                // A party id (T-0122, F-009 R-10): only for a market the simulator does not launch.
-                String partyId = null;
-                if (entry.has("party_id")) {
-                    partyId = entry.path("party_id").asText();
-                    final String at = "deployment.sessions.names[" + i + "].party_id";
-                    if (launchNode.isObject()) {
-                        problems.add(new Problem(at, "the simulator gives each agent its firm id in a market it"
-                                + " launches; remove party_id, or connect_to a market already running"));
-                    } else if (!NAME.matcher(partyId).matches() || partyId.length() > MOST_PARTY_ID) {
-                        problems.add(new Problem(at, "a party id has at most " + MOST_PARTY_ID
-                                + " characters, each a letter, digit, '_', '-' or '.'"));
-                    }
-                }
-                names.add(new SessionName(entry.path("population").asText(), entry.path("index").asInt(), name,
-                        partyId));
-            }
-        }
+        final List<SessionName> names = sessionNames(sessions.path("names"), launchNode.isObject(), problems);
         return new Deployment(
                 source,
                 mode,
                 heartbeatSeconds(sessions.path("heartbeat_interval"), problems),
                 timeout(market.path("unreachable_limit"), "deployment.market.unreachable_limit",
                         Deployment.DEFAULT_UNREACHABLE_LIMIT_NANOS, problems),
-                launch == null
-                        ? new MarketAddress(
-                                address.path("host").asText(""),
-                                address.path("port_a").asInt(0),
-                                mode == SessionMode.SPLIT ? address.path("port_b").asInt(0) : 0,
-                                address.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID))
-                        : new MarketAddress(
-                                Deployment.LAUNCHED_MARKET_HOST,
-                                launchNode.path("ports").path("order_entry").asInt(0),
-                                launchNode.path("ports").path("market_data").asInt(0),
-                                launchNode.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID)),
+                address(address, launchNode, launch, mode),
                 "combined".equals(market.path("market_data_requests").asText())
                         ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT,
                 statusRequests(sessions.path("status_requests")),
@@ -209,6 +171,86 @@ public final class DeploymentLoader {
                 new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names),
                 launch,
                 protocols(deployment.path("protocols"), catalog, problems));
+    }
+
+    /** A market is given one way: {@code connect_to}, for one already running, or {@code launch}. */
+    private static void checkConnectOrLaunch(final JsonNode market, final JsonNode address, final JsonNode launchNode,
+                                             final List<Problem> problems) {
+        if (address.isObject() == launchNode.isObject() && market.isObject()) {
+            problems.add(new Problem("deployment.market", address.isObject()
+                    ? "give either connect_to, for a market already running, or launch, for one the simulator "
+                            + "starts, not both"
+                    : "give connect_to, for a market already running, or launch, for one the simulator starts"));
+        }
+    }
+
+    /** {@code connect_to.port_b}, the market-data port: needed in split session mode, refused in shared. */
+    private static void checkPortB(final JsonNode address, final SessionMode mode, final List<Problem> problems) {
+        final boolean hasPortB = address.path("port_b").isInt();
+        if (!address.isObject()) {
+            return;
+        }
+        if (mode == SessionMode.SPLIT && !hasPortB) {
+            problems.add(new Problem("deployment.market.connect_to", "split session mode needs port_b, the "
+                    + "market-data port, as well as port_a"));
+        } else if (mode == SessionMode.SHARED && hasPortB) {
+            problems.add(new Problem("deployment.market.connect_to.port_b", "shared session mode has one "
+                    + "session per agent, on port_a; remove port_b or use mode: split"));
+        }
+    }
+
+    /** {@code sessions.names}: the names given to individual agents; an entry of the wrong shape is skipped. */
+    private static List<SessionName> sessionNames(final JsonNode given, final boolean launched,
+                                                  final List<Problem> problems) {
+        final List<SessionName> names = new ArrayList<>();
+        for (int i = 0; i < given.size(); i++) {
+            final JsonNode entry = given.get(i);
+            if (entry.path("population").isTextual() && entry.path("index").isInt()
+                    && entry.path("name").isTextual()) {
+                final String name = entry.path("name").asText();
+                checkName(name, "deployment.sessions.names[" + i + "].name", problems);
+                names.add(new SessionName(entry.path("population").asText(), entry.path("index").asInt(), name,
+                        partyId(entry, "deployment.sessions.names[" + i + "].party_id", launched, problems)));
+            }
+        }
+        return names;
+    }
+
+    /** A party id (T-0122, F-009 R-10): only for a market the simulator does not launch; {@code null} for none. */
+    private static @Nullable String partyId(final JsonNode entry, final String at, final boolean launched,
+                                            final List<Problem> problems) {
+        if (!entry.has("party_id")) {
+            return null;
+        }
+        final String partyId = entry.path("party_id").asText();
+        if (launched) {
+            problems.add(new Problem(at, "the simulator gives each agent its firm id in a market it"
+                    + " launches; remove party_id, or connect_to a market already running"));
+        } else if (!NAME.matcher(partyId).matches() || partyId.length() > MOST_PARTY_ID) {
+            problems.add(new Problem(at, "a party id has at most " + MOST_PARTY_ID
+                    + " characters, each a letter, digit, '_', '-' or '.'"));
+        }
+        return partyId;
+    }
+
+    /**
+     * The market's address: {@code connect_to}'s, or for a market the
+     * simulator starts, this machine, with the ports {@code launch} fixes.
+     */
+    private static MarketAddress address(final JsonNode address, final JsonNode launchNode,
+                                         final @Nullable MarketLaunch launch, final SessionMode mode) {
+        if (launch == null) {
+            return new MarketAddress(
+                    address.path("host").asText(""),
+                    address.path("port_a").asInt(0),
+                    mode == SessionMode.SPLIT ? address.path("port_b").asInt(0) : 0,
+                    address.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID));
+        }
+        return new MarketAddress(
+                Deployment.LAUNCHED_MARKET_HOST,
+                launchNode.path("ports").path("order_entry").asInt(0),
+                launchNode.path("ports").path("market_data").asInt(0),
+                launchNode.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID));
     }
 
     /**

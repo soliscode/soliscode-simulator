@@ -25,11 +25,11 @@ No database, broker, or container is needed. Every test runs in a single JVM.
 |------|---------|
 | Compile everything and run the gates, without running tests | `mvn -Djacoco.check.skip=true -DskipTests install` |
 | Build and test everything, integration tests included | `mvn -pl simulator-integration-test -am verify` |
-| One module and what it depends on, with tests | `mvn -pl <module> -am -Djacoco.check.skip=true install` |
-| One module alone, against upstream jars already installed | `mvn -pl <module> -Djacoco.check.skip=true install` |
-| Checkstyle errors for one module | `mvn -pl <module> checkstyle:check@validate` |
+| One module and what it depends on, with tests and the coverage check | `mvn -pl <module> -am install` |
+| One module alone, against upstream jars already installed | `mvn -pl <module> install` |
+| Checkstyle errors for one module | `mvn -pl <module> validate` (the parent's execution is `soliscode-checkstyle`, the simulator's `simulator-rules`) |
 | One integration test class | `mvn -pl simulator-integration-test -Djacoco.check.skip=true -Dtest=<TestClass> -Dsurefire.failIfNoSpecifiedTests=false test` |
-| Run the command-line tool | `mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli -Dexec.args="validate path/to/scenario.yaml"` |
+| Run the command-line tool | `mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain -Dexec.args="validate path/to/scenario.yaml"` |
 
 Notes on these:
 
@@ -46,12 +46,14 @@ Notes on these:
 
 | Phase | What happens | Where configured |
 |-------|--------------|------------------|
-| `validate` | Checkstyle on main and test sources of every module. Fails the build on any violation. | Root POM, execution id `validate` |
-| `initialize` | JaCoCo `prepare-agent` sets the property `jacoco.surefireArgLine`. | Root POM |
+| `validate` | The enforcer and its gate guards, Checkstyle (the parent's rules, then the simulator's), and the licence gate, on every module. | The parent; `simulator-rules` in the root POM |
+| `initialize` | JaCoCo `prepare-agent` puts its agent in front of `argLine`, which the root POM sets to the test JVMs' flags (`simulator.test.jvm.flags`). | The parent; the root POM's properties |
 | `generate-sources` | In `simulator-connector` only: the FIX codecs are generated and added as a source root. | `simulator-connector/pom.xml` |
-| `compile` | `javac --release 25`. In modules with a `.errorprone` marker file, ErrorProne and NullAway run inside the compiler. | Root POM, profile `error-prone` |
-| `test` | Surefire runs the JUnit tests, then JaCoCo writes its report. Integration tests run here too: they are ordinary Surefire tests. Failsafe is version-managed in the root POM but no module uses it. | Root POM |
-| `verify` | JaCoCo `check` against the coverage threshold. | Root POM |
+| `compile` | `javac --release 25`, with ErrorProne and NullAway on main sources in every module. | The parent, profile `error-prone` |
+| `test` | Surefire runs the JUnit tests. The integration tests run here too: they are ordinary Surefire tests. | The parent |
+| `prepare-package` | The architecture rules (ArchUnit), as a Surefire execution of their own. | The parent, profile `architecture` |
+| `integration-test` | Failsafe runs any `*IT` class: today `PluginJarIT` in `simulator-admin-ui`, after `package` has built the jar it checks. Its JVM gets `soliscode.failsafe.argLine`, the same flags. | The parent, profile `soliscode-integration-test` |
+| `verify` | The Javadoc gate, then JaCoCo's report and its `check`. | The parent |
 
 ## Module graph
 
@@ -96,7 +98,7 @@ graph TD
 
 | Module | State | Contents |
 |--------|-------|----------|
-| `simulator-api` | Placeholder | `package-info.java` only. Meant for shared domain types. |
+| `simulator-api` | Placeholder | No sources (T-0156). Meant for shared domain types. |
 | `simulator-agent-api` | Implemented | The agent base class, events, requests, and the `MarketConnector`, `KernelHandle`, and `MailboxSink` interfaces. No tests of its own. |
 | `simulator-kernel` | Implemented | Scheduler, per-agent mailboxes, agent lifecycle, wall-clock pacing. |
 | `simulator-agents-core` | Implemented | `TradingAgent` and the six agent kinds a scenario can name, the two RFQ kinds among them (T-0087). |
@@ -105,11 +107,11 @@ graph TD
 | `simulator-controller` | Partly implemented | The fundamental-value engine. The rest of the controller is not written. |
 | `simulator-app` | Partly implemented | Runs a scenario in one process (`ScenarioRunner`, `LocalScenario`). It declares Spring Boot starters, kept by decision for logging and for the application the ADRs intend, but contains no Spring application. |
 | `simulator-cli` | Implemented | `SimulatorCli` with `validate` and `run`. |
-| `simulator-control` | Placeholder | `package-info.java` only. Meant for control-plane SBE schemas. |
-| `simulator-metrics` | Placeholder | `package-info.java` only. |
+| `simulator-control` | Placeholder | No sources (T-0156). Meant for control-plane SBE schemas. |
+| `simulator-metrics` | Placeholder | No sources (T-0156). |
 | `simulator-report` | Placeholder | `package-info.java` only. |
-| `simulator-dashboards` | Placeholder | `package-info.java` only. No dashboards, no test. |
-| `simulator-integration-test` | Implemented | End-to-end tests against the embedded market. `src/main` holds only a `package-info.java`. |
+| `simulator-dashboards` | Placeholder | No sources (T-0156). No dashboards, no test. |
+| `simulator-integration-test` | Implemented | End-to-end tests against the embedded market. No main sources (T-0156). |
 
 Two layering rules are held in place by tests rather than by the build:
 `simulator-agents-core` and `simulator-agent-api` must not depend on
@@ -124,10 +126,10 @@ generated is checked in: `.gitignore` excludes `**/generated-sources/`.
 
 | Item | Value |
 |------|-------|
-| Generator | Artio's `uk.co.real_logic.artio.dictionary.CodecGenerationTool`, run as a forked `java` process by `exec-maven-plugin` 3.5.0, execution `generate-fix-codecs`, phase `generate-sources` |
+| Generator | Artio's `uk.co.real_logic.artio.dictionary.CodecGenerationTool`, run as a forked `java` process by `exec-maven-plugin` (3.7.0, from the parent), execution `generate-fix-codecs`, phase `generate-sources` |
 | Input | `simulator-connector/src/main/resources/fix/FIX44.xml` |
 | Output directory | `simulator-connector/target/generated-sources/codec/` |
-| Output package | `com.soliscode.simulator.connector.codec`, set by the system property `fix.codecs.parent_package`. Encoders are in `.codec.builder`, decoders in `.codec.decoder`, field enums in `.codec` itself |
+| Output package | `com.soliscode.simulator.connector.artiogen`, set by the system property `fix.codecs.parent_package`. Encoders are in `.artiogen.builder`, decoders in `.artiogen.decoder`, field enums in `.artiogen` itself. The name is what the parent's coverage and architecture gates leave out (T-0156) |
 | Classpath | The module's compile classpath, which supplies the tool through `artio-codecs` |
 | JVM flags | `--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED`, `--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED`, `--sun-misc-unsafe-memory-access=allow` |
 | Added to the build by | `build-helper-maven-plugin` 3.6.0, execution `add-generated-codec-sources` |
@@ -152,46 +154,57 @@ There is no SBE code generation, and no module has SBE schemas.
 
 ## Static-analysis gates
 
-Checkstyle, ErrorProne, and NullAway are gates. A failure from any of them is treated the
-same as a compile error. The rules below restate the "Static-Analysis Gates" section of
-[`CLAUDE.md`](../../../CLAUDE.md), which is the authority.
+The build inherits [soliscode-parent](https://gitlab.com/soliscode/soliscode-parent) 0.1.19 (T-0156),
+the shared SolisCode build, which sets Java 25, every plugin version, and the gates below. Each gate is
+fixed in the parent so that no property, flag or child configuration turns it off or narrows it: a
+child's attempt fails the build at `validate` with a message naming the parent's "What a child cannot
+change" (its `docs/design/reference/build-and-test.md`), and so does `-Dcheckstyle.skip=true`, which the
+parent's execution ignores. A finding from any gate is treated as a compile error. The rules below
+restate the "Static-Analysis Gates" section of [`CLAUDE.md`](../../../CLAUDE.md), which is the
+authority; the parent's user guide (`docs/guide/` in its repository) explains each gate and its
+messages.
 
 ### What runs where
 
-| Gate | Modules | Configuration |
-|------|---------|---------------|
-| Checkstyle (plugin 3.3.1, engine 13.4.2) | All fifteen, main and test sources | [`config/checkstyle/checkstyle.xml`](../../../config/checkstyle/checkstyle.xml). Severity `error`, `failsOnError` true, bound to `validate` |
-| ErrorProne 2.39.0 | `simulator-agent-api`, `simulator-kernel`, `simulator-connector` | Root POM profile `error-prone` |
-| NullAway 0.12.3 | The same three | Runs as an ErrorProne check, `AnnotatedPackages=com.soliscode.simulator` |
+| Gate | Phase | Modules | What |
+|------|-------|---------|------|
+| Enforcer | `validate` | All | Java 25 and Maven 3.9 or later; dependency convergence and `requireUpperBoundDeps` (every scope); no duplicate classes; no dynamic versions; banned artifacts: `commons-logging`, `log4j:log4j`, JUnit 4 and Vintage, Joda-Time, `javax.*` Java EE APIs, the `system` scope. A guard execution also refuses a child's change to any gate's configuration |
+| Checkstyle (plugin 3.6.0, engine 13.4.2) | `validate` | Every module with main or test sources | The parent's rules (`soliscode/checkstyle.xml` in `soliscode-build-tools`), main and test sources: the copyright header, naming (test methods too, plain camelCase), imports, `final` parameters, no hidden fields, no `System.out`/`System.err`, no `Thread.sleep` in tests, and per method cyclomatic complexity at most 15, NPath at most 500 and length at most 200 lines |
+| Checkstyle, the simulator's rules | `validate` | The same | [`config/checkstyle/simulator-rules.xml`](../../../config/checkstyle/simulator-rules.xml), execution `simulator-rules`: no `javax.inject`/`jakarta.inject`, and Spring's stereotype, `@Bean`, `@Autowired` and `@Scheduled` only in `simulator-app`, `simulator-cli` and `simulator-integration-test` |
+| Licences | `validate` | Every module with main or test sources | Every dependency, in every scope, transitive ones included, names an OSI-approved licence in its POM |
+| ErrorProne 2.52.0 and NullAway 0.14.3 | `compile` | Every module with a `.errorprone` file: all ten with main code, since T-0156 | Every ErrorProne check at its default severity, warnings included (`failOnWarning`), on main code (test sources are not checked); NullAway over `com.soliscode` and `org.soliscode`, in JSpecify mode (so `Map.get` and the like return `@Nullable`). Generated sources under `target/generated-sources` are left out |
+| Architecture (ArchUnit) | `prepare-package` | Every module with main code | Eight rules on main classes in the `com.soliscode` packages: no package cycles, no standard streams, no `java.util.logging`, no generic exceptions created, no field injection, no Joda-Time, no use of another package's `internal` package, no test code in main |
+| Javadoc | `verify` | Every module with main code | doclint `all` with `failOnWarnings`, `show` protected: every public and protected declaration has a doc comment, with its `@param`, `@return` and `@throws` |
+| Coverage (JaCoCo 0.8.16) | `verify` | Every module with main code | Line coverage at least the module's own `jacoco.minimum.coverage`, set in its POM, and at most 3 missed complexity units in any one method. Skipped with `-Djacoco.check.skip=true` |
 
-A module opts in to ErrorProne and NullAway by having an empty file named `.errorprone`
-in its root directory. The profile `error-prone` in the root POM activates on
-`${basedir}/.errorprone`, forks the compiler, and adds the ErrorProne plugin argument and
-the two annotation-processor paths. To see which modules are opted in:
+A module opts in to ErrorProne and NullAway by having an empty file named `.errorprone` in its root
+directory, as the parent requires of every module with main code; ErrorProne needs the JDK compiler
+packages opened in Maven's own JVM, which [`.mvn/jvm.config`](../../../.mvn/jvm.config) does. To see
+which modules are opted in:
 
 ```bash
 ls -a simulator-*/.errorprone
 ```
 
-ErrorProne skips test sources and generated sources
-(`-XepExcludedPaths:.*/(generated-sources|src/test)/.*`). Seven checks are raised to
-build-breaking errors: `NullAway`, `UnnecessarilyFullyQualified`, `ArrayRecordComponent`,
-`NonAtomicVolatileUpdate`, `UnusedVariable`, `RedundantControlFlow`, `BooleanLiteral`.
-ErrorProne's other default checks still run and print warnings.
+Every Java file starts with the copyright header (the user's decision on T-0156):
 
-The Checkstyle suppressions that exist, all in `checkstyle.xml`:
+```java
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+```
 
-| Suppressed | Where | Why |
-|------------|-------|-----|
-| `NoThreadSleepInTests` | `src/main` | The rule is for tests only |
-| `NoSpringAnnotationsOutsideApp` | `simulator-app`, `simulator-cli`, `simulator-integration-test` | The modules where Spring wiring is allowed |
-| `MethodName` | `src/test` | Lets test methods use names the pattern would reject |
-| `HideUtilityClassConstructor`, `UncommentedMain` | Files named `BenchmarkHarness.java` | No such file exists in this repository |
-| `UncommentedMain` | `simulator-cli`, `simulator-app` | Deliberate entry points |
-| `NoSystemOutErr` | `simulator-cli`, `simulator-integration-test` | Command-line output and test banners |
+The simulator adds no Checkstyle suppression, no `@SuppressWarnings` on main code, and no exclusion
+from any gate. Two consequences of the parent's rules shaped the code:
 
-There are no per-file suppressions for hand-written code and no `@SuppressWarnings` in
-the source.
+- The command line's entry point is `com.soliscode.simulator.cli.SimulatorMain`, since Checkstyle allows
+  a `main` method only in a class named `*Main` or `*Application`; it opens standard output and standard
+  error on the process's file descriptors and passes them to `SimulatorCli.execute`, which writes only to
+  the streams it is given, so no class uses `System.out` or `System.err` (the user's decision on T-0156).
+- `commons-logging`, which `spring-core` 7 depends on, is excluded from the one managed `spring-core`
+  entry in the root POM, and `jcl-over-slf4j` carries its API to SLF4J at run time in `simulator-app`
+  (the user's decision on T-0156, as the market did in its T-0475).
 
 ### Definition of done
 
@@ -225,10 +238,11 @@ Approval given for one task does not carry over to another.
 | `<SuppressionSingleFilter>` for a specific source file | Per-file Checkstyle exemptions accrete forever. Reach for them last. |
 | `@SuppressWarnings("NullAway")` or `@SuppressWarnings("checkstyle:...")` on production code | The same. Acceptable on tests only where the rule truly does not apply, such as `@TempDir` initialisation. |
 
-This repository's root POM hard-codes the seven checks at `ERROR` and defines no
-`errorprone.severity` or `errorprone.warnings.only` property, so the second flag has
-nothing to act on here. The prohibition stands regardless: do not add a way to demote the
-checks.
+The parent fixes every gate's configuration, so the first two flags have nothing to act on
+here (the parent's Checkstyle execution sets `skip` false, and its compiler arguments are fixed).
+The prohibition stands regardless: do not add a way to demote or narrow a check. The parent's own
+list of flags never to use (its `build-and-test.md`, "Flags never to use") applies too: among them
+deactivating its profiles (`-P '!checkstyle-main'` and the like).
 
 ### When a gate fires on code you did not touch
 
@@ -238,32 +252,31 @@ checks.
 3. The default recommendation is (b). If (c) is chosen, the suppression must be paired
    with a filed task whose acceptance criteria include removing it.
 
-### Extending the gates to another module
+### A new module
 
-Create an empty `.errorprone` file in the module root, build the module, and fix every
-finding. The marker files are tracked in git.
+Give it an empty `.errorprone` file in its root (the marker files are tracked in git), the
+copyright header on each Java file, a doc comment on each public and protected declaration, and
+build it; every gate applies to it from its first commit.
 
 ## Unit tests
 
-Surefire 3.5.0 runs JUnit tests in every module that has them. The root POM's `argLine`
-for test JVMs is:
+Surefire 3.6.1 runs JUnit tests in every module that has them. Every test JVM, Surefire's and
+Failsafe's, in every module, gets the flags in the root POM's `simulator.test.jvm.flags` (T-0156),
+through `argLine` (Surefire, where JaCoCo's `prepare-agent` puts its agent in front) and
+`soliscode.failsafe.argLine` (the parent's Failsafe execution, which runs without the agent):
 
 ```
 --enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off
---add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED
-@{jacoco.surefireArgLine}
+--add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
+--add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED
+--add-opens java.base/java.lang=ALL-UNNAMED
 ```
 
-The `--add-exports` and unsafe-memory flags are for Agrona. `@{jacoco.surefireArgLine}` is
-filled in by JaCoCo's `prepare-agent`. Two modules replace the `argLine`:
-
-| Module | Difference | Reason |
-|--------|-----------|--------|
-| `simulator-connector` | Adds `--add-opens java.base/sun.nio.ch=ALL-UNNAMED` | Its lifecycle tests start a real Artio `FixEngine`, which reaches into `sun.nio.ch.SelectorImpl` |
-| `simulator-integration-test` | `--add-opens` for `jdk.internal.misc`, `sun.nio.ch`, `java.lang.reflect`, and `java.lang` | The embedded market: Artio, Aeron, and Spring's reflection |
-
-A module that overrides `argLine` must repeat the whole line, including
-`@{jacoco.surefireArgLine}`.
+The unsafe-memory flag and `jdk.internal` openings are for Agrona; `sun.nio.ch` is for Artio's
+`FixEngine`, which the connector's lifecycle tests and the embedded market start; `java.lang` and
+`java.lang.reflect` are for Spring's reflection in the embedded market. Until T-0156 the connector
+and the integration tests each replaced the line with their own; one set for every module is what
+the parent's coverage guard allows (it refuses a plain `<argLine>` that would drop the agent).
 
 Run one class or method in a module with the usual Surefire selectors:
 
@@ -445,21 +458,36 @@ The action SPI has its own version too: `solis.action.spi.version` (1.0.0), writ
 
 ## Coverage
 
-JaCoCo 0.8.13 instruments every test run and writes `target/jacoco.exec` and a report per
-module. The `check` goal at `verify` compares instruction coverage with
-`jacoco.minimum.coverage`, which is `0.00` in the root POM, so the check cannot currently
-fail on coverage. `simulator-dashboards` and `simulator-integration-test` set
-`jacoco.check.skip` to `true`. Passing `-Djacoco.check.skip=true` skips the check
-everywhere.
+JaCoCo 0.8.16 instruments every Surefire run and writes `target/jacoco.exec` and a report per
+module at `verify`. The parent's `check` runs in every module with main code and has two rules:
+line coverage of at least `jacoco.minimum.coverage`, and at most 3 missed complexity units
+(branches) in any one method, both under the module's own tests (the integration tests count for
+nothing). Each such module sets `jacoco.minimum.coverage` in its POM, as the parent requires (it
+fails `validate` without one): what its tests reached on the green build of T-0156, rounded down.
+Raise it as the tests grow; never lower it to get a change through. Passing
+`-Djacoco.check.skip=true` skips the check everywhere; it is the parent's one switch, and skips
+nothing else. The install gate passes it because it runs no tests; a build that runs tests does not.
 
-The generated FIX codecs are not in the connector's coverage figures: its report analyses
-23 classes, all hand-written, of the 1,191 the module compiles. Two things keep them out.
-Artio marks every generated class with an annotation named `Generated`, and JaCoCo leaves
-out any class so annotated. And the root POM excludes
-`com/soliscode/simulator/connector/codec/**` outright, so they stay out if the annotation
-ever goes. Until T-0046 the exclude pattern was `**/codec/sbe/generated/**`, which matched
-nothing; the annotation alone was doing the work, and this document wrongly said the
-codecs were being counted.
+| Module | `jacoco.minimum.coverage` |
+|--------|---------------------------|
+| `simulator-agent-api` | 0.55 |
+| `simulator-kernel` | 0.95 |
+| `simulator-config` | 0.95 |
+| `simulator-agents-core` | 0.96 |
+| `simulator-connector` | 0.94 |
+| `simulator-controller` | 0.99 |
+| `simulator-report` | 0.97 |
+| `simulator-app` | 0.91 |
+| `simulator-cli` | 0.88 |
+| `simulator-admin-ui` | 0.93 |
+
+The generated FIX codecs are not in the connector's coverage figures, nor checked by the
+architecture rules: both of the parent's gates leave out any class in a package with a part named
+`generated`, `artiogen` or `jmh_generated`, and the codecs are generated into
+`com.soliscode.simulator.connector.artiogen` (and `.artiogen.fix50sp2`) for that reason, as the
+market's are. Until T-0156 the package was `...connector.codec`; the parent refuses a child's own
+excludes. Artio also marks every generated class with an annotation named `Generated`, which JaCoCo
+leaves out in any case.
 
 ## Running the command-line tool
 
@@ -470,7 +498,7 @@ through Maven after an install:
 ```bash
 mvn -Djacoco.check.skip=true -DskipTests install
 mvn -q -pl simulator-cli exec:java \
-    -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+    -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain \
     -Dexec.args="validate path/to/scenario.yaml"
 ```
 
@@ -504,7 +532,7 @@ gives for `MAVEN_OPTS`. `run` has been run this way against a market started by 
 MAVEN_OPTS="--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading \
     --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED \
     --add-opens java.base/sun.nio.ch=ALL-UNNAMED" \
-mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorCli \
+mvn -q -pl simulator-cli exec:java -Dexec.mainClass=com.soliscode.simulator.cli.SimulatorMain \
     -Dexec.args="run path/to/scenario.yaml --host 127.0.0.1 --oe-port <port> --md-port <port>"
 ```
 
@@ -514,7 +542,7 @@ simulator's packages at INFO, every library at WARN. `-Dsimulator.log.level=DEBU
 `-Dlogback.configurationFile=<file>` replaces the configuration altogether
 ([F-008 R-13](../features/008-running-a-scenario/requirements.md)). The configuration is
 `simulator-cli/src/main/resources/com/soliscode/simulator/cli/logging.xml`, applied by
-`SimulatorCli.main` only, so the tests that call `SimulatorCli.execute` keep their own
+`SimulatorMain.main` only, so the tests that call `SimulatorCli.execute` keep their own
 logging. `CommandLineOutputTest` runs `main` in a JVM of its own against the embedded
 market and checks both streams.
 
@@ -527,26 +555,29 @@ Example scenario and deployment files are in
 | Symptom | Cause | What to do |
 |---------|-------|------------|
 | ErrorProne findings seem absent from the log | They print with an `errorprone.info` link and no `[WARNING]` prefix | Count them with `grep -c 'errorprone.info'` |
+| The compile fails with `IllegalAccessError: class com.google.errorprone.BaseErrorProneJavaCompiler … cannot access class com.sun.tools.javac.api.BasicJavacTask` | `.mvn/jvm.config` is missing or was changed: ErrorProne runs in Maven's own JVM | Restore it: its ten lines are the parent's guide's, "Getting started" |
+| `validate` fails with "The … gate's execution … was changed by this project's configuration" | A module's POM configures a plugin the parent fixes (an `<argLine>`, Checkstyle `<excludes>`, a compiler argument) | Remove that setting; the message names what the parent fixes |
+| `requireUpperBoundDeps` fails after a version bump | A dependency now asks for a newer version of something the root POM or a BOM pins | Raise the pin to the version the message names, with a comment saying who asks for it, as the root POM does for Agrona, SLF4J and the embedded market's Gson, Guava and PostgreSQL driver |
 | JaCoCo warnings "execution data does not match" after a `-DskipTests` build | Classes were recompiled but the old `jacoco.exec` from an earlier test run is still there | Ignore. They are not code warnings |
 | The JaCoCo report step fails with "Unknown block type" | An interrupted integration run left a corrupt `simulator-integration-test/target/jacoco.exec` | Delete that file and run again |
 | The disk fills, and builds and tests fail for no reason in the code (`No space left on device`) | Until T-0048 the connector left a `simulator-artio-*` directory of about 40 MB in the temporary folder at every start, some 2.5 GB for each full `verify`. It now removes what it writes, and a full `verify` leaves nothing. Directories from before the fix, and from a run that was killed, stay | Delete `simulator-artio-*` and `simulator-aeron-*` in the temporary folder (`echo $TMPDIR`) while no simulator is running. `artio-engine-*`, `artio-session-*`, and `aeron-*` there come from runs of the market project. `fix-library-*` came from both: any Artio library left to its defaults makes one, as the simulator's did before the fix |
 | Spurious logon timeouts in integration tests | The machine went to sleep during the run | Keep the machine awake and re-run |
-| The compile fails with `Compilation failure` and no message; the forked `javac` (run `target/javac.sh`) prints `NoSuchFieldError: ... JCCompilationUnit does not have member field ... endPositions` from `com.google.errorprone` | Maven runs on a newer JDK than 25, which ErrorProne does not support. Homebrew's `mvn` takes `JAVA_HOME` if set and `openjdk` (27 on 2026-11-16) if not, so a shell that does not read `~/.zshrc` (a script, an IDE, an agent's tool) gets 27 | Put `export JAVA_HOME=/opt/homebrew/opt/openjdk@25` in `~/.mavenrc`, which Maven's launcher reads whatever shell starts it (done on the development machine, 2026-11-17); `mvn -v` names the JDK |
+| The compile fails with `NoSuchFieldError: ... JCCompilationUnit does not have member field ... endPositions` from `com.google.errorprone` | Maven runs on a newer JDK than 25, which ErrorProne does not support. Homebrew's `mvn` takes `JAVA_HOME` if set and `openjdk` (27 on 2026-11-16) if not, so a shell that does not read `~/.zshrc` (a script, an IDE, an agent's tool) gets 27 | Put `export JAVA_HOME=/opt/homebrew/opt/openjdk@25` in `~/.mavenrc`, which Maven's launcher reads whatever shell starts it (done on the development machine, 2026-11-17); `mvn -v` names the JDK |
 | Aeron's `DriverTimeoutException` (keepalive age above the timeout) in a test or a run | The machine slept, even briefly for maintenance on battery | Keep it awake (`caffeinate -dimsu <command>`), on power, and re-run |
 | Integration tests cannot resolve `market-app` or market classes | The sibling market's jars are not in `~/.m2` | Install the market project from `../market` |
 | The embedded market fails at Spring context start-up | The market's Spring Boot version differs from this build's `spring.boot.version` | Make the root POM's `spring.boot.version` match the market's, and check the `spring.autoconfigure.exclude` class names in `application-topology-a.yml`. This happened when the market moved from Boot 3 to Boot 4 |
 | Integration tests behave differently after pulling the market project | The market jars in `~/.m2` are snapshots, so whatever was last installed is what runs | Reinstall the market, then re-run |
 | Every integration test that sends an order fails, and the log shows `Instrument not available for trading: CL` or `Order type not permitted in current market phase: PRE_OPEN` | The market acts by the time of day: started outside trading hours it closes the instruments and runs the end of day | `TopologyAFixture` gives the market a fixed clock (`market.clock.start`, `market.clock.anchor`). Check that those two arguments are still passed and that the market still reads them |
 | A port is already in use in an integration test | `FreePort` releases the port before the market binds it, so another process can take it in between | Re-run. Treated as an environment failure |
-| `InaccessibleObjectException` or `IllegalAccessError` from Agrona, Aeron, or Artio in a test | The module's Surefire `argLine` lacks an `--add-opens` or `--add-exports` | Copy the flags from `simulator-connector` or `simulator-integration-test` |
-| The IDE cannot find `com.soliscode.simulator.connector.codec` | Generated sources are not checked in | Build the connector once and add `target/generated-sources/codec` as a source root |
+| `InaccessibleObjectException` or `IllegalAccessError` from Agrona, Aeron, or Artio in a test | The test JVM lacks an `--add-opens` or `--add-exports` | Add it to `simulator.test.jvm.flags` in the root POM, which every module's Surefire and Failsafe JVM gets. Never set a plain `<argLine>` in a plugin's configuration: it drops JaCoCo's agent |
+| The IDE cannot find `com.soliscode.simulator.connector.artiogen` | Generated sources are not checked in | Build the connector once and add `target/generated-sources/codec` as a source root |
 | A stale upstream class in a single-module build | `-pl <module>` without `-am` uses the upstream jars in `~/.m2` | Add `-am`, or install the upstream module first |
 | `PluginJarIT` fails with "one shaded -plugin jar in target/ … Expected size: 1 but was: 2" | The simulator's version changed (T-0069: `1.0-SNAPSHOT` to `0.1.0-SNAPSHOT`) and the jars of the old version are still in `target/` | Delete the old version's jars from `simulator-*/target/`, or build once with `clean` |
 
 ## What the build does not have
 
 - No CI configuration is checked in.
+- No OWASP dependency check: the parent's is on request only (`-P dependency-check`), and the simulator adds no gate of its own.
 - No Maven wrapper.
 - No packaging beyond plain jars: no executable jar, no container image, no assembly.
-- No separate integration-test phase. Failsafe is not used.
 - No code formatter step.

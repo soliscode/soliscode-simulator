@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.util.ArrayList;
@@ -39,12 +44,32 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
 
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
+    /**
+     * Keeps copies of the lists.
+     *
+     * @param scenarioId      the scenario's id
+     * @param simulatedNanos  simulated time run
+     * @param wallNanos       wall-clock time the simulated time took
+     * @param mostBehindNanos the furthest the run fell behind the wall clock
+     * @param stoppedOnSignal whether the run ended because it was asked to
+     * @param agents          one line per agent, in the scenario's order
+     * @param sessionDrops    one line for each population whose connections the scenario drops
+     */
     public RunSummary {
         agents = List.copyOf(agents);
         sessionDrops = List.copyOf(sessionDrops);
     }
 
-    /** A summary of a run whose scenario asked for no connection to be dropped. */
+    /**
+     * A summary of a run whose scenario asked for no connection to be dropped.
+     *
+     * @param scenarioIdArg      the scenario's id
+     * @param simulatedNanosArg  simulated time run
+     * @param wallNanosArg       wall-clock time the simulated time took
+     * @param mostBehindNanosArg the furthest the run fell behind the wall clock
+     * @param stoppedOnSignalArg whether the run ended because it was asked to
+     * @param agentsArg          one line per agent, in the scenario's order
+     */
     public RunSummary(final String scenarioIdArg, final long simulatedNanosArg, final long wallNanosArg,
                       final long mostBehindNanosArg, final boolean stoppedOnSignalArg,
                       final List<AgentLine> agentsArg) {
@@ -52,7 +77,11 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
                 List.of());
     }
 
-    /** Fill reports across all agents; each trade produces one for each side. */
+    /**
+     * Fill reports across all agents; each trade produces one for each side.
+     *
+     * @return the sum of every agent's fill reports
+     */
     public long totalFills() {
         long total = 0L;
         for (final AgentLine agent : agents) {
@@ -61,7 +90,11 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
         return total;
     }
 
-    /** How many agents the kernel took out of service during the run. */
+    /**
+     * How many agents the kernel took out of service during the run.
+     *
+     * @return the number of failed agents
+     */
     public long failedAgents() {
         return agents.stream().filter(AgentLine::failed).count();
     }
@@ -71,6 +104,8 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
      * agent aware of phases took to trade continuously because the market
      * had not said their phase within {@link TradingAgent#PHASE_WAIT_NANOS}
      * of simulated time (T-0088).
+     *
+     * @return the sum of every agent's instruments whose phase it assumed
      */
     public long totalPhasesAssumed() {
         long total = 0L;
@@ -80,7 +115,11 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
         return total;
     }
 
-    /** Whether the run fell further behind the wall clock than {@link #BEHIND_MARGIN_NANOS}. */
+    /**
+     * Whether the run fell further behind the wall clock than {@link #BEHIND_MARGIN_NANOS}.
+     *
+     * @return true if it fell further behind than the margin
+     */
     public boolean fellBehind() {
         return mostBehindNanos > BEHIND_MARGIN_NANOS;
     }
@@ -94,6 +133,8 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
      * and one per agent; a failed agent's
      * line says so, and so does the line of an agent that took any
      * instrument's phase to be trading for want of the market's word.
+     *
+     * @return the summary, each line ending in a line separator
      */
     public String describe() {
         final StringBuilder text = new StringBuilder();
@@ -161,11 +202,39 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
                             long tradedQuantity, Map<String, Long> positions, boolean failed,
                             int phasesAssumed, long windowsMissed, Deployment.AgentProtocols protocols) {
 
+        /**
+         * Checks that the protocols are given.
+         *
+         * @param agentId        the agent's id, which is its session name
+         * @param population     the population it belongs to
+         * @param index          its index in that population
+         * @param kind           its kind, as the scenario names it
+         * @param fills          fill reports the market delivered to it
+         * @param tradedQuantity total quantity of those fills, bought and sold alike
+         * @param positions      its final position in each instrument it trades
+         * @param failed         whether the kernel took it out of service
+         * @param phasesAssumed  instruments it took to trade continuously for want of the market's word
+         * @param windowsMissed  a dealer's invitations it declined because its answer would come too late
+         * @param protocols      what its order-entry and market-data sessions spoke
+         */
         public AgentLine {
             Objects.requireNonNull(protocols, "protocols");
         }
 
-        /** A line of an agent whose sessions spoke FIX 4.4 (T-0129's fields). */
+        /**
+         * A line of an agent whose sessions spoke FIX 4.4 (T-0129's fields).
+         *
+         * @param agentIdArg        the agent's id, which is its session name
+         * @param populationArg     the population it belongs to
+         * @param indexArg          its index in that population
+         * @param kindArg           its kind, as the scenario names it
+         * @param fillsArg          fill reports the market delivered to it
+         * @param tradedQuantityArg total quantity of those fills, bought and sold alike
+         * @param positionsArg      its final position in each instrument it trades
+         * @param failedArg         whether the kernel took it out of service
+         * @param phasesAssumedArg  instruments it took to trade continuously for want of the market's word
+         * @param windowsMissedArg  a dealer's invitations it declined because its answer would come too late
+         */
         public AgentLine(final String agentIdArg, final String populationArg, final int indexArg,
                          final String kindArg, final long fillsArg, final long tradedQuantityArg,
                          final Map<String, Long> positionsArg, final boolean failedArg,
@@ -174,7 +243,19 @@ public record RunSummary(String scenarioId, long simulatedNanos, long wallNanos,
                     phasesAssumedArg, windowsMissedArg, Deployment.AgentProtocols.FIX_4_4);
         }
 
-        /** A line without missed windows (T-0088's fields). */
+        /**
+         * A line without missed windows (T-0088's fields), of an agent whose sessions spoke FIX 4.4.
+         *
+         * @param agentIdArg        the agent's id, which is its session name
+         * @param populationArg     the population it belongs to
+         * @param indexArg          its index in that population
+         * @param kindArg           its kind, as the scenario names it
+         * @param fillsArg          fill reports the market delivered to it
+         * @param tradedQuantityArg total quantity of those fills, bought and sold alike
+         * @param positionsArg      its final position in each instrument it trades
+         * @param failedArg         whether the kernel took it out of service
+         * @param phasesAssumedArg  instruments it took to trade continuously for want of the market's word
+         */
         public AgentLine(final String agentIdArg, final String populationArg, final int indexArg,
                          final String kindArg, final long fillsArg, final long tradedQuantityArg,
                          final Map<String, Long> positionsArg, final boolean failedArg,

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.nio.charset.StandardCharsets;
@@ -13,14 +18,14 @@ import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.BusinessRejectEvent;
 import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataEvent.DepthLevel;
-import com.soliscode.simulator.connector.codec.decoder.BusinessMessageRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.ExecutionReportDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataIncrementalRefreshDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestRejectDecoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataSnapshotFullRefreshDecoder;
-import com.soliscode.simulator.connector.codec.decoder.SecurityStatusDecoder;
-import com.soliscode.simulator.connector.codec.decoder.TradingSessionStatusDecoder;
-import com.soliscode.simulator.connector.codec.fix50sp2.decoder.LogonDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.BusinessMessageRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.ExecutionReportDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataIncrementalRefreshDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataRequestRejectDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataSnapshotFullRefreshDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.SecurityStatusDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.TradingSessionStatusDecoder;
+import com.soliscode.simulator.connector.artiogen.fix50sp2.decoder.LogonDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.library.OnMessageInfo;

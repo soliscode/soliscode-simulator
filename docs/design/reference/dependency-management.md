@@ -8,33 +8,44 @@ Related: [build-and-test.md](build-and-test.md),
 
 ## How versions are managed
 
-All versions are set in one place, the [root POM](../../../pom.xml). Module POMs never
-give a version for a library, with two plugin exceptions noted below.
+Versions come from three places, in this order of precedence (T-0156):
 
-1. **Properties.** The root POM's `<properties>` block names a version for each library
-   and build tool it pins (`artio.version`, `jctools.version`, and so on).
-2. **`dependencyManagement`.** The root POM lists each pinned artifact with its property.
-   A module then declares only `groupId` and `artifactId`. The fifteen simulator modules
-   are listed here too, at `${project.version}`.
-3. **The Spring Boot BOM.** `org.springframework.boot:spring-boot-dependencies` is
-   imported at `${spring.boot.version}`. Any artifact a module declares that the root POM
-   does not pin takes its version from the BOM. That is how Jackson, SLF4J, Micrometer,
-   and Spring itself get their versions.
-4. **`pluginManagement`.** Build plugin versions are pinned the same way.
+1. **The root POM's `dependencyManagement`.** It lists each library the simulator pins with a
+   property in `<properties>` (`artio.version`, `jctools.version`, and so on), and the fifteen
+   simulator modules at `${project.version}`. A module declares only `groupId` and `artifactId`.
+2. **The BOMs it imports**, in order: SLF4J's (`slf4j.version`, 2.0.19, ahead of Spring Boot's
+   2.0.18, since the parent's ArchUnit asks for 2.0.19), then Spring Boot's
+   (`spring-boot-dependencies` at `spring.boot.version`). Between two imported BOMs the earlier one
+   decides. Jackson, Micrometer, Spring, Logback, JUnit, Mockito and Awaitility get their versions
+   from Spring Boot's.
+3. **[soliscode-parent](https://gitlab.com/soliscode/soliscode-parent) 0.1.19**, the root POM's
+   parent: every build plugin's version, and the versions of what it manages that the two above do
+   not (AssertJ 3.27.7, JSpecify 1.0.1, Commons Math 3.6.1, ArchUnit). Its own `junit-bom` import
+   (6.1.3) loses to Spring Boot's (6.0.3), which the root POM imports.
 
-Two rules follow from this arrangement:
+Rules that follow:
 
-- **A version listed explicitly in the root `dependencyManagement` wins over the BOM.**
-  This is why Micrometer and Jackson are deliberately not pinned. A comment in the root
-  POM records the reason: pinning them overrides the BOM and breaks Spring Boot's own
-  auto-configuration, which the embedded market relies on.
-- **A property alone does nothing.** The root POM imports the BOM, it does not inherit
-  from `spring-boot-starter-parent`, so setting a property such as `slf4j.version` does
-  not change what the BOM manages. Only a `dependencyManagement` entry does, or a BOM
-  imported ahead of Spring Boot's, which is how JUnit is pinned.
+- **An entry in `dependencyManagement` wins over every BOM**, inherited or imported. The parent
+  manages `jackson-databind` 2.x at `jackson.version`, which would move databind alone away from the
+  rest of the Jackson 2 family Spring Boot manages; the root POM sets `jackson.version` to Spring
+  Boot 4.1.1's `jackson-2-bom.version` (2.21.5) so the family stays one version. Micrometer is not
+  pinned, so Spring Boot's own auto-configuration, which the embedded market relies on, gets the
+  versions it expects.
+- **A property alone does nothing** unless something reads it: the root POM imports Spring Boot's
+  BOM, it does not inherit from `spring-boot-starter-parent`, so a property such as
+  `logback.version` changes nothing.
+- **The enforcer's `requireUpperBoundDeps`** (from the parent) fails the build when a dependency
+  asks for a newer version than the one managed, in any scope. Each pin raised for it says in a
+  comment who asks: Agrona 2.4.1 (Artio and Aeron), SLF4J 2.0.19 (ArchUnit), and, for the embedded
+  market at test scope, Gson 2.14.0, Guava 33.6.0-jre and the PostgreSQL driver 42.7.14.
+- **Banned artifacts** (the parent's enforcer): `commons-logging`, which `spring-core` 7 depends on,
+  is excluded from the one managed `spring-core` entry (at `spring.framework.version`, Spring Boot
+  4.1.1's 7.0.9), and `org.slf4j:jcl-over-slf4j` carries its API to SLF4J at run time in
+  `simulator-app` (the user's decision on T-0156). `javax.annotation-api`, which the embedded
+  market's etcd client brings, is excluded from `market-app` in `simulator-integration-test`, as the
+  market excludes it.
 
-The versions are meant to track the market project's. A comment in the root POM says
-they are "pinned in lockstep with the market project's dependency-management table".
+The versions are meant to track the market project's, which builds on the same parent.
 
 ## Runtime and compile dependencies
 
@@ -46,16 +57,16 @@ classpath of the most recent build, as recorded in the Surefire reports.
 |---------|-------------|---------|-------------|-----|
 | Artio | `uk.co.real-logic:artio-core`, `artio-codecs`, `artio-session-codecs` | 0.177 | `simulator-connector` | The FIX engine for agent-to-market sessions ([ADR-003](../system/decisions/003-market-connectivity.md)). `artio-codecs` also supplies the code generator. `artio-session-codecs` supplies Artio's default FIX dictionary, without which the engine cannot start |
 | Aeron | `io.aeron:aeron-client`, `aeron-driver` | 1.51.0 | `simulator-connector` (since T-0051; the same jars `artio-core` brings) | Artio's transport. The connector starts an embedded `MediaDriver` and imports `io.aeron` classes |
-| Agrona | `org.agrona:agrona` | 2.4.0 | `simulator-agents-core`, `simulator-connector`, `simulator-control` (placeholder) | Primitive and open-addressing maps for agent state, and `DirectBuffer` at the Artio boundary |
+| Agrona | `org.agrona:agrona` | 2.4.1 | `simulator-agents-core`, `simulator-connector`, `simulator-control` (placeholder) | Primitive and open-addressing maps for agent state, and `DirectBuffer` at the Artio boundary |
 | JCTools | `org.jctools:jctools-core` | 4.0.5 | `simulator-kernel` | Bounded lock-free queues for the per-agent mailboxes ([ADR-004](../system/decisions/004-agent-architecture.md)) |
 | Jackson | `com.fasterxml.jackson.core:jackson-core`, `jackson-databind`, `com.fasterxml.jackson.dataformat:jackson-dataformat-yaml` | From the Boot BOM (2.21.5) | `simulator-config` (all three), `simulator-app` (all three), `simulator-admin-ui` (`jackson-core`, `jackson-databind`, shaded into the plugin jar), `simulator-report` (`jackson-databind`, `jackson-dataformat-yaml`, unused), `simulator-dashboards` (placeholder, `jackson-databind` at test scope) | Parsing `scenario.yaml`, `deployment.yaml`, and `market.yaml` ([ADR-009](../system/decisions/009-scenario-configuration-model.md)), and the JSON the orchestrator service and the admin interface exchange. `jackson-core` is declared where its classes are imported (T-0051) |
 | networknt JSON Schema validator | `com.networknt:json-schema-validator` | 1.5.2 | `simulator-config` | Validating configuration files against the schemas in `src/main/resources/schemas` |
-| SLF4J API | `org.slf4j:slf4j-api` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-app` (since T-0051), `simulator-integration-test` (test scope) | The logging API for all hand-written code |
-| JSpecify | `org.jspecify:jspecify` | 1.0.0 | Every module except `simulator-dashboards`. `simulator-integration-test` at test scope (since T-0051) | `@Nullable` and `@NullMarked`, read by NullAway |
+| SLF4J API | `org.slf4j:slf4j-api` | From the SLF4J BOM (2.0.19) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-app` (since T-0051), `simulator-integration-test` (test scope) | The logging API for all hand-written code |
+| JSpecify | `org.jspecify:jspecify` | 1.0.1, from the parent | Every module except `simulator-dashboards`. `simulator-integration-test` at test scope (since T-0051) | `@Nullable` and `@NullMarked`, read by NullAway |
 | Spring Boot starters | `org.springframework.boot:spring-boot-starter`, `spring-boot-starter-actuator`, `spring-boot-starter-webmvc` | 4.1.1 | `simulator-app` (all three), `simulator-cli` (`spring-boot-starter`) | The first two kept by decision in T-0046, with the reason in each POM: the starter supplies Logback, the logging backend the command-line tool prints through. `spring-boot-starter-webmvc` is the orchestrator service's HTTP server (T-0065). A starter has no classes of its own, so the analysis reports each as unused |
 | Spring Framework and Boot, imported directly | `org.springframework:spring-beans`, `spring-context`, `spring-web`; `org.springframework.boot:spring-boot`, `spring-boot-autoconfigure`, `spring-boot-web-server` | From the Boot BOM (7.0.9, 4.1.1) | `simulator-app` (all six), `simulator-cli` (`spring-context`, `spring-boot-web-server`) | The orchestrator service (`OrchestratorApplication`, `OrchestratorController`) and `serve`. Declared in T-0051; before, they arrived only through the starters. `spring-boot-web-server` is imported only by `simulator-app`'s tests but is declared at compile scope there: the service needs it at run time, and a test-scope declaration would take it off the run-time class path |
 | Micrometer | `io.micrometer:micrometer-core`, `micrometer-registry-prometheus` | From the Boot BOM (1.17.1) | `simulator-metrics` (placeholder) | Declared for metrics that have not been written ([ADR-010](../system/decisions/010-observability.md)). No code uses it |
-| Apache Commons Math | `org.apache.commons:commons-math3` | 3.6.1 | `simulator-report` | Declared while the module was a placeholder. The report was built in T-0058 without it; no code uses it |
+| Apache Commons Math | `org.apache.commons:commons-math3` | 3.6.1, from the parent | `simulator-report` | Declared while the module was a placeholder. The report was built in T-0058 without it; no code uses it |
 | Apache Commons CSV | `org.apache.commons:commons-csv` | 1.11.0 | `simulator-report` | Declared while the module was a placeholder. The report was built in T-0058 without it (`ReportWriter` writes its CSV itself); no code uses it |
 
 Because `simulator-app` depends on `simulator-metrics` and `simulator-cli` depends on
@@ -66,11 +77,11 @@ command-line classpaths even though nothing calls them.
 
 | Library | Coordinates | Version | Declared by | Why |
 |---------|-------------|---------|-------------|-----|
-| JUnit Jupiter | `org.junit.jupiter:junit-jupiter`, `junit-jupiter-api`, `junit-jupiter-params` | 6.0.3, for every JUnit artifact, from the JUnit BOM imported in the root POM. See [JUnit's version](#junits-version) | `junit-jupiter`: every module except `simulator-control` and `simulator-metrics`. `junit-jupiter-api`: every module that has tests. `junit-jupiter-params`: `simulator-kernel`, `simulator-connector`, `simulator-integration-test` | Test framework, including parameterised tests and `@TempDir`. The aggregate brings the engine the tests run on; the tests import from the API and params artifacts, declared beside it since T-0051 |
-| AssertJ | `org.assertj:assertj-core` | 3.26.3 | The same modules | All assertions |
-| Mockito | `org.mockito:mockito-core` | 5.13.0 | `simulator-connector` | Mocking Artio's `Session` class |
-| Awaitility | `org.awaitility:awaitility` | 4.3.0 | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
-| SLF4J Simple | `org.slf4j:slf4j-simple` | From the Boot BOM (2.0.18) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
+| JUnit Jupiter | `org.junit.jupiter:junit-jupiter`, `junit-jupiter-api`, `junit-jupiter-params` | 6.0.3, for every JUnit artifact, from the Spring Boot BOM. See [JUnit's version](#junits-version) | `junit-jupiter`: every module except `simulator-control` and `simulator-metrics`. `junit-jupiter-api`: every module that has tests. `junit-jupiter-params`: `simulator-kernel`, `simulator-connector`, `simulator-integration-test` | Test framework, including parameterised tests and `@TempDir`. The aggregate brings the engine the tests run on; the tests import from the API and params artifacts, declared beside it since T-0051 |
+| AssertJ | `org.assertj:assertj-core` | 3.27.7, from the parent | The same modules | All assertions |
+| Mockito | `org.mockito:mockito-core` | From the Boot BOM (5.23.0) | `simulator-connector` | Mocking Artio's `Session` class |
+| Awaitility | `org.awaitility:awaitility` | From the Boot BOM (4.3.0) | `simulator-integration-test` | Waiting for asynchronous conditions without `Thread.sleep` |
+| SLF4J Simple | `org.slf4j:slf4j-simple` | From the SLF4J BOM (2.0.19) | `simulator-kernel`, `simulator-agents-core`, `simulator-connector`, `simulator-integration-test` | A logging backend so test output shows log lines |
 | Spring Boot | `org.springframework.boot:spring-boot` | 4.1.1 | `simulator-integration-test` | `SpringApplicationBuilder`, to boot the embedded market |
 | The market | `com.soliscode:market-app`, `market-api`, `market-session` | 0.1.35, `market.version` in the root POM | `simulator-integration-test` | The system under test's counterpart. `market-api` and `market-session` are imported by `TopologyAFixture` and declared since T-0051. See below |
 | The webui framework | `com.soliscode.webui:webui-datasource-spi`, `webui-common` (provided); `webui-datasource-tck`, `webui-plugin-host`, `webui-metadata` (test) | 0.1.3, `webui.version` in the root POM | `simulator-admin-ui` | The admin interface's plugins (T-0065). A release, from the framework's local release repository (T-0068); see below. The plugin jar shades in Jackson and nothing of the framework. |
@@ -90,39 +101,43 @@ that nobody assumes they are in play.
 
 | Entry | Kind | Status |
 |-------|------|--------|
-| `com.google.errorprone:error_prone_annotations` 2.39.0 | `dependencyManagement` | No module declares it |
-| `maven-failsafe-plugin` 3.5.0 | `pluginManagement` | No module applies it |
-| `maven-jar-plugin` 3.4.2 | `pluginManagement` | Fixes the version of the default jar packaging. No module configures it |
-| `spring-boot-maven-plugin` | `pluginManagement` | No module applies it, so no executable jar is built |
-| `com.google.errorprone:error_prone_core` | `pluginManagement` | Listed as a plugin, which it is not. ErrorProne is actually wired in through the compiler's annotation-processor path in the `error-prone` profile |
 | `simulator-cli`, `simulator-app` and the other module entries | `dependencyManagement` | Used wherever one module depends on another. `simulator-dashboards` and `simulator-integration-test` have no entry because nothing depends on them |
+
+T-0156 removed the entries the parent made redundant: `error_prone_annotations`, the
+plugin versions, and `spring-boot-maven-plugin`, which no module applied.
 
 ## Build plugins and tools
 
+Every plugin's version comes from soliscode-parent 0.1.19, which also fixes the gates'
+configuration ([build-and-test.md](build-and-test.md#static-analysis-gates)).
+
 | Tool | Version | Role |
 |------|---------|------|
-| `maven-compiler-plugin` | 3.13.0 | `--release 25`. Forked, with ErrorProne, in modules that have a `.errorprone` file |
-| `maven-surefire-plugin` | 3.5.0 | Runs all tests, integration tests included |
-| `maven-checkstyle-plugin` | 3.3.1 | Runs at `validate` in every module |
-| Checkstyle | 13.4.2 | The engine, set as a dependency of the plugin |
-| ErrorProne | 2.39.0 | Compile-time bug checks in three modules |
-| NullAway | 0.12.3 | Null checking, as an ErrorProne plug-in |
-| `jacoco-maven-plugin` | 0.8.13 | Coverage agent, report, and threshold check, in every module |
-| `exec-maven-plugin` | 3.5.0, set in `simulator-connector/pom.xml` | Runs Artio's FIX codec generator |
+| `maven-compiler-plugin` | 3.16.0 | `--release 25`, with ErrorProne and NullAway in Maven's own JVM (`.mvn/jvm.config`) |
+| `maven-surefire-plugin` | 3.6.1 | Runs all tests, integration tests included, and the architecture rules |
+| `maven-failsafe-plugin` | 3.6.1 | Runs `*IT` classes: `PluginJarIT` in `simulator-admin-ui` |
+| `maven-checkstyle-plugin`, Checkstyle | 3.6.0, 13.4.2 | The parent's rules and `simulator-rules`, at `validate` |
+| `maven-enforcer-plugin` | 3.7.0 | The dependency rules and the gate guards |
+| `license-maven-plugin` | 2.6.0 | The licence gate |
+| ErrorProne, NullAway | 2.52.0, 0.14.3 | Compile-time checks in every module |
+| `maven-javadoc-plugin` | 3.12.0 | The Javadoc gate |
+| `jacoco-maven-plugin` | 0.8.16 | Coverage agent, report, and check |
+| `flatten-maven-plugin` | 1.8.0 | Writes `.flattened-pom.xml` beside each POM (git-ignored) |
+| `exec-maven-plugin` | 3.7.0 | Runs Artio's FIX codec generator in `simulator-connector` |
+| `maven-dependency-plugin` | 3.11.0 | Unpacks Artio's FIXT.1.1 dictionary; copies the webui monolith for the browser test |
 | `build-helper-maven-plugin` | 3.6.0, set in `simulator-connector/pom.xml` | Adds the generated codecs as a source root |
+| `maven-shade-plugin` | 3.6.0, set in `simulator-admin-ui/pom.xml` | Builds the admin interface's plugin jar |
 
-The last two are the only versions set outside the root POM. The command that runs the
-command-line tool (`exec:java` in `simulator-cli`) uses `exec-maven-plugin` by prefix, and
-`simulator-cli` does not pin a version for it.
+The last two are the only versions set outside the parent: it manages neither plugin.
 
 ## Versions that must move together
 
 | Group | Rule | Source |
 |-------|------|--------|
-| Artio 0.177, Aeron 1.51.0, Agrona 2.4.0 | Change all three together. The root POM's comment says mismatched versions cause silent data corruption | Root POM properties |
+| Artio 0.177, Aeron 1.51.0, Agrona 2.4.1 | Change all three together. The root POM's comment says mismatched versions cause silent data corruption | Root POM properties |
 | The same three, and the market's | The simulator and the embedded market run in one JVM in the integration tests, so there is one copy of each library on the classpath. The market project's root POM pins the same three versions today | `../market/pom.xml` |
 | `spring.boot.version` and the market's Spring Boot version | Must match. `market-app` is booted on the integration-test classpath, with this build's BOM deciding the versions of Spring and everything the BOM manages | [F-004 design](../features/004-topology-a-smoke/design.md) |
-| ErrorProne and NullAway | NullAway runs inside ErrorProne, so check compatibility when changing either | Root POM profile `error-prone` |
+| soliscode-parent and the market's | The market builds on the same parent. Moving to a new parent release is a task, which fixes every finding of its gates | The root POM's `<parent>` |
 
 ## The sibling market project
 
@@ -174,16 +189,17 @@ The admin interface's plugins (`simulator-admin-ui`, F-010) are built against th
 
 ## JUnit's version
 
-Every JUnit artifact, on every module's test classpath, is at 6.0.3. The root POM imports
-`org.junit:junit-bom` at `junit.version` ahead of the Spring Boot BOM; between two imported
-BOMs the earlier one decides, so JUnit's version is stated in this build and does not move
-when `spring.boot.version` does.
+Every JUnit artifact, on every module's test classpath, is at 6.0.3, the version the Spring
+Boot BOM manages. Until T-0156 the root POM imported `org.junit:junit-bom` at `junit.version`
+ahead of Spring Boot's; T-0156 dropped that pin, since the parent manages JUnit too. The
+parent imports `junit-bom` 6.1.3, but the BOMs the root POM imports win over the parent's, so
+JUnit now moves with `spring.boot.version`. To take the parent's JUnit instead, the root POM
+would import `junit-bom` again ahead of Spring Boot's.
 
 6.0.3 was chosen in T-0046 because it is what the tests were already running on. Before,
 the root POM pinned only the `junit-jupiter` aggregate, at 5.11.0, while the API, engine,
 params, and platform artifacts came from the Spring Boot BOM at 6.0.3: two versions on one
-classpath, with the engine at the newer. To change JUnit's version, change `junit.version`
-and nothing else.
+classpath, with the engine at the newer.
 
 ## Removed in T-0046
 

@@ -4,12 +4,27 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
+    <!-- T-0156: the shared SolisCode build. It sets Java 25, every plugin version and the gates
+         (Checkstyle on main and test code, Javadoc, ErrorProne and NullAway, JaCoCo line coverage,
+         the architecture rules, the enforcer, the licence gate), each fixed so that no switch turns
+         it off. This POM adds only what the simulator needs beyond it
+         (docs/design/reference/build-and-test.md, "Static analysis"). -->
+    <parent>
+        <groupId>com.soliscode</groupId>
+        <artifactId>soliscode-parent</artifactId>
+        <version>0.1.19</version>
+        <relativePath/>
+    </parent>
+
     <groupId>com.soliscode</groupId>
     <artifactId>simulator</artifactId>
     <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Electronic Market Simulator</name>
+    <!-- T-0156: the year the copyright headers and the site's footer give (the first commit,
+         2026-05-22). The holder, Evan Bergstrom, is the parent's <organization>. -->
+    <inceptionYear>2026</inceptionYear>
     <description>Agent-based simulator for the Electronic Market — see docs/design/system/decisions/ for ADRs.</description>
 
     <modules>
@@ -31,9 +46,13 @@
     </modules>
 
     <properties>
-        <maven.compiler.release>25</maven.compiler.release>
-        <java.version>25</java.version>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- T-0156: the test JVMs' flags, for Surefire (argLine) and the parent's Failsafe execution. A
+             property, not a plain <argLine> in the plugins' configuration: JaCoCo's prepare-agent puts its
+             agent in front of this property's value, and a plain <argLine> would drop the agent. The
+             embedded market (Artio engine, Aeron MediaDriver, Spring reflection) needs the add-opens. -->
+        <simulator.test.jvm.flags>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED</simulator.test.jvm.flags>
+        <argLine>${simulator.test.jvm.flags}</argLine>
+        <soliscode.failsafe.argLine>${simulator.test.jvm.flags}</soliscode.failsafe.argLine>
 
         <!-- Dependency versions — pinned in lockstep with the market project's
              dependency-management table (../market/docs/tech-design/reference/
@@ -58,48 +77,35 @@
              AdminUiBrowserTest serves is built for port 8090; build-and-test.md gives the commands. -->
         <webui.dir>${user.home}/.soliscode/webui-src/${webui.version}</webui.dir>
         <jctools.version>4.0.5</jctools.version>
-        <agrona.version>2.4.0</agrona.version>
+        <!-- T-0156: artio 0.177 and aeron-client 1.51.0 ask for agrona 2.4.1; the enforcer's
+             requireUpperBoundDeps refuses an older pin. -->
+        <agrona.version>2.4.1</agrona.version>
         <aeron.version>1.51.0</aeron.version>
         <artio.version>0.177</artio.version>
-        <!-- JUnit is pinned here, through its own BOM imported ahead of Spring
-             Boot's, so that every JUnit artifact is at this one version and it
-             does not move when spring.boot.version does. Chosen in T-0046: it is
-             the version the tests were already running on. SLF4J and Logback
-             are not pinned: the Spring Boot BOM manages them. -->
-        <junit.version>6.0.3</junit.version>
-        <assertj.version>3.26.3</assertj.version>
-        <mockito.version>5.13.0</mockito.version>
         <networknt.jsonschema.version>1.5.2</networknt.jsonschema.version>
-        <commons.math.version>3.6.1</commons.math.version>
         <commons.csv.version>1.11.0</commons.csv.version>
-        <awaitility.version>4.3.0</awaitility.version>
-
-        <!-- Build / test tooling versions -->
-        <maven.compiler.plugin.version>3.13.0</maven.compiler.plugin.version>
-        <maven.surefire.plugin.version>3.5.0</maven.surefire.plugin.version>
-        <maven.failsafe.plugin.version>3.5.0</maven.failsafe.plugin.version>
-        <maven.checkstyle.plugin.version>3.3.1</maven.checkstyle.plugin.version>
-        <maven.jar.plugin.version>3.4.2</maven.jar.plugin.version>
-        <maven.dependency.plugin.version>3.9.0</maven.dependency.plugin.version>
-        <jacoco.version>0.8.13</jacoco.version>
-        <checkstyle.version>13.4.2</checkstyle.version>
-        <errorprone.version>2.39.0</errorprone.version>
-        <nullaway.version>0.12.3</nullaway.version>
-        <jspecify.version>1.0.0</jspecify.version>
-
-        <!-- JaCoCo: per-module override upward as modules mature. -->
-        <jacoco.minimum.coverage>0.00</jacoco.minimum.coverage>
-        <jacoco.check.skip>false</jacoco.check.skip>
+        <!-- T-0156: the parent manages jackson-databind 2.x at this property, and an inherited entry
+             beats the jackson-2-bom Spring Boot imports, so databind alone would move to the parent's
+             version while jackson-core and the YAML dataformat stay at Spring Boot's. Kept at Spring
+             Boot 4.1.1's jackson-2-bom.version, so the Jackson 2 family is one version. -->
+        <jackson.version>2.21.5</jackson.version>
+        <!-- T-0156: the parent's ArchUnit (1.5.1, test scope through soliscode-architecture) asks for
+             slf4j-api 2.0.19, and Spring Boot 4.1.1 manages 2.0.18, which the enforcer's
+             requireUpperBoundDeps refuses. Imported as a BOM below, ahead of Spring Boot's. Drop this
+             once Boot manages >= this version. -->
+        <slf4j.version>2.0.19</slf4j.version>
+        <!-- T-0156: Spring Boot 4.1.1's spring-framework.version, for the spring-core entry below. -->
+        <spring.framework.version>7.0.9</spring.framework.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
-            <!-- JUnit BOM. First, because between two imported BOMs the earlier
-                 one decides a version. -->
+            <!-- SLF4J BOM, ahead of Spring Boot's: between two imported BOMs the earlier one decides a
+                 version (slf4j.version, above). -->
             <dependency>
-                <groupId>org.junit</groupId>
-                <artifactId>junit-bom</artifactId>
-                <version>${junit.version}</version>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-bom</artifactId>
+                <version>${slf4j.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -114,6 +120,43 @@
                 <version>${spring.boot.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+
+            <!-- T-0156: the parent bans commons-logging, which spring-core 7 depends on. Excluded
+                 here, the one entry every Spring module's spring-core resolves through, and
+                 org.slf4j:jcl-over-slf4j (runtime in simulator-app) carries the
+                 org.apache.commons.logging API to SLF4J, as in the market (its T-0475). Kept at
+                 Spring Boot 4.1.1's spring-framework.version; requireUpperBoundDeps fails if a Boot
+                 bump leaves it behind. -->
+            <dependency>
+                <groupId>org.springframework</groupId>
+                <artifactId>spring-core</artifactId>
+                <version>${spring.framework.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>commons-logging</groupId>
+                        <artifactId>commons-logging</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+
+            <!-- T-0156: what the embedded market (market-app, test scope in
+                 simulator-integration-test) asks for, above what Spring Boot manages;
+                 requireUpperBoundDeps refuses the older ones. The market's own pins. -->
+            <dependency>
+                <groupId>com.google.code.gson</groupId>
+                <artifactId>gson</artifactId>
+                <version>2.14.0</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>33.6.0-jre</version>
+            </dependency>
+            <dependency>
+                <groupId>org.postgresql</groupId>
+                <artifactId>postgresql</artifactId>
+                <version>42.7.14</version>
             </dependency>
 
             <!-- Internal simulator modules -->
@@ -226,8 +269,8 @@
             </dependency>
 
             <!-- Micrometer (ADR-010) and Jackson (ADR-009) versions are managed by
-                 the Spring Boot BOM, as in the market project. Pinning them here
-                 overrides the BOM and breaks Boot's own auto-configuration. -->
+                 the Spring Boot BOM, as in the market project, except jackson-databind,
+                 which the parent manages at jackson.version (above). -->
 
             <!-- networknt — JSON Schema validation of scenario / deployment configs (ADR-009). -->
             <dependency>
@@ -236,263 +279,43 @@
                 <version>${networknt.jsonschema.version}</version>
             </dependency>
 
-            <!-- Apache Commons Math — Hill estimator + autocorrelation for stylised-fact statistics (ADR-010). -->
-            <dependency>
-                <groupId>org.apache.commons</groupId>
-                <artifactId>commons-math3</artifactId>
-                <version>${commons.math.version}</version>
-            </dependency>
-
             <!-- Apache Commons CSV — per-run report CSV writing (ADR-010). -->
             <dependency>
                 <groupId>org.apache.commons</groupId>
                 <artifactId>commons-csv</artifactId>
                 <version>${commons.csv.version}</version>
             </dependency>
-
-            <!-- Test scope. JUnit's versions come from its BOM, above. -->
-            <dependency>
-                <groupId>org.assertj</groupId>
-                <artifactId>assertj-core</artifactId>
-                <version>${assertj.version}</version>
-                <scope>test</scope>
-            </dependency>
-            <dependency>
-                <groupId>org.mockito</groupId>
-                <artifactId>mockito-core</artifactId>
-                <version>${mockito.version}</version>
-                <scope>test</scope>
-            </dependency>
-            <dependency>
-                <groupId>org.awaitility</groupId>
-                <artifactId>awaitility</artifactId>
-                <version>${awaitility.version}</version>
-                <scope>test</scope>
-            </dependency>
-
-            <!-- JSpecify — nullness annotations interpreted by NullAway. -->
-            <dependency>
-                <groupId>org.jspecify</groupId>
-                <artifactId>jspecify</artifactId>
-                <version>${jspecify.version}</version>
-            </dependency>
-            <!-- ErrorProne @Immutable annotation, etc. — compile-only markers. -->
-            <dependency>
-                <groupId>com.google.errorprone</groupId>
-                <artifactId>error_prone_annotations</artifactId>
-                <version>${errorprone.version}</version>
-            </dependency>
         </dependencies>
     </dependencyManagement>
 
     <build>
-        <pluginManagement>
-            <plugins>
-                <plugin>
-                    <groupId>org.springframework.boot</groupId>
-                    <artifactId>spring-boot-maven-plugin</artifactId>
-                    <version>${spring.boot.version}</version>
-                </plugin>
-                <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-compiler-plugin</artifactId>
-                    <version>${maven.compiler.plugin.version}</version>
-                    <configuration>
-                        <release>25</release>
-                    </configuration>
-                </plugin>
-                <plugin>
-                    <groupId>com.google.errorprone</groupId>
-                    <artifactId>error_prone_core</artifactId>
-                    <version>${errorprone.version}</version>
-                </plugin>
-                <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-surefire-plugin</artifactId>
-                    <version>${maven.surefire.plugin.version}</version>
-                    <configuration>
-                        <argLine>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED @{jacoco.surefireArgLine}</argLine>
-                    </configuration>
-                </plugin>
-                <plugin>
-                    <groupId>org.jacoco</groupId>
-                    <artifactId>jacoco-maven-plugin</artifactId>
-                    <version>${jacoco.version}</version>
-                    <configuration>
-                        <excludes>
-                            <!-- The FIX codecs simulator-connector generates at build
-                                 time. Generated code is not ours to cover. JaCoCo
-                                 already leaves them out, because Artio marks each
-                                 with an annotation named Generated; this says so
-                                 outright and holds if that annotation ever goes. -->
-                            <exclude>com/soliscode/simulator/connector/codec/**</exclude>
-                        </excludes>
-                    </configuration>
-                    <executions>
-                        <execution>
-                            <id>prepare-agent</id>
-                            <goals>
-                                <goal>prepare-agent</goal>
-                            </goals>
-                            <configuration>
-                                <propertyName>jacoco.surefireArgLine</propertyName>
-                            </configuration>
-                        </execution>
-                        <execution>
-                            <id>report</id>
-                            <phase>test</phase>
-                            <goals>
-                                <goal>report</goal>
-                            </goals>
-                        </execution>
-                        <execution>
-                            <id>check</id>
-                            <phase>verify</phase>
-                            <goals>
-                                <goal>check</goal>
-                            </goals>
-                            <configuration>
-                                <skip>${jacoco.check.skip}</skip>
-                                <rules>
-                                    <rule>
-                                        <element>BUNDLE</element>
-                                        <limits>
-                                            <limit>
-                                                <counter>INSTRUCTION</counter>
-                                                <value>COVEREDRATIO</value>
-                                                <minimum>${jacoco.minimum.coverage}</minimum>
-                                            </limit>
-                                        </limits>
-                                    </rule>
-                                </rules>
-                            </configuration>
-                        </execution>
-                    </executions>
-                </plugin>
-                <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-failsafe-plugin</artifactId>
-                    <version>${maven.failsafe.plugin.version}</version>
-                </plugin>
-                <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-jar-plugin</artifactId>
-                    <version>${maven.jar.plugin.version}</version>
-                </plugin>
-                <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-dependency-plugin</artifactId>
-                    <version>${maven.dependency.plugin.version}</version>
-                </plugin>
-                <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-checkstyle-plugin</artifactId>
-                    <version>${maven.checkstyle.plugin.version}</version>
-                    <dependencies>
-                        <dependency>
-                            <groupId>com.puppycrawl.tools</groupId>
-                            <artifactId>checkstyle</artifactId>
-                            <version>${checkstyle.version}</version>
-                        </dependency>
-                    </dependencies>
-                    <configuration>
-                        <configLocation>${maven.multiModuleProjectDirectory}/config/checkstyle/checkstyle.xml</configLocation>
-                        <consoleOutput>true</consoleOutput>
-                        <failsOnError>true</failsOnError>
-                        <includeTestSourceDirectory>true</includeTestSourceDirectory>
-                        <sourceDirectories>${project.build.sourceDirectory}</sourceDirectories>
-                        <testSourceDirectories>${project.build.testSourceDirectory}</testSourceDirectories>
-                    </configuration>
-                    <executions>
-                        <execution>
-                            <id>validate</id>
-                            <phase>validate</phase>
-                            <goals>
-                                <goal>check</goal>
-                            </goals>
-                        </execution>
-                    </executions>
-                </plugin>
-            </plugins>
-        </pluginManagement>
-
         <plugins>
-            <plugin>
-                <groupId>org.jacoco</groupId>
-                <artifactId>jacoco-maven-plugin</artifactId>
-            </plugin>
+            <!-- T-0156: the simulator's own Checkstyle rules, the ones the parent's rules lack
+                 (config/checkstyle/simulator-rules.xml: no javax/jakarta.inject, Spring confined to
+                 simulator-app). A second execution with its own id and file: it adds to the parent's
+                 `validate` gate and changes nothing in it. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-checkstyle-plugin</artifactId>
-                <version>${maven.checkstyle.plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>simulator-rules</id>
+                        <phase>validate</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                        <configuration>
+                            <configLocation>${maven.multiModuleProjectDirectory}/config/checkstyle/simulator-rules.xml</configLocation>
+                            <includeTestSourceDirectory>true</includeTestSourceDirectory>
+                            <skip>false</skip>
+                            <skipExec>false</skipExec>
+                            <failOnViolation>true</failOnViolation>
+                            <maxAllowedViolations>0</maxAllowedViolations>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
-
-    <!--
-        ErrorProne / NullAway profile — same mechanism as the market project.
-
-        A module opts in by creating an empty marker file `.errorprone` in
-        the module root. Severity is ERROR (build-breaking). See the
-        market's pom for the rationale on per-property splits.
-    -->
-    <profiles>
-        <profile>
-            <id>error-prone</id>
-            <activation>
-                <file>
-                    <exists>${basedir}/.errorprone</exists>
-                </file>
-            </activation>
-            <properties>
-                <errorprone.extra.opts></errorprone.extra.opts>
-                <errorprone.opts.base>-XepDisableWarningsInGeneratedCode -XepExcludedPaths:.*/(generated-sources|src/test)/.*</errorprone.opts.base>
-                <errorprone.opts.checks>-Xep:NullAway:ERROR -Xep:UnnecessarilyFullyQualified:ERROR -Xep:ArrayRecordComponent:ERROR -Xep:NonAtomicVolatileUpdate:ERROR -Xep:UnusedVariable:ERROR -Xep:RedundantControlFlow:ERROR -Xep:BooleanLiteral:ERROR</errorprone.opts.checks>
-                <errorprone.opts.nullaway>-XepOpt:NullAway:AnnotatedPackages=com.soliscode.simulator</errorprone.opts.nullaway>
-            </properties>
-            <build>
-                <pluginManagement>
-                    <plugins>
-                        <plugin>
-                            <groupId>org.apache.maven.plugins</groupId>
-                            <artifactId>maven-compiler-plugin</artifactId>
-                            <configuration>
-                                <fork>true</fork>
-                                <compilerArgs combine.children="append">
-                                    <arg>-XDcompilePolicy=simple</arg>
-                                    <arg>--should-stop=ifError=FLOW</arg>
-                                    <arg>-Xplugin:ErrorProne ${errorprone.opts.base} ${errorprone.opts.checks} ${errorprone.opts.nullaway} ${errorprone.extra.opts}</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED</arg>
-                                    <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED</arg>
-                                    <arg>-J--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED</arg>
-                                    <arg>-J--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED</arg>
-                                </compilerArgs>
-                                <annotationProcessorPaths combine.children="append">
-                                    <path>
-                                        <groupId>com.google.errorprone</groupId>
-                                        <artifactId>error_prone_core</artifactId>
-                                        <version>${errorprone.version}</version>
-                                    </path>
-                                    <path>
-                                        <groupId>com.uber.nullaway</groupId>
-                                        <artifactId>nullaway</artifactId>
-                                        <version>${nullaway.version}</version>
-                                    </path>
-                                </annotationProcessorPaths>
-                            </configuration>
-                        </plugin>
-                    </plugins>
-                </pluginManagement>
-            </build>
-        </profile>
-    </profiles>
 
 </project>

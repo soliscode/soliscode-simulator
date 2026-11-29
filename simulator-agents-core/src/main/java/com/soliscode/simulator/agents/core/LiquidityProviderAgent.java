@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
@@ -33,6 +38,13 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
     private final @Nullable OpenOrder[] bidQuotes;
     private final @Nullable OpenOrder[] askQuotes;
 
+    /**
+     * Creates the agent with no quotes held in any instrument.
+     *
+     * @param idArg          the agent's identity
+     * @param connectorArg   the agent's connection to the market
+     * @param instrumentsArg the instruments the agent trades, by index
+     */
     protected LiquidityProviderAgent(final AgentId idArg,
                                      final MarketConnector connectorArg,
                                      final List<String> instrumentsArg) {
@@ -45,12 +57,20 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
      * The bid the agent is managing in the instrument, or {@code null}. A
      * working order: the agent's handlers', or another thread's once the
      * agent has stopped (T-0155).
+     *
+     * @param instrument the instrument's index
+     * @return the managed bid, or {@code null} if there is none or the market has stranded it
      */
     public final @Nullable OpenOrder bidQuote(final int instrument) {
         return managed(bidQuotes[instrument]);
     }
 
-    /** The ask the agent is managing in the instrument, or {@code null}; read as {@link #bidQuote} is. */
+    /**
+     * The ask the agent is managing in the instrument, or {@code null}; read as {@link #bidQuote} is.
+     *
+     * @param instrument the instrument's index
+     * @return the managed ask, or {@code null} if there is none or the market has stranded it
+     */
     public final @Nullable OpenOrder askQuote(final int instrument) {
         return managed(askQuotes[instrument]);
     }
@@ -75,6 +95,12 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
      * once the market has confirmed the leading side's move. Moving
      * both at once would cross the trailing side's new price with the
      * leading side's old one, and the agent would trade with itself.
+     *
+     * @param instrument    the instrument's index
+     * @param bidPriceTicks the bid's target price in ticks, or {@link #NO_PRICE} to withdraw it
+     * @param bidQuantity   the bid's target size; zero withdraws it
+     * @param askPriceTicks the ask's target price in ticks, or {@link #NO_PRICE} to withdraw it
+     * @param askQuantity   the ask's target size; zero withdraws it
      */
     protected final void quote(final int instrument,
                                final long bidPriceTicks,
@@ -102,6 +128,9 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
      * Best bid in the market that is not entirely the agent's own, or
      * {@link #NO_PRICE}. Every order of the agent's counts as its own,
      * including one it no longer manages because the market stranded it.
+     *
+     * @param instrument the instrument's index
+     * @return the best bid with someone else's quantity in it, in ticks, or {@link #NO_PRICE}
      */
     protected final long externalBestBid(final int instrument) {
         for (int level = 0; level < bidLevelCount(instrument); level++) {
@@ -113,7 +142,12 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
         return NO_PRICE;
     }
 
-    /** Best ask in the market that is not entirely the agent's own, or {@link #NO_PRICE}. */
+    /**
+     * Best ask in the market that is not entirely the agent's own, or {@link #NO_PRICE}.
+     *
+     * @param instrument the instrument's index
+     * @return the best ask with someone else's quantity in it, in ticks, or {@link #NO_PRICE}
+     */
     protected final long externalBestAsk(final int instrument) {
         for (int level = 0; level < askLevelCount(instrument); level++) {
             final long price = askPrice(instrument, level);
@@ -129,9 +163,11 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
      * for a long position, meaning quote lower to sell it down;
      * negative for a short one.
      *
+     * @param position     the agent's signed position
      * @param lotSize      position size that earns one step of skew
      * @param ticksPerLot  ticks of skew per {@code lotSize} of position
      * @param maxSkewTicks cap on the size of the skew
+     * @return the skew in ticks, within {@code maxSkewTicks} of zero
      */
     protected static long inventorySkewTicks(final long position,
                                              final long lotSize,
@@ -141,7 +177,11 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
         return Math.max(-maxSkewTicks, Math.min(maxSkewTicks, skew));
     }
 
-    /** Forgets a quote that has finished. A subclass that overrides this must call {@code super}. */
+    /**
+     * Forgets a quote that has finished. A subclass that overrides this must call {@code super}.
+     *
+     * @param order the order that has closed
+     */
     @Override
     protected void onOrderClosed(final OpenOrder order) {
         for (int i = 0; i < bidQuotes.length; i++) {
@@ -161,7 +201,8 @@ public abstract class LiquidityProviderAgent extends TradingAgent {
                                      final long quantity) {
         // An order that has filled completely is still held until its close is processed.
         // A stranded order cannot be steered at all: leave it be and quote afresh.
-        final OpenOrder current = working(held) == null || isStranded(held) ? null : held;
+        final OpenOrder live = working(held);
+        final OpenOrder current = live == null || isStranded(live) ? null : live;
         if (quantity <= 0L || priceTicks == NO_PRICE) {
             if (current != null) {
                 cancel(current);

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 /**
@@ -15,6 +20,8 @@ package com.soliscode.simulator.agent.api;
  * valid against a market configured with a combined acceptor port.
  */
 public enum SessionMode {
+    /** Two sessions per agent: one for order entry, one for market data. The default. */
     SPLIT,
+    /** One session per agent carrying both order entry and market data. */
     SHARED
 }

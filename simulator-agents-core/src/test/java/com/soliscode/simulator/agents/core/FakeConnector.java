@@ -1,7 +1,14 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
 import java.util.List;
+
+import org.jspecify.annotations.Nullable;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
@@ -34,6 +41,7 @@ final class FakeConnector implements MarketConnector {
     private MarketConnectorState state = MarketConnectorState.READY;
     private int nextId = 1;
     private boolean broken;
+    private boolean refusing;
 
     FakeConnector() {
         this("AGENT");
@@ -188,6 +196,14 @@ final class FakeConnector implements MarketConnector {
         this.broken = true;
     }
 
+    /**
+     * Refuse every request from now on as a connector does whose session has just dropped, while {@link #state}
+     * still reports the state it was set to: the race between an agent's check and its send.
+     */
+    void refuseSends() {
+        this.refusing = true;
+    }
+
     void setState(final MarketConnectorState newState) {
         this.state = newState;
     }
@@ -230,10 +246,13 @@ final class FakeConnector implements MarketConnector {
         if (state != MarketConnectorState.READY) {
             throw new ConnectorNotReadyException(state);
         }
+        if (refusing) {
+            throw new ConnectorNotReadyException(MarketConnectorState.DEGRADED);
+        }
     }
 
     /** One request and the id the connector returned for it; exactly one of the three is set. */
-    record Sent(ClOrdId id, Order order, CancelRequest cancel, ReplaceRequest replace) { }
+    record Sent(ClOrdId id, @Nullable Order order, @Nullable CancelRequest cancel, @Nullable ReplaceRequest replace) { }
 
     /** One RFQ message, the id the connector gave it, and what was sent: the request record or the id named. */
     record RfqSent(String id, String kind, Object payload) { }

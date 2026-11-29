@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.orchestrator;
 
 import java.io.IOException;
@@ -23,6 +28,11 @@ public final class RunDirectories {
     /**
      * The path a new run directory would have, without making it: for a
      * run that makes it only once it has something to write.
+     *
+     * @param runs       the directory run directories are made in
+     * @param scenarioId the scenario's id
+     * @param clock      the clock the time in the name is read from
+     * @return the first such path that does not exist yet
      */
     public static Path next(final Path runs, final String scenarioId, final Clock clock) {
         final String stem = scenarioId + "-" + LocalDateTime.now(clock).format(TIME);
@@ -37,6 +47,10 @@ public final class RunDirectories {
     /**
      * Make a new run directory.
      *
+     * @param runs       the directory run directories are made in, made too if it does not exist
+     * @param scenarioId the scenario's id
+     * @param clock      the clock the time in the name is read from
+     * @return the directory made
      * @throws IllegalStateException if it cannot be made
      */
     public static Path create(final Path runs, final String scenarioId, final Clock clock) {

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.kernel;
 
 import java.util.Objects;
@@ -68,6 +73,8 @@ public final class WallClockPacer {
     private volatile long mostBehindNanos;
 
     /**
+     * A pacer on the system's wall clock, at one simulated second a wall-clock second, unwatched.
+     *
      * @param schedulerArg the scheduler to drive
      * @param stepNanosArg simulated time per step; also the longest the
      *                     pacer goes without checking whether to stop
@@ -76,12 +83,20 @@ public final class WallClockPacer {
         this(schedulerArg, stepNanosArg, SYSTEM);
     }
 
-    /** As the two-argument constructor, on a wall clock the caller supplies; for tests. */
+    /**
+     * As the two-argument constructor, on a wall clock the caller supplies; for tests.
+     *
+     * @param schedulerArg the scheduler to drive
+     * @param stepNanosArg simulated time per step
+     * @param wallClockArg the wall clock to keep step with
+     */
     public WallClockPacer(final Scheduler schedulerArg, final long stepNanosArg, final WallClock wallClockArg) {
         this(schedulerArg, stepNanosArg, wallClockArg, Long.MAX_VALUE, UNWATCHED);
     }
 
     /**
+     * A pacer at one simulated second a wall-clock second, whose watcher is told when the run falls behind.
+     *
      * @param schedulerArg   the scheduler to drive
      * @param stepNanosArg   simulated time per step
      * @param wallClockArg   the wall clock to keep step with
@@ -100,7 +115,14 @@ public final class WallClockPacer {
      * {@code rateArg} times the wall clock. How far behind the run is, and
      * the margin, are in simulated time.
      *
-     * @param rateArg simulated seconds a wall-clock second; positive
+     * @param schedulerArg   the scheduler to drive
+     * @param stepNanosArg   simulated time per step
+     * @param wallClockArg   the wall clock to keep step with
+     * @param marginNanosArg how far behind the wall clock the run may fall
+     *                       before the watcher is told
+     * @param watcherArg     told when the run falls behind by more than
+     *                       the margin, and when it has caught up
+     * @param rateArg        simulated seconds a wall-clock second; positive
      */
     public WallClockPacer(final Scheduler schedulerArg, final long stepNanosArg, final WallClock wallClockArg,
                           final long marginNanosArg, final Watcher watcherArg, final double rateArg) {
@@ -173,7 +195,11 @@ public final class WallClockPacer {
         return elapsed;
     }
 
-    /** How the run has kept pace so far; safe to call from any thread while it runs. */
+    /**
+     * How the run has kept pace so far; safe to call from any thread while it runs.
+     *
+     * @return the figures as of the latest step
+     */
     public Pacing pacing() {
         return new Pacing(simulatedNanos, wallNanos, workingNanos, behindNanos, mostBehindNanos);
     }
@@ -218,10 +244,18 @@ public final class WallClockPacer {
     /** The wall clock a pacer keeps step with. */
     public interface WallClock {
 
-        /** A monotonic time in nanoseconds, as {@link System#nanoTime()}. */
+        /**
+         * A monotonic time in nanoseconds, as {@link System#nanoTime()}.
+         *
+         * @return the time now
+         */
         long nanoTime();
 
-        /** Wait for about {@code nanos}; returning early is allowed. */
+        /**
+         * Wait for about {@code nanos}; returning early is allowed.
+         *
+         * @param nanos how long to wait
+         */
         void parkNanos(long nanos);
     }
 }

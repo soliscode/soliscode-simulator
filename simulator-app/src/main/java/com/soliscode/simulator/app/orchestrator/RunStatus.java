@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.orchestrator;
 
 import java.time.Instant;
@@ -29,6 +34,22 @@ public record RunStatus(String runId, String bundle, String scenarioId, RunState
                         String runDirectory, boolean marketLaunched, long marketPid, int orderEntryPort,
                         int marketDataPort, int agents, @Nullable String failure) {
 
+    /**
+     * Checks that none of the names, the state or the time is missing.
+     *
+     * @param runId          the run's id
+     * @param bundle         the bundle's directory
+     * @param scenarioId     the scenario's id
+     * @param state          where the run is
+     * @param since          when it got there
+     * @param runDirectory   the run's directory
+     * @param marketLaunched whether the run starts the market
+     * @param marketPid      the market's process id, or 0 if the run has not started one
+     * @param orderEntryPort the market's order-entry port, or 0 before it is known
+     * @param marketDataPort the market's market-data port, or 0 before it is known
+     * @param agents         how many agents are trading, or 0 before they are
+     * @param failure        why the run failed, or {@code null}
+     */
     public RunStatus {
         Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(bundle, "bundle");

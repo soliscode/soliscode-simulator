@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -31,6 +36,15 @@ public record MarketDataSubscriptionFailedEvent(
         @Nullable String text
 ) implements Event {
 
+    /**
+     * Checks the request and the reason are present.
+     *
+     * @param deliveredAt simulated time the event was enqueued
+     * @param request     the subscription that failed, as the agent submitted it
+     * @param reason      why the connector gave up
+     * @param text        the market's explanation for a reject, if it gave one; otherwise a description from the
+     *   connector
+     */
     public MarketDataSubscriptionFailedEvent {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(reason, "reason");

@@ -1,8 +1,14 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
 import java.util.Random;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -607,7 +613,8 @@ final class PhaseAwareAgentsTest {
         return maker;
     }
 
-    private static void status(final TradingAgent agent, final int securityTradingStatus, final String subId) {
+    private static void status(final TradingAgent agent, final int securityTradingStatus,
+                               final @Nullable String subId) {
         agent.onTradingStatus(new TradingStatusEvent(1L, Events.AAPL, securityTradingStatus, subId));
     }
 

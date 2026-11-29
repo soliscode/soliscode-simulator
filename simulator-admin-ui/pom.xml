@@ -15,6 +15,9 @@
         service over HTTP only. No simulator module is a dependency.</description>
 
     <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.93</jacoco.minimum.coverage>
         <!-- webui.version, the framework's release, is set in the root POM (T-0068). -->
         <!-- The host's data-source SPI version. Written into the jar's manifest as SolisCode-SPI-Version,
              which the host requires to EQUAL SimulatorDataSourcePlugin's descriptor; PluginJarIT checks. -->
@@ -126,15 +129,8 @@
                     </execution>
                 </executions>
             </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-failsafe-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <goals><goal>integration-test</goal><goal>verify</goal></goals>
-                    </execution>
-                </executions>
-            </plugin>
+            <!-- T-0156: PluginJarIT runs in the parent's Failsafe execution (soliscode-integration-test,
+                 every *IT), after package has built the shaded jar it checks. -->
         </plugins>
     </build>
 </project>

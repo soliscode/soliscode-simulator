@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.List;
@@ -39,10 +44,16 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
     private final double arrivalRateHz;
 
     /**
+     * Creates the agent; its first arrival is for the kind to schedule.
+     *
+     * @param idArg            the agent's identity
+     * @param connectorArg     the agent's connection to the market
+     * @param instrumentsArg   the instruments the agent trades, by index
      * @param rngArg           source of randomness for the arrival
      *                         process and any random choices the kind makes
      * @param arrivalRateHzArg mean wakeups per simulated second; must
      *                         be positive
+     * @throws IllegalArgumentException if {@code arrivalRateHzArg} is not positive
      */
     protected LiquidityTakerAgent(final AgentId idArg,
                                   final MarketConnector connectorArg,
@@ -57,6 +68,11 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
         this.arrivalRateHz = arrivalRateHzArg;
     }
 
+    /**
+     * The agent's own source of randomness, for the kind's random choices.
+     *
+     * @return the random source the agent was built with
+     */
     protected final Random rng() {
         return rng;
     }
@@ -75,6 +91,12 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
      * first fill comes back. An order that leaves the agent no further
      * out than it is now is always allowed, so a position over the
      * limit can be worked back.
+     *
+     * @param instrument  the instrument's index
+     * @param side        the order's side
+     * @param quantity    the order's quantity
+     * @param maxPosition the limit on the size of the position
+     * @return whether the order may be sent
      */
     protected final boolean withinPositionLimit(final int instrument,
                                                 final Side side,
@@ -95,9 +117,12 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
      * <p>An agent aware of the trading phases (T-0088) does so only
      * while the instrument trades continuously, and in extended hours
      * only at some arrivals ({@link #actsInContinuousTrading}). In a call
-     * it may send an order for the auction instead ({@link
-     * #auctionOrder}); halted or closed, it sends nothing.
+     * it may send an order for the auction instead, on the open or the
+     * close; halted or closed, it sends nothing.
      *
+     * @param instrument the instrument's index
+     * @param side       the side to take on
+     * @param quantity   the quantity to take
      * @return the order, or {@code null} if there is no opposite quote,
      *         the phase takes none, or the connector did not send
      */
@@ -121,6 +146,9 @@ public abstract class LiquidityTakerAgent extends TradingAgent {
      * the regular session always, in extended hours with the probability
      * {@link PhaseBehaviour#extendedHoursActivity()} gives, and otherwise
      * not. Draws from the agent's random source only in extended hours.
+     *
+     * @param instrument the instrument's index
+     * @return whether the taker acts at this arrival
      */
     protected final boolean actsInContinuousTrading(final int instrument) {
         if (!phaseKnown(instrument)) {

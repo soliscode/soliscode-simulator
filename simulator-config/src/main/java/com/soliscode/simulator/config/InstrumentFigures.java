@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -29,6 +34,8 @@ public final class InstrumentFigures {
     /**
      * Every row of a table: symbol to column to figure, in the table's order.
      *
+     * @param table the instrument table's file
+     * @return the rows that could be read, by symbol
      * @throws IOException if the file cannot be read
      */
     public static Map<String, Map<String, String>> read(final Path table) throws IOException {
@@ -46,6 +53,11 @@ public final class InstrumentFigures {
     /**
      * A figure as a number, or {@code null} if the table has no such
      * column for the symbol or the figure is not a number.
+     *
+     * @param figures the table, as {@link #read} gives it
+     * @param symbol  the instrument
+     * @param column  the column
+     * @return the figure, or {@code null}
      */
     public static @Nullable Double number(final Map<String, Map<String, String>> figures, final String symbol,
                                           final String column) {

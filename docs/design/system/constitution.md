@@ -77,7 +77,7 @@ The rest of this document uses these terms:
 
 ### 4.2 In scope, designed, not built
 
-None of the following has code. Modules reserved for some of it exist and hold only a `package-info.java`.
+None of the following has code. Modules reserved for some of it exist and hold no sources (T-0156).
 
 | Capability | ADR | Reserved module |
 |------------|-----|-----------------|
@@ -143,9 +143,9 @@ A requirement marked **Designed** is a target from an ADR that nothing in the re
 | Q-13 | Scale | 100 to 500 agents per process, thousands of agents per run. | **Designed**. The largest population run against a market is three agents, the number of sessions the test market is configured for. | [ADR-002](decisions/002-concurrency%20model.md), [F-007 design, open questions](../features/007-scenario-configuration/design.md) |
 | Q-14 | Public-data parity | Agents in the same parity group receive the same public event at the same simulated time. | **Designed** | [ADR-008](decisions/008-information-model.md) |
 | Q-15 | Observability | Live metrics per process and a per-run report with stylised-fact statistics. | **Designed** | [ADR-010](decisions/010-observability.md) |
-| Q-16 | Code quality gates | Checkstyle, ErrorProne, and NullAway findings fail the build. | **Partly built**: Checkstyle gates every module. ErrorProne and NullAway gate three modules. See section 8. | Root `pom.xml`. |
+| Q-16 | Code quality gates | Checkstyle, ErrorProne, and NullAway findings fail the build. | **Built**: every gate runs on every module, from soliscode-parent (T-0156). See section 8. | soliscode-parent, the root `pom.xml`. |
 
-There is no test-coverage gate in effect: the JaCoCo minimum in the root `pom.xml` is `0.00`.
+The coverage gate is in effect (T-0156): each module with main code sets its own line-coverage minimum, `jacoco.minimum.coverage` in its POM (what its tests reached when it was set, rounded down: 0.55 in `simulator-agent-api`, 0.88 to 0.99 in the rest), and no method may miss more than 3 complexity units under the module's own tests.
 
 ## 7. Isolation rules
 
@@ -162,7 +162,7 @@ These are the rules the module structure exists to enforce. A change that breaks
 | L-7 | Library modules are free of Spring annotations. Spring wiring belongs to `simulator-app` and `simulator-cli`. | Libraries stay usable and testable without a container. | Checkstyle rule `NoSpringAnnotationsOutsideApp` bans the common Spring annotation imports outside `simulator-app`, `simulator-cli`, and `simulator-integration-test`. `javax.inject` and `jakarta.inject` are banned everywhere. No production code uses Spring today. | **Built** |
 | L-8 | All use of an Artio `FixLibrary` or `Session` holds that library's lock. There are several libraries, each with its own lock (T-0062). | Artio is single-threaded per library. Unserialised sends corrupted its encoder (task T-0025). | `ArtioSessionSenderLockingTest` fails the build if any class other than `ArtioSessionSender` and `ArtioConnectorBootstrap` calls `trySend` or `FixLibrary.poll`. | **Built** |
 | L-9 | A scenario file never mentions topology, session mode, hosts, or ports. Those belong to the deployment file. | G-4. One scenario runs under any deployment. | The scenario JSON Schema refuses unknown keys. | **Built** |
-| L-10 | Code outside `simulator-cli` and `simulator-integration-test` does not print to standard output or standard error. It logs. | Output belongs to the command, not to libraries. | Checkstyle rule `NoSystemOutErr`. | **Built** |
+| L-10 | No code uses `System.out` or `System.err`. Libraries log; the command line writes only to the streams `SimulatorMain` opens on the process's file descriptors and hands to `SimulatorCli`. | Output belongs to the command, not to libraries. | Checkstyle rule `NoSystemOutErr` and the architecture rule `noStandardStreams` (T-0156). | **Built** |
 | L-11 | The controller is the only producer of market events and private signals, and it is never on the trading path. | [ADR-002](decisions/002-concurrency%20model.md), [ADR-007](decisions/007-event-model.md). | Today only by L-2: `FundamentalEngine` is the one producer of `PrivateSignal`, and nothing produces a `MarketEvent` or `ControlEvent`. | **Partly built** |
 | L-12 | Market data travels only over FIX, and controller traffic only over the control plane. The two never share a transport. | [ADR-008](decisions/008-information-model.md). | Nothing. There is no control plane. | **Designed** |
 
@@ -174,13 +174,18 @@ Static analysis is a gate. A finding is treated as a compile error, not as advic
 
 | Gate | Scope | How it runs | Status |
 |------|-------|-------------|--------|
-| Checkstyle | Every module, main and test sources. Generated FIX codecs are excluded. | `validate` phase, rules in `config/checkstyle/checkstyle.xml`, fails the build on error. | **Built** |
-| ErrorProne and NullAway | A module opts in with an empty `.errorprone` file in its root. Today: `simulator-agent-api`, `simulator-kernel`, `simulator-connector`. Test sources and generated sources are excluded. | Maven profile `error-prone` in the root `pom.xml`, activated by the marker file. NullAway and six other checks are raised to `ERROR`. NullAway covers packages under `com.soliscode.simulator`. | **Partly built**: three of fourteen modules. |
-| JaCoCo coverage check | Every module except `simulator-dashboards` and `simulator-integration-test`. | `verify` phase. | **Built** but inert: the minimum is `0.00`. |
+| Every gate | The build inherits soliscode-parent 0.1.19 (T-0156), which fixes each gate below so that no property or child configuration turns it off. | The details are in [build-and-test.md](../reference/build-and-test.md), "Static-analysis gates". | **Built** |
+| Enforcer | Every module. | `validate`: dependency convergence and upper bounds, banned artifacts (`commons-logging`, Java EE `javax.*`, JUnit 4, Joda-Time), no duplicate classes. | **Built** |
+| Checkstyle | Every module, main and test sources; generated FIX codecs are outside the source directories it reads. | `validate`: the parent's rules, then `config/checkstyle/simulator-rules.xml` (the isolation rules of section 7). | **Built** |
+| Licences | Every dependency, every scope. | `validate`: an OSI-approved licence named in its POM. | **Built** |
+| ErrorProne and NullAway | Every module's main sources (each of the ten with main code has a `.errorprone` file); generated sources are excluded. | `compile`: every check at its default severity, warnings included; NullAway over `com.soliscode`, in JSpecify mode. | **Built** |
+| Architecture (ArchUnit) | Every module's main classes. | `prepare-package`: no package cycles, no standard streams, no generic exceptions created, and five more. | **Built** |
+| Javadoc | Every module's main sources. | `verify`: doclint `all`, warnings fail the build. | **Built** |
+| JaCoCo coverage check | Every module with main code (the ten that have it). | `verify`: line coverage of at least the module's `jacoco.minimum.coverage`, and at most 3 missed complexity units in any method. | **Built** |
 
 Rules for working with the gates are in the repository's `CLAUDE.md`: which Maven flags are never acceptable, and what to do when a gate fires on code you did not touch.
 
-Checkstyle rules a new contributor meets first: parameters are `final`, lines are at most 120 characters, no star imports, a class with only static members hides its constructor, a `main` method is flagged outside `simulator-cli` and `simulator-app` unless its class name ends in `Main` or `Application`, and tests may not call `Thread.sleep`.
+Checkstyle rules a new contributor meets first: parameters are `final`, lines are at most 120 characters, no star imports, a class with only static members hides its constructor, a `main` method is flagged unless its class name ends in `Main` or `Application`, every Java file starts with the copyright header, a method's cyclomatic complexity is at most 15 and its NPath complexity at most 500, and tests may not call `Thread.sleep`.
 
 ## 9. Anti-patterns
 
@@ -221,7 +226,7 @@ Each criterion names the test that demonstrates it. All of them run against the 
 | A market that opens far from fundamental value is traded to it by value agents and held near it, in one instrument and in two at once. | `FundamentalValueSmokeTest`, `TwoInstrumentSmokeTest` |
 | The `run` command runs a scenario for its duration, trades, prints a summary, exits 0, and leaves no session logged on. A market that is not listening, or a session that cannot log on, fails the run with exit 1 before any agent starts. | `ScenarioRunSmokeTest` |
 | One scenario file runs unchanged under two different deployment files. | `DeploymentSmokeTest` |
-| Checkstyle passes on every module, and ErrorProne and NullAway pass on the three modules that have opted in. | The build. |
+| Every gate of soliscode-parent passes on every module: the enforcer, Checkstyle, the licences, ErrorProne and NullAway, the architecture rules, Javadoc, and coverage. | The build. |
 
 ### 10.2 Not yet met
 
@@ -236,4 +241,3 @@ These are the ADRs' criteria for the full system. None has a test, because none 
 | Every run produces a self-contained report bundle. | ADR-010. |
 | A run can be halted, resumed, and have events injected while it is going. | Control events (ADR-009). |
 | A 30-day scenario runs in hours. | Accelerated time (ADR-001, ADR-003). |
-| ErrorProne and NullAway gate every module. | Opting the remaining modules in. |

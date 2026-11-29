@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.List;
@@ -37,6 +42,18 @@ public sealed interface FixOutboundMessage
                 FixOutboundMessage.QuoteRequestReject,
                 FixOutboundMessage.QuoteStatusRequest {
 
+    /**
+     * A new order (35=D).
+     *
+     * @param clOrdId         the order's {@code ClOrdID} (11)
+     * @param instrument      the instrument's symbol
+     * @param side            the order's side
+     * @param type            the order type
+     * @param tif             the time in force
+     * @param quantity        the order quantity
+     * @param limitPriceTicks the limit price in ticks; ignored for market orders
+     * @param account         {@code Account} (1), or null for none
+     */
     record NewOrder(
             ClOrdId clOrdId,
             String instrument,
@@ -48,6 +65,15 @@ public sealed interface FixOutboundMessage
             @Nullable String account
     ) implements FixOutboundMessage { }
 
+    /**
+     * A cancel of a working order (35=F).
+     *
+     * @param clOrdId     the cancel request's own {@code ClOrdID}
+     * @param origClOrdId the order to cancel, {@code OrigClOrdID} (41)
+     * @param instrument  the order's instrument
+     * @param side        the order's side
+     * @param quantity    the order's quantity
+     */
     record OrderCancel(
             ClOrdId clOrdId,
             ClOrdId origClOrdId,
@@ -59,6 +85,14 @@ public sealed interface FixOutboundMessage
     /**
      * Restates a working order. {@code quantity} is the new total order
      * quantity; {@code limitPriceTicks} is ignored for market orders.
+     *
+     * @param clOrdId         the replacement's {@code ClOrdID}
+     * @param origClOrdId     the order to amend, {@code OrigClOrdID} (41)
+     * @param instrument      the order's instrument
+     * @param side            the order's side
+     * @param type            the order type
+     * @param quantity        the new total order quantity
+     * @param limitPriceTicks the new limit price in ticks
      */
     record OrderCancelReplaceRequest(
             ClOrdId clOrdId,
@@ -70,6 +104,16 @@ public sealed interface FixOutboundMessage
             long limitPriceTicks
     ) implements FixOutboundMessage { }
 
+    /**
+     * A market data subscription, or its end (35=V).
+     *
+     * @param mdReqId          the request's {@code MDReqID} (262)
+     * @param instruments      the instruments' symbols
+     * @param depth            0 for the top of book, or the number of levels
+     * @param includeTrades    whether trades are asked for as well
+     * @param incremental      whether incremental refreshes are asked for
+     * @param subscriptionType subscribe, unsubscribe or snapshot
+     */
     record MarketDataRequest(
             String mdReqId,
             List<String> instruments,
@@ -78,6 +122,16 @@ public sealed interface FixOutboundMessage
             boolean incremental,
             SubscriptionType subscriptionType
     ) implements FixOutboundMessage {
+        /**
+         * Copies the instruments.
+         *
+         * @param mdReqId          the request's {@code MDReqID} (262)
+         * @param instruments      the instruments' symbols
+         * @param depth            0 for the top of book, or the number of levels
+         * @param includeTrades    whether trades are asked for as well
+         * @param incremental      whether incremental refreshes are asked for
+         * @param subscriptionType subscribe, unsubscribe or snapshot
+         */
         public MarketDataRequest {
             instruments = List.copyOf(instruments);
         }
@@ -91,6 +145,10 @@ public sealed interface FixOutboundMessage
      * SubscriptionType#SNAPSHOT} ({@code SubscriptionRequestType=0})
      * only for where it stands, for an instrument whose changes are
      * already subscribed to on the session.
+     *
+     * @param securityStatusReqId the request's {@code SecurityStatusReqID} (324)
+     * @param instrument          the instrument's symbol
+     * @param subscriptionType    {@link SubscriptionType#SUBSCRIBE} or {@link SubscriptionType#SNAPSHOT}
      */
     record SecurityStatusRequest(String securityStatusReqId, String instrument, SubscriptionType subscriptionType)
             implements FixOutboundMessage { }
@@ -99,9 +157,19 @@ public sealed interface FixOutboundMessage
      * A requester's request for quotes (35=R): one line, an instrument, a
      * side and a whole quantity (T-0087), or a list of lines, each its own
      * {@code NoRelatedSym} entry, in order (T-0119, F-003 R-26).
+     *
+     * @param request the request's {@code QuoteReqID} (131)
+     * @param lines   the request's lines, in order; at least one
      */
     record QuoteRequest(QuoteReqId request, List<RfqRequest> lines) implements FixOutboundMessage {
 
+        /**
+         * Copies the lines, and checks there is at least one.
+         *
+         * @param request the request's {@code QuoteReqID} (131)
+         * @param lines   the request's lines, in order
+         * @throws IllegalArgumentException if there are none
+         */
         public QuoteRequest {
             lines = List.copyOf(lines);
             if (lines.isEmpty()) {
@@ -109,7 +177,14 @@ public sealed interface FixOutboundMessage
             }
         }
 
-        /** A single request. */
+        /**
+         * A single request.
+         *
+         * @param requestArg    the request's {@code QuoteReqID} (131)
+         * @param instrumentArg the instrument's symbol
+         * @param sideArg       the requester's side
+         * @param quantityArg   the size asked for
+         */
         public QuoteRequest(final QuoteReqId requestArg, final String instrumentArg, final Side sideArg,
                             final long quantityArg) {
             this(requestArg, List.of(new RfqRequest(instrumentArg, sideArg, quantityArg)));
@@ -125,7 +200,13 @@ public sealed interface FixOutboundMessage
      * declining one. FIX 4.4's {@code QuoteResponse} has no {@code
      * QuoteReqID}, and none is written.
      *
-     * @param priceTicks the {@code Price} (44) in ticks, or {@link RfqEvent#NO_PRICE} for none
+     * @param quoteRespId  the answer's own {@code QuoteRespID} (693)
+     * @param quote        the quote answered, {@code QuoteID} (117)
+     * @param responseType {@code QuoteRespType} (694): {@link #HIT_LIFT}, {@link #COUNTER} or {@link #PASS}
+     * @param instrument   the quote's instrument
+     * @param side         the side, or null where none is written
+     * @param quantity     the quantity, or 0 where none is written
+     * @param priceTicks   the {@code Price} (44) in ticks, or {@link RfqEvent#NO_PRICE} for none
      */
     record QuoteResponse(String quoteRespId, QuoteId quote, int responseType, String instrument,
                          @Nullable Side side, long quantity, long priceTicks) implements FixOutboundMessage {
@@ -150,6 +231,15 @@ public sealed interface FixOutboundMessage
      * side without a price, {@link RfqEvent#NO_PRICE}, is not written. A
      * re-quote answering a counter names it ({@code counter}, its {@code
      * QuoteRespID}) and is written as {@code QuoteType} 3 (T-0121).
+     *
+     * @param request         the market's id of the invitation, {@code QuoteReqID} (131)
+     * @param quote           the quote's own {@code QuoteID} (117)
+     * @param instrument      the instrument's symbol
+     * @param bidPriceTicks   the bid in ticks, or {@link RfqEvent#NO_PRICE}
+     * @param offerPriceTicks the offer in ticks, or {@link RfqEvent#NO_PRICE}
+     * @param quantity        the size quoted, for each side quoted
+     * @param counter         the {@code QuoteRespID} of the counter a re-quote answers, or null
+     * @param lifeNanos       how long it is good from its sending, in nanoseconds; 0 for no {@code ValidUntilTime}
      */
     record Quote(QuoteReqId request, QuoteId quote, String instrument, long bidPriceTicks, long offerPriceTicks,
                  long quantity, @Nullable String counter, long lifeNanos) implements FixOutboundMessage {
@@ -177,19 +267,34 @@ public sealed interface FixOutboundMessage
         }
     }
 
-    /** A dealer's withdrawal of one quote (35=Z, {@code QuoteCancelType} 1, Cancel for Symbol, T-0087). */
+    /**
+     * A dealer's withdrawal of one quote (35=Z, {@code QuoteCancelType} 1, Cancel for Symbol, T-0087).
+     *
+     * @param request    the market's id of the invitation the quote answered
+     * @param quote      the quote's {@code QuoteID}
+     * @param instrument the quote's instrument
+     */
     record QuoteCancel(QuoteReqId request, QuoteId quote, String instrument) implements FixOutboundMessage { }
 
-    /** A dealer declining an invitation (35=AG, {@code QuoteRequestRejectReason} 10, Pass, T-0087). */
+    /**
+     * A dealer declining an invitation (35=AG, {@code QuoteRequestRejectReason} 10, Pass, T-0087).
+     *
+     * @param request    the market's id of the invitation
+     * @param instrument the instrument it asks about
+     */
     record QuoteRequestReject(QuoteReqId request, String instrument) implements FixOutboundMessage { }
 
     /**
      * A request for where everything of the session's in one instrument
      * stands (35=a, T-0131, F-003 R-24): no {@code QuoteID}, and {@code
      * SubscriptionRequestType} 0, Snapshot.
+     *
+     * @param statusRequest the request's {@code QuoteStatusReqID} (649)
+     * @param instrument    the instrument's symbol
      */
     record QuoteStatusRequest(QuoteStatusReqId statusRequest, String instrument) implements FixOutboundMessage { }
 
+    /** FIX {@code SubscriptionRequestType} (263). */
     enum SubscriptionType {
         /** FIX {@code SubscriptionRequestType=1} — subscribe. */
         SUBSCRIBE,

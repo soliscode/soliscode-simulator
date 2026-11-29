@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.controller;
 
 import java.util.ArrayList;
@@ -57,6 +62,8 @@ public final class FundamentalEngine {
     private long observationsDelivered;
 
     /**
+     * An engine with no instruments yet.
+     *
      * @param clockArg   simulated time and scheduling
      * @param mailboxArg where observations are delivered
      * @param seedsArg   source of the seeds for each instrument's
@@ -68,7 +75,12 @@ public final class FundamentalEngine {
         this.seeds = Objects.requireNonNull(seedsArg, "seeds");
     }
 
-    /** Start an instrument's process at the current simulated time, loading on no common factor. */
+    /**
+     * Start an instrument's process at the current simulated time, loading on no common factor.
+     *
+     * @param instrument the instrument, which must not have a process yet
+     * @param parameters its process
+     */
     public synchronized void addInstrument(final String instrument, final FundamentalParameters parameters) {
         addInstrument(instrument, parameters, Map.of());
     }
@@ -76,6 +88,8 @@ public final class FundamentalEngine {
     /**
      * Start an instrument's process at the current simulated time.
      *
+     * @param instrument     the instrument, which must not have a process yet
+     * @param parameters     its own process
      * @param factorLoadings its loading on each common factor, by name:
      *                       how far its value moves, in its own units, for
      *                       a move of the factor of one standard deviation
@@ -108,6 +122,9 @@ public final class FundamentalEngine {
     /**
      * The instrument's fundamental value at the current simulated time.
      * For the controller only: agents are not given this.
+     *
+     * @param instrument an instrument with a process
+     * @return its value now, in ticks
      */
     public synchronized double value(final String instrument) {
         return valueAt(instrument, clock.currentTime());
@@ -121,6 +138,9 @@ public final class FundamentalEngine {
      * would advance the process to the moment asked. As old as the last
      * computation: here, the instrument's last observation. For the
      * report only: agents are not given this.
+     *
+     * @param instrument an instrument with a process
+     * @return its value as last computed, in ticks
      */
     public synchronized double lastValue(final String instrument) {
         // Neither the process nor a factor moves for a time not after the one it has reached.
@@ -132,6 +152,8 @@ public final class FundamentalEngine {
      * simulated time, as a news event with a fundamental impact does.
      * The process continues from the new value.
      *
+     * @param instrument an instrument with a process
+     * @param amount     how far to move it, in ticks; finite
      * @return the value after the jump
      */
     public synchronized double applyJump(final String instrument, final double amount) {
@@ -148,6 +170,8 @@ public final class FundamentalEngine {
      * the given rate in simulated time. The first arrives one interval
      * from now.
      *
+     * @param agent              the agent to deliver the observations to
+     * @param instrument         an instrument with a process
      * @param noiseStdDev        the agent's observation noise; zero
      *                           means it observes the value itself
      * @param observationsPerSecond how often it observes; positive
@@ -177,7 +201,11 @@ public final class FundamentalEngine {
         stopped = true;
     }
 
-    /** Number of observations delivered so far, across all subscriptions. */
+    /**
+     * Number of observations delivered so far, across all subscriptions.
+     *
+     * @return the count of observations delivered
+     */
     public synchronized long observationsDelivered() {
         return observationsDelivered;
     }

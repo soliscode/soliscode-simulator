@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.Objects;
@@ -57,6 +62,14 @@ public final class Reconnector {
     /** Identifies the current cycle; a task scheduled in an earlier cycle is stale. */
     private final AtomicInteger cycle = new AtomicInteger();
 
+    /**
+     * A reconnector, idle until a session drops.
+     *
+     * @param schedulerArg       defers each attempt by its backoff
+     * @param policyArg          the backoffs and the number of attempts
+     * @param attemptCallbackArg run for each attempt
+     * @param failureCallbackArg run once the attempts are used up
+     */
     public Reconnector(final ReconnectScheduler schedulerArg,
                        final ReconnectPolicy policyArg,
                        final Runnable attemptCallbackArg,
@@ -67,12 +80,20 @@ public final class Reconnector {
         this.failureCallback = Objects.requireNonNull(failureCallbackArg, "failureCallback");
     }
 
-    /** True iff a reconnect cycle is currently in progress. */
+    /**
+     * True iff a reconnect cycle is currently in progress.
+     *
+     * @return whether a cycle is in progress
+     */
     public boolean isActive() {
         return active.get();
     }
 
-    /** Number of attempts taken in the current cycle (0 when not active). */
+    /**
+     * Number of attempts taken in the current cycle (0 when not active).
+     *
+     * @return the attempts taken
+     */
     public int attemptsTaken() {
         return attemptsTaken.get();
     }

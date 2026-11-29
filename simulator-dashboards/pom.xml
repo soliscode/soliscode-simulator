@@ -10,10 +10,7 @@
     </parent>
     <artifactId>simulator-dashboards</artifactId>
     <packaging>jar</packaging>
-    <description>Reserved for the Grafana dashboards of ADR-010. Holds nothing yet but a package description.</description>
-    <properties>
-        <jacoco.check.skip>true</jacoco.check.skip>
-    </properties>
+    <description>Reserved for the Grafana dashboards of ADR-010. Holds nothing yet: no sources (T-0156), since the parent's Javadoc gate refuses a module with no public classes.</description>
     <dependencies>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><scope>test</scope></dependency>
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>

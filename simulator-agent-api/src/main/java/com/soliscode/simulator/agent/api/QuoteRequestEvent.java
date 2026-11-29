@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.time.Instant;
@@ -40,6 +45,23 @@ public record QuoteRequestEvent(
         long windowNanos
 ) implements RfqEvent {
 
+    /**
+     * Checks the invitation is complete and its quantity and window are not negative.
+     *
+     * @param deliveredAt simulated time the event was enqueued
+     * @param request     the market's id of the request
+     * @param instrument  the instrument's symbol
+     * @param side        the requester's side; null for a two-way request
+     * @param quantity    the size asked for; 0 where the market hides it
+     * @param tradeable   whether firm quotes are asked for ({@code QuoteType} absent or 1)
+     * @param expireTime  when quoting closes, on the market's clock; null if not sent
+     * @param list        the list the line is on: the {@code QuoteReqID} of a message of two entries or more; null
+     *   for an invitation of one entry ({@code RFQReqID}, 644, is not read: F-003 R-26)
+     * @param windowNanos the time left until {@code expireTime}, read on the market's clock as the message arrived,
+     *   at least 0; {@link RfqEvent#NO_WINDOW} without one (T-0129, F-003 R-31)
+     * @throws IllegalArgumentException if the quantity, or a window other than {@link RfqEvent#NO_WINDOW}, is
+     *   negative
+     */
     public QuoteRequestEvent {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(instrument, "instrument");
@@ -51,7 +73,18 @@ public record QuoteRequestEvent(
         }
     }
 
-    /** An invitation with no window read (T-0119's fields). */
+    /**
+     * An invitation with no window read (T-0119's fields).
+     *
+     * @param deliveredAtArg simulated time the event was enqueued
+     * @param requestArg     the market's id of the request
+     * @param instrumentArg  the instrument's symbol
+     * @param sideArg        the requester's side; null for a two-way request
+     * @param quantityArg    the size asked for; 0 where the market hides it
+     * @param tradeableArg   whether firm quotes are asked for
+     * @param expireTimeArg  when quoting closes, on the market's clock; null if not sent
+     * @param listArg        the list the line is on; null for an invitation of one entry
+     */
     public QuoteRequestEvent(final long deliveredAtArg, final QuoteReqId requestArg, final String instrumentArg,
                              final @Nullable Side sideArg, final long quantityArg, final boolean tradeableArg,
                              final @Nullable Instant expireTimeArg, final @Nullable String listArg) {
@@ -59,7 +92,17 @@ public record QuoteRequestEvent(
                 NO_WINDOW);
     }
 
-    /** An invitation that is no list's line (T-0087's fields). */
+    /**
+     * An invitation that is no list's line (T-0087's fields).
+     *
+     * @param deliveredAtArg simulated time the event was enqueued
+     * @param requestArg     the market's id of the request
+     * @param instrumentArg  the instrument's symbol
+     * @param sideArg        the requester's side; null for a two-way request
+     * @param quantityArg    the size asked for; 0 where the market hides it
+     * @param tradeableArg   whether firm quotes are asked for
+     * @param expireTimeArg  when quoting closes, on the market's clock; null if not sent
+     */
     public QuoteRequestEvent(final long deliveredAtArg, final QuoteReqId requestArg, final String instrumentArg,
                              final @Nullable Side sideArg, final long quantityArg, final boolean tradeableArg,
                              final @Nullable Instant expireTimeArg) {

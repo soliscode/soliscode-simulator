@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.math.BigDecimal;
@@ -93,7 +98,8 @@ final class Forms {
         for (final InstrumentSpec instrument : traded) {
             final String symbol = instrument.id();
             final Double value = raw == null ? null : raw.number(symbol);
-            if (key == null || value == null) {
+            // raw is null only where value is too: tested so that it is known not to be below.
+            if (key == null || raw == null || value == null) {
                 result.put(symbol, fallback(otherwise, symbol, minimum, at, ticksKey, bpsKey, key == null));
             } else if (key.equals(ticksKey) && !raw.computed()) {
                 result.put(symbol, literalWhole(value, minimum, at + "." + key, symbol, "ticks", raw.scalar()));
@@ -144,16 +150,19 @@ final class Forms {
         final Raw raw = key == null ? null : raw(p.path(key), at + "." + key, traded);
         for (final InstrumentSpec instrument : traded) {
             final String symbol = instrument.id();
-            final Double value = raw == null ? null : raw.number(symbol);
-            if (value == null) {
+            final BigDecimal exact = raw == null ? null : raw.values().get(symbol);
+            if (exact == null) {
                 result.put(symbol, otherwise.apply(symbol));
-            } else if (value < 0.0 && !mayBeNegative) {
+                continue;
+            }
+            final double value = exact.doubleValue();
+            if (value < 0.0 && !mayBeNegative) {
                 negative(at + "." + key, symbol, value);
                 result.put(symbol, otherwise.apply(symbol));
             } else if (!absoluteKey.equals(key)) {
                 result.put(symbol, instrument.startingPriceTicks() * value / BASIS_POINTS);
             } else {
-                result.put(symbol, absoluteIsPrice ? toTicks(raw.values().get(symbol), instrument.tickSize()) : value);
+                result.put(symbol, absoluteIsPrice ? toTicks(exact, instrument.tickSize()) : value);
             }
         }
         return result;
@@ -172,7 +181,7 @@ final class Forms {
         for (final InstrumentSpec instrument : traded) {
             final String symbol = instrument.id();
             final Double value = raw == null ? null : raw.number(symbol);
-            if (key == null || value == null) {
+            if (key == null || raw == null || value == null) {
                 result.put(symbol, fallback(otherwise, symbol, 1L, at, sharesKey, notionalKey, key == null));
             } else if (key.equals(sharesKey) && !raw.computed()) {
                 result.put(symbol, literalWhole(value, 1L, at + "." + key, symbol, "shares", raw.scalar()));

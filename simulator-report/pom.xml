@@ -11,6 +11,12 @@
     <artifactId>simulator-report</artifactId>
     <packaging>jar</packaging>
     <description>The per-instrument report of a run (F-010 R-08, T-0058): MarketTape records each instrument's book and trades from the events the agents receive, and ReportWriter writes the figures to the run directory. Far smaller than the report ADR-010 describes.</description>
+
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.97</jacoco.minimum.coverage>
+    </properties>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>

@@ -1,10 +1,15 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import com.soliscode.simulator.connector.codec.fix50sp2.FixDictionaryImpl;
+import com.soliscode.simulator.connector.artiogen.fix50sp2.FixDictionaryImpl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,7 +50,7 @@ final class WireProtocolTest {
     @Test
     void shouldGiveAFixt11LogonDefaultApplVerId9AndLeaveAFix44LogonAlone() {
         final FixtLogons logons = new FixtLogons();
-        final var fixt = new com.soliscode.simulator.connector.codec.fix50sp2.builder.LogonEncoder();
+        final var fixt = new com.soliscode.simulator.connector.artiogen.fix50sp2.builder.LogonEncoder();
         logons.configureLogon(fixt, 1L);
         assertThat(fixt.defaultApplVerIDAsString()).isEqualTo("9");
 

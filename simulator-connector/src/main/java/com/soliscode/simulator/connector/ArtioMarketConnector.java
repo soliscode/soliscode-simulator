@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.ArrayList;
@@ -275,6 +280,12 @@ public final class ArtioMarketConnector implements MarketConnector {
     /**
      * Construct a {@link SessionMode#SPLIT}-mode connector with distinct
      * order-entry and market-data sessions.
+     *
+     * @param agentIdArg    the agent the connector serves
+     * @param kernelArg     the agent's kernel handle, for the time
+     * @param mailboxArg    where the connector delivers the agent's events
+     * @param orderEntryArg the order-entry session
+     * @param marketDataArg the market-data session
      */
     public ArtioMarketConnector(final AgentId agentIdArg,
                                 final KernelHandle kernelArg,
@@ -294,6 +305,11 @@ public final class ArtioMarketConnector implements MarketConnector {
      * single session carrying both order-entry and market-data traffic.
      * Only valid against a market configured with a combined acceptor
      * port.
+     *
+     * @param agentIdArg       the agent the connector serves
+     * @param kernelArg        the agent's kernel handle, for the time
+     * @param mailboxArg       where the connector delivers the agent's events
+     * @param sharedSessionArg the one session
      */
     public ArtioMarketConnector(final AgentId agentIdArg,
                                 final KernelHandle kernelArg,
@@ -308,7 +324,11 @@ public final class ArtioMarketConnector implements MarketConnector {
         this.sessionMode = SessionMode.SHARED;
     }
 
-    /** The session topology this connector was constructed for. */
+    /**
+     * The session topology this connector was constructed for.
+     *
+     * @return split or shared
+     */
     public SessionMode mode() {
         return sessionMode;
     }
@@ -328,6 +348,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * Attach a {@link Reconnector}. Calling this is opt-in; without a
      * reconnector the connector does not retry dropped sessions. Per
      * F-003 R-10. Must be called before {@link #connect()}.
+     *
+     * @param reconnectorArg the reconnector to run when a session drops
      */
     public void setReconnector(final Reconnector reconnectorArg) {
         this.reconnector = Objects.requireNonNull(reconnectorArg, "reconnector");
@@ -369,6 +391,8 @@ public final class ArtioMarketConnector implements MarketConnector {
     /**
      * Number of times an order-entry check has been sent again because
      * the market had not answered the one before.
+     *
+     * @return the count
      */
     public long orderEntryChecksSentAgain() {
         return orderEntryChecksSentAgain.get();
@@ -396,6 +420,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * Choose how a subscription to several instruments is put on the
      * wire (F-003 R-07). Applies to requests sent from now on,
      * including re-sends and restores of earlier subscriptions.
+     *
+     * @param mode one request for all the instruments, or one for each
      */
     public void setSubscriptionRequestMode(final SubscriptionRequestMode mode) {
         this.requestMode = Objects.requireNonNull(mode, "mode");
@@ -405,6 +431,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * Choose the session that carries the connector's {@code
      * SecurityStatusRequest}s, or none (F-003 R-22). Must be called
      * before the first {@link #subscribe}.
+     *
+     * @param requests the session to send them on, or none
      */
     public void setTradingStatusRequests(final TradingStatusRequests requests) {
         this.statusRequests = Objects.requireNonNull(requests, "requests");
@@ -416,6 +444,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * where it stands ({@code 263=0}), for a venue that refuses a
      * subscription (F-003 R-22). Must be called before the first {@link
      * #subscribe}.
+     *
+     * @param type subscribe or snapshot
      */
     public void setTradingStatusRequestType(final TradingStatusRequestType type) {
         this.statusRequestType = Objects.requireNonNull(type, "type");
@@ -424,6 +454,8 @@ public final class ArtioMarketConnector implements MarketConnector {
     /**
      * Number of times a subscription request has been sent again
      * because no market data confirmed the previous one.
+     *
+     * @return the count
      */
     public long subscriptionResends() {
         return subscriptionResends.get();
@@ -482,7 +514,7 @@ public final class ArtioMarketConnector implements MarketConnector {
         }
         LOG.info("Connector for agent {}: dropping its connection on purpose", agentId);
         orderEntrySession.requestDisconnect();
-        if (marketDataSession != orderEntrySession) {
+        if (sessionMode == SessionMode.SPLIT) {
             marketDataSession.requestDisconnect();
         }
         return true;
@@ -501,8 +533,8 @@ public final class ArtioMarketConnector implements MarketConnector {
         // answers. A session that is not logged on has nobody to tell and
         // is simply closed.
         leave(orderEntrySession);
-        // In SHARED mode the two references point to the same session.
-        if (marketDataSession != orderEntrySession) {
+        // In SHARED mode one session carries both roles.
+        if (sessionMode == SessionMode.SPLIT) {
             leave(marketDataSession);
         }
         final ReconnectScheduler scheduler = logoutScheduler;
@@ -535,7 +567,7 @@ public final class ArtioMarketConnector implements MarketConnector {
         if (!orderEntryClosed) {
             dropIfStillConnected(orderEntrySession);
         }
-        if (marketDataSession != orderEntrySession && !marketDataClosed) {
+        if (sessionMode == SessionMode.SPLIT && !marketDataClosed) {
             dropIfStillConnected(marketDataSession);
         }
     }
@@ -825,13 +857,19 @@ public final class ArtioMarketConnector implements MarketConnector {
     /**
      * Deliver an RFQ message to the agent's mailbox (T-0087, R-23). The
      * connector keeps no RFQ state, so it passes on every one.
+     *
+     * @param event the message, decoded
      */
     public void onRfq(final RfqEvent event) {
         Objects.requireNonNull(event, "event");
         mailbox.enqueue(agentId, event);
     }
 
-    /** Deliver a {@code BusinessMessageReject} (35=j) to the agent's mailbox (T-0087). */
+    /**
+     * Deliver a {@code BusinessMessageReject} (35=j) to the agent's mailbox (T-0087).
+     *
+     * @param event the reject, decoded
+     */
     public void onBusinessReject(final BusinessRejectEvent event) {
         Objects.requireNonNull(event, "event");
         mailbox.enqueue(agentId, event);
@@ -842,6 +880,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * Deliver an inbound execution report to the agent's mailbox. Called
      * by the underlying transport adapter when a FIX {@code
      * ExecutionReport} (35=8) arrives on the order-entry session.
+     *
+     * @param event the report, decoded
      */
     public void onExecutionReport(final ExecutionReportEvent event) {
         Objects.requireNonNull(event, "event");
@@ -883,6 +923,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * MarketDataSnapshotFullRefresh} (35=W) or {@code
      * MarketDataIncrementalRefresh} (35=X) arrives on the market-data
      * session.
+     *
+     * @param event the update, decoded
      */
     public void onMarketData(final MarketDataEvent event) {
         Objects.requireNonNull(event, "event");
@@ -922,6 +964,7 @@ public final class ArtioMarketConnector implements MarketConnector {
      * or a status of no known meaning says nothing of where the
      * instrument stands, and is told without either.
      *
+     * @param event the status, decoded
      * @param sessionId the Artio session it arrived on
      * @param answer    whether it answers a request (see {@link
      *                  #onSecurityStatus})
@@ -1033,6 +1076,9 @@ public final class ArtioMarketConnector implements MarketConnector {
      * Notification that the state of one constituent session has
      * changed. Updates the aggregate {@link MarketConnectorState} and
      * emits a {@link SessionStateEvent}.
+     *
+     * @param role        the session's role
+     * @param nowLoggedOn whether it is now logged on
      */
     public void onSessionStateChange(final SessionRole role, final boolean nowLoggedOn) {
         Objects.requireNonNull(role, "role");
@@ -1053,53 +1099,63 @@ public final class ArtioMarketConnector implements MarketConnector {
             tradingStatusSource.clear();
         }
         if (!nowLoggedOn) {
-            if (sessionMode == SessionMode.SHARED) {
-                orderEntryClosed = true;
-                marketDataClosed = true;
-            } else if (role == SessionRole.ORDER_ENTRY) {
-                orderEntryClosed = true;
-            } else {
-                marketDataClosed = true;
-            }
-            if (carriesOrderEntry(role)) {
-                // An unanswered check went down with the session; the next logon sends its own.
-                orderEntryCheck.set(null);
-                synchronized (stateLock) {
-                    // With the READY that takes it, so a drop is never reported by a READY before it.
-                    if (everReady) {
-                        orderEntryDownSinceReady.set(true);
-                    }
-                }
-            }
-            if (carriesMarketData(role)) {
-                // Whatever was pending went down with the session; the
-                // restore after re-logon starts every subscription afresh.
-                restoreOwed.set(restoreTokens.incrementAndGet());
-                pendingSubscriptions.clear();
-            }
+            onSessionDropped(role);
         } else {
-            if (role == SessionRole.ORDER_ENTRY) {
-                startOrderEntryCheck();
-            }
-            // Statuses the session missed while it was down may not be sent again: ask (T-0088), once the
-            // connector is READY again, past the window after a logon in which a market may lose orders.
-            if (carriesStatusRequests(role)) {
-                statusSubscriptionsOwed.set(true);
-            } else {
-                statusSnapshotsOwed.set(true);
-            }
-            if (restoreOwed.get() != 0L && marketDataSession.isLoggedOn() && restoreOwed.getAndSet(0L) != 0L) {
-                restoreSubscriptions();
-            }
-            // Last, once the check is started and the subscriptions restored: only now may a decision count it up.
-            if (carriesOrderEntry(role)) {
-                orderEntryReported = true;
-            }
-            if (carriesMarketData(role)) {
-                marketDataReported = true;
-            }
+            onSessionLoggedOn(role);
         }
         recomputeAggregateState();
+    }
+
+    /** The part of a session's state report that a drop makes: closed, its check and subscriptions gone. */
+    private void onSessionDropped(final SessionRole role) {
+        if (sessionMode == SessionMode.SHARED) {
+            orderEntryClosed = true;
+            marketDataClosed = true;
+        } else if (role == SessionRole.ORDER_ENTRY) {
+            orderEntryClosed = true;
+        } else {
+            marketDataClosed = true;
+        }
+        if (carriesOrderEntry(role)) {
+            // An unanswered check went down with the session; the next logon sends its own.
+            orderEntryCheck.set(null);
+            synchronized (stateLock) {
+                // With the READY that takes it, so a drop is never reported by a READY before it.
+                if (everReady) {
+                    orderEntryDownSinceReady.set(true);
+                }
+            }
+        }
+        if (carriesMarketData(role)) {
+            // Whatever was pending went down with the session; the
+            // restore after re-logon starts every subscription afresh.
+            restoreOwed.set(restoreTokens.incrementAndGet());
+            pendingSubscriptions.clear();
+        }
+    }
+
+    /** The part of a session's state report that a logon makes: its check, its owed requests and restores. */
+    private void onSessionLoggedOn(final SessionRole role) {
+        if (role == SessionRole.ORDER_ENTRY) {
+            startOrderEntryCheck();
+        }
+        // Statuses the session missed while it was down may not be sent again: ask (T-0088), once the
+        // connector is READY again, past the window after a logon in which a market may lose orders.
+        if (carriesStatusRequests(role)) {
+            statusSubscriptionsOwed.set(true);
+        } else {
+            statusSnapshotsOwed.set(true);
+        }
+        if (restoreOwed.get() != 0L && marketDataSession.isLoggedOn() && restoreOwed.getAndSet(0L) != 0L) {
+            restoreSubscriptions();
+        }
+        // Last, once the check is started and the subscriptions restored: only now may a decision count it up.
+        if (carriesOrderEntry(role)) {
+            orderEntryReported = true;
+        }
+        if (carriesMarketData(role)) {
+            marketDataReported = true;
+        }
     }
 
     /** In shared mode the single session carries order entry whatever role it reports. */
@@ -1229,13 +1285,18 @@ public final class ArtioMarketConnector implements MarketConnector {
         final int sendNumber = pending.sends.get();
         if (sendNumber == 0) {
             // Left unsent by a restore that was refused (T-0133): its first request, counted from here.
-            try {
-                sendPending(pending);
-            } catch (final ConnectorNotReadyException e) {
-                dropMarketDataSessionAfterFailedResend(pending);
-            }
+            sendOrDropSession(pending);
             return;
         }
+        waitAgainOrResend(pending, sendNumber, waitNanos);
+    }
+
+    /**
+     * The rest of a confirmation check, for a subscription already sent {@code sendNumber} times and unconfirmed
+     * after a wait of {@code waitNanos}: fail it past the deadline, wait again on progress, fail it with its
+     * requests used up, or send it again.
+     */
+    private void waitAgainOrResend(final PendingSubscription pending, final int sendNumber, final long waitNanos) {
         // Saturating: with very many requests allowed, the waits and the deadline reach Long.MAX_VALUE.
         final long waited = pending.waitedNanos.accumulateAndGet(waitNanos,
                 (sum, wait) -> sum > Long.MAX_VALUE - wait ? Long.MAX_VALUE : sum + wait);
@@ -1260,9 +1321,14 @@ public final class ArtioMarketConnector implements MarketConnector {
         LOG.warn("Connector for agent {}: no market data yet for {}; sending the subscription again ({} of {})",
                 agentId, pending.unconfirmed, sendNumber + 1, confirmPolicy.maxSends());
         subscriptionResends.incrementAndGet();
+        sendOrDropSession(pending);
+    }
+
+    /** Send the pending subscription's request; if it cannot be sent, drop the market-data session for it. */
+    private void sendOrDropSession(final PendingSubscription pending) {
         try {
             sendPending(pending);
-        } catch (final ConnectorNotReadyException e) {
+        } catch (final ConnectorNotReadyException _) {
             dropMarketDataSessionAfterFailedResend(pending);
         }
     }
@@ -1503,32 +1569,48 @@ public final class ArtioMarketConnector implements MarketConnector {
             if (decisionVersion.get() != decision) {
                 return;
             }
-            final MarketConnectorState current = currentState();
-            final MarketConnectorState target;
-            if (isTerminal(current)) {
+            final @Nullable MarketConnectorState target = targetState(currentState(), oeUp, mdUp, whole);
+            if (target == null) {
                 return;
-            } else if (current == MarketConnectorState.STOPPING) {
-                // STOPPING → STOPPED once both sessions have left LoggedOn.
-                if (oeUp || mdUp) {
-                    return;
-                }
-                target = MarketConnectorState.STOPPED;
-            } else if (whole) {
-                target = MarketConnectorState.READY;
-            } else if (current == MarketConnectorState.NEW || current == MarketConnectorState.CONNECTING) {
-                // A session not LoggedOn, restored subscriptions with no market data yet, or order entry not
-                // yet confirmed: CONNECTING if we haven't yet seen a successful logon, else DEGRADED.
-                target = MarketConnectorState.CONNECTING;
-            } else {
-                target = MarketConnectorState.DEGRADED;
             }
             changeState(target, target == MarketConnectorState.DEGRADED && !(oeUp && mdUp));
             if (target != MarketConnectorState.READY) {
                 return;
             }
         }
-        // READY, committed: the status requests owed send, so after the lock. Each flag taken and cleared in
-        // one step, so that a logon in between is not lost.
+        sendOwedStatusRequests();
+    }
+
+    /**
+     * The state a decision moves to from {@code current}, given whether each session is up and whether the
+     * connector is whole; null when it stays: a terminal state, or STOPPING with a session still logged on.
+     */
+    private static @Nullable MarketConnectorState targetState(final MarketConnectorState current,
+            final boolean oeUp, final boolean mdUp, final boolean whole) {
+        if (isTerminal(current)) {
+            return null;
+        } else if (current == MarketConnectorState.STOPPING) {
+            // STOPPING → STOPPED once both sessions have left LoggedOn.
+            if (oeUp || mdUp) {
+                return null;
+            }
+            return MarketConnectorState.STOPPED;
+        } else if (whole) {
+            return MarketConnectorState.READY;
+        } else if (current == MarketConnectorState.NEW || current == MarketConnectorState.CONNECTING) {
+            // A session not LoggedOn, restored subscriptions with no market data yet, or order entry not
+            // yet confirmed: CONNECTING if we haven't yet seen a successful logon, else DEGRADED.
+            return MarketConnectorState.CONNECTING;
+        } else {
+            return MarketConnectorState.DEGRADED;
+        }
+    }
+
+    /**
+     * Send the status requests owed, once READY is committed and outside {@link #stateLock}. Each flag taken and
+     * cleared in one step, so that a logon in between is not lost.
+     */
+    private void sendOwedStatusRequests() {
         final boolean subscriptionsOwed = statusSubscriptionsOwed.getAndSet(false);
         final boolean snapshotsOwed = statusSnapshotsOwed.getAndSet(false);
         if (subscriptionsOwed || snapshotsOwed) {
@@ -1553,6 +1635,8 @@ public final class ArtioMarketConnector implements MarketConnector {
      * state. Intended for the underlying transport adapter to call when
      * logon times out, the counterparty rejects, or reconnect attempts
      * are exhausted.
+     *
+     * @param reason what failed, for the log; may be null
      */
     public void onFailure(final @Nullable String reason) {
         synchronized (stateLock) {

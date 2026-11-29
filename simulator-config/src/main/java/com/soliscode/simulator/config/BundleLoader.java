@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -38,7 +43,12 @@ public final class BundleLoader {
 
     private BundleLoader() { }
 
-    /** Whether a path is a directory, and so to be read as a bundle rather than as a scenario file. */
+    /**
+     * Whether a path is a directory, and so to be read as a bundle rather than as a scenario file.
+     *
+     * @param path a path given to be run or checked
+     * @return whether it is a directory
+     */
     public static boolean isBundle(final Path path) {
         return Files.isDirectory(path);
     }
@@ -46,11 +56,13 @@ public final class BundleLoader {
     /**
      * Load a bundle.
      *
+     * @param directory the bundle's directory
+     * @param catalog the protocols the build has, which the deployment's
+     *                are checked against (F-009 R-11)
+     * @return the bundle, each file valid and fitting the others
      * @throws BundleException if the bundle is not complete, a file in it
      *                         is not valid, or its files do not fit each
      *                         other
-     * @param catalog the protocols the build has, which the deployment's
-     *                are checked against (F-009 R-11)
      */
     public static Bundle load(final Path directory, final ProtocolCatalog catalog) {
         Objects.requireNonNull(directory, "directory");
@@ -64,37 +76,15 @@ public final class BundleLoader {
         final Path deploymentFile = directory.resolve(Bundle.DEPLOYMENT);
         final Path marketFile = directory.resolve(Bundle.MARKET);
 
-        ScenarioLoader.Result read = null;
-        if (required(scenarioFile, "the scenario: what runs", problems)) {
-            read = ScenarioLoader.read(scenarioFile);
-            add(Bundle.SCENARIO, read.problems(), problems);
-        }
-        Deployment deployment = null;
-        if (required(deploymentFile, "the deployment: where the market is and what the sessions are called",
-                problems)) {
-            try {
-                deployment = DeploymentLoader.load(deploymentFile, catalog);
-            } catch (final DeploymentException e) {
-                add(Bundle.DEPLOYMENT, e.problems(), problems);
-            }
-        }
+        final ScenarioLoader.Result read = readScenario(scenarioFile, problems);
+        final Deployment given = readDeployment(deploymentFile, catalog, problems);
         final Scenario scenario = read == null ? null : read.scenario();
-        List<String> sessions = List.of();
-        if (scenario != null && deployment != null) {
-            try {
-                sessions = deployment.sessionNames(scenario);
-            } catch (final DeploymentException e) {
-                add(Bundle.DEPLOYMENT + " (against " + Bundle.SCENARIO + ")", e.problems(), problems);
-            }
-        }
+        final List<String> sessions = sessions(scenario, given, problems);
         final boolean hasMarket = Files.isRegularFile(marketFile);
         if (hasMarket) {
             marketSettings(marketFile, problems);
         }
-        final Deployment.MarketLaunch launch = deployment == null ? null : deployment.launch();
-        if (launch != null) {
-            deployment = launchedFrom(directory, deployment, launch, problems);
-        }
+        final Deployment deployment = given == null ? null : inBundle(directory, given, problems);
         final Path table = read == null ? null : read.tableFile();
         strays(directory, read, table, problems);
 
@@ -102,6 +92,53 @@ public final class BundleLoader {
             throw new BundleException(directory.toString(), problems);
         }
         return new Bundle(directory, scenario, deployment, sessions, table, hasMarket ? marketFile : null);
+    }
+
+    /** The bundle's scenario file, read, or {@code null} if it is missing. */
+    private static ScenarioLoader.@Nullable Result readScenario(final Path scenarioFile,
+                                                                final List<BundleException.Problem> problems) {
+        if (!required(scenarioFile, "the scenario: what runs", problems)) {
+            return null;
+        }
+        final ScenarioLoader.Result read = ScenarioLoader.read(scenarioFile);
+        add(Bundle.SCENARIO, read.problems(), problems);
+        return read;
+    }
+
+    /** The bundle's deployment, or {@code null} if it is missing or not valid. */
+    private static @Nullable Deployment readDeployment(final Path deploymentFile, final ProtocolCatalog catalog,
+                                                       final List<BundleException.Problem> problems) {
+        if (!required(deploymentFile, "the deployment: where the market is and what the sessions are called",
+                problems)) {
+            return null;
+        }
+        try {
+            return DeploymentLoader.load(deploymentFile, catalog);
+        } catch (final DeploymentException e) {
+            add(Bundle.DEPLOYMENT, e.problems(), problems);
+            return null;
+        }
+    }
+
+    /** Each agent's session name, where both files could be read and fit each other; else none. */
+    private static List<String> sessions(final @Nullable Scenario scenario, final @Nullable Deployment deployment,
+                                         final List<BundleException.Problem> problems) {
+        if (scenario == null || deployment == null) {
+            return List.of();
+        }
+        try {
+            return deployment.sessionNames(scenario);
+        } catch (final DeploymentException e) {
+            add(Bundle.DEPLOYMENT + " (against " + Bundle.SCENARIO + ")", e.problems(), problems);
+            return List.of();
+        }
+    }
+
+    /** The deployment as the bundle runs it: one that starts the market does so from the bundle. */
+    private static Deployment inBundle(final Path directory, final Deployment deployment,
+                                       final List<BundleException.Problem> problems) {
+        final Deployment.MarketLaunch launch = deployment.launch();
+        return launch == null ? deployment : launchedFrom(directory, deployment, launch, problems);
     }
 
     /**
@@ -156,7 +193,7 @@ public final class BundleLoader {
             known.add(table.getFileName().toString());
         }
         // A scenario that could not be read may name a table we cannot see; do not call that table a stray.
-        final boolean tableUnknown = read == null || read.scenario() == null && table == null;
+        final boolean tableUnknown = read == null || (read.scenario() == null && table == null);
         final List<String> names = new ArrayList<>();
         try (Stream<Path> entries = Files.list(directory)) {
             entries.forEach(entry -> names.add(entry.getFileName().toString()));
@@ -167,7 +204,7 @@ public final class BundleLoader {
         names.sort(String::compareTo);
         for (final String name : names) {
             if (name.startsWith(".") || known.contains(name)
-                    || tableUnknown && Bundle.INSTRUMENTS.equals(name)) {
+                    || (tableUnknown && Bundle.INSTRUMENTS.equals(name))) {
                 continue;
             }
             final String why = Bundle.INSTRUMENTS.equals(name)

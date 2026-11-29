@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.util.Optional;
@@ -5,7 +10,7 @@ import java.util.Set;
 
 import org.jspecify.annotations.Nullable;
 
-import com.soliscode.simulator.connector.codec.fix50sp2.FixDictionaryImpl;
+import com.soliscode.simulator.connector.artiogen.fix50sp2.FixDictionaryImpl;
 
 import uk.co.real_logic.artio.dictionary.FixDictionary;
 
@@ -46,32 +51,59 @@ public enum WireProtocol {
         this.defaultApplVerId = defaultApplVerIdArg;
     }
 
-    /** The name a deployment gives it, such as {@code fix-4.4}. */
+    /**
+     * The name a deployment gives it, such as {@code fix-4.4}.
+     *
+     * @return the protocol's name
+     */
     public String wireName() {
         return wireName;
     }
 
-    /** Whether its sessions can play the role. */
+    /**
+     * Whether its sessions can play the role.
+     *
+     * @param role the role
+     * @return true if it serves the role
+     */
     public boolean serves(final SessionRole role) {
         return role == SessionRole.MARKET_DATA || orderEntry;
     }
 
-    /** The settings it takes in a role it serves: {@value #REQUESTS} for market data, none for order entry. */
+    /**
+     * The settings it takes in a role it serves: {@value #REQUESTS} for market data, none for order entry.
+     *
+     * @param role the role
+     * @return the names of the settings it takes
+     */
     public Set<String> settings(final SessionRole role) {
         return serves(role) && role == SessionRole.MARKET_DATA ? Set.of(REQUESTS) : Set.of();
     }
 
-    /** The dictionary its sessions are initiated with, or none for Artio's default, FIX 4.4. */
+    /**
+     * The dictionary its sessions are initiated with, or none for Artio's default, FIX 4.4.
+     *
+     * @return the dictionary's class, or null
+     */
     public @Nullable Class<? extends FixDictionary> dictionary() {
         return dictionary;
     }
 
-    /** The {@code DefaultApplVerID} (1137) its Logon carries, or none for a protocol that is not FIXT. */
+    /**
+     * The {@code DefaultApplVerID} (1137) its Logon carries, or none for a protocol that is not FIXT.
+     *
+     * @return the value, or null
+     */
     public @Nullable String defaultApplVerId() {
         return defaultApplVerId;
     }
 
-    /** The protocol a deployment names, if this build has it. */
+    /**
+     * The protocol a deployment names, if this build has it.
+     *
+     * @param name the name, such as {@code fix-4.4}
+     * @return the protocol, or empty if this build has none of that name
+     */
     public static Optional<WireProtocol> byName(final String name) {
         for (final WireProtocol protocol : values()) {
             if (protocol.wireName.equals(name)) {

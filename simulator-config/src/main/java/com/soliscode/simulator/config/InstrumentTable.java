@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.math.BigDecimal;
@@ -75,29 +80,11 @@ final class InstrumentTable {
                 header = header(nameArg, fields, at, problems);
                 continue;
             }
-            if (fields.size() != header.size()) {
-                problems.add(new Problem(at, nameArg + " line " + lineNumber + ": " + fields.size()
-                        + " field(s) where the header has " + header.size()));
-                continue;
+            final Row row = row(nameArg + " line " + lineNumber, lineNumber, header, fields, firstLine, at,
+                    problems);
+            if (row != null) {
+                rows.add(row);
             }
-            final Map<String, String> figures = new LinkedHashMap<>();
-            for (int c = 0; c < header.size(); c++) {
-                figures.put(header.get(c), fields.get(c).trim());
-            }
-            final String symbol = figures.getOrDefault(SYMBOL, "");
-            if (symbol.isEmpty()) {
-                if (header.contains(SYMBOL)) {
-                    problems.add(new Problem(at, nameArg + " line " + lineNumber + ": no symbol"));
-                }
-                continue;
-            }
-            final Integer first = firstLine.putIfAbsent(symbol, lineNumber);
-            if (first != null) {
-                problems.add(new Problem(at, nameArg + " line " + lineNumber + ": symbol " + symbol
-                        + " is repeated; first given on line " + first));
-                continue;
-            }
-            rows.add(new Row(symbol, lineNumber, figures));
         }
         if (header == null) {
             problems.add(new Problem(at, nameArg + " has no header row; it needs at least the columns "
@@ -108,6 +95,39 @@ final class InstrumentTable {
             problems.add(new Problem(at, nameArg + " has no instruments"));
         }
         return new InstrumentTable(nameArg, header, rows);
+    }
+
+    /**
+     * One line's row, or {@code null} if it has the wrong number of
+     * fields, no symbol, or a symbol an earlier line gave, each a problem
+     * but for no symbol where the header has no such column.
+     */
+    private static @Nullable Row row(final String where, final int lineNumber, final List<String> header,
+                                     final List<String> fields, final Map<String, Integer> firstLine,
+                                     final String at, final List<Problem> problems) {
+        if (fields.size() != header.size()) {
+            problems.add(new Problem(at, where + ": " + fields.size() + " field(s) where the header has "
+                    + header.size()));
+            return null;
+        }
+        final Map<String, String> figures = new LinkedHashMap<>();
+        for (int c = 0; c < header.size(); c++) {
+            figures.put(header.get(c), fields.get(c).trim());
+        }
+        final String symbol = figures.getOrDefault(SYMBOL, "");
+        if (symbol.isEmpty()) {
+            if (header.contains(SYMBOL)) {
+                problems.add(new Problem(at, where + ": no symbol"));
+            }
+            return null;
+        }
+        final Integer first = firstLine.putIfAbsent(symbol, lineNumber);
+        if (first != null) {
+            problems.add(new Problem(at, where + ": symbol " + symbol + " is repeated; first given on line "
+                    + first));
+            return null;
+        }
+        return new Row(symbol, lineNumber, figures);
     }
 
     private static List<String> header(final String nameArg, final List<String> fields, final String at,

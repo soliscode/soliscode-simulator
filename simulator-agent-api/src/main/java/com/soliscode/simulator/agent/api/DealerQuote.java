@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.Objects;
@@ -34,6 +39,22 @@ import org.jspecify.annotations.Nullable;
 public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side requesterSide, long bidPriceTicks,
                           long offerPriceTicks, long quantity, @Nullable String counter, long lifeNanos) {
 
+    /**
+     * Checks the quote is complete and its prices, size, counter and life are valid.
+     *
+     * @param request         the market's id of the request, from the invitation
+     * @param instrument      the instrument's symbol
+     * @param requesterSide   the requester's side, {@link Side#BUY} or {@link Side#SELL}; null for a two-way quote
+     * @param bidPriceTicks   the bid, in whole ticks, at least 1; {@link RfqEvent#NO_PRICE} on a quote to a buyer
+     * @param offerPriceTicks the offer, in whole ticks, at least 1; {@link RfqEvent#NO_PRICE} on a quote to a
+     *   seller
+     * @param quantity        the size quoted, for each side quoted; positive
+     * @param counter         the market's {@code QuoteRespID} of the counter a re-quote answers; null on any other
+     * @param lifeNanos       how long it is good from its sending, in nanoseconds; 0 for no {@code ValidUntilTime}
+     * @throws IllegalArgumentException if a price is missing or not positive where one is needed, a one-way quote
+     *   has a price on both sides, a two-way quote's bid is not below its offer, the size is not positive, the
+     *   counter is blank, or the life is negative
+     */
     public DealerQuote {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(instrument, "instrument");
@@ -63,7 +84,17 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
         }
     }
 
-    /** A quote with no life of its own. */
+    /**
+     * A quote with no life of its own.
+     *
+     * @param requestArg         the market's id of the request, from the invitation
+     * @param instrumentArg      the instrument's symbol
+     * @param requesterSideArg   the requester's side; null for a two-way quote
+     * @param bidPriceTicksArg   the bid, in whole ticks; {@link RfqEvent#NO_PRICE} on a quote to a buyer
+     * @param offerPriceTicksArg the offer, in whole ticks; {@link RfqEvent#NO_PRICE} on a quote to a seller
+     * @param quantityArg        the size quoted; positive
+     * @param counterArg         the {@code QuoteRespID} of the counter a re-quote answers; null on any other
+     */
     public DealerQuote(final QuoteReqId requestArg, final String instrumentArg, final @Nullable Side requesterSideArg,
                        final long bidPriceTicksArg, final long offerPriceTicksArg, final long quantityArg,
                        final @Nullable String counterArg) {
@@ -71,13 +102,30 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
                 counterArg, 0L);
     }
 
-    /** A quote that answers no counter. */
+    /**
+     * A quote that answers no counter.
+     *
+     * @param requestArg         the market's id of the request, from the invitation
+     * @param instrumentArg      the instrument's symbol
+     * @param requesterSideArg   the requester's side; null for a two-way quote
+     * @param bidPriceTicksArg   the bid, in whole ticks; {@link RfqEvent#NO_PRICE} on a quote to a buyer
+     * @param offerPriceTicksArg the offer, in whole ticks; {@link RfqEvent#NO_PRICE} on a quote to a seller
+     * @param quantityArg        the size quoted; positive
+     */
     public DealerQuote(final QuoteReqId requestArg, final String instrumentArg, final @Nullable Side requesterSideArg,
                        final long bidPriceTicksArg, final long offerPriceTicksArg, final long quantityArg) {
         this(requestArg, instrumentArg, requesterSideArg, bidPriceTicksArg, offerPriceTicksArg, quantityArg, null);
     }
 
-    /** A one-way quote: the price on the side the requester trades on. */
+    /**
+     * A one-way quote: the price on the side the requester trades on.
+     *
+     * @param requestArg       the market's id of the request, from the invitation
+     * @param instrumentArg    the instrument's symbol
+     * @param requesterSideArg the requester's side, {@link Side#BUY} or {@link Side#SELL}
+     * @param priceTicksArg    the offer to a buyer, the bid to a seller, in whole ticks; at least 1
+     * @param quantityArg      the size quoted; positive
+     */
     public DealerQuote(final QuoteReqId requestArg, final String instrumentArg, final Side requesterSideArg,
                        final long priceTicksArg, final long quantityArg) {
         this(requestArg, instrumentArg, requesterSideArg,
@@ -85,26 +133,49 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
                 requesterSideArg == Side.SELL ? RfqEvent.NO_PRICE : priceTicksArg, quantityArg);
     }
 
-    /** A two-way quote (T-0124). */
+    /**
+     * A two-way quote (T-0124).
+     *
+     * @param request         the market's id of the request, from the invitation
+     * @param instrument      the instrument's symbol
+     * @param bidPriceTicks   the bid, in whole ticks; at least 1
+     * @param offerPriceTicks the offer, in whole ticks; above the bid
+     * @param quantity        the size quoted on each side; positive
+     * @return the quote, answering no counter, with no life of its own
+     */
     public static DealerQuote twoWay(final QuoteReqId request, final String instrument, final long bidPriceTicks,
                                      final long offerPriceTicks, final long quantity) {
         return new DealerQuote(request, instrument, null, bidPriceTicks, offerPriceTicks, quantity);
     }
 
-    /** The same quote as a re-quote answering the counter whose {@code QuoteRespID} is {@code counterId} (T-0121). */
+    /**
+     * The same quote as a re-quote answering the counter whose {@code QuoteRespID} is {@code counterId} (T-0121).
+     *
+     * @param counterId the counter's {@code QuoteRespID}
+     * @return a copy naming that counter
+     */
     public DealerQuote answering(final String counterId) {
         Objects.requireNonNull(counterId, "counterId");
         return new DealerQuote(request, instrument, requesterSide, bidPriceTicks, offerPriceTicks, quantity,
                 counterId, lifeNanos);
     }
 
-    /** The same quote good for {@code nanos} from its sending (T-0129); 0 for no {@code ValidUntilTime}. */
+    /**
+     * The same quote good for {@code nanos} from its sending (T-0129); 0 for no {@code ValidUntilTime}.
+     *
+     * @param nanos the life, in nanoseconds
+     * @return a copy with that life
+     */
     public DealerQuote withLife(final long nanos) {
         return new DealerQuote(request, instrument, requesterSide, bidPriceTicks, offerPriceTicks, quantity, counter,
                 nanos);
     }
 
-    /** Whether it quotes both sides. */
+    /**
+     * Whether it quotes both sides.
+     *
+     * @return true if it has no requester side
+     */
     public boolean twoWay() {
         return requesterSide == null;
     }
@@ -112,6 +183,7 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
     /**
      * A one-way quote's price, on the requester's side.
      *
+     * @return the offer to a buyer, the bid to a seller, in ticks
      * @throws IllegalStateException for a two-way quote, which has two
      */
     public long priceTicks() {
@@ -122,7 +194,12 @@ public record DealerQuote(QuoteReqId request, String instrument, @Nullable Side 
         return priceFor(side);
     }
 
-    /** The price a requester on {@code side} trades at: the offer to a buyer, the bid to a seller; may be none. */
+    /**
+     * The price a requester on {@code side} trades at: the offer to a buyer, the bid to a seller; may be none.
+     *
+     * @param side the requester's side
+     * @return the price in ticks, or {@link RfqEvent#NO_PRICE}
+     */
     public long priceFor(final Side side) {
         return side == Side.BUY ? offerPriceTicks : bidPriceTicks;
     }

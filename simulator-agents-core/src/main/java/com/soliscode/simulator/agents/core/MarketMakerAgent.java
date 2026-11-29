@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.Arrays;
@@ -56,7 +61,14 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
     private final long[] ownFillUnshaded;
     private final AtomicLong requotes = new AtomicLong();
 
-    /** A market maker in one instrument. */
+    /**
+     * A market maker in one instrument.
+     *
+     * @param idArg         the agent's identity
+     * @param connectorArg  the agent's connection to the market
+     * @param instrumentArg the instrument it quotes
+     * @param parametersArg its settings for that instrument
+     */
     public MarketMakerAgent(final AgentId idArg,
                             final MarketConnector connectorArg,
                             final String instrumentArg,
@@ -77,6 +89,9 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
      * interval any of them asks for and subscribes at the greatest
      * depth.
      *
+     * @param idArg                  the agent's identity
+     * @param connectorArg           the agent's connection to the market
+     * @param instrumentsArg         the instruments it quotes, by index
      * @param parametersByInstrument settings for each instrument, by
      *                               symbol; exactly the instruments in
      *                               {@code instrumentsArg}
@@ -104,7 +119,11 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
         Arrays.fill(ownFillPrice, NO_PRICE);
     }
 
-    /** Number of times the agent has recomputed a quote. */
+    /**
+     * Number of times the agent has recomputed a quote.
+     *
+     * @return the count, safe to read from any thread
+     */
     public final long requotes() {
         return requotes.get();
     }
@@ -123,6 +142,9 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
      *
      * <p>It reads the agent's working orders, so it is for the agent's
      * handlers, or for another thread once the agent has stopped (T-0155).
+     *
+     * @param instrument the instrument's index
+     * @return the fair value, in ticks
      */
     public final long fairValue(final int instrument) {
         final long bid = externalBestBid(instrument);
@@ -283,6 +305,20 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
             long requoteIntervalNanos,
             int marketDataDepth) {
 
+        /**
+         * Checks the settings.
+         *
+         * @param referencePriceTicks  fair value to assume before the market offers a price, positive
+         * @param halfSpreadTicks      distance from fair value to each quote, positive
+         * @param quoteSize            size shown on each side, positive
+         * @param skewLotSize          position that earns one step of skew, positive
+         * @param skewTicksPerLot      ticks of skew per {@code skewLotSize}, not negative
+         * @param maxSkewTicks         cap on the skew, not negative
+         * @param maxPosition          position beyond which the side that would add to it is withdrawn, positive
+         * @param requoteIntervalNanos simulated time between periodic requotes, positive
+         * @param marketDataDepth      book depth to subscribe to, from 1 to {@link TradingAgent#MAX_DEPTH}
+         * @throws IllegalArgumentException if a setting is out of range
+         */
         public Parameters {
             requirePositive(referencePriceTicks, "referencePriceTicks");
             requirePositive(halfSpreadTicks, "halfSpreadTicks");
@@ -299,7 +335,12 @@ public class MarketMakerAgent extends LiquidityProviderAgent {
             }
         }
 
-        /** These settings around a different reference price, for another instrument. */
+        /**
+         * These settings around a different reference price, for another instrument.
+         *
+         * @param referencePriceTicksArg the other instrument's reference price, in ticks
+         * @return the same settings at that reference price
+         */
         public Parameters withReferencePriceTicks(final long referencePriceTicksArg) {
             return new Parameters(referencePriceTicksArg, halfSpreadTicks, quoteSize, skewLotSize,
                     skewTicksPerLot, maxSkewTicks, maxPosition, requoteIntervalNanos, marketDataDepth);

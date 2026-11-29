@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.math.BigDecimal;
@@ -13,15 +18,15 @@ import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.OrderType;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TimeInForce;
-import com.soliscode.simulator.connector.codec.builder.MarketDataRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.NewOrderSingleEncoder;
-import com.soliscode.simulator.connector.codec.builder.OrderCancelReplaceRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.OrderCancelRequestEncoder;
-import com.soliscode.simulator.connector.codec.builder.SecurityStatusRequestEncoder;
-import com.soliscode.simulator.connector.codec.decoder.MarketDataRequestDecoder;
-import com.soliscode.simulator.connector.codec.decoder.NewOrderSingleDecoder;
-import com.soliscode.simulator.connector.codec.decoder.OrderCancelReplaceRequestDecoder;
-import com.soliscode.simulator.connector.codec.decoder.OrderCancelRequestDecoder;
+import com.soliscode.simulator.connector.artiogen.builder.MarketDataRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.NewOrderSingleEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.OrderCancelReplaceRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.OrderCancelRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.builder.SecurityStatusRequestEncoder;
+import com.soliscode.simulator.connector.artiogen.decoder.MarketDataRequestDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.NewOrderSingleDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.OrderCancelReplaceRequestDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.OrderCancelRequestDecoder;
 
 import uk.co.real_logic.artio.util.MutableAsciiBuffer;
 
@@ -247,7 +252,7 @@ final class ArtioSessionSenderEncodingTest {
                 "AGENT01-MD-1", List.of("AAPL", "MSFT"), 10, true, true, FixOutboundMessage.SubscriptionType.SUBSCRIBE);
         final MarketDataRequestEncoder fix44 = new MarketDataRequestEncoder();
         ArtioSessionSender.populateMarketDataRequest(fix44, m);
-        final var fix50 = new com.soliscode.simulator.connector.codec.fix50sp2.builder.MarketDataRequestEncoder();
+        final var fix50 = new com.soliscode.simulator.connector.artiogen.fix50sp2.builder.MarketDataRequestEncoder();
         ArtioSessionSender.populateMarketDataRequest(fix50, m);
         assertThat(wire(fix50)).startsWith("8=FIXT.1.1|").doesNotContain("|1128=");
         assertThat(body(wire(fix50))).isEqualTo(body(wire(fix44)));
@@ -257,7 +262,7 @@ final class ArtioSessionSenderEncodingTest {
         final SecurityStatusRequestEncoder status44 = new SecurityStatusRequestEncoder();
         ArtioSessionSender.populateSecurityStatusRequest(status44, status);
         final var status50 =
-                new com.soliscode.simulator.connector.codec.fix50sp2.builder.SecurityStatusRequestEncoder();
+                new com.soliscode.simulator.connector.artiogen.fix50sp2.builder.SecurityStatusRequestEncoder();
         ArtioSessionSender.populateSecurityStatusRequest(status50, status);
         assertThat(wire(status50)).startsWith("8=FIXT.1.1|").doesNotContain("|1128=");
         assertThat(body(wire(status50))).isEqualTo(body(wire(status44)));

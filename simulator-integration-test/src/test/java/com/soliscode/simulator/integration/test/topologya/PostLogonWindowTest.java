@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
@@ -125,59 +130,80 @@ class PostLogonWindowTest {
     private int[] rounds(final String what, final List<Function<String, Probe>> probes) throws IOException {
         final TopologyAFixture f = fixture;
         assertThat(f).isNotNull();
-        final int[] answered = new int[probes.size()];
-        final List<Long> firstAnswerMillis = new ArrayList<>();
-        int sentAgain = 0;
-        int lostBehindAnswer = 0;
+        final Tally tally = new Tally(probes.size());
         for (int round = 1; round <= LOGONS; round++) {
-            try (Socket socket = new Socket(LOOPBACK, f.orderEntryPort())) {
-                socket.setTcpNoDelay(true);
-                final FixStream fix = new FixStream(socket);
-                fix.send(field("35", "A") + field("98", "0") + field("108", "30") + field("141", "Y"));
-                assertThat(fix.await(m -> m.contains(SOH + "35=A" + SOH), LOGON_WAIT_MS))
-                        .as("the market's Logon").isNotNull();
-                final List<Probe> sent = new ArrayList<>();
-                final StringBuilder bodies = new StringBuilder();
-                for (int i = 0; i < probes.size(); i++) {
-                    final Probe probe = probes.get(i).apply("W" + round + "-" + i + "-" + System.nanoTime());
-                    sent.add(probe);
-                    if (i == 0 || !sent.get(0).resend()) {
-                        bodies.append(fix.frame(probe.body()));
-                    }
-                }
-                final long start = System.nanoTime();
-                fix.write(bodies.toString());
-                final boolean[] got = new boolean[sent.size()];
-                for (int i = 0; i < sent.size(); i++) {
-                    final Probe probe = sent.get(i);
-                    if (i > 0 && sent.get(0).resend()) {
-                        fix.write(fix.frame(probe.body()));
-                    }
-                    String answer = fix.await(probe.answer(), ANSWER_WAIT_MS);
-                    while (answer == null && probe.resend() && sentAgain < LOGONS * MAX_RESENDS) {
-                        sentAgain++;
-                        fix.write(fix.frame(probe.body()));
-                        answer = fix.await(probe.answer(), ANSWER_WAIT_MS);
-                    }
-                    got[i] = answer != null;
-                    if (got[i]) {
-                        answered[i]++;
-                        if (i == 0) {
-                            firstAnswerMillis.add((System.nanoTime() - start) / 1_000_000L);
-                        }
-                    }
-                }
-                if (got[0] && sent.size() > 1 && !got[1]) {
-                    lostBehindAnswer++;
-                }
-                fix.write(fix.frame(field("35", "5")));
-                fix.await(m -> m.contains(SOH + "35=5" + SOH), LOGON_WAIT_MS);
-            }
+            logOn(f, round, probes, tally);
         }
         LOG.info("T-0076 window: {}, sent at once after logon {} times: answered {} (first answered in ms {}); "
                 + "sent again {}; second lost though the first was answered {}", what, LOGONS,
-                Arrays.toString(answered), firstAnswerMillis, sentAgain, lostBehindAnswer);
-        return answered;
+                Arrays.toString(tally.answered), tally.firstAnswerMillis, tally.sentAgain, tally.lostBehindAnswer);
+        return tally.answered;
+    }
+
+    /** One logon: the probes sent the moment the market's Logon has been read, their answers awaited, logout. */
+    private static void logOn(final TopologyAFixture f, final int round, final List<Function<String, Probe>> probes,
+                              final Tally tally) throws IOException {
+        try (Socket socket = new Socket(LOOPBACK, f.orderEntryPort())) {
+            socket.setTcpNoDelay(true);
+            final FixStream fix = new FixStream(socket);
+            fix.send(field("35", "A") + field("98", "0") + field("108", "30") + field("141", "Y"));
+            assertThat(fix.await(m -> m.contains(SOH + "35=A" + SOH), LOGON_WAIT_MS))
+                    .as("the market's Logon").isNotNull();
+            final List<Probe> sent = new ArrayList<>();
+            final StringBuilder bodies = new StringBuilder();
+            for (int i = 0; i < probes.size(); i++) {
+                final Probe probe = probes.get(i).apply("W" + round + "-" + i + "-" + System.nanoTime());
+                sent.add(probe);
+                if (i == 0 || !sent.get(0).resend()) {
+                    bodies.append(fix.frame(probe.body()));
+                }
+            }
+            final long start = System.nanoTime();
+            fix.write(bodies.toString());
+            final boolean[] got = answers(fix, sent, start, tally);
+            if (got[0] && sent.size() > 1 && !got[1]) {
+                tally.lostBehindAnswer++;
+            }
+            fix.write(fix.frame(field("35", "5")));
+            fix.await(m -> m.contains(SOH + "35=5" + SOH), LOGON_WAIT_MS);
+        }
+    }
+
+    /**
+     * Await each probe's answer in turn, sending a probe after the first
+     * only now if the first is sent again until answered.
+     *
+     * @return which probes were answered, by position
+     */
+    private static boolean[] answers(final FixStream fix, final List<Probe> sent, final long start,
+                                     final Tally tally) throws IOException {
+        final boolean[] got = new boolean[sent.size()];
+        for (int i = 0; i < sent.size(); i++) {
+            final Probe probe = sent.get(i);
+            if (i > 0 && sent.get(0).resend()) {
+                fix.write(fix.frame(probe.body()));
+            }
+            got[i] = answer(fix, probe, tally) != null;
+            if (got[i]) {
+                tally.answered[i]++;
+                if (i == 0) {
+                    tally.firstAnswerMillis.add((System.nanoTime() - start) / 1_000_000L);
+                }
+            }
+        }
+        return got;
+    }
+
+    /** The probe's answer, sending it again while unanswered if it is resent and resends are left. */
+    private static @Nullable String answer(final FixStream fix, final Probe probe, final Tally tally)
+            throws IOException {
+        String answer = fix.await(probe.answer(), ANSWER_WAIT_MS);
+        while (answer == null && probe.resend() && tally.sentAgain < LOGONS * MAX_RESENDS) {
+            tally.sentAgain++;
+            fix.write(fix.frame(probe.body()));
+            answer = fix.await(probe.answer(), ANSWER_WAIT_MS);
+        }
+        return answer;
     }
 
     private static String field(final String tag, final String value) {
@@ -186,6 +212,19 @@ class PostLogonWindowTest {
 
     private static String now() {
         return ZonedDateTime.now(ZoneOffset.UTC).format(SENDING_TIME);
+    }
+
+    /** What the rounds counted, across all of them. */
+    private static final class Tally {
+
+        private final int[] answered;
+        private final List<Long> firstAnswerMillis = new ArrayList<>();
+        private int sentAgain;
+        private int lostBehindAnswer;
+
+        Tally(final int probes) {
+            this.answered = new int[probes];
+        }
     }
 
     /** One FIX 4.4 session's messages, framed and checksummed by hand. */
@@ -249,7 +288,7 @@ class PostLogonWindowTest {
                         return null;
                     }
                     pending.append(new String(chunk, 0, read, StandardCharsets.US_ASCII));
-                } catch (final SocketTimeoutException e) {
+                } catch (final SocketTimeoutException _) {
                     return null;
                 }
             }

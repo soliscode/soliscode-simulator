@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
@@ -268,7 +273,7 @@ final class TopologyAFixture implements AutoCloseable {
     /** What the market's clock reads at its anchor: a test's own start, or the fixture's. */
     private static Instant clockStart(final String... extra) {
         return Instant.parse(Stream.of(extra).filter(arg -> arg.startsWith(CLOCK_START_ARG))
-                .map(arg -> arg.substring(CLOCK_START_ARG.length())).reduce((a, b) -> b).orElse(MARKET_CLOCK_START));
+                .map(arg -> arg.substring(CLOCK_START_ARG.length())).reduce((_, b) -> b).orElse(MARKET_CLOCK_START));
     }
 
     DefaultScheduler scheduler() {
@@ -347,7 +352,7 @@ final class TopologyAFixture implements AutoCloseable {
      *                 {@code scenarios/price-discovery.yaml}
      */
     LocalScenario assemble(final String resource) {
-        return assemble(resource, (population, connector) -> connector);
+        return assemble(resource, (_, connector) -> connector);
     }
 
     /**
@@ -376,7 +381,7 @@ final class TopologyAFixture implements AutoCloseable {
         }
         final int[] next = {0};
         return LocalScenario.assemble(scenario, clock(), front,
-                (population, index) -> wrap.apply(population, connector(++next[0])), parties);
+                (population, _) -> wrap.apply(population, connector(++next[0])), parties);
     }
 
     /** The id of the firm that owns {@code SIM_AGENTn}'s order-entry session in the fixture YAML. */
@@ -682,7 +687,7 @@ final class TopologyAFixture implements AutoCloseable {
                     }
                 }
             }
-        } catch (final IOException e) {
+        } catch (final IOException _) {
             // Being written: read it again on the next poll.
             values.clear();
         }

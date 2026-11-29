@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.ArrayList;
@@ -37,6 +42,7 @@ public final class ScenarioAgents {
      *
      * @param scenario   a loaded scenario
      * @param connectors where each agent's connector comes from
+     * @return one member for each agent, in file order
      */
     public static List<Member> build(final Scenario scenario, final ConnectorSource connectors) {
         final List<@Nullable String> none = new ArrayList<>();
@@ -55,6 +61,7 @@ public final class ScenarioAgents {
      * @param scenario   a loaded scenario
      * @param connectors where each agent's connector comes from
      * @param parties    every agent's party id, in the scenario's order (F-009 R-10); null for an agent with none
+     * @return one member for each agent, in file order
      * @throws IllegalArgumentException if a requester has a panel and a dealer agent has no party id
      */
     public static List<Member> build(final Scenario scenario, final ConnectorSource connectors,
@@ -141,103 +148,128 @@ public final class ScenarioAgents {
         final List<String> instruments = population.instrumentsOf(index);
         final int depth = population.marketDataDepth();
         return switch (population.parameters()) {
-            case KindParameters.MarketMaker p -> {
-                final Map<String, MarketMakerAgent.Parameters> each = new LinkedHashMap<>();
-                for (final String instrument : instruments) {
-                    final KindParameters.MarketMaker.Quoting q = p.instrument(instrument);
-                    each.put(instrument, new MarketMakerAgent.Parameters(
-                            q.referencePriceTicks(), q.halfSpreadTicks(), q.quoteSize(), q.skewLotSize(),
-                            q.skewTicksPerLot(), q.maxSkewTicks(), q.inventoryLimit(), p.requoteIntervalNanos(),
-                            depth));
-                }
-                yield new MarketMakerAgent(id, connector, instruments, each);
-            }
-            case KindParameters.Momentum p -> {
-                final Map<String, MomentumAgent.Parameters> each = new LinkedHashMap<>();
-                for (final String instrument : instruments) {
-                    final KindParameters.Sizing sizing = p.instrument(instrument);
-                    each.put(instrument, new MomentumAgent.Parameters(p.shortWindow(), p.longWindow(),
-                            sizing.orderSize(), sizing.maxPosition(), depth));
-                }
-                yield new MomentumAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
-            }
-            case KindParameters.Value p -> {
-                final Map<String, ValueAgent.Parameters> each = new LinkedHashMap<>();
-                for (final String instrument : instruments) {
-                    final FundamentalSpec process = Objects.requireNonNull(
-                            scenario.instrument(instrument).fundamental(), "fundamental");
-                    final KindParameters.Value.Trading trading = p.instrument(instrument);
-                    each.put(instrument, new ValueAgent.Parameters(
-                            process.meanTicks(), process.reversionPerSecond(), process.volatilityTicks(),
-                            trading.observationNoiseTicks(), trading.thresholdTicks(), trading.orderSize(),
-                            trading.maxPosition(), depth));
-                }
-                yield new ValueAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
-            }
-            case KindParameters.RfqRequester p -> {
-                final Map<String, RfqRequesterAgent.Parameters> each = new LinkedHashMap<>();
-                for (final String instrument : instruments) {
-                    final KindParameters.RfqRequester.Requesting r = p.instrument(instrument);
-                    // Each instrument's window by the scenario's one formula (T-0129, F-007 R-18); 0 for none.
-                    each.put(instrument, new RfqRequesterAgent.Parameters(
-                            valueModel(scenario, instrument, r.observationNoiseTicks()), r.orderSize(),
-                            r.maxPosition(), r.maxCostTicks(), r.listOrderSize(), r.dealersMin(),
-                            r.dealersMax(), r.bidOfferBps(), r.counterMarginTicks(),
-                            p.windows().windowNanos(r.orderSize(), r.bidOfferBps())));
-                }
-                // Counters (T-0121): none unless the population counters.
-                final KindParameters.RfqRequester.Counters c = p.counters();
-                final RfqRequesterAgent.Counters counters = c.counters()
-                        ? new RfqRequesterAgent.Counters(c.share(), c.referenceSize(), c.referenceBidOfferBps(),
-                                c.sizePower(), c.bidOfferPower(), c.fraction())
-                        : RfqRequesterAgent.Counters.NONE;
-                // Two-way (T-0124): none unless the population asks it.
-                final KindParameters.RfqRequester.TwoWay t = p.twoWay();
-                final RfqRequesterAgent.TwoWay twoWay = t.asks()
-                        ? new RfqRequesterAgent.TwoWay(t.share(), t.referenceSize(), t.referenceBidOfferBps(),
-                                t.sizePower(), t.bidOfferPower())
-                        : RfqRequesterAgent.TwoWay.NONE;
-                // Lists (T-0119): none unless the population sends them.
-                final RfqRequesterAgent.Lists lists = p.listShare() > 0.0
-                        ? new RfqRequesterAgent.Lists(p.listShare(), p.listLinesMin(), p.listLinesMax(),
-                                p.listQuoteWaitNanos(), p.windows().listResponseWindowNanos())
-                        : RfqRequesterAgent.Lists.NONE;
-                // With a window quote_wait is not read (T-0129): it is held under the timeout, which the windows are.
-                final long wait = p.windows().responseWindowNanos() > 0L
-                        ? Math.min(p.quoteWaitNanos(), p.requestTimeoutNanos() - 1L) : p.quoteWaitNanos();
-                yield new RfqRequesterAgent(id, connector, instruments, rng, new RfqRequesterAgent.Timing(
-                        p.requestRateHz(), wait, p.quoteGatherNanos(), p.requestTimeoutNanos(),
-                        p.statusWaitNanos()), lists, panel, twoWay, counters, each);
-            }
-            case KindParameters.RfqDealer p -> {
-                final Map<String, RfqDealerAgent.Parameters> each = new LinkedHashMap<>();
-                for (final String instrument : instruments) {
-                    final KindParameters.RfqDealer.Dealing d = p.instrument(instrument);
-                    each.put(instrument, new RfqDealerAgent.Parameters(
-                            valueModel(scenario, instrument, d.observationNoiseTicks()), d.halfSpreadTicks(),
-                            d.referenceSize(), d.inventoryLimit(), d.skewLotSize(), d.skewTicksPerLot(),
-                            d.maxSkewTicks(), d.requoteThresholdTicks(), d.counterMinEdgeTicks()));
-                }
-                yield new RfqDealerAgent(id, connector, instruments, rng, new RfqDealerAgent.Settings(
-                        p.sizePremium(), p.passProbability(), p.responseTimeNanos(), p.learningRate(),
-                        p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos(),
-                        p.statusWaitNanos(), p.listPassProbability(), p.listResponseTimeNanos(), p.quotesTwoWay(),
-                        p.quotesTwoWay() ? p.twoWayPremium() : 0.0, p.counterRequoteProbability(),
-                        p.coverWeight(), p.priceWeight(), p.quoteLifeNanos(), p.listQuoteLifeNanos()), each);
-            }
-            case KindParameters.Noise p -> {
-                // A noise agent trades one instrument; a population's instruments are dealt out in turn.
-                final String instrument = instruments.get(index % instruments.size());
-                final KindParameters.Noise.Orders orders = p.instrument(instrument);
-                final MarketDataSubscriptionRequest subscription =
-                        new MarketDataSubscriptionRequest(List.of(instrument), depth, true, false);
-                yield p.marketOrders()
-                        ? NoiseAgent.withMarketOrders(id, connector, rng, p.wakeupRateHz(), p.stopAfterWakeups(),
-                                instrument, orders.orderSize(), subscription)
-                        : new NoiseAgent(id, connector, rng, p.wakeupRateHz(), p.stopAfterWakeups(), instrument,
-                                orders.orderSize(), orders.limitPriceTicks(), subscription);
-            }
+            case KindParameters.MarketMaker p -> marketMaker(p, id, connector, instruments, depth);
+            case KindParameters.Momentum p -> momentum(p, id, connector, instruments, rng, depth);
+            case KindParameters.Value p -> value(scenario, p, id, connector, instruments, rng, depth);
+            case KindParameters.RfqRequester p -> rfqRequester(scenario, p, id, connector, instruments, rng, panel);
+            case KindParameters.RfqDealer p -> rfqDealer(scenario, p, id, connector, instruments, rng);
+            case KindParameters.Noise p -> noise(p, id, connector, instruments, index, rng, depth);
         };
+    }
+
+    private static MarketMakerAgent marketMaker(final KindParameters.MarketMaker p, final AgentId id,
+                                                final MarketConnector connector, final List<String> instruments,
+                                                final int depth) {
+        final Map<String, MarketMakerAgent.Parameters> each = new LinkedHashMap<>();
+        for (final String instrument : instruments) {
+            final KindParameters.MarketMaker.Quoting q = p.instrument(instrument);
+            each.put(instrument, new MarketMakerAgent.Parameters(
+                    q.referencePriceTicks(), q.halfSpreadTicks(), q.quoteSize(), q.skewLotSize(),
+                    q.skewTicksPerLot(), q.maxSkewTicks(), q.inventoryLimit(), p.requoteIntervalNanos(),
+                    depth));
+        }
+        return new MarketMakerAgent(id, connector, instruments, each);
+    }
+
+    private static MomentumAgent momentum(final KindParameters.Momentum p, final AgentId id,
+                                          final MarketConnector connector, final List<String> instruments,
+                                          final Random rng, final int depth) {
+        final Map<String, MomentumAgent.Parameters> each = new LinkedHashMap<>();
+        for (final String instrument : instruments) {
+            final KindParameters.Sizing sizing = p.instrument(instrument);
+            each.put(instrument, new MomentumAgent.Parameters(p.shortWindow(), p.longWindow(),
+                    sizing.orderSize(), sizing.maxPosition(), depth));
+        }
+        return new MomentumAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
+    }
+
+    private static ValueAgent value(final Scenario scenario, final KindParameters.Value p, final AgentId id,
+                                    final MarketConnector connector, final List<String> instruments,
+                                    final Random rng, final int depth) {
+        final Map<String, ValueAgent.Parameters> each = new LinkedHashMap<>();
+        for (final String instrument : instruments) {
+            final FundamentalSpec process = Objects.requireNonNull(
+                    scenario.instrument(instrument).fundamental(), "fundamental");
+            final KindParameters.Value.Trading trading = p.instrument(instrument);
+            each.put(instrument, new ValueAgent.Parameters(
+                    process.meanTicks(), process.reversionPerSecond(), process.volatilityTicks(),
+                    trading.observationNoiseTicks(), trading.thresholdTicks(), trading.orderSize(),
+                    trading.maxPosition(), depth));
+        }
+        return new ValueAgent(id, connector, instruments, rng, p.wakeupRateHz(), each);
+    }
+
+    private static RfqRequesterAgent rfqRequester(final Scenario scenario, final KindParameters.RfqRequester p,
+                                                  final AgentId id, final MarketConnector connector,
+                                                  final List<String> instruments, final Random rng,
+                                                  final RfqRequesterAgent.Panel panel) {
+        final Map<String, RfqRequesterAgent.Parameters> each = new LinkedHashMap<>();
+        for (final String instrument : instruments) {
+            final KindParameters.RfqRequester.Requesting r = p.instrument(instrument);
+            // Each instrument's window by the scenario's one formula (T-0129, F-007 R-18); 0 for none.
+            each.put(instrument, new RfqRequesterAgent.Parameters(
+                    valueModel(scenario, instrument, r.observationNoiseTicks()), r.orderSize(),
+                    r.maxPosition(), r.maxCostTicks(), r.listOrderSize(), r.dealersMin(),
+                    r.dealersMax(), r.bidOfferBps(), r.counterMarginTicks(),
+                    p.windows().windowNanos(r.orderSize(), r.bidOfferBps())));
+        }
+        // Counters (T-0121): none unless the population counters.
+        final KindParameters.RfqRequester.Counters c = p.counters();
+        final RfqRequesterAgent.Counters counters = c.counters()
+                ? new RfqRequesterAgent.Counters(c.share(), c.referenceSize(), c.referenceBidOfferBps(),
+                        c.sizePower(), c.bidOfferPower(), c.fraction())
+                : RfqRequesterAgent.Counters.NONE;
+        // Two-way (T-0124): none unless the population asks it.
+        final KindParameters.RfqRequester.TwoWay t = p.twoWay();
+        final RfqRequesterAgent.TwoWay twoWay = t.asks()
+                ? new RfqRequesterAgent.TwoWay(t.share(), t.referenceSize(), t.referenceBidOfferBps(),
+                        t.sizePower(), t.bidOfferPower())
+                : RfqRequesterAgent.TwoWay.NONE;
+        // Lists (T-0119): none unless the population sends them.
+        final RfqRequesterAgent.Lists lists = p.listShare() > 0.0
+                ? new RfqRequesterAgent.Lists(p.listShare(), p.listLinesMin(), p.listLinesMax(),
+                        p.listQuoteWaitNanos(), p.windows().listResponseWindowNanos())
+                : RfqRequesterAgent.Lists.NONE;
+        // With a window quote_wait is not read (T-0129): it is held under the timeout, which the windows are.
+        final long wait = p.windows().responseWindowNanos() > 0L
+                ? Math.min(p.quoteWaitNanos(), p.requestTimeoutNanos() - 1L) : p.quoteWaitNanos();
+        return new RfqRequesterAgent(id, connector, instruments, rng, new RfqRequesterAgent.Timing(
+                p.requestRateHz(), wait, p.quoteGatherNanos(), p.requestTimeoutNanos(),
+                p.statusWaitNanos()), lists, panel, twoWay, counters, each);
+    }
+
+    private static RfqDealerAgent rfqDealer(final Scenario scenario, final KindParameters.RfqDealer p,
+                                            final AgentId id, final MarketConnector connector,
+                                            final List<String> instruments, final Random rng) {
+        final Map<String, RfqDealerAgent.Parameters> each = new LinkedHashMap<>();
+        for (final String instrument : instruments) {
+            final KindParameters.RfqDealer.Dealing d = p.instrument(instrument);
+            each.put(instrument, new RfqDealerAgent.Parameters(
+                    valueModel(scenario, instrument, d.observationNoiseTicks()), d.halfSpreadTicks(),
+                    d.referenceSize(), d.inventoryLimit(), d.skewLotSize(), d.skewTicksPerLot(),
+                    d.maxSkewTicks(), d.requoteThresholdTicks(), d.counterMinEdgeTicks()));
+        }
+        return new RfqDealerAgent(id, connector, instruments, rng, new RfqDealerAgent.Settings(
+                p.sizePremium(), p.passProbability(), p.responseTimeNanos(), p.learningRate(),
+                p.spreadMultiplierMin(), p.spreadMultiplierMax(), p.requestTimeoutNanos(),
+                p.statusWaitNanos(), p.listPassProbability(), p.listResponseTimeNanos(), p.quotesTwoWay(),
+                p.quotesTwoWay() ? p.twoWayPremium() : 0.0, p.counterRequoteProbability(),
+                p.coverWeight(), p.priceWeight(), p.quoteLifeNanos(), p.listQuoteLifeNanos()), each);
+    }
+
+    private static NoiseAgent noise(final KindParameters.Noise p, final AgentId id, final MarketConnector connector,
+                                    final List<String> instruments, final int index, final Random rng,
+                                    final int depth) {
+        // A noise agent trades one instrument; a population's instruments are dealt out in turn.
+        final String instrument = instruments.get(index % instruments.size());
+        final KindParameters.Noise.Orders orders = p.instrument(instrument);
+        final MarketDataSubscriptionRequest subscription =
+                new MarketDataSubscriptionRequest(List.of(instrument), depth, true, false);
+        return p.marketOrders()
+                ? NoiseAgent.withMarketOrders(id, connector, rng, p.wakeupRateHz(), p.stopAfterWakeups(),
+                        instrument, orders.orderSize(), subscription)
+                : new NoiseAgent(id, connector, rng, p.wakeupRateHz(), p.stopAfterWakeups(), instrument,
+                        orders.orderSize(), orders.limitPriceTicks(), subscription);
     }
 
     /** The instrument's process as an agent of a value-reading kind knows it, with its own noise. */
@@ -253,6 +285,8 @@ public final class ScenarioAgents {
     public interface ConnectorSource {
 
         /**
+         * The connector for one agent.
+         *
          * @param population the population the agent belongs to
          * @param index      the agent's index in it, from zero
          * @return a connector no other agent uses

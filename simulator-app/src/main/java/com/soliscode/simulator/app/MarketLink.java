@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.util.function.Consumer;
@@ -20,6 +25,7 @@ public interface MarketLink extends AutoCloseable {
      * @param agent   the agent's id, which is also its session name
      * @param kernel  the kernel, for stamping inbound events
      * @param mailbox where the connector delivers the agent's events
+     * @return the agent's connector, its sessions established
      * @throws ScenarioRunException if a session cannot be established,
      *                              naming the session
      */
@@ -33,7 +39,11 @@ public interface MarketLink extends AutoCloseable {
      * any other protocol, so that the summary and the report never name a
      * protocol the sessions did not speak.
      *
+     * @param agent     the agent's id, which is also its session name
      * @param protocols what the agent's sessions speak
+     * @param kernel    the kernel, for stamping inbound events
+     * @param mailbox   where the connector delivers the agent's events
+     * @return the agent's connector, its sessions established
      * @throws UnsupportedOperationException if the link speaks only FIX
      *         4.4 and either protocol is another
      */
@@ -63,6 +73,8 @@ public interface MarketLink extends AutoCloseable {
      * Whether the connectors this link opens reconnect after a drop
      * ({@code simulator.connector.reconnect.enabled}, F-003 R-10). A run
      * whose scenario drops connections needs them to (T-0131).
+     *
+     * @return whether a dropped connector reconnects
      */
     boolean reconnects();
 
@@ -71,6 +83,8 @@ public interface MarketLink extends AutoCloseable {
      * such as when its FIX runtime loses its media driver (T-0066). A run
      * that is told so ends, and fails with the reason. Links that cannot
      * fail that way tell nothing.
+     *
+     * @param listener given the reason the link stopped working
      */
     default void onLost(final Consumer<String> listener) {
         // Nothing to report.

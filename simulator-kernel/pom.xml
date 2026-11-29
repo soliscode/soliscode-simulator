@@ -15,6 +15,12 @@
 
     <description>DefaultScheduler (discrete-event time), AgentKernel (a two-lane JCTools mailbox per agent, one event at a time under an AtomicBoolean guard, the lifecycle, and the rule that fails an agent whose handlers keep throwing), and WallClockPacer. Per ADR-001, ADR-002, ADR-004. The latency model of ADR-008 is not built.</description>
 
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.95</jacoco.minimum.coverage>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.soliscode</groupId>

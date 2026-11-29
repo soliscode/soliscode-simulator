@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.util.Objects;
@@ -18,6 +23,7 @@ import java.util.Objects;
 public record AgentRow(String agent, String population, int index, String kind, String orderEntry,
                        String marketData, long bookUpdates) {
 
+    /** Checks that every text field is given. */
     public AgentRow {
         Objects.requireNonNull(agent, "agent");
         Objects.requireNonNull(population, "population");

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.cli;
 
 import java.net.URL;
@@ -16,7 +21,7 @@ import ch.qos.logback.core.joran.spi.JoranException;
  * configuration is the resource {@value #CONFIGURATION}; what it says,
  * and how to raise the levels without rebuilding, is written there.
  *
- * <p>Applied by {@link SimulatorCli#main} and nowhere else: a caller of
+ * <p>Applied by {@link SimulatorMain#main} and nowhere else: a caller of
  * {@link SimulatorCli#execute}, such as a test with the market embedded
  * beside it, keeps the logging it has.
  */

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.controller;
 
 import java.util.List;
@@ -34,6 +39,11 @@ public final class ScenarioFundamentals {
      * An engine carrying every fundamental process the scenario
      * declares. With a scenario seed the processes follow the same
      * paths on every run.
+     *
+     * @param scenario the scenario whose instruments' processes are added
+     * @param clock    the simulated clock the engine steps by
+     * @param mailbox  where the engine delivers observations to agents
+     * @return the engine, with a process for each instrument that declares one
      */
     public static FundamentalEngine engine(final Scenario scenario,
                                            final SimulationClock clock,
@@ -76,7 +86,10 @@ public final class ScenarioFundamentals {
      * population gives for each and the population's rate. Does nothing
      * for a population whose kind is not told the value.
      *
-     * @param index the agent's index in its population, from zero
+     * @param engine     the engine to subscribe the agent to
+     * @param population the agent's population
+     * @param index      the agent's index in its population, from zero
+     * @param agent      the agent to be told the value
      * @return the number of subscriptions made
      */
     public static int subscribe(final FundamentalEngine engine,

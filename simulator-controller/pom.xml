@@ -11,6 +11,12 @@
     <artifactId>simulator-controller</artifactId>
     <packaging>jar</packaging>
     <description>FundamentalEngine and ScenarioFundamentals: the fundamental value process and its private observations (ADR-006, F-006). The rest of the controller (event timeline, agent registry, market launcher, report aggregation) is not built.</description>
+
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.99</jacoco.minimum.coverage>
+    </properties>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-control</artifactId></dependency>

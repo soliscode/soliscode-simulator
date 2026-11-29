@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.io.IOException;
@@ -13,7 +18,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.BusinessRejectEvent;
-import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
 import com.soliscode.simulator.agent.api.DealerQuote;
 import com.soliscode.simulator.agent.api.Event;
@@ -21,8 +25,6 @@ import com.soliscode.simulator.agent.api.ExecType;
 import com.soliscode.simulator.agent.api.ExecutionReportEvent;
 import com.soliscode.simulator.agent.api.MarketConnector;
 import com.soliscode.simulator.agent.api.MarketConnectorState;
-import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
-import com.soliscode.simulator.agent.api.Order;
 import com.soliscode.simulator.agent.api.QuoteAcceptance;
 import com.soliscode.simulator.agent.api.QuoteCounter;
 import com.soliscode.simulator.agent.api.QuoteEvent;
@@ -33,7 +35,6 @@ import com.soliscode.simulator.agent.api.QuoteRequestRejectEvent;
 import com.soliscode.simulator.agent.api.QuoteResponseEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusEvent;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
-import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqEvent;
 import com.soliscode.simulator.agent.api.RfqRequest;
 import com.soliscode.simulator.agent.api.SessionStateEvent;
@@ -1564,112 +1565,5 @@ final class RfqTapeTest {
 
     private RfqLine line(final long at) {
         return tape.report(at, false).rfqRun().get(0);
-    }
-
-    /** A connector that sends nothing and answers with ids of its own, or the ones a test sets. */
-    private static final class StubConnector implements MarketConnector {
-
-        private final AgentId id;
-        private int next;
-        private @Nullable String nextRequest;
-        private @Nullable String nextAcceptance;
-
-        StubConnector(final AgentId idArg) {
-            this.id = idArg;
-        }
-
-        @Override
-        public void connect() {
-        }
-
-        @Override
-        public void disconnect() {
-        }
-
-        @Override
-        public ClOrdId submit(final Order order) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public ClOrdId cancel(final CancelRequest request) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public ClOrdId replace(final ReplaceRequest request) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public void subscribe(final MarketDataSubscriptionRequest request) {
-        }
-
-        @Override
-        public QuoteReqId requestQuote(final RfqRequest request) {
-            final String set = nextRequest;
-            nextRequest = null;
-            return new QuoteReqId(set != null ? set : id.value() + "-R" + ++next);
-        }
-
-        @Override
-        public QuoteReqId requestQuoteList(final List<RfqRequest> lines) {
-            final String set = nextRequest;
-            nextRequest = null;
-            return new QuoteReqId(set != null ? set : id.value() + "-L" + ++next);
-        }
-
-        @Override
-        public ClOrdId acceptQuote(final QuoteAcceptance acceptance) {
-            final String set = nextAcceptance;
-            nextAcceptance = null;
-            return new ClOrdId(set != null ? set : id.value() + "-A" + ++next);
-        }
-
-        @Override
-        public void passQuote(final QuoteId quote, final String instrument) {
-        }
-
-        @Override
-        public QuoteId sendQuote(final DealerQuote quote) {
-            return new QuoteId(id.value() + "-Q" + ++next);
-        }
-
-        @Override
-        public void withdrawQuote(final QuoteReqId request, final QuoteId quote, final String instrument) {
-        }
-
-        @Override
-        public void declineRequest(final QuoteReqId request, final String instrument) {
-        }
-
-        @Override
-        public ClOrdId counterQuote(final QuoteCounter counter) {
-            return new ClOrdId(id.value() + "-K" + ++next);
-        }
-
-        @Override
-        public ClOrdId acceptCounter(final QuoteId ownQuote, final String instrument, final long priceTicks) {
-            return new ClOrdId(id.value() + "-KA" + ++next);
-        }
-
-        @Override
-        public void declineCounter(final QuoteId ownQuote, final String instrument) {
-        }
-
-        @Override
-        public MarketConnectorState state() {
-            return MarketConnectorState.READY;
-        }
-
-        @Override
-        public QuoteStatusReqId requestQuoteStatus(final String instrument) {
-            return new QuoteStatusReqId("status-" + instrument);
-        }
-
-        @Override
-        public AgentId agentId() {
-            return id;
-        }
     }
 }

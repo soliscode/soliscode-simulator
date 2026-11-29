@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 /**
@@ -19,6 +24,9 @@ public interface ReconnectScheduler {
      * <p>Only queues the task: it never runs it on the calling thread, and
      * takes no lock of a connector or a library. The {@link Reconnector}
      * calls this under the connector's state lock (T-0132).
+     *
+     * @param delayNanos how long to wait, in nanoseconds
+     * @param task       what to run then
      */
     void scheduleIn(long delayNanos, Runnable task);
 }

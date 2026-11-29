@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app;
 
 import java.io.IOException;
@@ -62,6 +67,8 @@ public final class ArtioMarketLink implements MarketLink {
     /**
      * Check the market is listening and prepare to open sessions on it.
      *
+     * @param address where the market is, and how its sessions are set up
+     * @return a link that opens sessions on the market, none open yet
      * @throws ScenarioRunException if either port does not accept a
      *                              connection
      */
@@ -196,6 +203,22 @@ public final class ArtioMarketLink implements MarketLink {
                           TradingStatusRequestType statusRequestType, SessionMode sessionMode,
                           int heartbeatIntervalSeconds, VenueClock venueClock, PriceGrid prices) {
 
+        /**
+         * Checks that none of the address's parts is missing.
+         *
+         * @param host           host name or address
+         * @param orderEntryPort its FIX order-entry port; in shared mode, the one port
+         * @param marketDataPort its FIX market-data port; unused in shared mode
+         * @param marketCompId   the CompID the market answers to
+         * @param subscriptionRequests whether it is sent one market-data request per instrument or one for all
+         * @param statusRequests which session carries the requests for instruments' trading status, or none
+         * @param statusRequestType whether those requests subscribe to changes or ask only where each
+         *                       instrument stands
+         * @param sessionMode    whether each agent has two sessions or one
+         * @param heartbeatIntervalSeconds the FIX heartbeat interval each session proposes at logon
+         * @param venueClock     the market's clock against this machine's
+         * @param prices         each instrument's tick, by which prices go to the market as decimals
+         */
         public Address {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(marketCompId, "marketCompId");
@@ -210,6 +233,15 @@ public final class ArtioMarketLink implements MarketLink {
         /**
          * An address of a market on this machine's time, with no instruments
          * priced, subscribed to trading status on order entry.
+         *
+         * @param hostArg                     host name or address
+         * @param orderEntryPortArg           its FIX order-entry port; in shared mode, the one port
+         * @param marketDataPortArg           its FIX market-data port; unused in shared mode
+         * @param marketCompIdArg             the CompID the market answers to
+         * @param subscriptionRequestsArg     whether it is sent one market-data request per instrument or one
+         *                                    for all
+         * @param sessionModeArg              whether each agent has two sessions or one
+         * @param heartbeatIntervalSecondsArg the FIX heartbeat interval each session proposes at logon
          */
         public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
                        final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
@@ -220,7 +252,18 @@ public final class ArtioMarketLink implements MarketLink {
                     VenueClock.MACHINE, PriceGrid.NONE);
         }
 
-        /** An address with the default heartbeat interval. */
+        /**
+         * An address with the default heartbeat interval, on this machine's
+         * time, with no instruments priced, subscribed to trading status on
+         * order entry.
+         *
+         * @param hostArg                 host name or address
+         * @param orderEntryPortArg       its FIX order-entry port; in shared mode, the one port
+         * @param marketDataPortArg       its FIX market-data port; unused in shared mode
+         * @param marketCompIdArg         the CompID the market answers to
+         * @param subscriptionRequestsArg whether it is sent one market-data request per instrument or one for all
+         * @param sessionModeArg          whether each agent has two sessions or one
+         */
         public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
                        final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
                        final SessionMode sessionModeArg) {
@@ -228,7 +271,13 @@ public final class ArtioMarketLink implements MarketLink {
                     sessionModeArg, Deployment.DEFAULT_HEARTBEAT_INTERVAL_SECONDS);
         }
 
-        /** The address a deployment gives, for the scenario's instruments. */
+        /**
+         * The address a deployment gives, for the scenario's instruments.
+         *
+         * @param deployment where the market is and how the sessions are set up
+         * @param scenario   the scenario, for its instruments' ticks
+         * @return the address, on this machine's time
+         */
         public static Address of(final Deployment deployment, final Scenario scenario) {
             final Deployment.MarketAddress market = deployment.market();
             return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
@@ -257,6 +306,9 @@ public final class ArtioMarketLink implements MarketLink {
          * positive prices: a market the simulator starts is given a lowest
          * price of one tick for each, and one already running is taken to
          * list none whose prices may be zero or below (F-003 R-11).
+         *
+         * @param scenario the scenario
+         * @return each instrument's tick, by its id
          */
         public static PriceGrid prices(final Scenario scenario) {
             final Map<String, BigDecimal> ticks = new LinkedHashMap<>();
@@ -266,7 +318,12 @@ public final class ArtioMarketLink implements MarketLink {
             return PriceGrid.positive(ticks);
         }
 
-        /** This address, for a market whose clock reads as {@code clock} says. */
+        /**
+         * This address, for a market whose clock reads as {@code clock} says.
+         *
+         * @param clock the market's clock against this machine's
+         * @return a copy of this address with that clock
+         */
         public Address withVenueClock(final VenueClock clock) {
             return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests,
                     statusRequests, statusRequestType, sessionMode, heartbeatIntervalSeconds, clock, prices);

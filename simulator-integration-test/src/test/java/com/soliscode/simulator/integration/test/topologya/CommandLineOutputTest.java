@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.File;
@@ -18,14 +23,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.soliscode.simulator.cli.SimulatorCli;
+import com.soliscode.simulator.cli.SimulatorMain;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * {@code run} as a separate process, as from the command line (T-0060,
- * F-008): through {@link SimulatorCli#main}, so with the tool's own
+ * F-008): through {@link SimulatorMain#main}, so with the tool's own
  * logging and not the test JVM's. Standard output holds the run summary
  * and nothing else, the log lines go to standard error, and the level is
  * raised by a system property without rebuilding.
@@ -100,7 +105,7 @@ final class CommandLineOutputTest {
         command.addAll(Arrays.asList(properties));
         command.add("-cp");
         command.add(classPath());
-        command.add(SimulatorCli.class.getName());
+        command.add(SimulatorMain.class.getName());
         command.addAll(List.of("run", scenario.toString(), "--host", "127.0.0.1",
                 "--oe-port", Integer.toString(f.orderEntryPort()), "--md-port", Integer.toString(f.marketDataPort()),
                 "--runs", directory.resolve("runs").toString()));

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.kernel;
 
 import java.util.List;
@@ -94,7 +99,7 @@ final class AgentKernelStartTest {
             inStart.set(true);
             starting.countDown();
             try {
-                final boolean unused = proceed.await(SETTLE_SECONDS, TimeUnit.SECONDS);
+                final boolean _ = proceed.await(SETTLE_SECONDS, TimeUnit.SECONDS);
             } catch (final InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

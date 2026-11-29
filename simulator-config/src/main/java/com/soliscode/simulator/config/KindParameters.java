@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.util.Map;
@@ -26,11 +31,23 @@ public sealed interface KindParameters
             long requoteIntervalNanos,
             Map<String, Quoting> byInstrument) implements KindParameters {
 
+        /**
+         * Copies the settings by instrument.
+         *
+         * @param requoteIntervalNanos simulated time between periodic requotes
+         * @param byInstrument         the quoting settings of each instrument, by symbol
+         */
         public MarketMaker {
             byInstrument = Map.copyOf(byInstrument);
         }
 
-        /** The settings for one instrument the population trades. */
+        /**
+         * The settings for one instrument the population trades.
+         *
+         * @param symbol the instrument
+         * @return its settings
+         * @throws IllegalArgumentException if the population does not trade it
+         */
         public Quoting instrument(final String symbol) {
             return KindParameters.of(byInstrument, symbol);
         }
@@ -74,11 +91,25 @@ public sealed interface KindParameters
             double wakeupRateHz,
             Map<String, Sizing> byInstrument) implements KindParameters {
 
+        /**
+         * Copies the settings by instrument.
+         *
+         * @param shortWindow  samples in the short moving average
+         * @param longWindow   samples in the long moving average
+         * @param wakeupRateHz mean arrivals per simulated second
+         * @param byInstrument the trading settings of each instrument, by symbol
+         */
         public Momentum {
             byInstrument = Map.copyOf(byInstrument);
         }
 
-        /** The settings for one instrument the population trades. */
+        /**
+         * The settings for one instrument the population trades.
+         *
+         * @param symbol the instrument
+         * @return its settings
+         * @throws IllegalArgumentException if the population does not trade it
+         */
         public Sizing instrument(final String symbol) {
             return KindParameters.of(byInstrument, symbol);
         }
@@ -102,11 +133,25 @@ public sealed interface KindParameters
             long stopAfterWakeups,
             Map<String, Orders> byInstrument) implements KindParameters {
 
+        /**
+         * Copies the settings by instrument.
+         *
+         * @param wakeupRateHz     mean arrivals per simulated second
+         * @param marketOrders     whether it sends market orders
+         * @param stopAfterWakeups arrivals after which the agent stops, or zero for none
+         * @param byInstrument     the order settings of each instrument, by symbol
+         */
         public Noise {
             byInstrument = Map.copyOf(byInstrument);
         }
 
-        /** The settings for one instrument the population trades. */
+        /**
+         * The settings for one instrument the population trades.
+         *
+         * @param symbol the instrument
+         * @return its settings
+         * @throws IllegalArgumentException if the population does not trade it
+         */
         public Orders instrument(final String symbol) {
             return KindParameters.of(byInstrument, symbol);
         }
@@ -136,11 +181,24 @@ public sealed interface KindParameters
             double observationRateHz,
             Map<String, Trading> byInstrument) implements KindParameters {
 
+        /**
+         * Copies the settings by instrument.
+         *
+         * @param wakeupRateHz      mean arrivals per simulated second
+         * @param observationRateHz observations per simulated second
+         * @param byInstrument      the trading settings of each instrument, by symbol
+         */
         public Value {
             byInstrument = Map.copyOf(byInstrument);
         }
 
-        /** The settings for one instrument the population trades. */
+        /**
+         * The settings for one instrument the population trades.
+         *
+         * @param symbol the instrument
+         * @return its settings
+         * @throws IllegalArgumentException if the population does not trade it
+         */
         public Trading instrument(final String symbol) {
             return KindParameters.of(byInstrument, symbol);
         }
@@ -217,12 +275,52 @@ public sealed interface KindParameters
         /** {@code dealers_per_request_max} when none is given. */
         public static final int DEFAULT_DEALERS_MAX = 5;
 
+        /**
+         * Copies the settings by instrument, and checks the windows are given.
+         *
+         * @param requestRateHz       mean requests per simulated second
+         * @param quoteWaitNanos      how long after a request it chooses
+         * @param quoteGatherNanos    with no quote by then, how long after the first it chooses
+         * @param requestTimeoutNanos after how long a request the market has not ended is forgotten
+         * @param statusWaitNanos     after a reconnect of order entry, how long it hears its status answers
+         * @param listShare           chance an arrival sends a list; 0 sends none
+         * @param listLinesMin        fewest lines a list is drawn with
+         * @param listLinesMax        most lines a list is drawn with
+         * @param listQuoteWaitNanos  how long after a list it chooses on each line
+         * @param observationRateHz   observations of the value per simulated second
+         * @param panelSize           the dealers in each client's panel; 0 for no panel
+         * @param panelConcentration  the power of 1 / rank in a panel dealer's weight
+         * @param recordWeight        the power of a dealer's record in its weight
+         * @param twoWay              how often it asks two-way
+         * @param counters            how often it counters
+         * @param byInstrument        the settings of each instrument, by symbol
+         * @param windows             the windows it gives dealers
+         */
         public RfqRequester {
             byInstrument = Map.copyOf(byInstrument);
             Objects.requireNonNull(windows, "windows");
         }
 
-        /** Settings without windows (T-0123's fields). */
+        /**
+         * Settings without windows (T-0123's fields).
+         *
+         * @param requestRateHzArg       mean requests per simulated second
+         * @param quoteWaitNanosArg      how long after a request it chooses
+         * @param quoteGatherNanosArg    with no quote by then, how long after the first it chooses
+         * @param requestTimeoutNanosArg after how long a request the market has not ended is forgotten
+         * @param statusWaitNanosArg     after a reconnect of order entry, how long it hears its status answers
+         * @param listShareArg           chance an arrival sends a list; 0 sends none
+         * @param listLinesMinArg        fewest lines a list is drawn with
+         * @param listLinesMaxArg        most lines a list is drawn with
+         * @param listQuoteWaitNanosArg  how long after a list it chooses on each line
+         * @param observationRateHzArg   observations of the value per simulated second
+         * @param panelSizeArg           the dealers in each client's panel; 0 for no panel
+         * @param panelConcentrationArg  the power of 1 / rank in a panel dealer's weight
+         * @param recordWeightArg        the power of a dealer's record in its weight
+         * @param twoWayArg              how often it asks two-way
+         * @param countersArg            how often it counters
+         * @param byInstrumentArg        the settings of each instrument, by symbol
+         */
         public RfqRequester(final double requestRateHzArg, final long quoteWaitNanosArg,
                             final long quoteGatherNanosArg, final long requestTimeoutNanosArg,
                             final long statusWaitNanosArg, final double listShareArg, final int listLinesMinArg,
@@ -237,12 +335,22 @@ public sealed interface KindParameters
                     Windows.NONE);
         }
 
-        /** Whether its agents choose the dealers they ask (T-0122). */
+        /**
+         * Whether its agents choose the dealers they ask (T-0122).
+         *
+         * @return whether it has a panel
+         */
         public boolean choosesDealers() {
             return panelSize > NO_PANEL;
         }
 
-        /** The settings for one instrument the population trades. */
+        /**
+         * The settings for one instrument the population trades.
+         *
+         * @param symbol the instrument
+         * @return its settings
+         * @throws IllegalArgumentException if the population does not trade it
+         */
         public Requesting instrument(final String symbol) {
             return KindParameters.of(byInstrument, symbol);
         }
@@ -266,7 +374,18 @@ public sealed interface KindParameters
                                  double observationNoiseTicks, long listOrderSize, int dealersMin,
                                  int dealersMax, double bidOfferBps, double counterMarginTicks) {
 
-            /** Settings without counters' margin (T-0124's fields). */
+            /**
+             * Settings without counters' margin (T-0124's fields).
+             *
+             * @param orderSizeArg             size of each request
+             * @param maxPositionArg           largest position to build
+             * @param maxCostTicksArg          how far past its estimate it accepts a price
+             * @param observationNoiseTicksArg standard deviation of the noise on its observations
+             * @param listOrderSizeArg         size of each line of a list
+             * @param dealersMinArg            fewest dealers a request asks
+             * @param dealersMaxArg            most dealers a request asks
+             * @param bidOfferBpsArg           the instrument's typical bid-offer, bp of price
+             */
             public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
                               final double observationNoiseTicksArg, final long listOrderSizeArg,
                               final int dealersMinArg, final int dealersMaxArg, final double bidOfferBpsArg) {
@@ -274,7 +393,17 @@ public sealed interface KindParameters
                         dealersMinArg, dealersMaxArg, bidOfferBpsArg, 0.0);
             }
 
-            /** Settings without two-way's bid-offer (T-0122's fields). */
+            /**
+             * Settings without two-way's bid-offer (T-0122's fields).
+             *
+             * @param orderSizeArg             size of each request
+             * @param maxPositionArg           largest position to build
+             * @param maxCostTicksArg          how far past its estimate it accepts a price
+             * @param observationNoiseTicksArg standard deviation of the noise on its observations
+             * @param listOrderSizeArg         size of each line of a list
+             * @param dealersMinArg            fewest dealers a request asks
+             * @param dealersMaxArg            most dealers a request asks
+             */
             public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
                               final double observationNoiseTicksArg, final long listOrderSizeArg,
                               final int dealersMinArg, final int dealersMaxArg) {
@@ -282,7 +411,15 @@ public sealed interface KindParameters
                         dealersMinArg, dealersMaxArg, 0.0);
             }
 
-            /** Settings without dealer selection's bounds: the defaults. */
+            /**
+             * Settings without dealer selection's bounds: the defaults.
+             *
+             * @param orderSizeArg             size of each request
+             * @param maxPositionArg           largest position to build
+             * @param maxCostTicksArg          how far past its estimate it accepts a price
+             * @param observationNoiseTicksArg standard deviation of the noise on its observations
+             * @param listOrderSizeArg         size of each line of a list
+             */
             public Requesting(final long orderSizeArg, final long maxPositionArg, final double maxCostTicksArg,
                               final double observationNoiseTicksArg, final long listOrderSizeArg) {
                 this(orderSizeArg, maxPositionArg, maxCostTicksArg, observationNoiseTicksArg, listOrderSizeArg,
@@ -307,7 +444,11 @@ public sealed interface KindParameters
             /** No two-way request. */
             public static final TwoWay NONE = new TwoWay(0.0, 0L, 0.0, DEFAULT_POWER, DEFAULT_POWER);
 
-            /** Whether it asks any. */
+            /**
+             * Whether it asks any.
+             *
+             * @return whether its share is above 0
+             */
             public boolean asks() {
                 return share > 0.0;
             }
@@ -342,6 +483,10 @@ public sealed interface KindParameters
              * (size / reference)^sizePower × (bid-offer / reference)^bidOfferPower,
              * to the millisecond, at least one; 0 without a window. A power of
              * 0 leaves out its term, and its reference is not read.
+             *
+             * @param size        the request's size
+             * @param bidOfferBps the instrument's bid-offer, bp of price
+             * @return the window in nanoseconds, a whole number of milliseconds, or 0
              */
             public long windowNanos(final long size, final double bidOfferBps) {
                 if (responseWindowNanos <= 0L) {
@@ -378,7 +523,11 @@ public sealed interface KindParameters
             public static final Counters NONE = new Counters(0.0, 0L, 0.0, TwoWay.DEFAULT_POWER,
                     TwoWay.DEFAULT_POWER, DEFAULT_FRACTION);
 
-            /** Whether it counters at all. */
+            /**
+             * Whether it counters at all.
+             *
+             * @return whether its share is above 0
+             */
             public boolean counters() {
                 return share > 0.0;
             }
@@ -439,11 +588,52 @@ public sealed interface KindParameters
         /** {@code counter_requote_probability} when none is given (T-0121). */
         public static final double DEFAULT_COUNTER_REQUOTE_PROBABILITY = 0.5;
 
+        /**
+         * Copies the settings by instrument.
+         *
+         * @param sizePremium               share of the half spread added per reference size beyond the first
+         * @param passProbability           chance it passes on an invitation it could answer
+         * @param responseTimeNanos         mean delay before it quotes
+         * @param learningRate              share by which a win widens, and a loss narrows, its spread
+         * @param spreadMultiplierMin       the narrowest its spread multiplier goes
+         * @param spreadMultiplierMax       the widest
+         * @param requestTimeoutNanos       after how long an invitation the market has not ended is forgotten
+         * @param statusWaitNanos           after a reconnect of order entry, how long it hears its status answers
+         * @param listPassProbability       chance it passes on a list's line it could answer
+         * @param listResponseTimeNanos     mean delay before it quotes a list's line
+         * @param observationRateHz         observations of the value per simulated second
+         * @param twoWayPremium             how much wider each side of a two-way quote is; {@code NaN} for none
+         * @param counterRequoteProbability chance it re-quotes a counter it does not accept
+         * @param coverWeight               share of the learning rate by which being the cover narrows its spread
+         * @param priceWeight               share of the way a loss with the price traded moves its multiplier
+         * @param byInstrument              the settings of each instrument, by symbol
+         * @param quoteLifeNanos            how long its quotes are good after the window; 0 for none
+         * @param listQuoteLifeNanos        the same on a list's line
+         */
         public RfqDealer {
             byInstrument = Map.copyOf(byInstrument);
         }
 
-        /** Settings without a quote life (T-0123's fields). */
+        /**
+         * Settings without a quote life (T-0123's fields).
+         *
+         * @param sizePremiumArg               share of the half spread added per reference size beyond the first
+         * @param passProbabilityArg           chance it passes on an invitation it could answer
+         * @param responseTimeNanosArg         mean delay before it quotes
+         * @param learningRateArg              share by which a win widens, and a loss narrows, its spread
+         * @param spreadMultiplierMinArg       the narrowest its spread multiplier goes
+         * @param spreadMultiplierMaxArg       the widest
+         * @param requestTimeoutNanosArg       after how long an invitation the market has not ended is forgotten
+         * @param statusWaitNanosArg           after a reconnect of order entry, how long it hears its status answers
+         * @param listPassProbabilityArg       chance it passes on a list's line it could answer
+         * @param listResponseTimeNanosArg     mean delay before it quotes a list's line
+         * @param observationRateHzArg         observations of the value per simulated second
+         * @param twoWayPremiumArg             how much wider each side of a two-way quote is; {@code NaN} for none
+         * @param counterRequoteProbabilityArg chance it re-quotes a counter it does not accept
+         * @param coverWeightArg               share of the learning rate by which being the cover narrows its spread
+         * @param priceWeightArg               share of the way a loss with the price traded moves its multiplier
+         * @param byInstrumentArg              the settings of each instrument, by symbol
+         */
         public RfqDealer(final double sizePremiumArg, final double passProbabilityArg, final long responseTimeNanosArg,
                          final double learningRateArg, final double spreadMultiplierMinArg,
                          final double spreadMultiplierMaxArg, final long requestTimeoutNanosArg,
@@ -458,17 +648,31 @@ public sealed interface KindParameters
                     coverWeightArg, priceWeightArg, byInstrumentArg, 0L, 0L);
         }
 
-        /** Whether its dealers quote two-way invitations (T-0124): {@code two_way_premium} was given. */
+        /**
+         * Whether its dealers quote two-way invitations (T-0124): {@code two_way_premium} was given.
+         *
+         * @return whether the premium is a number
+         */
         public boolean quotesTwoWay() {
             return !Double.isNaN(twoWayPremium);
         }
 
-        /** The settings for one instrument the population trades. */
+        /**
+         * The settings for one instrument the population trades.
+         *
+         * @param symbol the instrument
+         * @return its settings
+         * @throws IllegalArgumentException if the population does not trade it
+         */
         public Dealing instrument(final String symbol) {
             return KindParameters.of(byInstrument, symbol);
         }
 
-        /** Whether its dealers answer counters (T-0121): a least edge was given, for every instrument alike. */
+        /**
+         * Whether its dealers answer counters (T-0121): a least edge was given, for every instrument alike.
+         *
+         * @return whether any instrument has a least edge
+         */
         public boolean answersCounters() {
             return byInstrument.values().stream().anyMatch(d -> !Double.isNaN(d.counterMinEdgeTicks()));
         }
@@ -491,7 +695,18 @@ public sealed interface KindParameters
                               double skewTicksPerLot, double maxSkewTicks, double requoteThresholdTicks,
                               double observationNoiseTicks, double counterMinEdgeTicks) {
 
-            /** Settings that answer no counter (T-0124's fields). */
+            /**
+             * Settings that answer no counter (T-0124's fields).
+             *
+             * @param halfSpreadTicksArg       distance from its estimate to its quote at the reference size
+             * @param referenceSizeArg         the size the half spread is for
+             * @param inventoryLimitArg        position past which it does not trade
+             * @param skewLotSizeArg           position that earns skewTicksPerLot of skew
+             * @param skewTicksPerLotArg       skew per lot
+             * @param maxSkewTicksArg          cap on the skew
+             * @param requoteThresholdTicksArg how far its price must move before it revises a live quote
+             * @param observationNoiseTicksArg standard deviation of the noise on its observations
+             */
             public Dealing(final double halfSpreadTicksArg, final long referenceSizeArg, final long inventoryLimitArg,
                            final long skewLotSizeArg, final double skewTicksPerLotArg, final double maxSkewTicksArg,
                            final double requoteThresholdTicksArg, final double observationNoiseTicksArg) {

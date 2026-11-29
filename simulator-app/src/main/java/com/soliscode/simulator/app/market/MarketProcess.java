@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.market;
 
 import java.io.IOException;
@@ -13,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
@@ -87,6 +93,9 @@ public final class MarketProcess implements AutoCloseable {
      * The market's jar: the one the launch names, or its release's in the
      * local Maven repository ({@code maven.repo.local}, or {@code
      * ~/.m2/repository}).
+     *
+     * @param launch how the deployment launches the market
+     * @return the path of the market's executable jar, which may not exist
      */
     public static Path jar(final MarketLaunch launch) {
         final Path jar = launch.jar();
@@ -116,6 +125,7 @@ public final class MarketProcess implements AutoCloseable {
      *                                ready timeout, or its readiness file
      *                                does not give the ports it bound; it
      *                                is not left running
+     * @return the running market, ready, with the ports it bound
      */
     public static MarketProcess start(final MarketLaunch launch, final String configuration,
                                       final Path runDirectory, final BooleanSupplier abandon) {
@@ -169,12 +179,22 @@ public final class MarketProcess implements AutoCloseable {
         return new MarketProcess(process, runDirectory, ports, launch.stopTimeoutNanos());
     }
 
-    /** The configuration's readiness file, for {@link MarketConfiguration#write}. */
+    /**
+     * The configuration's readiness file, for {@link MarketConfiguration#write}.
+     *
+     * @param runDirectory the run's directory
+     * @return the absolute path the market writes its readiness file to
+     */
     public static Path readinessFile(final Path runDirectory) {
         return runDirectory.toAbsolutePath().resolve(VENUE).resolve("market.ready");
     }
 
-    /** The configuration's working directory, for {@link MarketConfiguration#write}. */
+    /**
+     * The configuration's working directory, for {@link MarketConfiguration#write}.
+     *
+     * @param runDirectory the run's directory
+     * @return the absolute path of the market's working directory
+     */
     public static Path workDirectory(final Path runDirectory) {
         return runDirectory.toAbsolutePath().resolve(VENUE).resolve("work");
     }
@@ -257,7 +277,7 @@ public final class MarketProcess implements AutoCloseable {
                 port = -1;
             }
         }
-        if (port < 0 || port > 65_535 || needed && port == 0) {
+        if (port < 0 || port > 65_535 || (needed && port == 0)) {
             throw new MarketProcessException("the market's readiness file " + readyFile
                     + (value == null ? " does not give " + key : " gives " + key + "=" + value)
                     + ", the port it bound", List.of());
@@ -265,17 +285,29 @@ public final class MarketProcess implements AutoCloseable {
         return port;
     }
 
-    /** The market's process id. */
+    /**
+     * The market's process id.
+     *
+     * @return the operating system's id of the market's process
+     */
     public long pid() {
         return process.pid();
     }
 
-    /** The ports the market bound, from its readiness file. */
+    /**
+     * The ports the market bound, from its readiness file.
+     *
+     * @return the ports, 0 for drop copy or HTTP if the file did not give them
+     */
     public MarketConfiguration.Ports ports() {
         return ports;
     }
 
-    /** Whether the market process is still running. */
+    /**
+     * Whether the market process is still running.
+     *
+     * @return true while the process has not exited
+     */
     public boolean isAlive() {
         return process.isAlive();
     }
@@ -283,21 +315,32 @@ public final class MarketProcess implements AutoCloseable {
     /**
      * Run {@code action} if the market exits before it is asked to stop:
      * a market that dies during a run. Runs on a thread of the JVM's.
+     *
+     * @param action what to do when the market exits unasked
      */
     public void onUnexpectedExit(final Runnable action) {
-        process.onExit().thenRun(() -> {
+        // Deliberately not kept, as before: nothing waits on the action, which records the exit itself.
+        final CompletableFuture<Void> _ = process.onExit().thenRun(() -> {
             if (!stopping) {
                 action.run();
             }
         });
     }
 
-    /** The status the market exited with, or {@code null} if it is running. */
+    /**
+     * The status the market exited with.
+     *
+     * @return the exit status, or {@code null} if it is running
+     */
     public @Nullable Integer exitStatus() {
         return process.isAlive() ? null : process.exitValue();
     }
 
-    /** The end of the market's log, for a failure to show. */
+    /**
+     * The end of the market's log, for a failure to show.
+     *
+     * @return at most {@value #LOG_TAIL_LINES} lines, in the order written; none if it cannot be read
+     */
     public List<String> logTail() {
         return tail(runDirectory.resolve(LOG));
     }

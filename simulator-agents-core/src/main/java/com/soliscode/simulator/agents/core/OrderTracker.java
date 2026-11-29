@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agents.core;
 
 import java.util.Arrays;
@@ -137,7 +142,8 @@ final class OrderTracker {
         final TrackedOrder moved = open[last];
         open[order.slot] = moved;
         moved.slot = order.slot;
-        open[last] = null;
+        // The slot past the end is left as it is: it holds an order that is still open (now also at its new slot)
+        // or this one, which goes to the pool; neither is kept alive by it, and openAt never reads past openCount.
         order.leavesQty = 0L;
         if (poolSize == pool.length) {
             pool = Arrays.copyOf(pool, poolSize * 2);

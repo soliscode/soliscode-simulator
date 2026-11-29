@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 /**
@@ -15,7 +20,11 @@ public sealed interface Event
                 SessionStateEvent, MarketEvent, PrivateSignal, TradingStatusEvent,
                 RfqEvent, BusinessRejectEvent, ControlEvent, StopEvent {
 
-    /** Simulated nanosecond timestamp at which this event was enqueued. */
+    /**
+     * Simulated nanosecond timestamp at which this event was enqueued.
+     *
+     * @return the event's simulated time
+     */
     long deliveredAt();
 
     /**
@@ -24,6 +33,8 @@ public sealed interface Event
      * MarketDataSubscriptionFailed, SessionState, Control, MarketEvent, the RFQ events and BusinessReject (T-0087),
      * PrivateSignal, and Stop are must-deliver; MarketData and Wakeup
      * are best-effort.
+     *
+     * @return true for the must-deliver lane, false for best-effort
      */
     boolean isMustDeliver();
 }

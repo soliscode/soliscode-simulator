@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.io.IOException;
@@ -196,7 +201,7 @@ final class InstrumentTape {
     private static double number(final @Nullable String text) {
         try {
             return text == null ? Double.NaN : Double.parseDouble(text);
-        } catch (final NumberFormatException e) {
+        } catch (final NumberFormatException _) {
             return Double.NaN;
         }
     }

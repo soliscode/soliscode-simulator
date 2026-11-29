@@ -9,7 +9,7 @@
     -Dsimulator.log.libraries=INFO    everything else: Artio, Aeron, Spring, ...
     -Dlogback.configurationFile=...   a Logback configuration of your own, used in place of this one
 
-  Loaded by SimulatorCli.main, not found by Logback on its own: the integration tests, which call
+  Loaded by SimulatorMain.main, not found by Logback on its own: the integration tests, which call
   SimulatorCli.execute with the market embedded beside it, keep the logging they have.
 -->
 <configuration>

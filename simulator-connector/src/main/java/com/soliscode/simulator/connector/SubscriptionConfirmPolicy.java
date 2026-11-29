@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 /**
@@ -20,6 +25,15 @@ package com.soliscode.simulator.connector;
  */
 public record SubscriptionConfirmPolicy(long timeoutNanos, int maxSends) {
 
+    /**
+     * Checks the timeout is positive and at least one request is sent.
+     *
+     * @param timeoutNanos the wait for market data after the first request; each later request's is twice the one
+     *   before
+     * @param maxSends     total number of requests, the first included, before the subscription is reported as
+     *   failed
+     * @throws IllegalArgumentException if either is out of range
+     */
     public SubscriptionConfirmPolicy {
         if (timeoutNanos <= 0) {
             throw new IllegalArgumentException("timeoutNanos must be positive, was: " + timeoutNanos);
@@ -29,12 +43,21 @@ public record SubscriptionConfirmPolicy(long timeoutNanos, int maxSends) {
         }
     }
 
-    /** The wait for market data after request {@code sendNumber}, counting from 1: the timeout doubled each time. */
+    /**
+     * The wait for market data after request {@code sendNumber}, counting from 1: the timeout doubled each time.
+     *
+     * @param sendNumber the request's number, from 1
+     * @return the wait in nanoseconds, or {@link Long#MAX_VALUE} if it does not fit
+     */
     public long waitAfterSend(final int sendNumber) {
         return doubled(timeoutNanos, Math.max(0, sendNumber - 1));
     }
 
-    /** How long after its first request a subscription still not confirmed is given up, whatever its progress. */
+    /**
+     * How long after its first request a subscription still not confirmed is given up, whatever its progress.
+     *
+     * @return the deadline in nanoseconds after the first request, or {@link Long#MAX_VALUE} if it does not fit
+     */
     public long deadlineNanos() {
         return doubled(timeoutNanos, maxSends);
     }
@@ -45,7 +68,11 @@ public record SubscriptionConfirmPolicy(long timeoutNanos, int maxSends) {
         return times >= Long.numberOfLeadingZeros(nanos) ? Long.MAX_VALUE : nanos << times;
     }
 
-    /** Defaults: 2 s after the first request, then 4 s and 8 s; 3 requests in all; given up after 16 s. */
+    /**
+     * Defaults: 2 s after the first request, then 4 s and 8 s; 3 requests in all; given up after 16 s.
+     *
+     * @return the default policy
+     */
     public static SubscriptionConfirmPolicy defaults() {
         return new SubscriptionConfirmPolicy(2_000_000_000L, 3);
     }

@@ -11,27 +11,13 @@
     <artifactId>simulator-integration-test</artifactId>
     <packaging>jar</packaging>
     <description>End-to-end tests that run agents over real FIX sessions against the sibling market, started inside the test JVM. The parity gates of ADR-008 are not built.</description>
-    <properties>
-        <jacoco.check.skip>true</jacoco.check.skip>
-    </properties>
 
     <build>
         <plugins>
-            <!--
-                Override the inherited surefire argLine: the embedded
-                market application (Artio engine, Aeron MediaDriver,
-                Spring reflection, QFJ acceptor) requires the broader
-                add-opens set that the market project's own POMs use.
-                The parent simulator argLine is sufficient for Agrona's
-                UnsafeApi alone, but not for Artio's ReceiverEndPoints
-                touching sun.nio.ch.SelectorImpl or Spring's reflective
-                bean introspection.
-            -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <argLine>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED @{jacoco.surefireArgLine}</argLine>
                     <systemPropertyVariables>
                         <!-- The orchestrator tests (T-0057) start this release's executable jar as a
                              separate process, taken from the local repository. -->
@@ -102,6 +88,15 @@
             <artifactId>market-app</artifactId>
             <version>${market.version}</version>
             <scope>test</scope>
+            <!-- T-0156: javax.annotation-api 1.3.2, which jetcd's vertx-grpc brings, is banned by the
+                 parent (javax.*) and CDDL + GPLv2, which its licence gate refuses. The market excludes
+                 it too: no class file of jetcd or vertx-grpc refers to it (its T-0371). -->
+            <exclusions>
+                <exclusion>
+                    <groupId>javax.annotation</groupId>
+                    <artifactId>javax.annotation-api</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <!-- Spring Boot, transitively pulled in by market-app, but pin the

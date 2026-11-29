@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.util.List;
@@ -12,12 +17,22 @@ public final class BundleException extends RuntimeException {
 
     private final transient List<Problem> problems;
 
+    /**
+     * An exception for every problem found in a bundle.
+     *
+     * @param directory   the bundle's directory, as the message names it
+     * @param problemsArg every problem found, in the order found
+     */
     public BundleException(final String directory, final List<Problem> problemsArg) {
         super(describe(directory, problemsArg));
         this.problems = List.copyOf(problemsArg);
     }
 
-    /** Every problem found, in the order found. */
+    /**
+     * Every problem found, in the order found.
+     *
+     * @return the problems
+     */
     public List<Problem> problems() {
         return problems;
     }

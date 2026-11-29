@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.time.Duration;
@@ -154,7 +159,7 @@ final class RfqConnectorSmokeTest {
                 s -> shown.quote().equals(s.quote())
                         && s.status() == QuoteStatusEvent.Status.REMOVED_FROM_MARKET).isPresent());
 
-        final QuoteRequestEvent invitationB = dealerB.first(QuoteRequestEvent.class, q -> true).orElseThrow();
+        final QuoteRequestEvent invitationB = dealerB.first(QuoteRequestEvent.class, _ -> true).orElseThrow();
         final QuoteId quoteB = dealerBConnector.sendQuote(new DealerQuote(invitationB.request(), BOND, Side.BUY,
                 OFFER + 2, SIZE));
         final QuoteEvent shownB = await("dealer B's quote shown").until(() -> requester.first(QuoteEvent.class,
@@ -214,7 +219,7 @@ final class RfqConnectorSmokeTest {
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
                 QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
         final QuoteRequestEvent toB = await("the invitation to B").until(() -> dealerB.first(
-                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+                QuoteRequestEvent.class, _ -> true).orElse(null), Objects::nonNull);
         final QuoteId quoteA = dealerAConnector.sendQuote(new DealerQuote(toA.request(), BOND, Side.BUY, OFFER, SIZE));
         final QuoteId quoteB = dealerBConnector.sendQuote(new DealerQuote(toB.request(), BOND, Side.BUY, OFFER + 3,
                 SIZE));
@@ -257,7 +262,7 @@ final class RfqConnectorSmokeTest {
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
                 QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
         final QuoteRequestEvent toB = await("the invitation to B").until(() -> dealerB.first(
-                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+                QuoteRequestEvent.class, _ -> true).orElse(null), Objects::nonNull);
         assertThat(toA.side()).as("a two-way invitation has no side").isNull();
         assertThat(toA.quantity()).isEqualTo(SIZE);
 
@@ -288,7 +293,7 @@ final class RfqConnectorSmokeTest {
         final QuoteReqId again = await("the next request").until(() -> {
             try {
                 return requesterConnector.requestQuote(RfqRequest.twoWay(BOND, SIZE, List.of()));
-            } catch (final RuntimeException e) {
+            } catch (final RuntimeException _) {
                 return null;
             }
         }, Objects::nonNull);
@@ -319,7 +324,7 @@ final class RfqConnectorSmokeTest {
         start(WINDOW_SECONDS);
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.SELL, SIZE));
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
-                QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
+                QuoteRequestEvent.class, _ -> true).orElse(null), Objects::nonNull);
         final QuoteId bid = dealerAConnector.sendQuote(new DealerQuote(toA.request(), BOND, Side.SELL, OFFER, SIZE));
         final QuoteEvent shown = await("the quote shown").until(() -> requester.first(QuoteEvent.class,
                 q -> request.equals(q.request())).orElse(null), Objects::nonNull);
@@ -353,7 +358,7 @@ final class RfqConnectorSmokeTest {
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE));
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
                 QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
-        await("the invitation to B").until(() -> dealerB.first(QuoteRequestEvent.class, q -> true).isPresent());
+        await("the invitation to B").until(() -> dealerB.first(QuoteRequestEvent.class, _ -> true).isPresent());
         final QuoteId quoteA = dealerAConnector.sendQuote(new DealerQuote(toA.request(), BOND, Side.BUY, OFFER,
                 SIZE));
         final QuoteEvent shown = await("dealer A's quote shown").until(() -> requester.first(QuoteEvent.class,
@@ -391,7 +396,7 @@ final class RfqConnectorSmokeTest {
         final QuoteReqId request = requesterConnector.requestQuote(new RfqRequest(BOND, Side.BUY, SIZE));
         final QuoteRequestEvent toA = await("the invitation to A").until(() -> dealerA.first(
                 QuoteRequestEvent.class, q -> true).orElse(null), Objects::nonNull);
-        await("the invitation to B").until(() -> dealerB.first(QuoteRequestEvent.class, q -> true).isPresent());
+        await("the invitation to B").until(() -> dealerB.first(QuoteRequestEvent.class, _ -> true).isPresent());
         final QuoteId quoteA = dealerAConnector.sendQuote(new DealerQuote(toA.request(), BOND, Side.BUY, OFFER,
                 SIZE));
         final QuoteEvent shown = await("dealer A's quote shown").until(() -> requester.first(QuoteEvent.class,
@@ -600,7 +605,7 @@ final class RfqConnectorSmokeTest {
         final QuoteReqId unanswered = await("the next request").until(() -> {
             try {
                 return requesterConnector.requestQuote(new RfqRequest(SECOND, Side.SELL, SIZE).withWindow(window));
-            } catch (final RuntimeException e) {
+            } catch (final RuntimeException _) {
                 return null;
             }
         }, Objects::nonNull);
@@ -622,7 +627,7 @@ final class RfqConnectorSmokeTest {
     }
 
     private static QuoteReqId firstInvitation(final RfqProbeAgent dealer) {
-        return dealer.first(QuoteRequestEvent.class, q -> true).orElseThrow().request();
+        return dealer.first(QuoteRequestEvent.class, _ -> true).orElseThrow().request();
     }
 
     private List<Event> businessRejects() {

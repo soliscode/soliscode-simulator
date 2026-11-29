@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.connector;
 
 import java.nio.charset.StandardCharsets;
@@ -19,7 +24,7 @@ import com.soliscode.simulator.agent.api.MarketDataEvent;
 import com.soliscode.simulator.agent.api.MarketDataSubscriptionRequest;
 import com.soliscode.simulator.agent.api.Side;
 import com.soliscode.simulator.agent.api.TradingStatusEvent;
-import com.soliscode.simulator.connector.codec.decoder.SecurityStatusDecoder;
+import com.soliscode.simulator.connector.artiogen.decoder.SecurityStatusDecoder;
 
 import io.aeron.logbuffer.ControlledFragmentHandler.Action;
 import uk.co.real_logic.artio.library.OnMessageInfo;

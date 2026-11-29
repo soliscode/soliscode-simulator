@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.io.IOException;
@@ -198,6 +203,32 @@ final class ScenarioLoaderTest {
             assertThat(p.location()).isEqualTo("populations.noise.kind");
             assertThat(p.message()).contains("unknown agent kind").contains("NoiseAgent").contains("ValueAgent");
         });
+    }
+
+    @Test
+    void aPopulationCalledKindThatIsNotAPopulationShouldBeRefusedInTheValidatorsWords() {
+        assertThat(problemsOf(ONE_INSTRUMENT + "populations:\n  kind: 5\n")).extracting(Problem::toString)
+                .containsExactly("populations.kind: integer found, object expected");
+    }
+
+    @Test
+    void aMappingForAOneValueParameterShouldBeRefusedInTheValidatorsWordsUnlessItIsAForm() {
+        final String momentum = """
+                  momentum:
+                    kind: MomentumAgent
+                    count: 1
+                    instruments: ALL
+                    parameters: { short_window: %s, long_window: 4, order_size: 1, max_position: 1,
+                                  wakeup_rate_hz: 1 }
+                """;
+
+        assertThat(problemsOf(ONE_INSTRUMENT + "populations:\n" + momentum.formatted("{ other: 1 }")))
+                .extracting(Problem::toString)
+                .containsExactly("populations.momentum.parameters.short_window: object found, integer expected");
+        assertThat(problemsOf(ONE_INSTRUMENT + "populations:\n" + momentum.formatted("{ column: vol_pct }")))
+                .extracting(Problem::toString)
+                .containsExactly("populations.momentum.parameters.short_window: takes one value for the whole "
+                        + "population; it has no per_instrument or column form");
     }
 
     @Test

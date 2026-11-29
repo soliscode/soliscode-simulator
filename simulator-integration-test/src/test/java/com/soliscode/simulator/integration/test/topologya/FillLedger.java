@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.integration.test.topologya;
 
 import java.util.List;
@@ -44,10 +49,10 @@ final class FillLedger implements MailboxSink {
     public void enqueue(final AgentId target, final Event event) {
         if (event instanceof ExecutionReportEvent report && isFill(report.execType()) && report.lastQty() > 0L) {
             final long signed = report.side() == Side.BUY ? report.lastQty() : -report.lastQty();
-            netByAgent.computeIfAbsent(target, id -> new AtomicLong()).addAndGet(signed);
+            netByAgent.computeIfAbsent(target, _ -> new AtomicLong()).addAndGet(signed);
             netByAgentAndInstrument.computeIfAbsent(new AgentInstrument(target, report.instrument()),
-                    key -> new AtomicLong()).addAndGet(signed);
-            filledByOrder.computeIfAbsent(report.clOrdId(), id -> new AtomicLong()).addAndGet(report.lastQty());
+                    _ -> new AtomicLong()).addAndGet(signed);
+            filledByOrder.computeIfAbsent(report.clOrdId(), _ -> new AtomicLong()).addAndGet(report.lastQty());
             fills.incrementAndGet();
             tradedQuantity.addAndGet(report.lastQty());
         }

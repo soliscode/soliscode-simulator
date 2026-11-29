@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.config;
 
 import java.util.List;
@@ -15,12 +20,22 @@ public final class DeploymentException extends RuntimeException {
 
     private final transient List<Problem> problems;
 
+    /**
+     * An exception for every problem found in a deployment.
+     *
+     * @param source      what to call the deployment in the message: its file name, or a description
+     * @param problemsArg every problem found, in the order found
+     */
     public DeploymentException(final String source, final List<Problem> problemsArg) {
         super(describe(source, problemsArg));
         this.problems = List.copyOf(problemsArg);
     }
 
-    /** Every problem found, in the order found. */
+    /**
+     * Every problem found, in the order found.
+     *
+     * @return the problems
+     */
     public List<Problem> problems() {
         return problems;
     }

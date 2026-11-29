@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  * Scenario and deployment configuration (ADR-009): the {@code
  * scenario.yaml} model (F-007) and the {@code deployment.yaml} model

@@ -11,6 +11,12 @@
     <artifactId>simulator-connector</artifactId>
     <packaging>jar</packaging>
     <description>The FIX 4.4 MarketConnector over Artio: one FixLibrary hosting every agent's sessions, an order-entry and a market-data session per agent in split mode or one session in shared mode, encoding and decoding, reconnect, and subscriptions. Generates the FIX codecs at build time. Per ADR-003.</description>
+
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.94</jacoco.minimum.coverage>
+    </properties>
     <dependencies>
         <dependency><groupId>com.soliscode</groupId><artifactId>simulator-agent-api</artifactId></dependency>
         <dependency><groupId>org.agrona</groupId><artifactId>agrona</artifactId></dependency>
@@ -34,6 +40,39 @@
 
     <build>
         <plugins>
+            <!--
+                The generated codecs are written afresh at every build, so their directory is emptied first
+                (T-0156): a source the generator no longer writes, such as the codecs of the package before
+                T-0156 (connector.codec, now connector.artiogen) or a message a dictionary no longer has,
+                would otherwise stay in a compiled source root of a build without clean. The compiler then
+                removes the classes it made from them; the classes of the old package go too, since a
+                checkout last built before T-0156 may hold them unrecorded, and the architecture gate reads
+                them. No source of that package exists any more.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>clean-generated-codecs</id>
+                        <phase>initialize</phase>
+                        <goals>
+                            <goal>clean</goal>
+                        </goals>
+                        <configuration>
+                            <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                            <filesets>
+                                <fileset>
+                                    <directory>${project.build.directory}/generated-sources/codec</directory>
+                                </fileset>
+                                <fileset>
+                                    <directory>${project.build.outputDirectory}/com/soliscode/simulator/connector/codec</directory>
+                                </fileset>
+                            </filesets>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!--
                 The FIXT.1.1 session dictionary the FIX 5.0 SP2 codecs are generated with (T-0136, F-003
                 R-32), taken from the Artio release the build uses, so the two cannot drift apart. Not a
@@ -67,7 +106,7 @@
                 Artio FIX 4.4 codec generation. Runs at generate-sources;
                 produces encoders / decoders under
                 target/generated-sources/codec/ in the
-                com.soliscode.simulator.connector.codec package.
+                com.soliscode.simulator.connector.artiogen package.
 
                 The generated package path is set via the
                 fix.codecs.parent_package system property, which the
@@ -76,7 +115,6 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
-                <version>3.5.0</version>
                 <executions>
                     <execution>
                         <id>generate-fix-codecs</id>
@@ -90,7 +128,7 @@
                                 <argument>--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED</argument>
                                 <argument>--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED</argument>
                                 <argument>--sun-misc-unsafe-memory-access=allow</argument>
-                                <argument>-Dfix.codecs.parent_package=com.soliscode.simulator.connector.codec</argument>
+                                <argument>-Dfix.codecs.parent_package=com.soliscode.simulator.connector.artiogen</argument>
                                 <argument>-classpath</argument>
                                 <classpath/>
                                 <argument>uk.co.real_logic.artio.dictionary.CodecGenerationTool</argument>
@@ -117,7 +155,7 @@
                                 <argument>--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED</argument>
                                 <argument>--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED</argument>
                                 <argument>--sun-misc-unsafe-memory-access=allow</argument>
-                                <argument>-Dfix.codecs.parent_package=com.soliscode.simulator.connector.codec.fix50sp2</argument>
+                                <argument>-Dfix.codecs.parent_package=com.soliscode.simulator.connector.artiogen.fix50sp2</argument>
                                 <argument>-classpath</argument>
                                 <classpath/>
                                 <argument>uk.co.real_logic.artio.dictionary.CodecGenerationTool</argument>
@@ -152,30 +190,6 @@
                         </configuration>
                     </execution>
                 </executions>
-            </plugin>
-            <!--
-                Exclude generated codec sources from Checkstyle. The
-                generated code is not subject to our hand-written-code
-                style rules.
-            -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-checkstyle-plugin</artifactId>
-                <configuration>
-                    <excludes>**/generated-sources/**,**/codec/**</excludes>
-                </configuration>
-            </plugin>
-            <!--
-                The lifecycle tests start a real FixEngine, whose
-                ReceiverEndPoints reaches into sun.nio.ch.SelectorImpl.
-                Same argLine as the parent, plus that one add-opens.
-            -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <configuration>
-                    <argLine>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-exports java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED @{jacoco.surefireArgLine}</argLine>
-                </configuration>
             </plugin>
         </plugins>
     </build>

@@ -15,6 +15,12 @@
 
     <description>TradingAgent and its bases LiquidityProviderAgent and LiquidityTakerAgent, the four agent kinds built so far (MarketMakerAgent, MomentumAgent, NoiseAgent, ValueAgent), and ScenarioAgents, which builds them from a scenario. Per ADR-005, which describes more kinds than exist.</description>
 
+    <properties>
+        <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
+             build of 2026-11-29; raise it as the tests grow (soliscode-parent, "What a child adds") -->
+        <jacoco.minimum.coverage>0.96</jacoco.minimum.coverage>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.soliscode</groupId>

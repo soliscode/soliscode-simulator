@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.agent.api;
 
 import java.util.HashSet;
@@ -33,6 +38,17 @@ import org.jspecify.annotations.Nullable;
 public record RfqRequest(String instrument, @Nullable Side side, long quantity, List<String> dealers,
                          long windowNanos) {
 
+    /**
+     * Checks the request is complete and valid, and copies the dealers.
+     *
+     * @param instrument the instrument's symbol
+     * @param side       {@link Side#BUY} or {@link Side#SELL}, the requester's side; null for a two-way request
+     * @param quantity   positive
+     * @param dealers    the party ids of the dealers to ask, in order, none repeated or blank; empty for none
+     * @param windowNanos how long the dealers have to answer, in nanoseconds; 0 for none, the market's own window
+     * @throws IllegalArgumentException if the side is given and is not buy or sell, the quantity is not positive, a
+     *   dealer is blank or named twice, or the window is negative
+     */
     public RfqRequest {
         Objects.requireNonNull(instrument, "instrument");
         if (side != null) {
@@ -56,28 +72,57 @@ public record RfqRequest(String instrument, @Nullable Side side, long quantity, 
         }
     }
 
-    /** A request with no window of its own. */
+    /**
+     * A request with no window of its own.
+     *
+     * @param instrumentArg the instrument's symbol
+     * @param sideArg       the requester's side; null for a two-way request
+     * @param quantityArg   positive
+     * @param dealersArg    the party ids of the dealers to ask; empty for none
+     */
     public RfqRequest(final String instrumentArg, final @Nullable Side sideArg, final long quantityArg,
                       final List<String> dealersArg) {
         this(instrumentArg, sideArg, quantityArg, dealersArg, 0L);
     }
 
-    /** A request that names no dealer. */
+    /**
+     * A request that names no dealer.
+     *
+     * @param instrumentArg the instrument's symbol
+     * @param sideArg       the requester's side; null for a two-way request
+     * @param quantityArg   positive
+     */
     public RfqRequest(final String instrumentArg, final @Nullable Side sideArg, final long quantityArg) {
         this(instrumentArg, sideArg, quantityArg, List.of());
     }
 
-    /** A two-way request: no side (T-0124). */
+    /**
+     * A two-way request: no side (T-0124).
+     *
+     * @param instrument the instrument's symbol
+     * @param quantity   positive
+     * @param dealers    the party ids of the dealers to ask; empty for none
+     * @return the request, with no window of its own
+     */
     public static RfqRequest twoWay(final String instrument, final long quantity, final List<String> dealers) {
         return new RfqRequest(instrument, null, quantity, dealers);
     }
 
-    /** The same request with the window {@code nanos} (T-0129); 0 for none. */
+    /**
+     * The same request with the window {@code nanos} (T-0129); 0 for none.
+     *
+     * @param nanos the window, in nanoseconds
+     * @return a copy with that window
+     */
     public RfqRequest withWindow(final long nanos) {
         return new RfqRequest(instrument, side, quantity, dealers, nanos);
     }
 
-    /** Whether it asks for both sides. */
+    /**
+     * Whether it asks for both sides.
+     *
+     * @return true if it has no side
+     */
     public boolean twoWay() {
         return side == null;
     }

@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.report;
 
 import java.util.List;
@@ -28,6 +33,7 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
     /** No RFQ. */
     public static final RfqDealers NONE = new RfqDealers(List.of(), List.of(), 0L, 0L, 0L, 0L);
 
+    /** Copies the lists. */
     public RfqDealers {
         dealers = List.copyOf(dealers);
         panels = List.copyOf(panels);
@@ -35,7 +41,17 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
         quotedInterval = List.copyOf(quotedInterval);
     }
 
-    /** With the last interval's dealers taken for the last one quoted in. */
+    /**
+     * With the last interval's dealers taken for the last one quoted in.
+     *
+     * @param dealersArg        a row per dealer agent, in the order the run described them
+     * @param panelsArg         a row per client and dealer it named
+     * @param requestsSentArg   single requests the clients sent
+     * @param requestDealersArg dealers named over them
+     * @param listsSentArg      lists the clients sent
+     * @param listDealersArg    dealers named over them, a list counted once
+     * @param intervalArg       over the last interval ended, a row per dealer that quoted or was told an outcome
+     */
     public RfqDealers(final List<Dealer> dealersArg, final List<Panel> panelsArg, final long requestsSentArg,
                       final long requestDealersArg, final long listsSentArg, final long listDealersArg,
                       final List<Dealer> intervalArg) {
@@ -43,19 +59,36 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
                 intervalArg);
     }
 
-    /** Without the last interval's dealers (T-0122's fields). */
+    /**
+     * Without the last interval's dealers (T-0122's fields).
+     *
+     * @param dealersArg        a row per dealer agent, in the order the run described them
+     * @param panelsArg         a row per client and dealer it named
+     * @param requestsSentArg   single requests the clients sent
+     * @param requestDealersArg dealers named over them
+     * @param listsSentArg      lists the clients sent
+     * @param listDealersArg    dealers named over them, a list counted once
+     */
     public RfqDealers(final List<Dealer> dealersArg, final List<Panel> panelsArg, final long requestsSentArg,
                       final long requestDealersArg, final long listsSentArg, final long listDealersArg) {
         this(dealersArg, panelsArg, requestsSentArg, requestDealersArg, listsSentArg, listDealersArg, List.of(),
                 List.of());
     }
 
-    /** Mean dealers a single request named; NaN with none sent. */
+    /**
+     * Mean dealers a single request named; NaN with none sent.
+     *
+     * @return dealers named over single requests sent, or NaN
+     */
     public double meanRequestDealers() {
         return requestsSent == 0L ? Double.NaN : (double) requestDealers / requestsSent;
     }
 
-    /** Mean dealers a list named; NaN with none sent. */
+    /**
+     * Mean dealers a list named; NaN with none sent.
+     *
+     * @return dealers named over lists sent, or NaN
+     */
     public double meanListDealers() {
         return listsSent == 0L ? Double.NaN : (double) listDealers / listsSent;
     }
@@ -81,12 +114,24 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
                          long listLines, long quoted, long declined, long won, long covered, long tradedAway,
                          long quotes, double spreadToValueBps) {
 
+        /** Checks that the dealer and its population are given. */
         public Dealer {
             Objects.requireNonNull(dealer, "dealer");
             Objects.requireNonNull(population, "population");
         }
 
-        /** Without what it was told and its spread (T-0122's fields). */
+        /**
+         * Without what it was told and its spread (T-0122's fields).
+         *
+         * @param dealerArg      the agent's id
+         * @param populationArg  its population
+         * @param partyIdArg     its party id; null for none
+         * @param invitationsArg invitations it was told of, a list's lines each one
+         * @param listLinesArg   those that are a list's lines
+         * @param quotedArg      invitations it quoted
+         * @param declinedArg    invitations it declined
+         * @param wonArg         invitations it traded on
+         */
         public Dealer(final String dealerArg, final String populationArg, final @Nullable String partyIdArg,
                       final long invitationsArg, final long listLinesArg, final long quotedArg,
                       final long declinedArg, final long wonArg) {
@@ -94,12 +139,20 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
                     0L, 0L, 0L, Double.NaN);
         }
 
-        /** quoted / invitations; NaN with none. */
+        /**
+         * The share of its invitations it quoted: quoted / invitations; NaN with none.
+         *
+         * @return quoted over invitations, or NaN
+         */
         public double quoteRatio() {
             return invitations == 0L ? Double.NaN : (double) quoted / invitations;
         }
 
-        /** won / quoted; NaN with none quoted. */
+        /**
+         * The share of its quoted invitations it won: won / quoted; NaN with none quoted.
+         *
+         * @return won over quoted, or NaN
+         */
         public double hitRatio() {
             return quoted == 0L ? Double.NaN : (double) won / quoted;
         }
@@ -116,13 +169,18 @@ public record RfqDealers(List<Dealer> dealers, List<Panel> panels, long requests
      */
     public record Panel(String client, String clientPopulation, String dealer, long named, long clientRequests) {
 
+        /** Checks that the client, its population and the dealer are given. */
         public Panel {
             Objects.requireNonNull(client, "client");
             Objects.requireNonNull(clientPopulation, "clientPopulation");
             Objects.requireNonNull(dealer, "dealer");
         }
 
-        /** named / clientRequests; NaN with none sent. */
+        /**
+         * The share of the client's requests naming the dealer: named / clientRequests; NaN with none sent.
+         *
+         * @return named over the client's requests, or NaN
+         */
         public double share() {
             return clientRequests == 0L ? Double.NaN : (double) named / clientRequests;
         }

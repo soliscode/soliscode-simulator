@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Evan Bergstrom
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package com.soliscode.simulator.app.orchestrator;
 
 import java.io.IOException;
@@ -142,12 +147,20 @@ public final class BundleRun {
         return day == null ? settings : settings.withSessionNanos(day);
     }
 
-    /** What the run is doing now. */
+    /**
+     * What the run is doing now.
+     *
+     * @return the run's status as it is now
+     */
     public RunStatus status() {
         return status.get();
     }
 
-    /** Every agent as it is now; empty until they are started. Safe from any thread, during or after the run. */
+    /**
+     * Every agent as it is now; empty until they are started. Safe from any thread, during or after the run.
+     *
+     * @return each agent's status, in the scenario's order
+     */
     public List<AgentStatus> agents() {
         return agentStatuses.get().get();
     }
@@ -157,12 +170,20 @@ public final class BundleRun {
         return options.report();
     }
 
-    /** The run's directory. */
+    /**
+     * The run's directory.
+     *
+     * @return the directory made for the run, named by its id
+     */
     public Path runDirectory() {
         return runDirectory;
     }
 
-    /** Be told of every change of status from now on. */
+    /**
+     * Be told of every change of status from now on.
+     *
+     * @param listener given each new status, on the thread that made the change
+     */
     public void addListener(final Consumer<RunStatus> listener) {
         listeners.add(Objects.requireNonNull(listener, "listener"));
     }
@@ -175,6 +196,8 @@ public final class BundleRun {
     /**
      * Carry the run out and return when it has ended and everything it
      * started has stopped.
+     *
+     * @return how the run ended
      */
     public RunResult run() {
         final Deployment.MarketLaunch launch = bundle.deployment().launch();
@@ -219,8 +242,9 @@ public final class BundleRun {
             return end(market, summary, e);
         } catch (final MarketUnreachableException e) {
             // The market stopped answering (T-0071): shown with the end of its log, as a market that exits is.
-            return end(market, summary, new MarketProcessException(e.getMessage(),
-                    market == null ? List.of() : market.logTail()));
+            return end(market, summary,
+                    new MarketProcessException(Objects.requireNonNullElse(e.getMessage(), e.toString()),
+                            market == null ? List.of() : market.logTail()));
         } catch (final ScenarioRunException e) {
             return end(market, summary, e.getMessage());
         } catch (final RuntimeException e) {
@@ -251,7 +275,7 @@ public final class BundleRun {
                     MarketProcess.readinessFile(runDirectory), MarketProcess.workDirectory(runDirectory), anchor);
             venueClock = MarketConfiguration.venueClock(marketYaml, anchor, bundle.scenario().timeRate());
         } catch (final IllegalArgumentException e) {
-            throw new MarketProcessException(e.getMessage(), List.of());
+            throw new MarketProcessException(Objects.requireNonNullElse(e.getMessage(), e.toString()), List.of());
         }
         return MarketProcess.start(launch, configuration, runDirectory, stop::isRequested);
     }
@@ -340,6 +364,15 @@ public final class BundleRun {
     public record RunResult(RunStatus status, @Nullable RunSummary summary, boolean marketFailed,
                             List<String> marketLogTail) {
 
+        /**
+         * Keeps a copy of the log's end.
+         *
+         * @param status        its final status
+         * @param summary       the scenario's summary, or {@code null} if no agent was started
+         * @param marketFailed  whether the market is the cause of a failure
+         * @param marketLogTail the end of the market's log when the market is the cause of a failure;
+         *                      otherwise empty
+         */
         public RunResult {
             Objects.requireNonNull(status, "status");
             marketLogTail = List.copyOf(marketLogTail);
