@@ -1036,6 +1036,28 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, an `each-instrument:` mapping and a `by-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, `md-fix.dialects` (T-0136), the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`, `clock.rate`, and (Built, T-0138) `order-entry.fixp.enabled` and `order-entry.fixp.port`. With binary order entry on, `left-out:` may not cover a `market.order-entry.fixp.*` setting.
 
+**Spellings** (Built, T-0153). A derived setting is refused in every spelling the market binds to it, not only in the market's own. The market binds keys with Spring Boot's relaxed binding, and the simulator decides with the same class, Spring Boot's `ConfigurationPropertyName`, from the Spring Boot the build pins to the market's. Each key of `market.yaml` is flattened as Spring's YAML loader flattens it (nested keys joined with dots, a key beginning `[` added without one), read with `ConfigurationPropertyName.adapt`, and refused if it is a derived setting or lies under one. In Spring Boot 4.1.1:
+- an element's case, and every character but ASCII letters and digits, are ignored: `mdFix`, `md_fix`, `MD-FIX` and `md~fix` are `md-fix`. One exception: a `]` inside an element of lower-case letters, digits and dashes stops it binding (`c]lock`, `[md]fix`);
+- a bracketed element binds only when its text is exactly the element's letters and digits, in lower case: `[mdfix]` and `md-fix[dialects]` bind, `[md-fix]` and `[INSTRUMENTS]` do not;
+- a dot does not stand for a dash: `md.fix.dialects` is three elements, and binds to nothing derived.
+
+Each spelling other than the market's own is refused once, at the derived setting's depth, as the file writes it, however many keys lie under it:
+
+```
+market.mdFix.dialects: the market reads it as market.md-fix.dialects, which the simulator writes, from the deployment's market-data protocol for each population (T-0136); remove it
+```
+
+The market's own spelling keeps its refusal (`market.md-fix.dialects: the simulator writes it, from …; remove it`). The same holds for the fields `each-instrument:` and `by-instrument:` may not set (`each-instrument.Tick: the market reads it as tick, which the simulator writes, from the scenario's tick_size; remove it`), and for `market.clock.anchor` beside a moved clock. `market.clock.start` and `offset` are read by the simulator, which anchors the clock from them (below). Written other than nested under `clock:` in the market's spelling (`Clock: { Start: … }`, or `clock.start:` as one key), each is refused with how to write it:
+
+```
+market.Clock.Start: the market reads it as market.clock.start, which the simulator reads to anchor the market's clock; write it as clock: start: under market:
+market.clock.start: written as one key, which the market reads but the simulator does not; the simulator reads it to anchor the market's clock; write it as clock: start: under market:
+```
+
+The second line is for the market's spelling written as one dotted key. A bracketed key is printed as the file's keys flatten it, without a dot before the bracket (`market[mdfix].dialects`).
+
+A top-level part other than the four is refused as before, `MARKET:` among them, which the market would read as `market:`.
+
 `each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick`, `lowest-price`, `highest-price`, `min-qty`, `max-qty`, `lot-size`, `price-basis`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
 
 `by-instrument:` (T-0081) holds settings for one instrument, by its symbol, in the market's own keys, which go into that instrument after `each-instrument:`'s: reference data such as a bond's coupon and maturity, for example. It may not set the fields the simulator writes, as `each-instrument:` may not, and a symbol the scenario does not list is refused by `validate` and `up`.

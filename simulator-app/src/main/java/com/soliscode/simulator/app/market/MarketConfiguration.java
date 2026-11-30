@@ -12,13 +12,16 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -56,6 +59,12 @@ import com.soliscode.simulator.connector.VenueClock;
  *       these ({@link #refusals}): there would be two sources for one
  *       fact.</li>
  * </ol>
+ *
+ * <p>The market binds its settings with Spring Boot's relaxed binding,
+ * so {@code mdFix.dialects} and {@code MD_FIX.DIALECTS} are {@code
+ * md-fix.dialects} to it. Which keys of {@code market.yaml} name a setting
+ * the simulator writes or reads is decided by the same rule, Spring
+ * Boot's {@link ConfigurationPropertyName}, not a copy of it (T-0153).
  *
  * <p>Two parts of the file are the simulator's to complete (T-0080):
  *
@@ -120,6 +129,9 @@ public final class MarketConfiguration {
             "lot-size", "the scenario's lot_size",
             "shard", "0: the market matches on one thread");
     private static final int HEARTBEAT_SECONDS = 30;
+    /** Why the simulator writes {@value #CLOCK_ANCHOR}, for its refusals. */
+    private static final String ANCHOR_WRITTEN = "when market.clock.start or offset moves the market's clock, from "
+            + "the moment it starts the market, to keep its orders in the market's time; remove it";
     /** Spring's short form of a duration, which the market also reads: {@code -6h}, {@code 500ms}. */
     private static final Pattern SHORT_DURATION = Pattern.compile("([-+]?\\d+)(ns|us|ms|s|m|h|d)");
 
@@ -192,8 +204,14 @@ public final class MarketConfiguration {
             refusals.add("market: must be a mapping of the market's settings");
             return refusals;
         }
+        // Each key as Spring Boot's YAML loader flattens it, which the market reads it as (T-0153).
+        final List<Key> given = new ArrayList<>();
+        if (market.isObject()) {
+            keys(market, "market", List.of(), given);
+        }
         refusals.addAll(clockRefusals(market.path("clock")));
-        refusals.addAll(derivedRefusals(market));
+        refusals.addAll(clockSpellingRefusals(given, market.path("clock")));
+        refusals.addAll(derivedRefusals(given));
         return refusals;
     }
 
@@ -263,35 +281,131 @@ public final class MarketConfiguration {
         return refusals;
     }
 
-    /** The settings under {@code market:} that the simulator derives ({@link #OWNED}), in their keys' order. */
-    private static List<String> derivedRefusals(final JsonNode market) {
+    /**
+     * The settings under {@code market:} that the simulator derives ({@link #OWNED}), in their keys' order: each
+     * spelling of one that the market binds to it, once.
+     */
+    private static List<String> derivedRefusals(final List<Key> given) {
         final List<String> refusals = new ArrayList<>();
         // Written nested or with dots in its keys alike (md-fix: { dialects: ... } or md-fix.dialects.[A.MD]),
-        // which the market binds to one setting: either is a second source for it (T-0136).
-        final List<String> given = new ArrayList<>();
-        paths(market, "", given);
+        // which the market binds to one setting: either is a second source for it (T-0136); and so is any other
+        // spelling the market binds to it, mdFix.dialects or MD_FIX.DIALECTS (T-0153).
         for (final Map.Entry<String, String> owned : OWNED.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey()).toList()) {
-            final String key = owned.getKey();
-            if (given.stream().anyMatch(path -> path.equals(key) || path.startsWith(key + ".")
-                    || path.startsWith(key + "["))) {
-                refusals.add("market." + key + ": the simulator writes it, from "
-                        + owned.getValue() + "; remove it");
+            final String key = "market." + owned.getKey();
+            for (final String written : spellings(given, key)) {
+                refusals.add(written.equals(key)
+                        ? key + ": the simulator writes it, from " + owned.getValue() + "; remove it"
+                        : written + ": the market reads it as " + key + ", which the simulator writes, from "
+                                + owned.getValue() + "; remove it");
             }
         }
         return refusals;
     }
 
-    /** Every setting's path under {@code node}, its keys joined with dots, a mapping's entries each its own. */
-    private static void paths(final JsonNode node, final String prefix, final List<String> into) {
+    /**
+     * What is wrong with how {@code market.yaml} spells the clock's settings: {@code start} and {@code offset},
+     * which the simulator reads only nested under {@code clock:} in the market's spelling, in any other spelling
+     * the market binds; and, with the clock moved, {@value #CLOCK_ANCHOR} in any spelling the market binds.
+     */
+    private static List<String> clockSpellingRefusals(final List<Key> given, final JsonNode clock) {
+        final List<String> refusals = new ArrayList<>();
+        for (final String read : List.of("start", "offset")) {
+            final String setting = "market.clock." + read;
+            final String rewrite = "; write it as clock: " + read + ": under market:";
+            // The market's own spelling, written with a dot in one key (clock.start:) rather than nested.
+            final boolean oneKey = given.stream().anyMatch(key -> !key.chain().isEmpty()
+                    && key.chain().get(0).startsWith("clock." + read));
+            for (final String written : spellings(given, setting, "clock", read)) {
+                refusals.add(oneKey && written.equals(setting)
+                        ? setting + ": written as one key, which the market reads but the simulator does not; the "
+                                + "simulator reads it to anchor the market's clock" + rewrite
+                        : written + ": the market reads it as " + setting + ", which the simulator reads to anchor "
+                                + "the market's clock" + rewrite);
+            }
+        }
+        if (clockMoved(clock)) {
+            for (final String written : spellings(given, CLOCK_ANCHOR)) {
+                refusals.add(written.equals(CLOCK_ANCHOR)
+                        ? CLOCK_ANCHOR + ": the simulator writes it " + ANCHOR_WRITTEN
+                        : written + ": the market reads it as " + CLOCK_ANCHOR + ", which the simulator writes "
+                                + ANCHOR_WRITTEN);
+            }
+        }
+        return refusals;
+    }
+
+    /** Each spelling of {@code setting} in {@code keys} that the market binds to it, as the file writes it, once. */
+    private static Set<String> spellings(final List<Key> keys, final String setting) {
+        return spellings(keys, setting, null, null);
+    }
+
+    /**
+     * Each spelling of {@code setting} in {@code keys} that the market binds to it, as the file writes it, once,
+     * leaving out a key nested under {@code first} and {@code second}, as the simulator reads it, if they are given.
+     */
+    private static Set<String> spellings(final List<Key> keys, final String setting, final @Nullable String first,
+                                         final @Nullable String second) {
+        final ConfigurationPropertyName name = ConfigurationPropertyName.of(setting);
+        final Set<String> written = new LinkedHashSet<>();
+        for (final Key key : keys) {
+            if (key.binds(name) && (first == null || second == null || !key.nestedUnder(first, second))) {
+                written.add(key.written(name));
+            }
+        }
+        return written;
+    }
+
+    /**
+     * Every key under {@code node}, flattened as Spring Boot's YAML loader flattens it: nested keys joined with
+     * dots, a key beginning {@code [} added without one; a mapping's entries each its own, anything else one key.
+     */
+    private static void keys(final JsonNode node, final String flat, final List<String> chain, final List<Key> into) {
         if (!node.isObject() || node.isEmpty()) {
-            if (!prefix.isEmpty()) {
-                into.add(prefix);
+            if (!flat.isEmpty()) {
+                into.add(new Key(flat, chain));
             }
             return;
         }
         for (final Map.Entry<String, JsonNode> entry : node.properties()) {
-            paths(entry.getValue(), prefix.isEmpty() ? entry.getKey() : prefix + "." + entry.getKey(), into);
+            final String key = entry.getKey();
+            final List<String> under = new ArrayList<>(chain);
+            under.add(key);
+            keys(entry.getValue(), flat.isEmpty() || key.startsWith("[") ? flat + key : flat + "." + key,
+                    List.copyOf(under), into);
+        }
+    }
+
+    /**
+     * A key of {@code market.yaml}, flattened as Spring Boot's YAML loader flattens it, and the keys of the file it
+     * was written as.
+     *
+     * @param flat  the key flattened
+     * @param chain the file's keys it was written as, outermost first, below the part it is in
+     */
+    private record Key(String flat, List<String> chain) {
+
+        /** Whether the market reads it as {@code setting}, or as a setting under it: Spring Boot's rule. */
+        boolean binds(final ConfigurationPropertyName setting) {
+            final ConfigurationPropertyName name = ConfigurationPropertyName.adapt(flat, '.');
+            return setting.equals(name) || setting.isAncestorOf(name);
+        }
+
+        /** Whether it was written nested under {@code first} and then {@code second}, spelled just so. */
+        boolean nestedUnder(final String first, final String second) {
+            return chain.size() >= 2 && chain.get(0).equals(first) && chain.get(1).equals(second);
+        }
+
+        /** The key as the file writes it, as far as the element the market reads as {@code setting}. */
+        String written(final ConfigurationPropertyName setting) {
+            for (int end = 1; end <= flat.length(); end++) {
+                final boolean boundary = end == flat.length() || flat.charAt(end) == '.' || flat.charAt(end) == '['
+                        || flat.charAt(end - 1) == ']';
+                if (boundary && setting.equals(ConfigurationPropertyName.adapt(flat.substring(0, end), '.'))) {
+                    return flat.substring(0, end);
+                }
+            }
+            return flat;
         }
     }
 
@@ -444,13 +558,18 @@ public final class MarketConfiguration {
         return instruments;
     }
 
-    /** The fields of {@code settings}, given at {@code at}, that the simulator writes itself. */
+    /** The fields of {@code settings}, given at {@code at}, that the simulator writes itself, in any spelling. */
     private static List<String> ownedRefusals(final JsonNode settings, final String at) {
+        final List<Key> given = new ArrayList<>();
+        keys(settings, "", List.of(), given);
         final List<String> refusals = new ArrayList<>();
         for (final String field : INSTRUMENT_OWNED.keySet().stream().sorted().toList()) {
-            if (settings.has(field)) {
-                refusals.add(at + "." + field + ": the simulator writes it, from " + INSTRUMENT_OWNED.get(field)
-                        + "; remove it");
+            final String why = INSTRUMENT_OWNED.get(field);
+            for (final String written : spellings(given, field)) {
+                refusals.add(written.equals(field)
+                        ? at + "." + field + ": the simulator writes it, from " + why + "; remove it"
+                        : at + (written.startsWith("[") ? "" : ".") + written + ": the market reads it as " + field
+                                + ", which the simulator writes, from " + why + "; remove it");
             }
         }
         return refusals;
@@ -678,11 +797,6 @@ public final class MarketConfiguration {
         final JsonNode offset = clock.path("offset");
         if (present(offset) && duration(offset.asText()) == null) {
             refusals.add("market.clock.offset: not a duration (e.g. -6h or PT-6H): " + offset.asText());
-        }
-        if (clockMoved(clock) && present(clock.path("anchor"))) {
-            refusals.add(CLOCK_ANCHOR + ": the simulator writes it when market.clock.start or offset moves the "
-                    + "market's clock, from the moment it starts the market, to keep its orders in the market's "
-                    + "time; remove it");
         }
         return refusals;
     }

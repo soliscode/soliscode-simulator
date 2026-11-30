@@ -254,11 +254,111 @@ final class MarketConfigurationTest {
                         + "session names; remove it");
     }
 
+    /** The market binds with Spring Boot's relaxed binding: each spelling it binds is a second source (T-0153). */
+    @Test
+    void shouldRefuseDerivedSettingsInEverySpellingTheMarketBinds() {
+        final String settings = """
+                market:
+                  mdFix:
+                    dialects: { "[A.MD]": fix.4.4.standard, "[B.MD]": fix.5.0sp2.standard }
+                  sessions: { acceptor_comp_id: X }
+                  READINESS-FILE: x
+                  "[workdir]": y
+                  orderEntry: { FIXP: { Enabled: true } }
+                  md.fix.dialects: not md-fix
+                """;
+
+        assertThat(MarketConfiguration.refusals(settings)).containsExactly(
+                "market.mdFix.dialects: the market reads it as market.md-fix.dialects, which the simulator writes, "
+                        + "from the deployment's market-data protocol for each population (T-0136); remove it",
+                "market.orderEntry.FIXP.Enabled: the market reads it as market.order-entry.fixp.enabled, which the "
+                        + "simulator writes, from the deployment's order-entry protocols: on when a population's is "
+                        + "fixp-1.1 (T-0138); remove it",
+                "market.READINESS-FILE: the market reads it as market.readiness-file, which the simulator writes, "
+                        + "from the run directory; remove it",
+                "market.sessions.acceptor_comp_id: the market reads it as market.sessions.acceptor-comp-id, which "
+                        + "the simulator writes, from the deployment's comp_id; remove it",
+                "market[workdir]: the market reads it as market.work-dir, which the simulator writes, from the run "
+                        + "directory; remove it");
+        assertThatThrownBy(() -> write(settings)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("market.mdFix.dialects");
+    }
+
+    /** The market's own spelling and another of the same setting are each refused, once, where each is written. */
+    @Test
+    void shouldRefuseEachSpellingOfADerivedSettingOnce() {
+        assertThat(MarketConfiguration.refusals("""
+                market:
+                  md-fix: { dialects: { "[A.MD]": fix.4.4.standard } }
+                  md_fix.dialects.[B.MD]: fix.4.4.standard
+                  MD-FIX: { DIALECTS: { "[C.MD]": fix.4.4.standard }, default-dialect: fix.4.4.standard }
+                  md-fix[dialects]: { "[D.MD]": fix.4.4.standard }
+                """)).containsExactly(
+                "market.md-fix.dialects: the simulator writes it, from the deployment's market-data protocol for "
+                        + "each population (T-0136); remove it",
+                "market.md_fix.dialects: the market reads it as market.md-fix.dialects, which the simulator writes, "
+                        + "from the deployment's market-data protocol for each population (T-0136); remove it",
+                "market.MD-FIX.DIALECTS: the market reads it as market.md-fix.dialects, which the simulator writes, "
+                        + "from the deployment's market-data protocol for each population (T-0136); remove it",
+                "market.md-fix[dialects]: the market reads it as market.md-fix.dialects, which the simulator writes, "
+                        + "from the deployment's market-data protocol for each population (T-0136); remove it");
+        assertThat(MarketConfiguration.refusals("market:\n  \"[md-fix]\": { dialects: {} }\n  INSTRUMENTS_: []\n"))
+                .as("a bracketed element binds only as its letters and digits; punctuation after them is skipped")
+                .containsExactly("market.INSTRUMENTS_: the market reads it as market.instruments, which the "
+                        + "simulator writes, from the scenario's instruments; remove it");
+    }
+
+    @Test
+    void shouldRefuseTheFieldsTheSimulatorWritesForAnInstrumentInEverySpellingTheMarketBinds() {
+        assertThat(MarketConfiguration.refusals("""
+                each-instrument: { Tick: "0.01", lotSize: 100, "[symbol]": X, eod: {} }
+                by-instrument: { NOTE: { PRICE_BASIS: PER_UNIT, reference: { coupon-rate: "4.5" } } }
+                """)).containsExactly(
+                "each-instrument.lotSize: the market reads it as lot-size, which the simulator writes, from the "
+                        + "scenario's lot_size; remove it",
+                "each-instrument[symbol]: the market reads it as symbol, which the simulator writes, from the "
+                        + "scenario's instrument id; remove it",
+                "each-instrument.Tick: the market reads it as tick, which the simulator writes, from the scenario's "
+                        + "tick_size; remove it",
+                "by-instrument.NOTE.PRICE_BASIS: the market reads it as price-basis, which the simulator writes, "
+                        + "from the scenario's price_basis; remove it");
+    }
+
+    /** The simulator reads start and offset only where the market's own spelling nests them, to anchor the clock. */
+    @Test
+    void shouldRefuseTheClocksSettingsInASpellingTheSimulatorDoesNotRead() {
+        assertThat(MarketConfiguration.refusals("market:\n  Clock: { Start: \"2026-10-27T13:25:00Z\" }\n"))
+                .containsExactly("market.Clock.Start: the market reads it as market.clock.start, which the simulator "
+                        + "reads to anchor the market's clock; write it as clock: start: under market:");
+        assertThat(MarketConfiguration.refusals("market:\n  clock.offset: -6h\n"))
+                .containsExactly("market.clock.offset: written as one key, which the market reads but the simulator "
+                        + "does not; the simulator reads it to anchor the market's clock; write it as clock: offset: "
+                        + "under market:");
+        assertThat(MarketConfiguration.refusals("""
+                market:
+                  clock: { start: "2026-10-27T13:25:00Z", ANCHOR: "2026-10-26T18:00:00Z" }
+                """)).containsExactly("market.clock.ANCHOR: the market reads it as market.clock.anchor, which the "
+                + "simulator writes when market.clock.start or offset moves the market's clock, from the moment it "
+                + "starts the market, to keep its orders in the market's time; remove it");
+        assertThat(MarketConfiguration.refusals(
+                "market:\n  clock: { start: \"2026-10-27T13:25:00Z\", anchor: null }\n"))
+                .as("a null anchor is still a key the market reads").singleElement().asString()
+                .startsWith("market.clock.anchor: the simulator writes it");
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { \"start.x\": 1 }\n"))
+                .as("nested under clock:, not one key").containsExactly("market.clock.start: the market reads it as "
+                        + "market.clock.start, which the simulator reads to anchor the market's clock; write it as "
+                        + "clock: start: under market:");
+        assertThat(MarketConfiguration.refusals("market:\n  clock: { offset: -6h, rate_: 2 }\n"))
+                .containsExactly("market.clock.rate_: the market reads it as market.clock.rate, which the simulator "
+                        + "writes, from the scenario's time_rate, 1 unless it is ACCELERATED; remove it");
+    }
+
     @Test
     void shouldAcceptSettingsThatAreEmptyOrJustMarket() {
         assertThat(MarketConfiguration.refusals("")).isEmpty();
         assertThat(MarketConfiguration.refusals("# nothing\n")).isEmpty();
         assertThat(MarketConfiguration.refusals("market:\n  market-data: { depth: 5 }\n")).isEmpty();
+        assertThat(MarketConfiguration.refusals("market: {}\n")).isEmpty();
         assertThat(MarketConfiguration.refusals("- a list\n")).containsExactly("must be a mapping holding market:");
         assertThat(MarketConfiguration.refusals("market: 3\n"))
                 .containsExactly("market: must be a mapping of the market's settings");
