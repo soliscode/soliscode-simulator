@@ -5,10 +5,29 @@
 # the settings new and gone, until this file moves with it.
 market:
   order-entry:
-    # Binary order entry (FIXP 1.1 with SBE), from release 0.1.34: off, as the simulator's order entry is
-    # FIX 4.4 and no session is configured for FIXP (T-0136).
+    # Binary order entry (FIXP 1.1 with SBE), from release 0.1.34: the simulator switches it on, and gives
+    # its port, for a deployment with a population on fixp-1.1 order entry (T-0138), as UpCommandTest's
+    # has. Its settings are given whether or not it is on: the release's defaults, but for a market on this
+    # machine.
     fixp:
-      enabled: false
+      bind-host: "127.0.0.1"
+      max-frame-bytes: 4096
+      keepalive:
+        min: "100ms"
+        max: "60s"
+      negotiate-timeout: "5s"
+      establish-timeout: "5s"
+      timestamp-skew: "30s"
+      retransmit:
+        max-count: 5000
+      retention:
+        max-messages: 1000000
+        max-bytes: "256MB"
+        memory-max-bytes: "16MB"
+      slow-consumer:
+        max-buffer-bytes: "4MB"
+        timeout: "30s"
+      reads-per-poll: 16
   admin:
     broadcast:
       mode: "DISABLED"
@@ -412,7 +431,6 @@ left-out:
   market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."
   market.metrics.export.types: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.migration.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
-  market.order-entry.fixp.*: "Read only when binary order entry is on (market.order-entry.fixp.enabled); it is off."
   market.persistence.command-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
   market.persistence.event-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
   market.persistence.session-path: "Unset, the order-entry sessions are kept in the working files and every session starts afresh when the market starts, as a run wants."

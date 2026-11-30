@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-An agent-based electronic market simulator in Java 25 with Maven. It runs a population of trading agents against a real market, the sibling `market` project at `../market`; the simulator has no matching engine, and every agent connects to the market as its own FIX client: FIX 4.4, and FIX 5.0 SP2 market data over FIXT.1.1 for a population whose deployment says so (`deployment.protocols`, T-0136). It must work with any FIX market, so don't shape its behaviour on the sibling market's quirks.
+An agent-based electronic market simulator in Java 25 with Maven. It runs a population of trading agents against a real market, the sibling `market` project at `../market`; the simulator has no matching engine, and every agent connects to the market as its own client over the FIX Trading Community's protocols: FIX 4.4, FIX 5.0 SP2 market data over FIXT.1.1, and FIXP 1.1 order entry with SBE application messages, each for a population whose deployment says so (`deployment.protocols`, T-0136, T-0138). It must work with any such market, so don't shape its behaviour on the sibling market's quirks.
 
-The ten ADRs describe a much larger system than has been built. What exists is one process that loads a scenario, connects agents to a market (running already, or started by `up`), runs for the scenario's duration, and reports. **Don't describe something from an ADR as existing without checking the feature docs and the code.** [`AGENTS.md`](AGENTS.md) points Codex, which reviews the code written here, at this file.
+The ADRs (001–010, proposals; 011, accepted) describe a much larger system than has been built. What exists is one process that loads a scenario, connects agents to a market (running already, or started by `up`), runs for the scenario's duration, and reports. **Don't describe something from an ADR as existing without checking the feature docs and the code.** [`AGENTS.md`](AGENTS.md) points Codex, which reviews the code written here, at this file.
 
 ## Where things are
 
@@ -11,7 +11,7 @@ The ten ADRs describe a much larger system than has been built. What exists is o
 | [`docs/design/system/constitution.md`](docs/design/system/constitution.md) | Goals, scope, quality requirements, isolation rules (section 7), anti-patterns. **Read before writing code**, with `architecture.md`. |
 | [`docs/design/system/architecture.md`](docs/design/system/architecture.md) | Tiers, modules and their dependency graph (section 3), topologies, threading, and where the ADRs and the code differ (section 9) |
 | `docs/design/system/domain-model.md`, `api-contracts.md` | State machines, orders, P&L; FIX messages field by field, the agent API, file formats, the command line |
-| `docs/design/system/decisions/` | ADRs 001–010: proposals, describing more than is built |
+| `docs/design/system/decisions/` | ADRs 001–010: proposals, describing more than is built; ADR-011 (accepted, T-0138): binary order entry over FIXP 1.1 with SBE |
 | `docs/design/features/NNN-*/` | Features 001–010, `requirements.md` and `design.md` each. **Read the feature's folder before designing or implementing it.** 010 says at its head which parts are built. |
 | `docs/design/reference/` | `java-conventions.md`, `build-and-test.md` (commands, the gates, the embedded market, the webui framework, pitfalls), `dependency-management.md`, `framework-patterns.md` |
 | `scenarios/<name>/` | Scenario bundles (F-010): `scenario.yaml`, `deployment.yaml`, `instruments.csv`, `market.yaml` |
@@ -97,18 +97,18 @@ Checked here on 2026-10-26: `findReferences` on `WallClockPacer` found 4 referen
 
 ## Modules
 
-Fifteen modules; the dependency graph and their contents are in `architecture.md` section 3. `simulator-agent-api` (the agent API: `Agent`, events, `MarketConnector`, `KernelHandle`, `MailboxSink`); `simulator-kernel` (`DefaultScheduler`, `AgentKernel`, `WallClockPacer`); `simulator-connector` (the FIX connector over Artio: FIX 4.4, and FIX 5.0 SP2 market data over FIXT.1.1, each session in the protocol `WireProtocol`, the build's registry of protocols, names; generates both codec sets at build time); `simulator-agents-core` (`TradingAgent` and the market maker, momentum, noise and value agents; `ScenarioAgents`); `simulator-config` (scenarios, deployments, bundles, instrument tables, the JSON Schemas); `simulator-controller` (`FundamentalEngine`; the rest is not built); `simulator-app` (`ScenarioRunner`, `BundleRun` behind `up`, `MarketProcess`, and `RunService`/`OrchestratorController` behind `serve`, the one Spring Boot application); `simulator-admin-ui` (the admin interface's webui plugins; talks to `serve` over HTTP only); `simulator-cli`; `simulator-report` (`MarketTape`, `ReportWriter`); `simulator-integration-test` (end to end against the embedded market). `simulator-api`, `-control`, `-metrics` and `-dashboards` are empty, reserved.
+Fifteen modules; the dependency graph and their contents are in `architecture.md` section 3. `simulator-agent-api` (the agent API: `Agent`, events, `MarketConnector`, `KernelHandle`, `MailboxSink`); `simulator-kernel` (`DefaultScheduler`, `AgentKernel`, `WallClockPacer`); `simulator-connector` (the connector: FIX 4.4, and FIX 5.0 SP2 market data over FIXT.1.1, over Artio; FIXP 1.1 order entry with SBE over its own non-blocking initiator, `FixpRuntime` and `FixpSession`; each session in the protocol `WireProtocol`, the build's registry of protocols, names; generates the FIX and SBE codecs at build time); `simulator-agents-core` (`TradingAgent` and the market maker, momentum, noise and value agents; `ScenarioAgents`); `simulator-config` (scenarios, deployments, bundles, instrument tables, the JSON Schemas); `simulator-controller` (`FundamentalEngine`; the rest is not built); `simulator-app` (`ScenarioRunner`, `BundleRun` behind `up`, `MarketProcess`, and `RunService`/`OrchestratorController` behind `serve`, the one Spring Boot application); `simulator-admin-ui` (the admin interface's webui plugins; talks to `serve` over HTTP only); `simulator-cli`; `simulator-report` (`MarketTape`, `ReportWriter`); `simulator-integration-test` (end to end against the embedded market). `simulator-api`, `-control`, `-metrics` and `-dashboards` are empty, reserved.
 
 ## Critical design constraints
 
 The isolation rules in full, and what enforces each, are in `constitution.md` section 7. The ones a change is most likely to break:
 
-- **The simulator reaches the market only over FIX, through `MarketConnector`.** Only `simulator-integration-test` depends on a market artifact, at test scope.
+- **The simulator reaches the market only over the FIX Trading Community's published protocols (FIX, FIXT, FIXP with SBE), through `MarketConnector`** (L-1). Only `simulator-integration-test` depends on a market artifact, at test scope.
 - **The agent modules never depend on `simulator-controller`**: `simulator-agent-api` and `simulator-agents-core` have no route to the fundamental value engine (a test checks). `simulator-app` is the only production module that depends on both.
 - **Nothing calls an agent's handlers except the kernel.** Producers deliver through `MailboxSink.enqueue`. Agent state has no locks because one event is handled at a time.
 - **An agent reaches the kernel only through its own `KernelHandle`, and can wake only itself.** Don't add a `KernelHandle` method that takes an agent id (a test checks); agent code is never given the `AgentKernel`.
 - **Every use of Artio holds its library's lock.** Several Artio libraries run, four by default, each with its own lock and poll thread. Only `ArtioConnectorBootstrap` and `ArtioSessionSender` may call `trySend` or `FixLibrary.poll` (a test checks).
-- **Agent code sees no Artio or Aeron types.** They belong to `simulator-connector`.
+- **Agent code sees no Artio, Aeron or SBE codec types.** They belong to `simulator-connector` (constitution L-4, ADR-011).
 - **A scenario says what runs, a deployment says where.** Hosts, ports, session names and topology never go in a scenario.
 - **A configuration key the code doesn't implement is refused, never ignored.**
 - **Agent logic uses simulated time** (`KernelHandle.currentTime()`), not the wall clock.

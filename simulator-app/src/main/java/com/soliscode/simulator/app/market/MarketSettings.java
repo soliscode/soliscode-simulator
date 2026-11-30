@@ -48,6 +48,11 @@ import com.soliscode.simulator.config.Deployment;
  * writes it, {@code {n}} included, or as a prefix ending {@code .*}, for
  * every setting under it. A setting given a value is set even when a
  * prefix left out covers it.
+ *
+ * <p>With binary order entry on, which the simulator switches on for a
+ * deployment with a population on {@code fixp-1.1} (T-0138), a name under
+ * {@value #LEFT_OUT}{@code :} may not cover a setting under {@value
+ * #FIXP}: the market reads them all then.
  */
 public final class MarketSettings {
 
@@ -55,6 +60,8 @@ public final class MarketSettings {
     public static final String CATALOG = "META-INF/market-settings.json";
     /** The part of {@code market.yaml} that names the settings a bundle leaves out. Not passed to the market. */
     public static final String LEFT_OUT = "left-out";
+    /** The prefix of binary order entry's settings, which are read when it is on (T-0138). */
+    static final String FIXP = "market.order-entry.fixp.";
     /** Every setting under a prefix, as {@value #LEFT_OUT} names it. */
     private static final String UNDER = ".*";
     /** A key's part that stands for a number: {@code shard-{n}}. */
@@ -142,10 +149,14 @@ public final class MarketSettings {
      * @param marketYaml the file's text, or {@code null} if the bundle has none
      * @param launch     the deployment's launch, or {@code null} if it
      *                   connects to a market already running
+     * @param binaryOrderEntry whether the simulator switches the market's
+     *                   binary order entry on, for a population on FIXP
+     *                   order entry (T-0138)
      * @return each thing wrong, as a line beginning with the setting it is about
      */
     public static List<String> refusals(final @Nullable String marketYaml,
-                                        final Deployment.@Nullable MarketLaunch launch) {
+                                        final Deployment.@Nullable MarketLaunch launch,
+                                        final boolean binaryOrderEntry) {
         if (marketYaml == null) {
             return launch == null ? List.of() : List.of("is missing: a bundle that launches the market sets every "
                     + "one of the market's settings in it, or names it as left out");
@@ -155,7 +166,7 @@ public final class MarketSettings {
             return refusals;
         }
         try {
-            return of(MarketProcess.jar(launch)).check(marketYaml).refusals();
+            return of(MarketProcess.jar(launch)).check(marketYaml, binaryOrderEntry).refusals();
         } catch (final MarketSettingsException e) {
             return List.of(e.getMessage());
         }
@@ -180,13 +191,28 @@ public final class MarketSettings {
     }
 
     /**
-     * How a {@code market.yaml} covers the release's settings. It must
-     * already have no {@link MarketConfiguration#refusals}.
+     * How a {@code market.yaml} covers the release's settings, for a market
+     * without binary order entry. It must already have no {@link
+     * MarketConfiguration#refusals}.
      *
      * @param marketYaml the file's text
      * @return what is wrong, and how many settings it sets, leaves out, and leaves to the simulator
      */
     public Check check(final String marketYaml) {
+        return check(marketYaml, false);
+    }
+
+    /**
+     * How a {@code market.yaml} covers the release's settings. It must
+     * already have no {@link MarketConfiguration#refusals}.
+     *
+     * @param marketYaml       the file's text
+     * @param binaryOrderEntry whether the simulator switches binary order
+     *                         entry on (T-0138): then no setting under
+     *                         {@value #FIXP} may be left out
+     * @return what is wrong, and how many settings it sets, leaves out, and leaves to the simulator
+     */
+    public Check check(final String marketYaml, final boolean binaryOrderEntry) {
         Objects.requireNonNull(marketYaml, "marketYaml");
         final JsonNode root;
         try {
@@ -199,6 +225,9 @@ public final class MarketSettings {
         final Set<String> set = setKeys(market, refusals);
         final Set<String> owned = ownedKeys(market, set);
         final Set<String> leftOut = leftOut(root == null ? null : root.get(LEFT_OUT), set, refusals);
+        if (binaryOrderEntry) {
+            refuseFixpLeftOut(root == null ? null : root.get(LEFT_OUT), set, owned, refusals);
+        }
         refuseUncovered(set, owned, leftOut, refusals);
         leftOut.removeAll(set);
         return new Check(refusals, set.size(), leftOut.size(), owned.size());
@@ -284,6 +313,30 @@ public final class MarketSettings {
             leftOut.addAll(covered);
         }
         return leftOut;
+    }
+
+    /**
+     * With binary order entry on (T-0138), each name under {@value #LEFT_OUT} that covers a setting under
+     * {@value #FIXP} that is neither set nor written by the simulator, naming those it covers.
+     */
+    private void refuseFixpLeftOut(final @Nullable JsonNode names, final Set<String> set, final Set<String> owned,
+                                   final List<String> refusals) {
+        if (names == null || !names.isObject()) {
+            return;
+        }
+        for (final Iterator<String> fields = names.fieldNames(); fields.hasNext(); ) {
+            final String name = fields.next();
+            final boolean under = name.endsWith(UNDER);
+            final String prefix = under ? name.substring(0, name.length() - UNDER.length()) + "." : name;
+            final List<String> covered = settings.stream().map(Setting::key)
+                    .filter(key -> key.startsWith(FIXP) && (under ? key.startsWith(prefix) : key.equals(name)))
+                    .filter(key -> !set.contains(key) && !owned.contains(key)).toList();
+            if (!covered.isEmpty()) {
+                refusals.add(LEFT_OUT + ": " + name + ": binary order entry is on, as a population's order entry "
+                        + "is FIXP, so the market reads " + String.join(", ", covered) + "; set "
+                        + (covered.size() == 1 ? "it" : "them"));
+            }
+        }
     }
 
     /** The setting {@code path} names, if it names one. */

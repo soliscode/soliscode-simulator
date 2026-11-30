@@ -10,11 +10,6 @@
 # market needs for about 85 agents on 100 instruments. What makes it NYSE is the clock, the daily
 # schedule, and each instrument's schedule and price band; those say why.
 market:
-  order-entry:
-    # Binary order entry (FIXP 1.1 with SBE), from release 0.1.34: off, as the simulator's order entry is
-    # FIX 4.4 and no session is configured for FIXP (T-0136).
-    fixp:
-      enabled: false
   admin:
     broadcast:
       mode: "DISABLED"
@@ -443,7 +438,7 @@ left-out:
   market.md-sbe.*: "The SBE market-data feed is off (market.md-sbe.enabled); its channels and ports would be the deployment's to give."
   market.metrics.export.types: "Bound, but read by nothing in this release (the market's T-0279), and with no default."
   market.migration.*: "Only a ROLE_DRIVEN market, one split into processes by role, reads these; this one is SINGLE_PROCESS."
-  market.order-entry.fixp.*: "Read only when binary order entry is on (market.order-entry.fixp.enabled); it is off."
+  market.order-entry.fixp.*: "Read only when binary order entry is on, which the simulator switches on only for a deployment with a population on fixp-1.1 order entry; this one has none."
   market.persistence.command-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
   market.persistence.event-log-path: "Read only by topologies B and C and ROLE_DRIVEN."
   market.persistence.session-path: "Unset, the order-entry sessions are kept in the working files and every session starts afresh when the market starts, as a run wants."

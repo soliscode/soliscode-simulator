@@ -20,12 +20,40 @@ final class WireProtocolTest {
     void shouldListFix44ForBothRolesAndFix50Sp2ForMarketData() {
         assertThat(WireProtocol.byName("fix-4.4")).contains(WireProtocol.FIX_4_4);
         assertThat(WireProtocol.byName("fix-5.0sp2")).contains(WireProtocol.FIX_5_0_SP2);
+        assertThat(WireProtocol.byName("fixp-1.1")).contains(WireProtocol.FIXP_1_1);
         assertThat(WireProtocol.byName("fix-5.0")).isEmpty();
 
         assertThat(WireProtocol.FIX_4_4.serves(SessionRole.ORDER_ENTRY)).isTrue();
         assertThat(WireProtocol.FIX_4_4.serves(SessionRole.MARKET_DATA)).isTrue();
         assertThat(WireProtocol.FIX_5_0_SP2.serves(SessionRole.ORDER_ENTRY)).isFalse();
         assertThat(WireProtocol.FIX_5_0_SP2.serves(SessionRole.MARKET_DATA)).isTrue();
+    }
+
+    @Test
+    void shouldListFixp11ForOrderEntryAloneWithItsApplicationAndKeepalive() {
+        assertThat(WireProtocol.FIXP_1_1.serves(SessionRole.ORDER_ENTRY)).isTrue();
+        assertThat(WireProtocol.FIXP_1_1.serves(SessionRole.MARKET_DATA)).isFalse();
+        assertThat(WireProtocol.FIXP_1_1.settings(SessionRole.ORDER_ENTRY))
+                .isEqualTo(Set.of(WireProtocol.APPLICATION, WireProtocol.KEEPALIVE_INTERVAL));
+        assertThat(WireProtocol.FIXP_1_1.settings(SessionRole.MARKET_DATA)).isEmpty();
+        assertThat(WireProtocol.FIXP_1_1.dictionary()).isNull();
+        assertThat(WireProtocol.FIXP_1_1.defaultApplVerId()).isNull();
+        assertThat(WireProtocol.FIXP_1_1.isFixp()).isTrue();
+        assertThat(WireProtocol.FIX_4_4.isFixp()).isFalse();
+        assertThat(FixpApplications.names()).containsExactly("oe-sbe-v1");
+        assertThat(FixpApplications.byName("oe-sbe-v1")).hasValueSatisfying(application -> {
+            assertThat(application.schemaId()).isEqualTo(300);
+            assertThat(application.version()).isEqualTo(1);
+            assertThat(application.limits().symbolLength()).isEqualTo(16);
+            assertThat(application.limits().priceDecimals()).isEqualTo(9);
+        });
+        assertThat(FixpApplications.byName("pillar")).isEmpty();
+    }
+
+    @Test
+    void shouldCheckOrderEntryWithASymbolThatFitsEachProtocol() {
+        assertThat(WireProtocol.FIXP_1_1.checkSymbol()).isEqualTo("SIM-OE-CHECK").hasSizeLessThanOrEqualTo(16);
+        assertThat(WireProtocol.FIX_4_4.checkSymbol()).isEqualTo(ArtioMarketConnector.CHECK_SYMBOL);
     }
 
     @Test

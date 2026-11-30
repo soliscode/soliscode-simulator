@@ -303,14 +303,16 @@ public final class RunService implements AutoCloseable {
         @Nullable String marketYaml = null;
         try {
             marketYaml = settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8);
-            for (final String refusal : MarketSettings.refusals(marketYaml, bundle.deployment().launch())) {
+            for (final String refusal : MarketSettings.refusals(marketYaml, bundle.deployment().launch(),
+                    BuiltProtocols.anyFixp(bundle.agentProtocols()))) {
                 problems.add(Bundle.MARKET + ": " + refusal);
             }
         } catch (final IOException e) {
             problems.add(Bundle.MARKET + ": cannot be read: " + e.getMessage());
         }
         if (bundle.deployment().launch() != null) {
-            problems.addAll(MarketConfiguration.scenarioRefusals(bundle.scenario(), marketYaml));
+            problems.addAll(MarketConfiguration.scenarioRefusals(bundle.scenario(), bundle.agentProtocols(),
+                    marketYaml));
         }
         return problems.isEmpty() ? bundle : null;
     }

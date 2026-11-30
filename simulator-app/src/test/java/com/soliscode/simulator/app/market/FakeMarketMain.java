@@ -26,6 +26,8 @@ public final class FakeMarketMain {
     public static final int ORDER_ENTRY_PORT = 51000;
     /** The market-data port its readiness file gives. */
     public static final int MARKET_DATA_PORT = 51001;
+    /** The binary order-entry port its readiness file gives, read only when binary order entry is on (T-0138). */
+    public static final int FIXP_PORT = 51004;
     /** The resource in the jar that names the mode. */
     static final String MODE_RESOURCE = "fake-market-mode.txt";
 
@@ -65,7 +67,7 @@ public final class FakeMarketMain {
         final Path venue = Path.of(MarketProcess.VENUE);
         final Path written = venue.resolve("market.ready.tmp");
         Files.writeString(written, "ready=true\norder-entry-port=" + ORDER_ENTRY_PORT + "\nmarket-data-port="
-                + MARKET_DATA_PORT + "\n", StandardCharsets.UTF_8);
+                + MARKET_DATA_PORT + "\nfixp-port=" + FIXP_PORT + "\n", StandardCharsets.UTF_8);
         Files.move(written, venue.resolve("market.ready"), StandardCopyOption.ATOMIC_MOVE);
     }
 

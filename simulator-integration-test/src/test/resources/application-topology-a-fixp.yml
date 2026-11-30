@@ -1,0 +1,60 @@
+# application-topology-a-fixp.yml — Topology A with binary order entry, FIXP 1.1 with SBE (T-0138).
+#
+# Laid over application-topology-a.yml when TopologyAFixture starts the market with the profiles
+# topology-a and topology-a-fixp. Binary order entry is on, bound to a free port on the loopback, which
+# the fixture reads from the readiness file's fixp-port. With it on, the market refuses any configured
+# symbol over 16 characters; the fixture's are at most 6.
+
+market:
+  order-entry:
+    fixp:
+      enabled: true
+      port: 0
+      bind-host: 127.0.0.1
+  # The firms of application-topology-a.yml, whole (a list in a later source replaces the earlier
+  # one), with SIM_AGENT2.OE and SIM_AGENT3.OE on FIXP: no heartbeat-interval, which a FIXP session
+  # does not take (the market's Feature 042 SET-5).
+  firms:
+    - name: "Simulator Firm"
+      id: 10
+      sessions:
+        - target-comp-id: SIM_AGENT1.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    - name: "Simulator Firm 2"
+      id: 11
+      sessions:
+        - target-comp-id: SIM_AGENT2.OE
+          protocol: FIXP
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    - name: "Simulator Firm 3"
+      id: 12
+      sessions:
+        - target-comp-id: SIM_AGENT3.OE
+          protocol: FIXP
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    # T-0087: three more firms, so that an RFQ test has a requester and four dealers (TopologyAFixture.connector).
+    - name: "Simulator Firm 4"
+      id: 13
+      sessions:
+        - target-comp-id: SIM_AGENT4.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    - name: "Simulator Firm 5"
+      id: 14
+      sessions:
+        - target-comp-id: SIM_AGENT5.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"
+    - name: "Simulator Firm 6"
+      id: 15
+      sessions:
+        - target-comp-id: SIM_AGENT6.OE
+          heartbeat-interval: 30
+          cancel-on-disconnect: false
+          allowed-instruments: "*"

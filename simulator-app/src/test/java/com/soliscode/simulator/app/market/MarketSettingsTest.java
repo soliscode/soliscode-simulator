@@ -90,6 +90,54 @@ final class MarketSettingsTest {
                         + "(market 9.9.9 gives it no default)");
     }
 
+    /** T-0138, F-010 R-06a and AC-29: with binary order entry on, none of its settings is left out. */
+    @Test
+    void shouldRefuseWithBinaryOrderEntryOnALeftOutNameCoveringItsSettings() {
+        final MarketSettings fixp = MarketSettings.parse("test", """
+                { "venue": "market", "version": "9.9.9", "format": 1, "settings": [
+                  { "key": "market.order-entry.fixp.enabled", "type": "boolean", "default": "false" },
+                  { "key": "market.order-entry.fixp.port", "type": "integer", "default": "9880" },
+                  { "key": "market.order-entry.fixp.bind-host", "type": "string", "default": "0.0.0.0" },
+                  { "key": "market.order-entry.fixp.keepalive.min", "type": "duration", "default": "100ms" },
+                  { "key": "market.order-entry.fixp.keepalive.max", "type": "duration", "default": "60s" }
+                ] }
+                """.getBytes(StandardCharsets.UTF_8));
+        final String leftOut = """
+                left-out:
+                  market.order-entry.fixp.*: read only when binary order entry is on
+                """;
+        final String someLeftOut = """
+                market:
+                  order-entry: { fixp: { bind-host: "127.0.0.1" } }
+                left-out:
+                  market.order-entry.fixp.keepalive.*: the defaults
+                  market.order-entry.fixp.port: the simulator's
+                """;
+
+        assertThat(fixp.check(leftOut).refusals()).as("off").isEmpty();
+        assertThat(fixp.check(leftOut).owned()).as("enabled and port, the simulator's").isEqualTo(2);
+        assertThat(fixp.check(leftOut, true).refusals()).containsExactly("left-out: market.order-entry.fixp.*: "
+                + "binary order entry is on, as a population's order entry is FIXP, so the market reads "
+                + "market.order-entry.fixp.bind-host, market.order-entry.fixp.keepalive.min, "
+                + "market.order-entry.fixp.keepalive.max; set them");
+        assertThat(fixp.check(someLeftOut, true).refusals()).containsExactly("left-out: "
+                + "market.order-entry.fixp.keepalive.*: binary order entry is on, as a population's order entry is "
+                + "FIXP, so the market reads market.order-entry.fixp.keepalive.min, "
+                + "market.order-entry.fixp.keepalive.max; set them");
+        assertThat(fixp.check("""
+                market:
+                  order-entry: { fixp: { bind-host: "127.0.0.1", keepalive: { min: 100ms } } }
+                left-out:
+                  market.order-entry.fixp.keepalive.max: the default
+                """, true).refusals()).containsExactly("left-out: market.order-entry.fixp.keepalive.max: binary "
+                + "order entry is on, as a population's order entry is FIXP, so the market reads "
+                + "market.order-entry.fixp.keepalive.max; set it");
+        assertThat(fixp.check("""
+                market:
+                  order-entry: { fixp: { bind-host: "127.0.0.1", keepalive: { min: 100ms, max: 60s } } }
+                """, true).refusals()).isEmpty();
+    }
+
     @Test
     void shouldNameEverySettingNeitherSetNorLeftOut() {
         final MarketSettings.Check check = SETTINGS.check("""
@@ -170,14 +218,14 @@ final class MarketSettingsTest {
         final Deployment.MarketLaunch launch = new Deployment.MarketLaunch(jar("market.jar", CATALOG), null,
                 directory.resolve("market.yaml"), SECOND, SECOND, "1g");
 
-        assertThat(MarketSettings.refusals(null, null)).isEmpty();
-        assertThat(MarketSettings.refusals("market:\n  anything: 1\n", null)).as("a market already running")
+        assertThat(MarketSettings.refusals(null, null, false)).isEmpty();
+        assertThat(MarketSettings.refusals("market:\n  anything: 1\n", null, false)).as("a market already running")
                 .isEmpty();
-        assertThat(MarketSettings.refusals(null, launch)).singleElement().asString().startsWith("is missing");
-        assertThat(MarketSettings.refusals("market:\n  instruments: []\n", launch)).singleElement().asString()
+        assertThat(MarketSettings.refusals(null, launch, false)).singleElement().asString().startsWith("is missing");
+        assertThat(MarketSettings.refusals("market:\n  instruments: []\n", launch, false)).singleElement().asString()
                 .startsWith("market.instruments: the simulator writes it");
         // market.md-fix.dialects, in the list, is one the simulator writes (T-0136), so it counts as given.
-        assertThat(MarketSettings.refusals("market:\n  market-data: { depth: 5 }\n", launch))
+        assertThat(MarketSettings.refusals("market:\n  market-data: { depth: 5 }\n", launch, false))
                 .hasSize(4).allMatch(refusal -> refusal.contains(": not set;"));
     }
 

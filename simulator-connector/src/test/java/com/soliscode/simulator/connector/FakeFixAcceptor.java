@@ -56,6 +56,8 @@ final class FakeFixAcceptor implements AutoCloseable {
     private final Map<String, AtomicInteger> nextOutbound = new ConcurrentHashMap<>();
     private final AtomicInteger executions = new AtomicInteger();
     private volatile boolean answersLogons = true;
+    /** Until true, a Logon waits for its answer; null for none. */
+    private volatile java.util.function.@Nullable BooleanSupplier logonGate;
     private volatile boolean answersChecks = true;
     private volatile boolean answersResendRequests = true;
     /** The session names whose Logout goes unanswered. */
@@ -72,6 +74,11 @@ final class FakeFixAcceptor implements AutoCloseable {
 
     int port() {
         return server.getLocalPort();
+    }
+
+    /** Holds each Logon's answer until the gate opens (or ten seconds pass). */
+    void holdLogonsUntil(final java.util.function.@Nullable BooleanSupplier gate) {
+        this.logonGate = gate;
     }
 
     void answersLogons(final boolean answers) {
@@ -268,6 +275,10 @@ final class FakeFixAcceptor implements AutoCloseable {
         private void onLogon(final String sender, final String message) throws IOException {
             if (!answersLogons) {
                 return;
+            }
+            final java.util.function.BooleanSupplier gate = logonGate;
+            if (gate != null) {
+                final boolean _ = await(gate, 10L);
             }
             beginString = String.valueOf(field(message, "8"));
             final boolean reset = "Y".equals(field(message, "141"));

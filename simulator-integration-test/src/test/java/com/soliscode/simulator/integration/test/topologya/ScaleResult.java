@@ -80,6 +80,15 @@ final class ScaleResult {
     double meanAckMicros;
     double slowestAckMillis;
     long acksOver10Millis;
+    /** The round trips of the calls made in the measured window, by type, in nanoseconds, sorted (T-0138). */
+    Map<ScaleHarness.CallType, long[]> roundTrips = Map.of();
+    /** Calls still unanswered after the run's final wait. */
+    long unanswered;
+    /** Answers to ids no call returned, after the run's final wait. */
+    long unpaired;
+    /** The FIXP sessions' {@code fixpNotApplied} and {@code fixpUnrecovered} at the end. */
+    long fixpNotApplied;
+    long fixpUnrecovered;
 
     private final ScaleRun run;
 

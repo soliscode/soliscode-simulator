@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ import com.soliscode.simulator.agent.api.QuoteReqId;
 import com.soliscode.simulator.agent.api.QuoteStatusReqId;
 import com.soliscode.simulator.agent.api.ReplaceRequest;
 import com.soliscode.simulator.agent.api.RfqRequest;
+import com.soliscode.simulator.app.ArtioMarketLink;
 import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.ScenarioRunException;
@@ -46,6 +48,8 @@ import com.soliscode.simulator.app.market.FakeMarketMain;
 import com.soliscode.simulator.app.market.MarketProcess;
 import com.soliscode.simulator.config.Bundle;
 import com.soliscode.simulator.config.BundleLoader;
+import com.soliscode.simulator.config.Deployment;
+import com.soliscode.simulator.report.ReportSettings;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -137,6 +141,41 @@ final class BundleRunEndTest {
         assertThat(run.runDirectory().resolve(MarketProcess.PID)).isRegularFile();
     }
 
+    /**
+     * T-0138, F-010 R-06 and AC-29: {@code up} on a bundle whose noise trader's order entry is {@code fixp-1.1}
+     * switches the launched market's binary order entry on, at a port it chooses, takes the port it bound from
+     * its readiness file, and dials it; the summary and the report name the protocol.
+     */
+    @Test
+    void aRunWithAPopulationOnFixpSwitchesTheMarketsBinaryOrderEntryOnAndDialsItsPort() throws IOException {
+        fakeMarket(FakeMarketJar.Mode.READY);
+        final StopSignal stop = new StopSignal();
+        final List<ArtioMarketLink.Address> dialled = new ArrayList<>();
+        final OpeningLink link = new OpeningLink();
+        final BundleRun run = new BundleRun(bundle(LAUNCH, """
+                  sessions: { status_requests: market_data }
+                  protocols:
+                    order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 }
+                """), directory.resolve("runs"),
+                ScenarioRunner.Options.defaults().withReport(ReportSettings.in(directory, Map.of())), address -> {
+                    dialled.add(address);
+                    stop.request();
+                    return link;
+                }, stop, CLOCK);
+
+        final BundleRun.RunResult result = run.run();
+
+        assertThat(result.status().failure()).isNull();
+        assertThat(result.status().fixpPort()).isEqualTo(FakeMarketMain.FIXP_PORT);
+        assertThat(dialled).singleElement().extracting(ArtioMarketLink.Address::fixpPort)
+                .isEqualTo(FakeMarketMain.FIXP_PORT);
+        final String configuration = Files.readString(run.runDirectory().resolve(MarketProcess.CONFIGURATION));
+        assertThat(configuration).contains("enabled: true").contains("protocol: \"FIXP\"");
+        assertThat(result.summary()).isNotNull();
+        assertThat(result.summary().describe()).contains("oe=fixp-1.1 md=fix-4.4");
+        assertThat(Files.readString(run.runDirectory().resolve("report-agents.csv"))).contains("fixp-1.1");
+    }
+
     /** The stand-in for the market's jar that {@link #LAUNCH} names, outside the bundle. */
     private void fakeMarket(final FakeMarketJar.Mode mode) throws IOException {
         final Path jars = directory.resolve("jars");
@@ -146,6 +185,11 @@ final class BundleRunEndTest {
 
     /** A small bundle whose deployment's {@code market} is {@code market}. */
     private Bundle bundle(final String market) throws IOException {
+        return bundle(market, "");
+    }
+
+    /** A small bundle whose deployment's {@code market} is {@code market}, with more of the deployment after it. */
+    private Bundle bundle(final String market, final String more) throws IOException {
         final Path bundle = directory.resolve("bundle");
         Files.createDirectories(bundle);
         Files.writeString(bundle.resolve(Bundle.SCENARIO), """
@@ -163,7 +207,7 @@ final class BundleRunEndTest {
                 schema_version: 1
                 deployment:
                   market: %s
-                """.formatted(market));
+                """.formatted(market) + more);
         return BundleLoader.load(bundle, BuiltProtocols.CATALOG);
     }
 
@@ -176,6 +220,13 @@ final class BundleRunEndTest {
         public MarketConnector open(final AgentId agent, final KernelHandle kernel, final MailboxSink mailbox) {
             opened.incrementAndGet();
             return new FillingConnector(agent, mailbox);
+        }
+
+        /** Any protocols: it speaks whatever it is asked to (T-0138). */
+        @Override
+        public MarketConnector open(final AgentId agent, final Deployment.AgentProtocols protocols,
+                                    final KernelHandle kernel, final MailboxSink mailbox) {
+            return open(agent, kernel, mailbox);
         }
 
         @Override

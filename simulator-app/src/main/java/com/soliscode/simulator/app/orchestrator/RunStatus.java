@@ -27,12 +27,14 @@ import org.jspecify.annotations.Nullable;
  *                       started one
  * @param orderEntryPort the market's order-entry port, or 0 before it is known
  * @param marketDataPort the market's market-data port, or 0 before it is known
+ * @param fixpPort       the market's binary order-entry port (T-0138), or 0
+ *                       for none or before it is known
  * @param agents         how many agents are trading, or 0 before they are
  * @param failure        why the run failed, or {@code null}
  */
 public record RunStatus(String runId, String bundle, String scenarioId, RunState state, Instant since,
                         String runDirectory, boolean marketLaunched, long marketPid, int orderEntryPort,
-                        int marketDataPort, int agents, @Nullable String failure) {
+                        int marketDataPort, int fixpPort, int agents, @Nullable String failure) {
 
     /**
      * Checks that none of the names, the state or the time is missing.
@@ -47,6 +49,7 @@ public record RunStatus(String runId, String bundle, String scenarioId, RunState
      * @param marketPid      the market's process id, or 0 if the run has not started one
      * @param orderEntryPort the market's order-entry port, or 0 before it is known
      * @param marketDataPort the market's market-data port, or 0 before it is known
+     * @param fixpPort       the market's binary order-entry port, or 0 for none or before it is known
      * @param agents         how many agents are trading, or 0 before they are
      * @param failure        why the run failed, or {@code null}
      */
@@ -61,21 +64,21 @@ public record RunStatus(String runId, String bundle, String scenarioId, RunState
 
     RunStatus moved(final RunState to, final Instant at) {
         return new RunStatus(runId, bundle, scenarioId, to, at, runDirectory, marketLaunched, marketPid,
-                orderEntryPort, marketDataPort, agents, failure);
+                orderEntryPort, marketDataPort, fixpPort, agents, failure);
     }
 
-    RunStatus withMarket(final long pid, final int orderEntry, final int marketData) {
+    RunStatus withMarket(final long pid, final int orderEntry, final int marketData, final int fixp) {
         return new RunStatus(runId, bundle, scenarioId, state, since, runDirectory, marketLaunched, pid, orderEntry,
-                marketData, agents, failure);
+                marketData, fixp, agents, failure);
     }
 
     RunStatus withAgents(final int count) {
         return new RunStatus(runId, bundle, scenarioId, state, since, runDirectory, marketLaunched, marketPid,
-                orderEntryPort, marketDataPort, count, failure);
+                orderEntryPort, marketDataPort, fixpPort, count, failure);
     }
 
     RunStatus failed(final String why, final Instant at) {
         return new RunStatus(runId, bundle, scenarioId, RunState.FAILED, at, runDirectory, marketLaunched, marketPid,
-                orderEntryPort, marketDataPort, agents, why);
+                orderEntryPort, marketDataPort, fixpPort, agents, why);
     }
 }

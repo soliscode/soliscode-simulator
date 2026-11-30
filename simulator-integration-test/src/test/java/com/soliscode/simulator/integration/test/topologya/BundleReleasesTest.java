@@ -77,7 +77,8 @@ final class BundleReleasesTest {
                 }
                 launching++;
                 final Path settings = bundle.marketSettings();
-                MarketSettings.refusals(settings == null ? null : Files.readString(settings), launch)
+                MarketSettings.refusals(settings == null ? null : Files.readString(settings), launch,
+                        BuiltProtocols.anyFixp(bundle.agentProtocols()))
                         .forEach(refusal -> found.add(directory.getFileName() + ": market.yaml: " + refusal));
             }
         }

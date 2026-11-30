@@ -440,6 +440,64 @@ final class SimulatorCliTest {
         assertThat(dialled).isEmpty();
     }
 
+    /** F-009 R-11 and R-02, AC-19 (T-0138): a population on binary order entry, and what is refused beside it. */
+    @Test
+    void validateAndRunShouldTakeAPopulationOnFixpOrderEntryAndRefuseStatusRequestsBesideIt() throws IOException {
+        final String fixp = DEPLOYMENT.replace("port_b: 9877,", "port_b: 9877, port_fixp: 9878,") + """
+                  protocols:
+                    populations:
+                      - { population: noise, order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 } }
+                """;
+        final Path statusOnMarketData = deployment(fixp.replace("    mode: split\n",
+                "    mode: split\n    status_requests: market_data\n"));
+
+        assertThat(execute("validate", valid.toString(), statusOnMarketData.toString()))
+                .isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("at market.local:9876 and :9877, binary order entry at :9878; sessions DESK1, "
+                + "DESK2, FIRM-NOISE; protocols noise oe=fixp-1.1 md=fix-4.4)");
+
+        execute("run", valid.toString(), statusOnMarketData.toString());
+        assertThat(dialled).singleElement().extracting(ArtioMarketLink.Address::fixpPort).isEqualTo(9878);
+
+        dialled.clear();
+        err.reset();
+        assertThat(execute("validate", valid.toString(), deployment(fixp).toString()))
+                .isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).contains("deployment.sessions.status_requests: population noise's order entry, "
+                + "fixp-1.1, cannot carry requests for trading status; give market_data or none");
+        assertThat(dialled).isEmpty();
+    }
+
+    /** F-010 R-06, AC-29 (T-0138): the launched market's binary order entry, and the symbols it refuses. */
+    @Test
+    void validateShouldPrintABundlesBinaryOrderEntryAndRefuseASymbolItCannotCarry() throws IOException {
+        final Path bundle = bundle();
+        launching(bundle);
+        Files.writeString(bundle.resolve("deployment.yaml"), """
+                schema_version: 1
+                deployment:
+                  sessions: { name_pattern: "DESK{n}", status_requests: none }
+                  market:
+                    launch: { jar: ../market.jar, comp_id: VENUE, ports: { fixp: 9878 } }
+                  protocols:
+                    populations:
+                      - { population: makers, order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 } }
+                """);
+
+        assertThat(execute("validate", bundle.toString(), "--market-config")).isEqualTo(SimulatorCli.EXIT_OK);
+        assertThat(text(out)).contains("on ports the market chooses, binary order entry on 9878; sessions")
+                .contains("protocols makers oe=fixp-1.1 md=fix-4.4)")
+                .contains("    fixp:\n      enabled: true\n      port: 9878\n")
+                .contains("    - target-comp-id: \"DESK1.OE\"\n      protocol: \"FIXP\"\n");
+
+        Files.writeString(bundle.resolve("instruments.csv"), "symbol,price,spread_bps\nAAA,200.00,2.5\n"
+                + "SEVENTEEN_LETTERS,50.00,4\n");
+        assertThat(execute("validate", bundle.toString())).isEqualTo(SimulatorCli.EXIT_FAILED);
+        assertThat(text(err)).isEqualTo(bundle + ": 1 problem\n  scenario.yaml: SEVENTEEN_LETTERS: its symbol has "
+                + "17 characters, and binary order entry, on for fixp-1.1 with oe-sbe-v1, holds at most 16; the market "
+                + "refuses at its start a symbol it could not carry\n");
+    }
+
     @Test
     void validateShouldPrintTheMarketConfigurationOfABundleThatLaunchesIt() throws IOException {
         final Path bundle = bundle();

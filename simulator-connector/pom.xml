@@ -10,7 +10,7 @@
     </parent>
     <artifactId>simulator-connector</artifactId>
     <packaging>jar</packaging>
-    <description>The FIX 4.4 MarketConnector over Artio: one FixLibrary hosting every agent's sessions, an order-entry and a market-data session per agent in split mode or one session in shared mode, encoding and decoding, reconnect, and subscriptions. Generates the FIX codecs at build time. Per ADR-003.</description>
+    <description>The MarketConnector over Artio, and FIXP 1.1 order entry with SBE (T-0138): one FixLibrary hosting every agent's sessions, an order-entry and a market-data session per agent in split mode or one session in shared mode, encoding and decoding, reconnect, and subscriptions. Generates the FIX codecs at build time. Per ADR-003.</description>
 
     <properties>
         <!-- T-0156: the line coverage this module's own tests reach, rounded down, measured on the green
@@ -67,6 +67,10 @@
                                 </fileset>
                                 <fileset>
                                     <directory>${project.build.outputDirectory}/com/soliscode/simulator/connector/codec</directory>
+                                </fileset>
+                                <!-- T-0138: the SBE codecs of the FIXP session layer and its application schemas -->
+                                <fileset>
+                                    <directory>${project.build.directory}/generated-sources/sbe</directory>
                                 </fileset>
                             </filesets>
                         </configuration>
@@ -165,6 +169,62 @@
                             <classpathScope>compile</classpathScope>
                         </configuration>
                     </execution>
+                    <!--
+                        SBE codecs for FIXP 1.1 order entry (T-0138, F-003 R-33): the FIX Trading Community's
+                        session schema and the market project's oe-sbe-v1, from src/main/sbe/ (copied unchanged,
+                        their checksums checked by FixpSchemasTest), by the sbe-tool Artio's artio-codecs brings,
+                        in a JVM of its own so that one execution's system properties do not reach the next. The
+                        namespace overrides each file's own package; its part named generated is what the
+                        parent's coverage and architecture gates leave out.
+                    -->
+                    <execution>
+                        <id>generate-fixp-session-codecs</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>java</executable>
+                            <arguments>
+                                <argument>--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED</argument>
+                                <argument>--sun-misc-unsafe-memory-access=allow</argument>
+                                <argument>-Dsbe.output.dir=${project.build.directory}/generated-sources/sbe</argument>
+                                <argument>-Dsbe.target.language=Java</argument>
+                                <argument>-Dsbe.java.generate.interfaces=false</argument>
+                                <argument>-Dsbe.validation.stop.on.error=true</argument>
+                                <argument>-Dsbe.target.namespace=com.soliscode.simulator.connector.fixp.sbe.session.generated</argument>
+                                <argument>-classpath</argument>
+                                <classpath/>
+                                <argument>uk.co.real_logic.sbe.SbeTool</argument>
+                                <argument>${project.basedir}/src/main/sbe/fixp-session.xml</argument>
+                            </arguments>
+                            <classpathScope>compile</classpathScope>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>generate-oe-sbe-v1-codecs</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>java</executable>
+                            <arguments>
+                                <argument>--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED</argument>
+                                <argument>--sun-misc-unsafe-memory-access=allow</argument>
+                                <argument>-Dsbe.output.dir=${project.build.directory}/generated-sources/sbe</argument>
+                                <argument>-Dsbe.target.language=Java</argument>
+                                <argument>-Dsbe.java.generate.interfaces=false</argument>
+                                <argument>-Dsbe.validation.stop.on.error=true</argument>
+                                <argument>-Dsbe.target.namespace=com.soliscode.simulator.connector.fixp.sbe.oe.generated</argument>
+                                <argument>-classpath</argument>
+                                <classpath/>
+                                <argument>uk.co.real_logic.sbe.SbeTool</argument>
+                                <argument>${project.basedir}/src/main/sbe/oe-sbe-v1.xml</argument>
+                            </arguments>
+                            <classpathScope>compile</classpathScope>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
             <!--
@@ -186,6 +246,7 @@
                         <configuration>
                             <sources>
                                 <source>${project.build.directory}/generated-sources/codec</source>
+                                <source>${project.build.directory}/generated-sources/sbe</source>
                             </sources>
                         </configuration>
                     </execution>

@@ -124,6 +124,17 @@ public final class Reconnector {
         attemptsTaken.set(0);
     }
 
+    /**
+     * End the cycle without counting its attempt and without failing: a session is still open, as one the
+     * market is finishing, and reports down when it closes, which starts a cycle afresh (T-0138).
+     */
+    public void pause() {
+        if (active.compareAndSet(true, false)) {
+            LOG.debug("Reconnector: cycle paused after {} attempts; a session is still open", attemptsTaken.get());
+            attemptsTaken.set(0);
+        }
+    }
+
     private void scheduleNext() {
         final long backoff = policy.backoffForAttempt(attemptsTaken.get());
         final int scheduledIn = cycle.get();

@@ -1,0 +1,10 @@
+SolisCode Simulator
+Copyright 2026 Evan Bergstrom
+
+This product includes software developed by Evan Bergstrom (SolisCode, https://soliscode.com).
+
+This product includes the FIX Trading Community's FIXP 1.1 SBE session schema,
+Copyright FIX Protocol Ltd. (FIX Trading Community)
+(simulator-connector/src/main/sbe/fixp-session.xml), licensed under CC BY-ND 4.0
+(https://creativecommons.org/licenses/by-nd/4.0/), kept unmodified; see
+simulator-connector/src/main/sbe/fixp-session.NOTICE.md.

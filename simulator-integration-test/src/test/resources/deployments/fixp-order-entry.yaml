@@ -1,0 +1,21 @@
+# The fixture market with binary order entry on (T-0138, F-009 R-11): the
+# value traders' order entry on FIXP 1.1 with the market's SBE schema, their
+# market data and the market maker's sessions on FIX 4.4. Requests for
+# trading status go on the market-data sessions, as FIXP carries none.
+# OE_PORT, MD_PORT and FIXP_PORT are filled in by the test.
+schema_version: 1
+deployment:
+  topology: A
+  sessions: { status_requests: market_data }
+  market:
+    connect_to:
+      host: 127.0.0.1
+      port_a: OE_PORT
+      port_b: MD_PORT
+      port_fixp: FIXP_PORT
+  protocols:
+    populations:
+      - population: sharper
+        order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 }
+      - population: duller
+        order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 }

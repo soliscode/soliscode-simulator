@@ -134,6 +134,12 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     public static final int DEFAULT_LIBRARIES = 4;
     /** The most FixLibraries a bootstrap may run. */
     public static final int MAX_LIBRARIES = 64;
+    /** FIXP I/O threads unless configured otherwise (F-003 R-33). */
+    public static final int DEFAULT_FIXP_IO_THREADS = 2;
+    /** Each FIXP connection's pending-write buffer unless configured otherwise: 256 KiB. */
+    public static final int DEFAULT_FIXP_SEND_BUFFER_BYTES = 256 * 1_024;
+    /** The most messages a FIXP {@code RetransmitRequest} asks for unless configured otherwise. */
+    public static final int DEFAULT_FIXP_RETRANSMIT_BATCH = 1_000;
 
     /** How long closing the FIX engine may take before it is abandoned (T-0066). */
     static final long CLOSE_BOUND_SECONDS = 15L;
@@ -156,6 +162,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     private final LongAdder inboundDecodeFailures = new LongAdder();
     private final LongAdder inboundDuplicates = new LongAdder();
     private final LongAdder inboundOffTickPrices = new LongAdder();
+    private final FixpCounters fixpCounters = new FixpCounters(inboundDuplicates::increment,
+            inboundDecodeFailures::increment, this::onOffTick);
+    /** The FIXP order-entry sessions of connectors made, and their connectors (F-003 R-33). */
+    private final Map<FixpSessionSender, ArtioMarketConnector> fixpConnectors = new ConcurrentHashMap<>();
     /** The instruments and fields a price off the tick has been logged for, each once. */
     private final Set<String> offTickLogged = ConcurrentHashMap.newKeySet();
     /** What each session name has taken in from the market, kept across its reconnects (T-0082). */
@@ -180,6 +190,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
 
     /** The directory holding everything the runtime writes; kept after it is removed, for tests. */
     @Nullable private volatile Path workDirectory;
+    @Nullable private volatile FixpRuntime fixp;
     @Nullable private MediaDriver mediaDriver;
     @Nullable private FixEngine fixEngine;
     /** The libraries of the running runtime; empty before it starts and after it is released. */
@@ -222,6 +233,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                                      final MailboxSink mailbox,
                                                      final SessionEndpoint orderEntry,
                                                      final SessionEndpoint marketData) {
+        requireMarketData(marketData);
+        if (orderEntry.protocol().isFixp()) {
+            return createFixpConnector(agentId, kernel, mailbox, orderEntry, marketData);
+        }
         ensureStarted();
         final Library library = nextLibrary(agentId);
         final String oeCompId = agentId.value() + SessionRole.OE_SUFFIX;
@@ -233,8 +248,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             final ArtioMarketConnector connector = new ArtioMarketConnector(
                     agentId, kernel, mailbox, oeSender, mdSender);
             attachReconnector(connector, List.of(
-                    new SessionLink(SessionRole.ORDER_ENTRY, library, oeSender, oeCompId, orderEntry),
-                    new SessionLink(SessionRole.MARKET_DATA, library, mdSender, mdCompId, marketData)));
+                    new ArtioSessionLink(SessionRole.ORDER_ENTRY, library, oeSender, oeCompId, orderEntry),
+                    new ArtioSessionLink(SessionRole.MARKET_DATA, library, mdSender, mdCompId, marketData)));
             route(connector, loggedOn);
             // Sessions are already LoggedOn — drive the connector towards READY
             // explicitly since the I/O-thread state callbacks fired before
@@ -267,6 +282,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                                                       final KernelHandle kernel,
                                                       final MailboxSink mailbox,
                                                       final SessionEndpoint shared) {
+        if (shared.protocol().isFixp()) {
+            throw new IllegalArgumentException("a shared session speaks one protocol for both roles, and "
+                    + shared.protocol().wireName() + " serves order entry alone");
+        }
         ensureStarted();
         final Library library = nextLibrary(agentId);
         final List<ArtioSessionSender> loggedOn = new ArrayList<>(1);
@@ -274,7 +293,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             final ArtioSessionSender sender = logOn(library, agentId.value(), shared, loggedOn);
             final ArtioMarketConnector connector = new ArtioMarketConnector(agentId, kernel, mailbox, sender);
             attachReconnector(connector, List.of(
-                    new SessionLink(SessionRole.ORDER_ENTRY, library, sender, agentId.value(), shared)));
+                    new ArtioSessionLink(SessionRole.ORDER_ENTRY, library, sender, agentId.value(), shared)));
             route(connector, loggedOn);
             connector.connect();
             connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
@@ -304,6 +323,100 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             }
             LockSupport.parkNanos(POLL_PARK_NANOS);
         }
+    }
+
+    /** Refuses a market-data endpoint on a protocol that serves no market data. */
+    private static void requireMarketData(final SessionEndpoint marketData) {
+        if (!marketData.protocol().serves(SessionRole.MARKET_DATA)) {
+            throw new IllegalArgumentException(marketData.protocol().wireName() + " serves no market data");
+        }
+    }
+
+    /**
+     * A split connector whose order entry is a FIXP session (F-003 R-33,
+     * design "Mapping onto the connector"): refused with status requests on
+     * order entry, which FIXP's first application schema cannot carry; then
+     * the FIXP session is established, the market-data session logs on
+     * through Artio as before, and the connector is made and checked. A
+     * failure after the FIXP session is up ends it with {@code Terminate}.
+     */
+    private ArtioMarketConnector createFixpConnector(final AgentId agentId, final KernelHandle kernel,
+                                                     final MailboxSink mailbox, final SessionEndpoint orderEntry,
+                                                     final SessionEndpoint marketData) {
+        if (config.tradingStatusRequests == TradingStatusRequests.ORDER_ENTRY) {
+            throw new IllegalArgumentException("requests for trading status cannot go on the order-entry session of "
+                    + agentId.value() + ", which speaks " + orderEntry.protocol().wireName()
+                    + "; send them on market data, or send none");
+        }
+        ensureStarted();
+        final Library library = nextLibrary(agentId);
+        final String oeName = agentId.value() + SessionRole.OE_SUFFIX;
+        final String mdCompId = agentId.value() + SessionRole.MD_SUFFIX;
+        final FixpSessionSender oeSender = new FixpSessionSender(fixpRuntime().open(oeName, orderEntry));
+        final List<ArtioSessionSender> loggedOn = new ArrayList<>(1);
+        try {
+            final ArtioSessionSender mdSender = logOn(library, mdCompId, marketData, loggedOn);
+            final ArtioMarketConnector connector = new ArtioMarketConnector(
+                    agentId, kernel, mailbox, oeSender, mdSender);
+            oeSender.session().attach(connector);
+            fixpConnectors.put(oeSender, connector);
+            attachReconnector(connector, List.of(
+                    new FixpSessionLink(oeSender),
+                    new ArtioSessionLink(SessionRole.MARKET_DATA, library, mdSender, mdCompId, marketData)));
+            route(connector, loggedOn);
+            connector.connect();
+            connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+            connector.onSessionStateChange(SessionRole.MARKET_DATA, true);
+            awaitOrderEntryConfirmed(connector);
+            return connector;
+        } catch (final RuntimeException e) {
+            fixpConnectors.remove(oeSender);
+            logOutAbandoned(agentId, loggedOn);
+            terminateAbandoned(agentId, oeSender);
+            throw e;
+        }
+    }
+
+    /** The FIXP runtime, started on the first FIXP endpoint. */
+    private FixpRuntime fixpRuntime() {
+        synchronized (lifecycleMonitor) {
+            FixpRuntime runtime = fixp;
+            if (runtime == null) {
+                runtime = new FixpRuntime(config, fixpCounters);
+                fixp = runtime;
+            }
+            return runtime;
+        }
+    }
+
+    /**
+     * A FIXP session whose connector could not be made: ended with {@code
+     * Terminate} (Finished), and closed when the market answers or the
+     * logout timeout passes.
+     */
+    private void terminateAbandoned(final AgentId agentId, final FixpSessionSender sender) {
+        LOG.info("Connector for agent {} not created: ending FIXP session {}", agentId, sender.compId());
+        sender.logout();
+        final long start = System.nanoTime();
+        while (sender.isConnected() && !shutdownRequested.get()) {
+            if (System.nanoTime() - start >= config.logoutTimeoutNanos) {
+                LOG.warn("Connector for agent {}: the market did not answer the Terminate on {} within {} ms; "
+                        + "closing the connection", agentId, sender.compId(),
+                        config.logoutTimeoutNanos / NANOS_PER_MILLI);
+                sender.requestDisconnect();
+                return;
+            }
+            LockSupport.parkNanos(POLL_PARK_NANOS);
+        }
+    }
+
+    /**
+     * What the FIXP session layer has counted, over all this bootstrap's FIXP sessions (F-003 R-33).
+     *
+     * @return the counters
+     */
+    public FixpCounters fixpCounters() {
+        return fixpCounters;
     }
 
     /** The library the agent's next connector belongs to: each in turn. */
@@ -540,12 +653,21 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     /** A session is in the route map until it disconnects, so an entry of a stopping connector is one still open. */
     private boolean isAnyLeavingSessionOpen() {
         for (final ArtioMarketConnector connector : connectorBySessionId.values()) {
-            final MarketConnectorState state = connector.state();
-            if (state == MarketConnectorState.STOPPING || state == MarketConnectorState.STOPPED) {
+            if (isLeaving(connector)) {
+                return true;
+            }
+        }
+        for (final Map.Entry<FixpSessionSender, ArtioMarketConnector> e : fixpConnectors.entrySet()) {
+            if (e.getKey().isConnected() && isLeaving(e.getValue())) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isLeaving(final ArtioMarketConnector connector) {
+        final MarketConnectorState state = connector.state();
+        return state == MarketConnectorState.STOPPING || state == MarketConnectorState.STOPPED;
     }
 
     /**
@@ -563,6 +685,12 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         if (executor != null) {
             executor.shutdownNow();
         }
+        final FixpRuntime runtime = fixp;
+        if (runtime != null) {
+            runtime.close();
+            fixp = null;
+        }
+        fixpConnectors.clear();
         final List<Library> all = libraries;
         // Every poll thread is woken first, so that they leave their loops together.
         for (final Library library : all) {
@@ -909,11 +1037,44 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         if (policy == null) {
             return;
         }
-        connector.setReconnector(new Reconnector(
+        final AtomicReference<@Nullable Reconnector> made = new AtomicReference<>();
+        final Reconnector reconnector = new Reconnector(
                 this::scheduleOnTimer,
                 policy,
-                () -> reconnect(connector, links),
-                () -> connector.onFailure("reconnect attempts exhausted")));
+                () -> deferIfFinishing(made.get(), reconnect(connector, links), connector, links),
+                () -> connector.onFailure("reconnect attempts exhausted"));
+        made.set(reconnector);
+        connector.setReconnector(reconnector);
+    }
+
+    /**
+     * An attempt that left a FIXP session finishing ends its cycle without counting it (T-0138): the
+     * session reports down when the finish ends, which starts the next cycle, and that one negotiates.
+     */
+    private void deferIfFinishing(final @Nullable Reconnector reconnector, final boolean finishing,
+                                  final ArtioMarketConnector connector, final List<SessionLink> links) {
+        if (!finishing || reconnector == null) {
+            return;
+        }
+        reconnector.pause();
+        // A finish that closed during this attempt reported down to a cycle still active, which ignored it.
+        // Looked at again once the attempt has returned (the timer thread runs one task at a time): a session
+        // closed by then starts the next cycle here; one that closes later reports to the paused reconnector.
+        // A connector stopped meanwhile is left alone.
+        scheduleOnTimer(0L, () -> {
+            if (connector.state() == MarketConnectorState.DEGRADED && !isAnyFixpConnected(links)) {
+                reconnector.sessionDropped();
+            }
+        });
+    }
+
+    private static boolean isAnyFixpConnected(final List<SessionLink> links) {
+        for (final SessionLink link : links) {
+            if (link instanceof FixpSessionLink fixpLink && fixpLink.sender().isConnected()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@link ReconnectScheduler} over the timer thread, on wall-clock time. */
@@ -936,15 +1097,35 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * One reconnect attempt: re-establish every session of the connector
      * that is down. Throws if a logon fails, which the {@link Reconnector}
      * treats as a failed attempt and retries after the next backoff.
+     *
+     * @return true if a FIXP session is left finishing, open, carrying no orders
      */
-    private void reconnect(final ArtioMarketConnector connector, final List<SessionLink> links) {
-        for (final SessionLink link : links) {
+    private boolean reconnect(final ArtioMarketConnector connector, final List<SessionLink> links) {
+        boolean finishing = false;
+        for (final SessionLink each : links) {
             if (shutdownRequested.get()) {
-                return;
+                return finishing;
             }
-            if (link.sender().isLoggedOn()) {
+            if (each.isLoggedOn()) {
                 continue;
             }
+            if (each instanceof FixpSessionLink fixpLink) {
+                if (fixpLink.sender().isConnected()) {
+                    // Still open, as in the market's finish: it reports down when it closes, and comes up then.
+                    finishing = true;
+                    continue;
+                }
+                LOG.info("Re-establishing FIXP session {} for agent {}", fixpLink.compId(), connector.agentId());
+                if (fixpLink.sender().session().connectAndWait()) {
+                    connector.onSessionStateChange(SessionRole.ORDER_ENTRY, true);
+                } else {
+                    LOG.info("FIXP session {} for agent {} established again to finish; it carries no orders, and "
+                            + "comes up again after the finish", fixpLink.compId(), connector.agentId());
+                    finishing = true;
+                }
+                continue;
+            }
+            final ArtioSessionLink link = (ArtioSessionLink) each;
             LOG.info("Reconnecting session {} for agent {}", link.compId(), connector.agentId());
             // An order-entry session continues its numbers, so the market resends what it sent
             // while the session was down; market data is restored by resubscribing.
@@ -961,6 +1142,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             }
             connector.onSessionStateChange(link.role(), true);
         }
+        return finishing;
     }
 
     /**
@@ -975,7 +1157,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * finds the session deaf and drops it, and the next reconnect asks
      * again.
      */
-    private void awaitResend(final SessionLink link) {
+    private void awaitResend(final ArtioSessionLink link) {
         final long deadline = System.nanoTime() + config.logonTimeoutNanos;
         while (link.sender().isAwaitingResend() && System.nanoTime() < deadline && !shutdownRequested.get()) {
             LockSupport.parkNanos(POLL_PARK_NANOS);
@@ -986,10 +1168,36 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
         }
     }
 
-    /** One of a connector's sessions, with what is needed to initiate it again, on the same library. */
-    private record SessionLink(
+    /** One of a connector's sessions, with what is needed to bring it up again. */
+    private sealed interface SessionLink permits ArtioSessionLink, FixpSessionLink {
+
+        /** Whether the session is up, so that an attempt leaves it alone. */
+        boolean isLoggedOn();
+    }
+
+    /** An Artio session, with what is needed to initiate it again, on the same library. */
+    private record ArtioSessionLink(
             SessionRole role, Library library, ArtioSessionSender sender, String compId,
-            SessionEndpoint endpoint) { }
+            SessionEndpoint endpoint) implements SessionLink {
+
+        @Override
+        public boolean isLoggedOn() {
+            return sender.isLoggedOn();
+        }
+    }
+
+    /** A FIXP order-entry session, re-established on its own I/O thread with the id it holds (F-003 R-33). */
+    private record FixpSessionLink(FixpSessionSender sender) implements SessionLink {
+
+        @Override
+        public boolean isLoggedOn() {
+            return sender.isLoggedOn();
+        }
+
+        String compId() {
+            return sender.compId();
+        }
+    }
 
     /**
      * Log one session on. Without a session to continue, its numbers start
@@ -1204,27 +1412,51 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
     }
 
     /**
-     * Describes a remote FIX endpoint: host, port, expected counter-party
+     * Describes a remote endpoint: host, port, expected counter-party
      * {@code SenderCompID} (used as {@code TargetCompID} from the
-     * initiator's perspective).
+     * initiator's perspective), the protocol, and for a {@code fixp-1.1}
+     * session its settings (F-003 R-33).
      *
      * @param host         the market's host
-     * @param port         the acceptor's port
-     * @param targetCompId the market's {@code SenderCompID}, sent as {@code TargetCompID}
+     * @param port         the acceptor's port: for {@code fixp-1.1}, the market's binary order-entry port
+     * @param targetCompId the market's {@code SenderCompID}, sent as {@code TargetCompID}; FIXP sends none
      * @param protocol     the protocol the session speaks
+     * @param fixp         the FIXP session's settings: required for {@link WireProtocol#FIXP_1_1}, refused
+     *                     for any other protocol
      */
-    public record SessionEndpoint(String host, int port, String targetCompId, WireProtocol protocol) {
+    public record SessionEndpoint(String host, int port, String targetCompId, WireProtocol protocol,
+                                  @Nullable FixpSettings fixp) {
 
         /**
-         * Checks the protocol is present.
+         * Checks the protocol is present, and FIXP settings are given exactly for a FIXP session.
          *
          * @param host         the market's host
          * @param port         the acceptor's port
          * @param targetCompId the market's {@code SenderCompID}, sent as {@code TargetCompID}
          * @param protocol     the protocol the session speaks
+         * @param fixp         the FIXP session's settings, or null for a FIX session
+         * @throws IllegalArgumentException if FIXP settings are missing for a FIXP session or given for another
          */
         public SessionEndpoint {
             Objects.requireNonNull(protocol, "protocol");
+            if (protocol.isFixp() != (fixp != null)) {
+                throw new IllegalArgumentException(protocol.isFixp()
+                        ? "a " + protocol.wireName() + " endpoint needs its FIXP settings"
+                        : "a " + protocol.wireName() + " endpoint takes no FIXP settings");
+            }
+        }
+
+        /**
+         * An endpoint whose session speaks a FIX protocol.
+         *
+         * @param hostArg         the market's host
+         * @param portArg         the acceptor's port
+         * @param targetCompIdArg the market's {@code SenderCompID}, sent as {@code TargetCompID}
+         * @param protocolArg     the protocol, one of FIX's
+         */
+        public SessionEndpoint(final String hostArg, final int portArg, final String targetCompIdArg,
+                               final WireProtocol protocolArg) {
+            this(hostArg, portArg, targetCompIdArg, protocolArg, null);
         }
 
         /**
@@ -1235,7 +1467,19 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
          * @param targetCompIdArg the market's {@code SenderCompID}, sent as {@code TargetCompID}
          */
         public SessionEndpoint(final String hostArg, final int portArg, final String targetCompIdArg) {
-            this(hostArg, portArg, targetCompIdArg, WireProtocol.FIX_4_4);
+            this(hostArg, portArg, targetCompIdArg, WireProtocol.FIX_4_4, null);
+        }
+
+        /**
+         * An endpoint whose session speaks FIXP 1.1, at the market's binary order-entry port.
+         *
+         * @param hostArg     the market's host
+         * @param portArg     the market's binary order-entry port
+         * @param settingsArg the session's FIXP settings
+         * @return the endpoint
+         */
+        public static SessionEndpoint fixp(final String hostArg, final int portArg, final FixpSettings settingsArg) {
+            return new SessionEndpoint(hostArg, portArg, "", WireProtocol.FIXP_1_1, settingsArg);
         }
     }
 
@@ -1284,6 +1528,9 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
      * @param prices          each instrument's tick, by which prices are
      *                        sent and read as decimals (T-0086); an
      *                        instrument it does not list cannot be priced
+     * @param fixpIoThreads   how many FIXP I/O threads to run (F-003 R-33)
+     * @param fixpSendBufferBytes the bytes each FIXP connection's pending-write buffer holds
+     * @param fixpRetransmitBatch the most messages one FIXP {@code RetransmitRequest} asks for
      */
     public record BootstrapConfig(
             @Nullable Path engineLogDir,
@@ -1300,7 +1547,10 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             long logoutTimeoutNanos,
             int libraries,
             VenueClock venueClock,
-            PriceGrid prices) {
+            PriceGrid prices,
+            int fixpIoThreads,
+            int fixpSendBufferBytes,
+            int fixpRetransmitBatch) {
 
         /**
          * Checks every setting is present and in range.
@@ -1345,6 +1595,12 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
          * @param prices          each instrument's tick, by which prices are
          *                        sent and read as decimals (T-0086); an
          *                        instrument it does not list cannot be priced
+         * @param fixpIoThreads   how many FIXP I/O threads to run, 1 to {@value FixpRuntime#MAX_IO_THREADS},
+         *                        for the order-entry sessions on {@code fixp-1.1} (F-003 R-33)
+         * @param fixpSendBufferBytes the bytes each FIXP connection's pending-write buffer holds, at least
+         *                        {@value FixpConnection#MIN_SEND_BUFFER_BYTES}: what the socket has not
+         *                        taken; a send that finds no room is back-pressure
+         * @param fixpRetransmitBatch the most messages one FIXP {@code RetransmitRequest} asks for, positive
          * @throws IllegalArgumentException if a setting is out of range, or the log directory is a file
          */
         public BootstrapConfig {
@@ -1362,6 +1618,7 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             }
             Objects.requireNonNull(venueClock, "venueClock");
             Objects.requireNonNull(prices, "prices");
+            requireFixp(fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1371,7 +1628,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
          * per instrument, status requests on the order-entry session
          * that subscribe to changes,
          * a heartbeat interval of 30 s, a logout timeout
-         * of 5 s, {@value ArtioConnectorBootstrap#DEFAULT_LIBRARIES} libraries.
+         * of 5 s, {@value ArtioConnectorBootstrap#DEFAULT_LIBRARIES} libraries,
+         * and for FIXP 2 I/O threads, a 256 KiB send buffer and batches of 1,000.
          * Honors F-003 R-05, R-06, R-07, R-09, R-10 + F-004 R-06.
          *
          * @return the default configuration
@@ -1382,7 +1640,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
                     OrderEntryConfirmPolicy.defaults(), SubscriptionRequestMode.PER_INSTRUMENT,
                     TradingStatusRequests.ORDER_ENTRY, TradingStatusRequestType.SUBSCRIBE,
                     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-                    DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES, VenueClock.MACHINE, PriceGrid.NONE);
+                    DEFAULT_LOGOUT_TIMEOUT_NANOS, DEFAULT_LIBRARIES, VenueClock.MACHINE, PriceGrid.NONE,
+                    DEFAULT_FIXP_IO_THREADS, DEFAULT_FIXP_SEND_BUFFER_BYTES, DEFAULT_FIXP_RETRANSMIT_BATCH);
         }
 
         /**
@@ -1395,7 +1654,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    seconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    seconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1408,7 +1668,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, nanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, nanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1421,7 +1682,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, nanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1434,7 +1696,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(directory, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1447,7 +1710,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     policy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1460,7 +1724,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, policy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1473,7 +1738,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, policy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1486,7 +1752,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, mode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1499,7 +1766,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     requests, tradingStatusRequestType, heartbeatIntervalSeconds, logoutTimeoutNanos, libraries,
-                    venueClock, prices);
+                    venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1512,7 +1780,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, type, heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock,
-                    prices);
+                    prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1525,7 +1794,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, count, venueClock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, count, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1550,7 +1820,8 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, clock, prices);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, clock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
         }
 
         /**
@@ -1563,7 +1834,65 @@ public final class ArtioConnectorBootstrap implements AutoCloseable {
             return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
                     reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
                     tradingStatusRequests, tradingStatusRequestType,
-                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, grid);
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, grid,
+                    fixpIoThreads, fixpSendBufferBytes, fixpRetransmitBatch);
+        }
+
+        /**
+         * This configuration with a different number of FIXP I/O threads.
+         *
+         * @param count how many, 1 to {@value FixpRuntime#MAX_IO_THREADS}
+         * @return a copy with that setting
+         */
+        public BootstrapConfig withFixpIoThreads(final int count) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    count, fixpSendBufferBytes, fixpRetransmitBatch);
+        }
+
+        /**
+         * This configuration with a different FIXP pending-write buffer.
+         *
+         * @param bytes its size, at least {@value FixpConnection#MIN_SEND_BUFFER_BYTES}
+         * @return a copy with that setting
+         */
+        public BootstrapConfig withFixpSendBufferBytes(final int bytes) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, bytes, fixpRetransmitBatch);
+        }
+
+        /**
+         * This configuration with a different batch for each FIXP {@code RetransmitRequest}.
+         *
+         * @param count the most messages one request asks for, positive
+         * @return a copy with that setting
+         */
+        public BootstrapConfig withFixpRetransmitBatch(final int count) {
+            return new BootstrapConfig(engineLogDir, pollFragmentLimit, idleParkNanos, logonTimeoutNanos,
+                    reconnectPolicy, subscriptionConfirmPolicy, orderEntryConfirmPolicy, subscriptionRequestMode,
+                    tradingStatusRequests, tradingStatusRequestType,
+                    heartbeatIntervalSeconds, logoutTimeoutNanos, libraries, venueClock, prices,
+                    fixpIoThreads, fixpSendBufferBytes, count);
+        }
+
+        /** Refuses FIXP settings out of range. */
+        private static void requireFixp(final int ioThreads, final int sendBufferBytes, final int retransmitBatch) {
+            if (ioThreads < 1 || ioThreads > FixpRuntime.MAX_IO_THREADS) {
+                throw new IllegalArgumentException("fixpIoThreads must be between 1 and "
+                        + FixpRuntime.MAX_IO_THREADS + ", was: " + ioThreads);
+            }
+            if (sendBufferBytes < FixpConnection.MIN_SEND_BUFFER_BYTES) {
+                throw new IllegalArgumentException("fixpSendBufferBytes must be at least "
+                        + FixpConnection.MIN_SEND_BUFFER_BYTES + ", was: " + sendBufferBytes);
+            }
+            if (retransmitBatch < 1) {
+                throw new IllegalArgumentException("fixpRetransmitBatch must be positive, was: " + retransmitBatch);
+            }
         }
 
         /** Refuses a log directory that exists as a file; an absent one is fine. */

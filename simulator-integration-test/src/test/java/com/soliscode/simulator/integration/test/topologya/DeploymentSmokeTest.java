@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.LongStream;
 
@@ -42,6 +43,7 @@ final class DeploymentSmokeTest {
     private static final Logger LOG = LoggerFactory.getLogger(DeploymentSmokeTest.class);
     private static final String SCENARIO = "scenarios/two-instruments-short.yaml";
     private static final Pattern TRADED = Pattern.compile("traded=(\\d+)");
+    private static final Pattern FILLS = Pattern.compile("fills=(\\d+)");
 
     @TempDir
     private Path directory;
@@ -86,6 +88,32 @@ final class DeploymentSmokeTest {
         assertThat(lines.get(3)).startsWith("  SIM_AGENT3 ").contains(" oe=fix-4.4 md=fix-5.0sp2 ");
     }
 
+    /**
+     * F-009 AC-20, F-003 R-33 (T-0138): the value traders' order entry on
+     * FIXP 1.1 with the market's SBE schema, against the market with binary
+     * order entry on, which takes SIM_AGENT2.OE and SIM_AGENT3.OE as FIXP
+     * sessions. Their market data, and the maker's sessions, are FIX 4.4.
+     * Everything the value traders traded they traded with the maker, and
+     * their fills came over FIXP, the only order entry they have.
+     */
+    @Test
+    void runsWithTheValueTradersOrderEntryOnFixp() throws IOException {
+        // The fixture's market keeps a clock of its own, which a market already running does not tell `run`:
+        // its Negotiate and Establish are stamped in this machine's time, months from the market's, which
+        // refuses a timestamp more than its skew away (release 0.1.35, 30 s by default).
+        final List<String> lines = runUnder("deployments/fixp-order-entry.yaml", true,
+                "--market.order-entry.fixp.timestamp-skew=3650d");
+
+        assertThat(lines.get(1)).startsWith("  SIM_AGENT1 ").contains(" oe=fix-4.4 md=fix-4.4 ");
+        assertThat(lines.get(2)).startsWith("  SIM_AGENT2 ").contains(" oe=fixp-1.1 md=fix-4.4 ");
+        assertThat(lines.get(3)).startsWith("  SIM_AGENT3 ").contains(" oe=fixp-1.1 md=fix-4.4 ");
+        for (final String line : lines.subList(2, 4)) {
+            final Matcher fills = FILLS.matcher(line);
+            assertThat(fills.find()).as(line).isTrue();
+            assertThat(Long.parseLong(fills.group(1))).as("fills over FIXP of %s", line).isPositive();
+        }
+    }
+
     @Test
     void runsUnderADeploymentThatRenamesTheAgentsAndCombinesMarketDataRequests() throws IOException {
         final List<String> lines = runUnder("deployments/renamed-combined.yaml");
@@ -99,11 +127,21 @@ final class DeploymentSmokeTest {
 
     /** Run the scenario under one deployment and check what every deployment must give. */
     private List<String> runUnder(final String deploymentResource, final String... marketArgs) throws IOException {
-        final TopologyAFixture f =
-                TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults(), marketArgs);
+        return runUnder(deploymentResource, false, marketArgs);
+    }
+
+    /** As {@link #runUnder(String, String...)}, against the market with binary order entry on if {@code fixp}. */
+    private List<String> runUnder(final String deploymentResource, final boolean fixp, final String... marketArgs)
+            throws IOException {
+        final TopologyAFixture f = fixp
+                ? TopologyAFixture.startFixpWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults(),
+                        marketArgs)
+                : TopologyAFixture.startWithoutConnectors(ArtioConnectorBootstrap.BootstrapConfig.defaults(),
+                        marketArgs);
         fixture = f;
         final Path scenario = copy(SCENARIO, text -> text);
         final Path deployment = copy(deploymentResource, text -> text
+                .replace("FIXP_PORT", Integer.toString(f.fixpPort()))
                 .replace("OE_PORT", Integer.toString(f.orderEntryPort()))
                 .replace("MD_PORT", Integer.toString(f.marketDataPort())));
 
@@ -139,6 +177,13 @@ final class DeploymentSmokeTest {
         for (final String session : List.of("SIM_AGENT1", "SIM_AGENT2", "SIM_AGENT3")) {
             f.awaitNoOrderEntrySession(session + ".OE");
             assertThat(f.dropSessionFromMarket(session + ".OE")).as("%s.OE still logged on", session).isFalse();
+        }
+        if (fixp) {
+            f.awaitNoFixpConnection();
+            for (final String session : TopologyAFixture.FIXP_AGENTS) {
+                assertThat(f.marketFixpMessagesTaken(session + ".OE"))
+                        .as("messages the market took in on %s.OE over FIXP", session).isPositive();
+            }
         }
         return lines;
     }

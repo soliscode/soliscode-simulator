@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +43,8 @@ import com.soliscode.market.app.MarketApplication;
 import com.soliscode.market.app.config.MdArtioSessions;
 import com.soliscode.market.session.ArtioMarketAcceptor;
 import com.soliscode.market.session.MarketStateManager;
+import com.soliscode.market.session.fixp.FixpAcceptor;
+import com.soliscode.market.session.fixp.FixpSession;
 import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.MailboxSink;
@@ -52,7 +55,10 @@ import com.soliscode.simulator.config.Scenario;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioMarketConnector;
+import com.soliscode.simulator.connector.FixpCounters;
+import com.soliscode.simulator.connector.FixpSettings;
 import com.soliscode.simulator.connector.PriceGrid;
+import com.soliscode.simulator.connector.TradingStatusRequests;
 import com.soliscode.simulator.connector.VenueClock;
 import com.soliscode.simulator.connector.WireProtocol;
 import com.soliscode.simulator.controller.SimulationClock;
@@ -103,6 +109,11 @@ final class TopologyAFixture implements AutoCloseable {
             RFQ_SECOND_INSTRUMENT, new BigDecimal("0.00390625"),
             RFQ_THIRD_INSTRUMENT, new BigDecimal("0.00390625")));
 
+    /// The agents whose order entry is FIXP under the profile topology-a-fixp (`application-topology-a-fixp.yml`).
+    static final Set<String> FIXP_AGENTS = Set.of(AGENT2_ID, AGENT3_ID);
+    /// The application schema the market's binary order entry speaks.
+    static final String FIXP_APPLICATION = "oe-sbe-v1";
+
     private static final Logger LOG = LoggerFactory.getLogger(TopologyAFixture.class);
     /// What the embedded market's clock reads when the market starts: a Monday, mid-session
     /// in UTC and hours from every boundary of the market's default trading schedule. The same
@@ -114,6 +125,8 @@ final class TopologyAFixture implements AutoCloseable {
     private static final String LOOPBACK = "127.0.0.1";
     /// The file the market writes once it takes logons (`market.readiness-file`, release 1.0.4).
     private static final String READY_FILE = "market.ready";
+    /// The profile laid over `topology-a` that turns binary order entry on (T-0138).
+    private static final String FIXP_PROFILE = "topology-a-fixp";
 
     private final ConfigurableApplicationContext marketContext;
     private final ArtioConnectorBootstrap bootstrap;
@@ -122,6 +135,12 @@ final class TopologyAFixture implements AutoCloseable {
     private final AgentKernel kernel;
     private final int oePort;
     private final int mdPort;
+    /** The market's binary order-entry port, or 0 when binary order entry is off. */
+    private final int fixpPort;
+    /** The agents whose order-entry session the fixture opens on FIXP (T-0138). */
+    private final Set<String> fixpAgents;
+    /** The market's clock against this machine's: its start setting at the moment it started. */
+    private final VenueClock marketClock;
     private final Path venueDirectory;
     @Nullable private ArtioMarketConnector connector1;
     @Nullable private ArtioMarketConnector connector2;
@@ -139,6 +158,9 @@ final class TopologyAFixture implements AutoCloseable {
                              final ArtioConnectorBootstrap bootstrapArg,
                              final int oePortArg,
                              final int mdPortArg,
+                             final int fixpPortArg,
+                             final Set<String> fixpAgentsArg,
+                             final VenueClock marketClockArg,
                              final Path venueDirectoryArg) {
         this.marketContext = marketContextArg;
         this.bootstrap = bootstrapArg;
@@ -149,6 +171,9 @@ final class TopologyAFixture implements AutoCloseable {
         this.front = ledger;
         this.oePort = oePortArg;
         this.mdPort = mdPortArg;
+        this.fixpPort = fixpPortArg;
+        this.fixpAgents = Set.copyOf(fixpAgentsArg);
+        this.marketClock = marketClockArg;
         this.venueDirectory = venueDirectoryArg;
     }
 
@@ -187,6 +212,40 @@ final class TopologyAFixture implements AutoCloseable {
      */
     static TopologyAFixture startWithoutConnectors(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
                                                    final String... extraMarketArgs) {
+        return startWithoutConnectors(bootstrapConfig, false, extraMarketArgs);
+    }
+
+    /**
+     * As {@link #start(ArtioConnectorBootstrap.BootstrapConfig, String...)}, with binary order entry on
+     * (T-0138): the market also takes FIXP 1.1 on a port of its own, and {@code SIM_AGENT2.OE} and {@code
+     * SIM_AGENT3.OE} are FIXP sessions ({@link #FIXP_AGENTS}), which the fixture's connectors for those
+     * agents open there. Requests for trading status go on the market-data sessions, as a FIXP session
+     * cannot carry them, unless the configuration says none.
+     */
+    static TopologyAFixture startFixp(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
+                                      final String... extraMarketArgs) {
+        final TopologyAFixture fixture = startFixpWithoutConnectors(bootstrapConfig, extraMarketArgs);
+        try {
+            fixture.connector1();
+            fixture.connector2();
+            return fixture;
+        } catch (final RuntimeException e) {
+            fixture.close();
+            throw e;
+        }
+    }
+
+    /** As {@link #startFixp}, opening no connector until one is asked for. */
+    static TopologyAFixture startFixpWithoutConnectors(final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig,
+                                                       final String... extraMarketArgs) {
+        return startWithoutConnectors(bootstrapConfig.tradingStatusRequests() == TradingStatusRequests.ORDER_ENTRY
+                ? bootstrapConfig.withTradingStatusRequests(TradingStatusRequests.MARKET_DATA) : bootstrapConfig,
+                true, extraMarketArgs);
+    }
+
+    private static TopologyAFixture startWithoutConnectors(
+            final ArtioConnectorBootstrap.BootstrapConfig bootstrapConfig, final boolean fixp,
+            final String... extraMarketArgs) {
 
         // application-topology-a.yml lives at the root of this module's
         // test classpath; Spring loads it automatically on top of the
@@ -199,7 +258,7 @@ final class TopologyAFixture implements AutoCloseable {
         final ConfigurableApplicationContext market;
         try {
             market = new SpringApplicationBuilder(MarketApplication.class)
-                    .profiles("topology-a")
+                    .profiles(fixp ? new String[] {"topology-a", FIXP_PROFILE} : new String[] {"topology-a"})
                     .web(WebApplicationType.NONE)
                     .run(marketArgs(venue, anchor, extraMarketArgs));
         } catch (final RuntimeException e) {
@@ -221,16 +280,21 @@ final class TopologyAFixture implements AutoCloseable {
 
         final int oePort = Integer.parseInt(ready.get("order-entry-port"));
         final int mdPort = Integer.parseInt(ready.get("market-data-port"));
-        LOG.info("Topology A fixture: OE port={} MD port={} DC port={}", oePort, mdPort, ready.get("drop-copy-port"));
+        // Given only when binary order entry is on: with the FIXP profile, or a test's own configuration.
+        final String fixpPortText = ready.get("fixp-port");
+        final int fixpPort = fixpPortText == null ? 0 : Integer.parseInt(fixpPortText);
+        LOG.info("Topology A fixture: OE port={} MD port={} DC port={} FIXP port={}", oePort, mdPort,
+                ready.get("drop-copy-port"), fixpPort);
         final ArtioConnectorBootstrap.BootstrapConfig priced =
                 bootstrapConfig.prices().size() == 0 ? bootstrapConfig.withPrices(PRICES) : bootstrapConfig;
         // The connectors stamp their messages in the market's time, as up's do (F-010): its clock started at its
         // start setting at the anchor and runs at real speed. A request's ExpireTime is read on it (T-0129).
+        final VenueClock marketClock = new VenueClock(anchor, clockStart(extraMarketArgs), 1.0);
         final ArtioConnectorBootstrap bootstrap = new ArtioConnectorBootstrap(
-                priced.venueClock().equals(VenueClock.MACHINE)
-                        ? priced.withVenueClock(new VenueClock(anchor, clockStart(extraMarketArgs), 1.0)) : priced);
+                priced.venueClock().equals(VenueClock.MACHINE) ? priced.withVenueClock(marketClock) : priced);
         try {
-            return new TopologyAFixture(market, bootstrap, oePort, mdPort, venue);
+            return new TopologyAFixture(market, bootstrap, oePort, mdPort, fixpPort,
+                    fixp ? FIXP_AGENTS : Set.of(), marketClock, venue);
         } catch (final RuntimeException e) {
             closeQuietly("bootstrap", bootstrap::close);
             closeQuietly("market context", market::close);
@@ -430,6 +494,62 @@ final class TopologyAFixture implements AutoCloseable {
     /** The port the market accepts market-data sessions on. */
     int marketDataPort() {
         return mdPort;
+    }
+
+    /** The market's binary order-entry port, from its readiness file; 0 when binary order entry is off. */
+    int fixpPort() {
+        return fixpPort;
+    }
+
+    /**
+     * The market's clock against this machine's, as the fixture's connectors stamp their messages: what
+     * another bootstrap on this market gives its connectors, so that a FIXP session's {@code Negotiate}
+     * and {@code Establish} fall within the market's window (T-0138).
+     */
+    VenueClock marketClock() {
+        return marketClock;
+    }
+
+    /** The bootstrap's counters of its FIXP sessions (T-0138). */
+    FixpCounters fixpCounters() {
+        return bootstrap.fixpCounters();
+    }
+
+    /** How many binary order-entry connections the market holds open, without disturbing them. */
+    int marketFixpConnections() {
+        return marketContext.getBean(FixpAcceptor.class).connectionCount();
+    }
+
+    /**
+     * Whether the market's FIXP session of the given client has a connection
+     * attached, negotiated or established on it.
+     *
+     * @param clientCompId the session's name, e.g. {@code SIM_AGENT2.OE}
+     */
+    boolean marketHasFixpConnection(final String clientCompId) {
+        final FixpSession session = marketContext.getBean(FixpAcceptor.class).session(clientCompId);
+        return session != null && session.isConnected();
+    }
+
+    /**
+     * The highest number the market's FIXP session of the given client has
+     * taken in from it, 0 if none or no such session: whether orders came
+     * over FIXP on it, without disturbing it.
+     *
+     * @param clientCompId the session's name, e.g. {@code SIM_AGENT2.OE}
+     */
+    long marketFixpMessagesTaken(final String clientCompId) {
+        final FixpSession session = marketContext.getBean(FixpAcceptor.class).session(clientCompId);
+        return session == null ? 0L : session.highestAccepted();
+    }
+
+    /** Wait, up to 5 s, for the market to hold no binary order-entry connection. */
+    void awaitNoFixpConnection() {
+        Awaitility.await("the market's FIXP connections closed")
+                .pollDelay(Duration.ZERO)
+                .atMost(5, TimeUnit.SECONDS)
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> marketFixpConnections() == 0);
     }
 
     /**
@@ -644,7 +764,10 @@ final class TopologyAFixture implements AutoCloseable {
         final AgentId id = new AgentId(agentId);
         final ArtioMarketConnector c = bootstrap.createSplitConnector(
                 id, kernel.handleFor(id), front,
-                new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
+                fixpAgents.contains(agentId)
+                        ? ArtioConnectorBootstrap.SessionEndpoint.fixp(LOOPBACK, fixpPort,
+                                new FixpSettings(FIXP_APPLICATION))
+                        : new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, oePort, MARKET_COMP_ID),
                 new ArtioConnectorBootstrap.SessionEndpoint(LOOPBACK, mdPort, MARKET_COMP_ID,
                         marketDataProtocols.getOrDefault(agentId, WireProtocol.FIX_4_4)));
         // createSplitConnector returns once both logons are complete. Checked

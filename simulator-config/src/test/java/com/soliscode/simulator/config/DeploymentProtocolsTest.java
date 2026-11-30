@@ -51,14 +51,16 @@ final class DeploymentProtocolsTest {
             %s
             """;
     private static final Protocol FIX_50 = new Protocol("fix-5.0sp2", Map.of());
+    /** fix-4.4 for order entry as the loader gives it: with the build's traits, its check's symbol among them. */
+    private static final Protocol FIX_OE = new Protocol("fix-4.4", Map.of(), TestProtocols.FIX_ORDER_ENTRY);
+    private static final AgentProtocols LOADED = new AgentProtocols(FIX_OE, Protocol.FIX_4_4);
 
     @Test
     void shouldGiveEveryAgentFix44WithoutAProtocolsBlock() {
         final Deployment deployment = parse("");
 
-        assertThat(deployment.protocols()).isEqualTo(Deployment.Protocols.DEFAULT);
-        assertThat(deployment.protocols(SCENARIO)).containsExactly(AgentProtocols.FIX_4_4, AgentProtocols.FIX_4_4,
-                AgentProtocols.FIX_4_4);
+        assertThat(deployment.protocols()).isEqualTo(new Deployment.Protocols(FIX_OE, Protocol.FIX_4_4, List.of()));
+        assertThat(deployment.protocols(SCENARIO)).containsExactly(LOADED, LOADED, LOADED);
         assertThat(Deployment.local(new Deployment.MarketAddress("h", 1, 2, "M"), MarketDataRequests.PER_INSTRUMENT,
                 "S", 1).protocols()).isEqualTo(Deployment.Protocols.DEFAULT);
     }
@@ -81,7 +83,7 @@ final class DeploymentProtocolsTest {
         assertThat(each.get(1).marketData()).isEqualTo(new Protocol("fix-5.0sp2", Map.of("requests", "combined")));
         assertThat(each.get(2)).isEqualTo(each.get(1));
         assertThat(each.get(1).orderEntry()).as("the role it does not name keeps the default")
-                .isEqualTo(Protocol.FIX_4_4);
+                .isEqualTo(FIX_OE);
         assertThat(each.get(0).marketData().requests(MarketDataRequests.COMBINED))
                 .isEqualTo(MarketDataRequests.PER_INSTRUMENT);
         assertThat(each.get(1).marketData().requests(MarketDataRequests.PER_INSTRUMENT))
@@ -111,7 +113,7 @@ final class DeploymentProtocolsTest {
                     market_data: { protocol: fix-5.0 }
                 """)).containsExactly(
                 new Problem("deployment.protocols.order_entry.protocol",
-                        "this build has no order-entry protocol fix-5.0sp2; it has fix-4.4"),
+                        "this build has no order-entry protocol fix-5.0sp2; it has fix-4.4, fixp-1.1"),
                 new Problem("deployment.protocols.market_data.protocol",
                         "this build has no market-data protocol fix-5.0; it has fix-4.4, fix-5.0sp2"));
     }

@@ -5,12 +5,14 @@
 
 package com.soliscode.simulator.config;
 
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.jspecify.annotations.Nullable;
 
@@ -199,6 +201,8 @@ public record Deployment(
         }
         partyProblems(scenario, problems);
         protocolProblems(scenario, problems);
+        orderEntryProblems(scenario, problems);
+        fixpPortProblems(scenario, problems);
         if (!problems.isEmpty()) {
             throw new DeploymentException(source, problems);
         }
@@ -293,20 +297,162 @@ public record Deployment(
             return;
         }
         for (final PopulationSpec population : scenario.populations()) {
-            PopulationProtocols given = null;
-            for (final PopulationProtocols p : protocols.populations()) {
-                if (p.population().equals(population.name())) {
-                    given = p;
-                    break;
-                }
-            }
-            final AgentProtocols agent = protocols.of(given);
+            final AgentProtocols agent = protocols.of(ownProtocols(population.name()));
             if (!agent.orderEntry().name().equals(agent.marketData().name())) {
                 problems.add(new Problem("deployment.protocols", "population " + population.name() + " would speak "
                         + agent.orderEntry().name() + " for order entry and " + agent.marketData().name()
                         + " for market data, but in shared mode one session carries both"));
             }
         }
+    }
+
+    /**
+     * What a population's order-entry protocol cannot carry or hold (T-0138, F-009 R-11): an RFQ kind on a
+     * protocol without RFQ; requests for trading status on order entry beside one without them; and, for a
+     * market already running, a symbol longer than the protocol holds and a tick with more decimals than its
+     * prices. A launched market's instruments are checked by its configuration, every one of them.
+     */
+    private void orderEntryProblems(final Scenario scenario, final List<Problem> problems) {
+        for (final PopulationSpec population : scenario.populations()) {
+            final int own = ownOrderEntry(population.name());
+            final String at = own < 0 ? "deployment.protocols.order_entry"
+                    : "deployment.protocols.populations[" + own + "].order_entry";
+            final Protocol orderEntry = protocols.of(ownProtocols(population.name())).orderEntry();
+            final Traits traits = orderEntry.traits();
+            final String spoken = "its order entry, " + orderEntry.name();
+            if (!traits.carriesRfq()
+                    && (population.kind() == AgentKind.RFQ_REQUESTER || population.kind() == AgentKind.RFQ_DEALER)) {
+                problems.add(new Problem(at, "population " + population.name() + " is "
+                        + population.kind().scenarioName() + ", which trades by RFQ, and " + spoken
+                        + ", cannot carry RFQ"));
+            }
+            if (!traits.carriesTradingStatus() && statusRequests == StatusRequests.ORDER_ENTRY) {
+                problems.add(new Problem("deployment.sessions.status_requests", "population " + population.name()
+                        + "'s order entry, " + orderEntry.name() + ", cannot carry requests for trading status; "
+                        + "give market_data or none"));
+            }
+            asciiProblems(population, at, spoken, traits, problems);
+            reservedProblems(scenario, at, "the order entry of population " + population.name() + ", "
+                    + orderEntry.name(), traits.checkSymbol(), problems);
+            if (launch == null) {
+                instrumentProblems(scenario, population, at, spoken, traits, problems);
+            }
+        }
+    }
+
+    /**
+     * An instrument of the scenario, whoever trades it, named as the symbol of a population's check of order
+     * entry (F-003 R-18): it would be priced at the check's tick, and the check would trade. Said once for
+     * each place and symbol.
+     */
+    private static void reservedProblems(final Scenario scenario, final String at, final String spoken,
+                                         final String checkSymbol, final List<Problem> problems) {
+        if (checkSymbol.isEmpty()) {
+            return;
+        }
+        for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
+            final Problem problem = new Problem(at, "the scenario lists " + checkSymbol + ", the symbol the "
+                    + "connector's check of order entry on " + spoken + ", is sent with; it is reserved, and no "
+                    + "instrument may take it");
+            if (instrument.id().equals(checkSymbol) && !problems.contains(problem)) {
+                problems.add(problem);
+            }
+        }
+    }
+
+    /**
+     * A population's symbols with a character its order entry cannot carry (T-0138): for a launched market and
+     * a running one alike, since an SBE encoder writes such a character as another.
+     */
+    private static void asciiProblems(final PopulationSpec population, final String at, final String spoken,
+                                      final Traits traits, final List<Problem> problems) {
+        if (!traits.asciiSymbols()) {
+            return;
+        }
+        for (final String id : population.instruments()) {
+            if (!id.chars().allMatch(c -> c >= ' ' && c <= '~')) {
+                problems.add(new Problem(at, "population " + population.name() + " trades " + id
+                        + ", which has a character other than printable US-ASCII, and " + spoken
+                        + ", holds only those in a symbol"));
+            }
+        }
+    }
+
+    /**
+     * Whether some agent of the scenario has order entry on the market's binary order-entry port (T-0138): a
+     * population's own protocol, or the default for one that names none.
+     *
+     * @param scenario the scenario
+     * @return true if some population's order entry dials the binary port
+     */
+    public boolean dialsFixpPort(final Scenario scenario) {
+        for (final PopulationSpec population : scenario.populations()) {
+            if (protocols.of(ownProtocols(population.name())).orderEntry().traits().dialsFixpPort()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The binary order-entry port against the scenario (T-0138, F-009 R-02): a market already running must
+     * give {@code port_fixp} when some population's order entry goes to it, and neither form may give one
+     * when none does, so that nothing is probed or set up for no agent.
+     */
+    private void fixpPortProblems(final Scenario scenario, final List<Problem> problems) {
+        final boolean needed = dialsFixpPort(scenario);
+        final String why = "no population's order entry is a protocol on the market's binary order-entry port, "
+                + "such as fixp-1.1, so there is none to give; remove it";
+        if (launch != null) {
+            if (!needed && market.fixpPort() != 0) {
+                problems.add(new Problem("deployment.market.launch.ports.fixp", why));
+            }
+        } else if (needed && market.fixpPort() == 0) {
+            problems.add(new Problem("deployment.market.connect_to", "a population's order entry is fixp-1.1, so "
+                    + "give port_fixp, the market's binary order-entry port, as well as port_a"));
+        } else if (!needed && market.fixpPort() != 0) {
+            problems.add(new Problem("deployment.market.connect_to.port_fixp", why));
+        }
+    }
+
+    /** A population's symbols longer than its order entry holds, and ticks finer than its prices. */
+    private static void instrumentProblems(final Scenario scenario, final PopulationSpec population,
+                                           final String at, final String spoken, final Traits traits,
+                                           final List<Problem> problems) {
+        for (final String id : population.instruments()) {
+            if (traits.symbolLength() > 0 && id.length() > traits.symbolLength()) {
+                problems.add(new Problem(at, "population " + population.name() + " trades " + id + ", of "
+                        + id.length() + " characters, and " + spoken + ", holds a symbol of at most "
+                        + traits.symbolLength()));
+            }
+            final BigDecimal tick = BigDecimal.valueOf(scenario.instrument(id).tickSize()).stripTrailingZeros();
+            if (traits.priceDecimals() > 0 && tick.scale() > traits.priceDecimals()) {
+                problems.add(new Problem(at, "population " + population.name() + " trades " + id
+                        + ", whose tick_size, " + tick.toPlainString() + ", has more than the "
+                        + traits.priceDecimals() + " decimals " + spoken + ", holds a price to"));
+            }
+        }
+    }
+
+    /** The population's own entry under {@code protocols.populations}, the first if it has two; null for none. */
+    private @Nullable PopulationProtocols ownProtocols(final String population) {
+        for (final PopulationProtocols given : protocols.populations()) {
+            if (given.population().equals(population)) {
+                return given;
+            }
+        }
+        return null;
+    }
+
+    /** Where the population's own order-entry protocol is under {@code protocols.populations}; -1 for none. */
+    private int ownOrderEntry(final String population) {
+        final List<PopulationProtocols> given = protocols.populations();
+        for (int i = 0; i < given.size(); i++) {
+            if (given.get(i).population().equals(population)) {
+                return given.get(i).orderEntry() != null ? i : -1;
+            }
+        }
+        return -1;
     }
 
     /** Two agents with one party id; a dealer without one where the scenario's requesters choose dealers. */
@@ -373,29 +519,73 @@ public record Deployment(
     }
 
     /**
-     * A protocol as the deployment gives it: its name, and the settings
-     * given for it, by key, as text. The loader has checked both against
-     * the build's {@link ProtocolCatalog}.
+     * A protocol as the deployment gives it: its name, the settings
+     * given for it, by key, as text, and what it carries and holds. The
+     * loader has checked the name and settings against the build's
+     * {@link ProtocolCatalog}, and taken the traits from it.
      *
      * @param name     the protocol's name, such as {@code fix-4.4}
      * @param settings the settings given, by key
+     * @param traits   what it carries and holds in its role (T-0138)
      */
-    public record Protocol(String name, Map<String, String> settings) {
+    public record Protocol(String name, Map<String, String> settings, Traits traits) {
 
         /** What every session spoke before T-0136, and speaks unless the deployment says otherwise. */
         public static final Protocol FIX_4_4 = new Protocol("fix-4.4", Map.of());
         /** The market-data setting for one request per instrument or one for all. */
         public static final String REQUESTS = "requests";
+        /** The {@code fixp-1.1} setting that names the application schema (T-0138). */
+        public static final String APPLICATION = "application";
+        /** The {@code fixp-1.1} setting that gives the keepalive interval the session asks for (T-0138). */
+        public static final String KEEPALIVE_INTERVAL = "keepalive_interval";
+        /** The shortest {@value #KEEPALIVE_INTERVAL}, in milliseconds: the connector's (F-003 R-33). */
+        public static final long MIN_KEEPALIVE_MILLIS = 100L;
+        /** The longest {@value #KEEPALIVE_INTERVAL}, in milliseconds: an hour, the connector's (F-003 R-33). */
+        public static final long MAX_KEEPALIVE_MILLIS = 3_600_000L;
 
         /**
-         * Checks the protocol is named, and copies its settings.
+         * Checks the protocol is named and has its traits, and copies its settings.
          *
          * @param name     the protocol's name
          * @param settings the settings given, by key
+         * @param traits   what it carries and holds
          */
         public Protocol {
             Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(traits, "traits");
             settings = Map.copyOf(settings);
+        }
+
+        /**
+         * A protocol with FIX's traits: one that carries everything and holds any symbol and price.
+         *
+         * @param nameArg     the protocol's name
+         * @param settingsArg the settings given, by key
+         */
+        public Protocol(final String nameArg, final Map<String, String> settingsArg) {
+            this(nameArg, settingsArg, Traits.FIX);
+        }
+
+        /**
+         * Equal to another protocol of the same name and settings: its traits follow from those, as the
+         * build's catalog gives them, so a {@code fix-4.4} the loader made is {@link #FIX_4_4}.
+         *
+         * @param other the other object
+         * @return whether it is a protocol of the same name and settings
+         */
+        @Override
+        public boolean equals(final @Nullable Object other) {
+            return other instanceof Protocol that && name.equals(that.name) && settings.equals(that.settings);
+        }
+
+        /**
+         * A hash of the name and the settings, as {@link #equals} compares.
+         *
+         * @return the hash
+         */
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, settings);
         }
 
         /**
@@ -410,6 +600,109 @@ public record Deployment(
                 return otherwise;
             }
             return "combined".equals(given) ? MarketDataRequests.COMBINED : MarketDataRequests.PER_INSTRUMENT;
+        }
+
+        /**
+         * The keepalive interval its {@value #KEEPALIVE_INTERVAL} gives, in nanoseconds, or {@code otherwise}.
+         *
+         * @param otherwise the interval when the protocol gives none, in nanoseconds
+         * @return the interval, in nanoseconds
+         */
+        public long keepaliveNanos(final long otherwise) {
+            final String given = settings.get(KEEPALIVE_INTERVAL);
+            return given == null ? otherwise : Durations.parseNanos(given);
+        }
+    }
+
+    /**
+     * What a protocol carries and holds in a role (T-0138, F-009 R-11),
+     * as the build's {@link ProtocolCatalog} says, for the checks of a
+     * deployment against a scenario.
+     *
+     * @param carriesRfq           whether its order entry carries requests for quotes and quotes
+     * @param carriesTradingStatus whether its order entry carries requests for trading status
+     * @param symbolLength         the longest symbol it holds; 0 for no limit
+     * @param priceDecimals        the most decimals its prices hold; 0 for no limit
+     * @param dialsFixpPort        whether its sessions go to the market's binary order-entry port, {@code
+     *                             connect_to.port_fixp}, not the FIX one
+     * @param requiredSettings     the settings it must be given
+     * @param checkSymbol          the symbol of the connector's check of order entry on it (F-003 R-18), which
+     *                             no scenario instrument may take; empty if not known
+     * @param asciiSymbols         whether its symbols hold printable US-ASCII only
+     */
+    public record Traits(boolean carriesRfq, boolean carriesTradingStatus, int symbolLength, int priceDecimals,
+                         boolean dialsFixpPort, Set<String> requiredSettings, String checkSymbol,
+                         boolean asciiSymbols) {
+
+        /** FIX's: it carries everything, holds any symbol and price, and needs no setting. */
+        public static final Traits FIX = new Traits(true, true, 0, 0, false, Set.of());
+
+        /**
+         * Checks the limits are not negative, and copies the required settings.
+         *
+         * @param carriesRfq           whether its order entry carries RFQ
+         * @param carriesTradingStatus whether its order entry carries requests for trading status
+         * @param symbolLength         the longest symbol it holds; 0 for no limit
+         * @param priceDecimals        the most decimals its prices hold; 0 for no limit
+         * @param dialsFixpPort        whether its sessions go to the market's binary order-entry port
+         * @param requiredSettings     the settings it must be given
+         * @param checkSymbol          the symbol of the check of order entry on it; empty if not known
+         * @param asciiSymbols         whether its symbols hold printable US-ASCII only
+         * @throws IllegalArgumentException if a limit is negative
+         */
+        public Traits {
+            if (symbolLength < 0 || priceDecimals < 0) {
+                throw new IllegalArgumentException("limits are 0 for none or positive, were: " + symbolLength
+                        + " and " + priceDecimals);
+            }
+            requiredSettings = Set.copyOf(requiredSettings);
+            Objects.requireNonNull(checkSymbol, "checkSymbol");
+        }
+
+        /**
+         * Traits whose check of order entry is not known.
+         *
+         * @param carriesRfqArg           whether its order entry carries RFQ
+         * @param carriesTradingStatusArg whether its order entry carries requests for trading status
+         * @param symbolLengthArg         the longest symbol it holds; 0 for no limit
+         * @param priceDecimalsArg        the most decimals its prices hold; 0 for no limit
+         * @param dialsFixpPortArg        whether its sessions go to the market's binary order-entry port
+         * @param requiredSettingsArg     the settings it must be given
+         */
+        public Traits(final boolean carriesRfqArg, final boolean carriesTradingStatusArg, final int symbolLengthArg,
+                      final int priceDecimalsArg, final boolean dialsFixpPortArg,
+                      final Set<String> requiredSettingsArg) {
+            this(carriesRfqArg, carriesTradingStatusArg, symbolLengthArg, priceDecimalsArg, dialsFixpPortArg,
+                    requiredSettingsArg, "", false);
+        }
+
+        /**
+         * Traits whose symbols hold any character.
+         *
+         * @param carriesRfqArg           whether its order entry carries RFQ
+         * @param carriesTradingStatusArg whether its order entry carries requests for trading status
+         * @param symbolLengthArg         the longest symbol it holds; 0 for no limit
+         * @param priceDecimalsArg        the most decimals its prices hold; 0 for no limit
+         * @param dialsFixpPortArg        whether its sessions go to the market's binary order-entry port
+         * @param requiredSettingsArg     the settings it must be given
+         * @param checkSymbolArg          the symbol of the check of order entry on it; empty if not known
+         */
+        public Traits(final boolean carriesRfqArg, final boolean carriesTradingStatusArg, final int symbolLengthArg,
+                      final int priceDecimalsArg, final boolean dialsFixpPortArg,
+                      final Set<String> requiredSettingsArg, final String checkSymbolArg) {
+            this(carriesRfqArg, carriesTradingStatusArg, symbolLengthArg, priceDecimalsArg, dialsFixpPortArg,
+                    requiredSettingsArg, checkSymbolArg, false);
+        }
+
+        /**
+         * These traits with the symbol of the check of order entry.
+         *
+         * @param symbol the check's symbol
+         * @return a copy with it
+         */
+        public Traits withCheckSymbol(final String symbol) {
+            return new Traits(carriesRfq, carriesTradingStatus, symbolLength, priceDecimals, dialsFixpPort,
+                    requiredSettings, symbol, asciiSymbols);
         }
     }
 
@@ -539,9 +832,12 @@ public record Deployment(
      * @param orderEntryPort its FIX order-entry port; in shared mode,
      *                       the one port
      * @param marketDataPort its FIX market-data port; zero in shared mode
+     * @param fixpPort       its binary order-entry port, FIXP 1.1
+     *                       (T-0138); zero for none, or for a launched
+     *                       market that chooses it
      * @param compId         the CompID the market answers to
      */
-    public record MarketAddress(String host, int orderEntryPort, int marketDataPort, String compId) {
+    public record MarketAddress(String host, int orderEntryPort, int marketDataPort, int fixpPort, String compId) {
 
         /**
          * Checks the host and CompID are given.
@@ -549,11 +845,25 @@ public record Deployment(
          * @param host           host name or address
          * @param orderEntryPort its FIX order-entry port
          * @param marketDataPort its FIX market-data port; zero in shared mode
+         * @param fixpPort       its binary order-entry port; zero for none
          * @param compId         the CompID the market answers to
          */
         public MarketAddress {
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(compId, "compId");
+        }
+
+        /**
+         * A market without binary order entry.
+         *
+         * @param hostArg           host name or address
+         * @param orderEntryPortArg its FIX order-entry port
+         * @param marketDataPortArg its FIX market-data port; zero in shared mode
+         * @param compIdArg         the CompID the market answers to
+         */
+        public MarketAddress(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
+                             final String compIdArg) {
+            this(hostArg, orderEntryPortArg, marketDataPortArg, 0, compIdArg);
         }
     }
 

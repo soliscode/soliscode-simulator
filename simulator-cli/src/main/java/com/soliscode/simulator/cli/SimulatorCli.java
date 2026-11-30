@@ -250,7 +250,8 @@ public final class SimulatorCli {
         final @Nullable String marketYaml;
         try {
             marketYaml = settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8);
-            refusals = MarketSettings.refusals(marketYaml, bundle.deployment().launch());
+            refusals = MarketSettings.refusals(marketYaml, bundle.deployment().launch(),
+                    BuiltProtocols.anyFixp(bundle.agentProtocols()));
         } catch (final IOException e) {
             err.println(directory + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
             return null;
@@ -258,7 +259,8 @@ public final class SimulatorCli {
         final List<String> problems = new ArrayList<>();
         refusals.forEach(refusal -> problems.add(Bundle.MARKET + ": " + refusal));
         if (bundle.deployment().launch() != null) {
-            problems.addAll(MarketConfiguration.scenarioRefusals(bundle.scenario(), marketYaml));
+            problems.addAll(MarketConfiguration.scenarioRefusals(bundle.scenario(), bundle.agentProtocols(),
+                    marketYaml));
         }
         if (!problems.isEmpty()) {
             err.println(directory + ": " + problems.size() + " problem" + (problems.size() == 1 ? "" : "s"));
@@ -374,7 +376,8 @@ public final class SimulatorCli {
             final MarketSettings settings = MarketSettings.of(MarketProcess.jar(launch));
             final MarketSettings.Check check;
             try {
-                check = settings.check(Files.readString(marketYaml, StandardCharsets.UTF_8));
+                check = settings.check(Files.readString(marketYaml, StandardCharsets.UTF_8),
+                        BuiltProtocols.anyFixp(bundle.agentProtocols()));
             } catch (final IOException e) {
                 err.println(arguments.scenario() + ": " + Bundle.MARKET + " cannot be read: " + e.getMessage());
                 return false;
@@ -410,7 +413,8 @@ public final class SimulatorCli {
                     bundle.agentProtocols(), bundle.deployment().market().compId(),
                     settings == null ? null : Files.readString(settings, StandardCharsets.UTF_8),
                     new MarketConfiguration.Ports(bundle.deployment().market().orderEntryPort(),
-                            bundle.deployment().market().marketDataPort(), 0, 0),
+                            bundle.deployment().market().marketDataPort(), 0, 0,
+                            bundle.deployment().market().fixpPort()),
                     Path.of("<run directory>", MarketProcess.VENUE, "market.ready"),
                     Path.of("<run directory>", MarketProcess.VENUE, "work"), Instant.now());
         } catch (final IOException e) {
@@ -506,11 +510,13 @@ public final class SimulatorCli {
             return deployment.sessionMode().name().toLowerCase(Locale.ROOT) + " sessions to " + market.compId()
                     + ", a market the simulator starts on this machine"
                     + (market.orderEntryPort() == 0 ? ", on ports the market chooses"
-                    : " on ports " + market.orderEntryPort() + " and " + market.marketDataPort());
+                    : " on ports " + market.orderEntryPort() + " and " + market.marketDataPort())
+                    + (market.fixpPort() == 0 ? "" : ", binary order entry on " + market.fixpPort());
         }
         return deployment.sessionMode().name().toLowerCase(Locale.ROOT) + " sessions to " + market.compId() + " at "
                 + market.host() + ":" + market.orderEntryPort()
-                + (deployment.sessionMode() == SessionMode.SPLIT ? " and :" + market.marketDataPort() : "");
+                + (deployment.sessionMode() == SessionMode.SPLIT ? " and :" + market.marketDataPort() : "")
+                + (market.fixpPort() == 0 ? "" : ", binary order entry at :" + market.fixpPort());
     }
 
     /**

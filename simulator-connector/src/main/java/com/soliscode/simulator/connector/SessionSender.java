@@ -64,4 +64,14 @@ public interface SessionSender {
      * @return the session's {@code SenderCompID}
      */
     String compId();
+
+    /**
+     * The symbol of the check of order entry on this session (F-003 R-18): its protocol's, one no market
+     * lists. FIX's unless the session says otherwise.
+     *
+     * @return the symbol
+     */
+    default String checkSymbol() {
+        return ArtioMarketConnector.CHECK_SYMBOL;
+    }
 }

@@ -129,6 +129,25 @@ public final class MarketProcess implements AutoCloseable {
      */
     public static MarketProcess start(final MarketLaunch launch, final String configuration,
                                       final Path runDirectory, final BooleanSupplier abandon) {
+        return start(launch, configuration, runDirectory, false, abandon);
+    }
+
+    /**
+     * Start the market and wait until it is ready, with its binary order entry on or off (T-0138).
+     *
+     * @param launch           how to start it
+     * @param configuration    its configuration file's text
+     * @param runDirectory     the run's directory, which exists
+     * @param binaryOrderEntry whether the configuration switches binary order entry on: then the
+     *                         readiness file must give {@code fixp-port}
+     * @param abandon          checked while waiting: when it says so, the start is abandoned
+     * @throws MarketProcessException as {@link #start(MarketLaunch, String, Path, BooleanSupplier)} does, and
+     *                                if binary order entry is on and the readiness file gives no port for it
+     * @return the running market, ready, with the ports it bound
+     */
+    public static MarketProcess start(final MarketLaunch launch, final String configuration,
+                                      final Path runDirectory, final boolean binaryOrderEntry,
+                                      final BooleanSupplier abandon) {
         final Path jar = jar(launch);
         if (!Files.isRegularFile(jar)) {
             throw new MarketProcessException("the market's jar " + jar + " does not exist"
@@ -170,12 +189,13 @@ public final class MarketProcess implements AutoCloseable {
                 TimeUnit.NANOSECONDS.toSeconds(launch.readyTimeoutNanos()));
         final MarketConfiguration.Ports ports;
         try {
-            ports = awaitReady(process, runDirectory, launch.readyTimeoutNanos(), abandon);
+            ports = awaitReady(process, runDirectory, launch.readyTimeoutNanos(), binaryOrderEntry, abandon);
         } catch (final RuntimeException e) {
             stop(process, launch.stopTimeoutNanos());
             throw e;
         }
-        LOGGER.info("Market ready: order entry on {}, market data on {}", ports.orderEntry(), ports.marketData());
+        LOGGER.info("Market ready: order entry on {}, market data on {}{}", ports.orderEntry(), ports.marketData(),
+                ports.fixp() == 0 ? "" : ", binary order entry on " + ports.fixp());
         return new MarketProcess(process, runDirectory, ports, launch.stopTimeoutNanos());
     }
 
@@ -200,13 +220,14 @@ public final class MarketProcess implements AutoCloseable {
     }
 
     private static MarketConfiguration.Ports awaitReady(final Process process, final Path runDirectory,
-                                                        final long timeoutNanos, final BooleanSupplier abandon) {
+                                                        final long timeoutNanos, final boolean binaryOrderEntry,
+                                                        final BooleanSupplier abandon) {
         final Path readyFile = readinessFile(runDirectory);
         final long deadline = System.nanoTime() + timeoutNanos;
         while (true) {
             final @Nullable Map<String, String> ready = readiness(readyFile);
             if (ready != null) {
-                return boundPorts(readyFile, ready);
+                return boundPorts(readyFile, ready, binaryOrderEntry);
             }
             if (!process.isAlive()) {
                 throw new MarketProcessException("the market exited with status " + process.exitValue()
@@ -253,17 +274,20 @@ public final class MarketProcess implements AutoCloseable {
     /**
      * The ports the market bound, from its readiness file, read by key:
      * later releases may add lines. Order entry and market data are
-     * needed; drop copy and the HTTP server are 0 if the file does not
-     * give them.
+     * needed, and binary order entry when it is on (T-0138, release
+     * 0.1.34's {@code fixp-port}); drop copy and the HTTP server are 0 if
+     * the file does not give them, and binary order entry when it is off.
      *
-     * @throws MarketProcessException if order entry or market data is
-     *                                missing, not a port, or 0
+     * @throws MarketProcessException if a port needed is missing, not a
+     *                                port, or 0
      */
-    static MarketConfiguration.Ports boundPorts(final Path readyFile, final Map<String, String> ready) {
+    static MarketConfiguration.Ports boundPorts(final Path readyFile, final Map<String, String> ready,
+                                                final boolean binaryOrderEntry) {
         return new MarketConfiguration.Ports(port(readyFile, ready, "order-entry-port", true),
                 port(readyFile, ready, "market-data-port", true),
                 port(readyFile, ready, "drop-copy-port", false),
-                port(readyFile, ready, "http-port", false));
+                port(readyFile, ready, "http-port", false),
+                binaryOrderEntry ? port(readyFile, ready, "fixp-port", true) : 0);
     }
 
     private static int port(final Path readyFile, final Map<String, String> ready, final String key,

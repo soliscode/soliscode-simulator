@@ -89,7 +89,7 @@ final class MarketProcessTest {
                 "http-port=51003", "market-data-port=51001", "order-entry-port=51000", "drop-copy-port=51002",
                 "some-later-line=x", ""));
 
-        final MarketConfiguration.Ports ports = MarketProcess.boundPorts(ready, readiness(ready));
+        final MarketConfiguration.Ports ports = MarketProcess.boundPorts(ready, readiness(ready), false);
 
         assertThat(ports).isEqualTo(new MarketConfiguration.Ports(51000, 51001, 51002, 51003));
     }
@@ -99,8 +99,23 @@ final class MarketProcessTest {
         final Path ready = directory.resolve("market.ready");
         Files.writeString(ready, "ready=true\norder-entry-port=51000\nmarket-data-port=51001\n");
 
-        assertThat(MarketProcess.boundPorts(ready, readiness(ready)))
+        assertThat(MarketProcess.boundPorts(ready, readiness(ready), false))
                 .isEqualTo(new MarketConfiguration.Ports(51000, 51001, 0, 0));
+    }
+
+    @Test
+    void theBinaryOrderEntryPortShouldBeReadAndNeededOnlyWhenItIsOn() throws IOException {
+        // T-0138, F-010 AC-29: release 0.1.34 on writes fixp-port while binary order entry is on.
+        final Path ready = directory.resolve("market.ready");
+        Files.writeString(ready, "ready=true\norder-entry-port=51000\nmarket-data-port=51001\nfixp-port=51004\n");
+        assertThat(MarketProcess.boundPorts(ready, readiness(ready), true))
+                .isEqualTo(new MarketConfiguration.Ports(51000, 51001, 0, 0, 51004));
+        assertThat(MarketProcess.boundPorts(ready, readiness(ready), false).fixp()).as("off: not read").isZero();
+
+        Files.writeString(ready, "ready=true\norder-entry-port=51000\nmarket-data-port=51001\n");
+        assertThat(catchThrowableOfType(MarketProcessException.class,
+                () -> MarketProcess.boundPorts(ready, readiness(ready), true)).getMessage())
+                .isEqualTo("the market's readiness file " + ready + " does not give fixp-port, the port it bound");
     }
 
     @Test
@@ -109,7 +124,7 @@ final class MarketProcessTest {
         Files.writeString(ready, "ready=true\norder-entry-port=51000\n");
 
         final MarketProcessException refused = catchThrowableOfType(MarketProcessException.class,
-                () -> MarketProcess.boundPorts(ready, readiness(ready)));
+                () -> MarketProcess.boundPorts(ready, readiness(ready), false));
 
         assertThat(refused.getMessage()).isEqualTo("the market's readiness file " + ready
                 + " does not give market-data-port, the port it bound");
@@ -121,12 +136,12 @@ final class MarketProcessTest {
         final Path ready = directory.resolve("market.ready");
         Files.writeString(ready, "ready=true\norder-entry-port=0\nmarket-data-port=51001\n");
         assertThat(catchThrowableOfType(MarketProcessException.class,
-                () -> MarketProcess.boundPorts(ready, readiness(ready))).getMessage())
+                () -> MarketProcess.boundPorts(ready, readiness(ready), false)).getMessage())
                 .isEqualTo("the market's readiness file " + ready + " gives order-entry-port=0, the port it bound");
 
         Files.writeString(ready, "ready=true\norder-entry-port=51000\nmarket-data-port=x\n");
         assertThat(catchThrowableOfType(MarketProcessException.class,
-                () -> MarketProcess.boundPorts(ready, readiness(ready))).getMessage())
+                () -> MarketProcess.boundPorts(ready, readiness(ready), false)).getMessage())
                 .isEqualTo("the market's readiness file " + ready + " gives market-data-port=x, the port it bound");
     }
 

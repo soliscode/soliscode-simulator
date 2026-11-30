@@ -16,7 +16,9 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +36,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.soliscode.simulator.agent.api.Agent;
 import com.soliscode.simulator.agent.api.AgentId;
 import com.soliscode.simulator.agent.api.CancelRequest;
 import com.soliscode.simulator.agent.api.ClOrdId;
@@ -72,7 +75,9 @@ import com.soliscode.simulator.config.Scenario.InstrumentSpec;
 import com.soliscode.simulator.config.ScenarioLoader;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap;
 import com.soliscode.simulator.connector.ArtioConnectorBootstrap.SessionEndpoint;
+import com.soliscode.simulator.connector.FixpCounters;
 import com.soliscode.simulator.connector.LibraryLockTimes;
+import com.soliscode.simulator.connector.TradingStatusRequests;
 import com.soliscode.simulator.connector.VenueClock;
 import com.soliscode.simulator.controller.SimulationClock;
 import com.soliscode.simulator.kernel.AgentKernel;
@@ -113,10 +118,19 @@ final class ScaleHarness {
     private static final Path TAPES = Path.of("target", "scale");
     private static final long PROGRESS_EVERY_NANOS = PROGRESS_SECONDS * 1_000_000_000L;
 
+    /** How long, after the run, the answers still outstanding may take to arrive (T-0138). */
+    private static final long FINAL_WAIT_NANOS = 10_000_000_000L;
+
     private final ScaleRun run;
+    private final Options options;
 
     ScaleHarness(final ScaleRun runArg) {
+        this(runArg, Options.DEFAULTS);
+    }
+
+    ScaleHarness(final ScaleRun runArg, final Options optionsArg) {
         this.run = runArg;
+        this.options = Objects.requireNonNull(optionsArg, "options");
     }
 
     /** Start the market, connect and run the agents for the run's time, stop everything, and report. */
@@ -140,14 +154,16 @@ final class ScaleHarness {
 
         final DefaultScheduler scheduler = new DefaultScheduler();
         final ForkJoinPool pool = new ForkJoinPool(run.kernelThreads(), namedWorkers(), null, false);
-        final ArtioConnectorBootstrap bootstrap = bootstrap(prepared.venueClock(), scenario);
+        final ArtioConnectorBootstrap bootstrap = bootstrap(clockOf(prepared, market), scenario,
+                options.statusRequests());
         final List<CountingConnector> connectors = new ArrayList<>();
+        final List<Agent> probes = new ArrayList<>();
         try {
             final AgentKernel kernel = new AgentKernel(scheduler, pool);
             final Acknowledgements acks = new Acknowledgements();
             final CountingSink sink = new CountingSink(kernel, tape, acks);
             final Thread driver = Thread.currentThread();
-            final SessionEndpoint orderEntry = new SessionEndpoint(LOOPBACK, market.orderEntryPort(), MARKET_COMP_ID);
+            final SessionEndpoint orderEntry = orderEntryEndpoint(market);
             final SessionEndpoint marketData = new SessionEndpoint(LOOPBACK, market.marketDataPort(), MARKET_COMP_ID);
 
             final long connectStart = System.nanoTime();
@@ -161,11 +177,22 @@ final class ScaleHarness {
                         connectors.add(connector);
                         return connector;
                     }, parties);
+            // The latency runs' traders, after the scenario's agents (T-0138).
+            for (int p = 0; p < options.probes(); p++) {
+                final AgentId id = new AgentId(names.get(connectors.size()));
+                final CountingConnector connector = new CountingConnector(bootstrap.createSplitConnector(
+                        id, kernel.handleFor(id), sink, orderEntry, marketData), false, driver, acks);
+                connectors.add(connector);
+                probes.add(probe(id, connector));
+            }
             result.connectMillis = (System.nanoTime() - connectStart) / NANOS_PER_MILLI;
             LOG.info("Scale run: {} agents connected in {} ms; starting", connectors.size(), result.connectMillis);
 
             for (final Member member : local.members()) {
                 kernel.register(member.agent());
+            }
+            for (final Agent probe : probes) {
+                kernel.register(probe);
             }
             local.startObservations();
 
@@ -175,18 +202,17 @@ final class ScaleHarness {
             final long gcBefore = gcMillis();
             final LibraryLockTimes.Snapshot locksBefore = bootstrap.libraryLockTimes();
             final long wallStart = System.nanoTime();
+            // Round trips are kept for the calls made after the settling time, until the run's end (T-0138).
+            acks.measureFrom(wallStart + options.latencySettleNanos());
             sampler.start();
             final WallClockPacer pacer = new WallClockPacer(scheduler, run.stepMillis() * NANOS_PER_MILLI);
             final long simulated = pacer.run(run.seconds() * NANOS_PER_SECOND, () -> false);
+            acks.measureUntil(System.nanoTime());
             sampler.stop();
             final long wallNanos = System.nanoTime() - wallStart;
             result.pacing = pacer.pacing();
             result.locks = minus(bootstrap.libraryLockTimes(), locksBefore);
-            result.acknowledged = acks.count.sum();
-            result.meanAckMicros = acks.count.sum() == 0L ? 0.0 : acks.nanos.sum() / 1_000.0 / acks.count.sum();
-            result.slowestAckMillis = acks.slowest.get() / (double) NANOS_PER_MILLI;
-            result.acksOver10Millis = acks.over10Millis.sum();
-
+            acknowledged(result, acks);
             result.simulatedSeconds = simulated / (double) NANOS_PER_SECOND;
             result.wallSeconds = wallNanos / (double) NANOS_PER_SECOND;
             result.gcMillis = gcMillis() - gcBefore;
@@ -199,6 +225,10 @@ final class ScaleHarness {
 
             local.fundamentals().stop();
             stopAgents(kernel, local.members());
+            for (final Agent probe : probes) {
+                kernel.requestStop(probe.id(), "scale-run-end");
+            }
+            roundTrips(result, acks, bootstrap);
         } finally {
             for (final CountingConnector connector : connectors) {
                 quietly("disconnect " + connector.agentId().value(), connector::disconnect);
@@ -214,6 +244,52 @@ final class ScaleHarness {
     }
 
     /**
+     * The market's clock against this machine's: the bundle's, or for a generated run, which moves no clock,
+     * the fixture's, by which a FIXP session's logon is judged (T-0138).
+     */
+    private static VenueClock clockOf(final Prepared prepared, final TopologyAFixture market) {
+        return prepared.venueClock().equals(VenueClock.MACHINE) ? market.marketClock() : prepared.venueClock();
+    }
+
+    /** The order-entry endpoint the run's agents use: FIX 4.4, or FIXP at the market's binary port (T-0138). */
+    private SessionEndpoint orderEntryEndpoint(final TopologyAFixture market) {
+        return BuiltProtocols.of(options.orderEntry()).isFixp()
+                ? SessionEndpoint.fixp(LOOPBACK, market.fixpPort(), BuiltProtocols.fixpSettings(options.orderEntry()))
+                : new SessionEndpoint(LOOPBACK, market.orderEntryPort(), MARKET_COMP_ID);
+    }
+
+    /** One of the latency runs' traders, on the run's first instrument. */
+    private Agent probe(final AgentId id, final CountingConnector connector) {
+        return new LatencyProbeAgent(id, connector, ScaleRun.symbol(0), options.probePriceTicks(),
+                options.probeRateHz());
+    }
+
+    /** How many calls were answered, and how long that took, over the whole run. */
+    private static void acknowledged(final ScaleResult result, final Acknowledgements acks) {
+        result.acknowledged = acks.count.sum();
+        result.meanAckMicros = acks.count.sum() == 0L ? 0.0 : acks.nanos.sum() / 1_000.0 / acks.count.sum();
+        result.slowestAckMillis = acks.slowest.get() / (double) NANOS_PER_MILLI;
+        result.acksOver10Millis = acks.over10Millis.sum();
+    }
+
+    /**
+     * The round trips measured, what is still unanswered or unpaired once nothing more is sent, after a final
+     * wait, and what the FIXP sessions lost: a latency figure is never taken from a run that lost answers
+     * (T-0138).
+     */
+    private static void roundTrips(final ScaleResult result, final Acknowledgements acks,
+                                   final ArtioConnectorBootstrap bootstrap) {
+        acks.awaitAnswers(FINAL_WAIT_NANOS);
+        result.roundTrips = acks.roundTrips();
+        result.unanswered = acks.unanswered();
+        result.unpaired = acks.unpaired();
+        final FixpCounters fixp = bootstrap.fixpCounters();
+        result.fixpNotApplied = fixp.notApplied();
+        result.fixpUnrecovered = fixp.unrecovered();
+        result.decodeFailures = bootstrap.inboundDecodeFailures();
+    }
+
+    /**
      * The run's scenario, its agents' session names, and the market's
      * clock, from the bundle or, with none, generated from the run; the
      * market's profile file is written to the work directory.
@@ -225,12 +301,15 @@ final class ScaleHarness {
         final Instant anchor = Instant.now();
         if (bundle == null) {
             final Scenario scenario = ScenarioLoader.parse("scale-measurement", ScaleConfigFiles.scenario(run));
-            for (int a = 0; a < run.agents(); a++) {
+            for (int a = 0; a < run.agents() + options.probes(); a++) {
                 names.add(ScaleRun.agentName(a));
             }
-            Files.writeString(profile, marketProfile(scenario, names, ScaleConfigFiles.marketSettings(run),
-                    workDirectory, anchor));
+            Files.writeString(profile, marketProfile(scenario, names,
+                    ScaleConfigFiles.marketSettings(run) + options.marketSettings(), workDirectory, anchor));
             return new Prepared(scenario, run, names, VenueClock.MACHINE);
+        }
+        if (options.probes() > 0) {
+            throw new IllegalArgumentException("a bundle's run has no latency traders");
         }
         final Scenario scenario = bundle.scenario();
         final ScaleRun measured = run.describing(scenario);
@@ -245,18 +324,23 @@ final class ScaleHarness {
         return new Prepared(scenario, measured, names, venueClock);
     }
 
-    /** The Artio bootstrap: the defaults, with the poll fragments and library count the run's properties may set. */
-    private static ArtioConnectorBootstrap bootstrap(final VenueClock venueClock, final Scenario scenario) {
+    /**
+     * The Artio bootstrap: the defaults, with the poll fragments and library count the run's properties may set,
+     * and where requests for trading status go.
+     */
+    private static ArtioConnectorBootstrap bootstrap(final VenueClock venueClock, final Scenario scenario,
+                                                     final TradingStatusRequests statusRequests) {
         final ArtioConnectorBootstrap.BootstrapConfig defaults = ArtioConnectorBootstrap.BootstrapConfig.defaults();
         return new ArtioConnectorBootstrap(
                 new ArtioConnectorBootstrap.BootstrapConfig(
                 defaults.engineLogDir(), Integer.getInteger("scale.pollFragments", defaults.pollFragmentLimit()),
                 defaults.idleParkNanos(), defaults.logonTimeoutNanos(), defaults.reconnectPolicy(),
                 defaults.subscriptionConfirmPolicy(), defaults.orderEntryConfirmPolicy(),
-                defaults.subscriptionRequestMode(), defaults.tradingStatusRequests(),
+                defaults.subscriptionRequestMode(), statusRequests,
                 defaults.tradingStatusRequestType(), defaults.heartbeatIntervalSeconds(), defaults.logoutTimeoutNanos(),
                 Integer.getInteger("scale.libraries", defaults.libraries()), venueClock,
-                ArtioMarketLink.Address.prices(scenario)));
+                ArtioMarketLink.Address.prices(scenario), defaults.fixpIoThreads(), defaults.fixpSendBufferBytes(),
+                defaults.fixpRetransmitBatch()));
     }
 
     /**
@@ -287,11 +371,13 @@ final class ScaleHarness {
      * ports, the readiness file, and the working directory on the market's
      * command line, which outranks the file.
      */
-    private static String marketProfile(final Scenario scenario, final List<String> names, final String settings,
-                                        final Path workDirectory, final Instant anchor) {
-        // The harness's connectors speak FIX 4.4 (createSplitConnector's default endpoints), so the market is told so.
-        return MarketConfiguration.write(scenario, names,
-                Collections.nCopies(names.size(), Deployment.AgentProtocols.FIX_4_4), MARKET_COMP_ID, settings,
+    private String marketProfile(final Scenario scenario, final List<String> names, final String settings,
+                                 final Path workDirectory, final Instant anchor) {
+        // The harness's connectors speak the run's order-entry protocol and FIX 4.4 for market data, so the
+        // market is told so: a FIXP run's market has binary order entry on (T-0138).
+        return MarketConfiguration.write(scenario, names, Collections.nCopies(names.size(),
+                        new Deployment.AgentProtocols(options.orderEntry(), Deployment.Protocol.FIX_4_4)),
+                MARKET_COMP_ID, settings,
                 new MarketConfiguration.Ports(0, 0, 0, 0), workDirectory.resolve("unused.ready"),
                 workDirectory.resolve("unused-work"), anchor);
     }
@@ -489,32 +575,157 @@ final class ScaleHarness {
     // ---- measuring wrappers ------------------------------------------------
 
     /**
+     * What a latency run asks of the harness beyond the {@link ScaleRun} (T-0138): the order-entry protocol of
+     * every agent, where requests for trading status go, how long the run settles before round trips are kept,
+     * how many {@link LatencyProbeAgent}s join the scenario's agents and how they trade, and lines added under
+     * {@code market:} in the market's settings.
+     *
+     * @param orderEntry          every agent's order-entry protocol
+     * @param statusRequests      where requests for trading status go
+     * @param latencySettleNanos  from the run's start, how long before a call's round trip is kept
+     * @param probes              latency traders added after the scenario's agents
+     * @param probePriceTicks     their orders' price, low enough to rest
+     * @param probeRateHz         their wakeups, and new orders, a second
+     * @param marketSettings      YAML lines, indented under {@code market:}, added to the market's settings
+     */
+    record Options(Deployment.Protocol orderEntry, TradingStatusRequests statusRequests, long latencySettleNanos,
+                   int probes, long probePriceTicks, double probeRateHz, String marketSettings) {
+
+        /** A scale measurement's: FIX 4.4, the bootstrap's own status requests, and nothing added. */
+        static final Options DEFAULTS = new Options(Deployment.Protocol.FIX_4_4,
+                ArtioConnectorBootstrap.BootstrapConfig.defaults().tradingStatusRequests(), 0L, 0, 0L, 1.0, "");
+    }
+
+    /** The calls whose round trip is measured. */
+    enum CallType {
+        NEW, CANCEL, REPLACE
+    }
+
+    /**
      * When each order, cancel, and replace was sent, and how long the first
      * report on it took to come back: the market's time and the transport's,
-     * with any wait for the poll thread to read it.
+     * with any wait for the poll thread to read it. The start is read before
+     * the call; an answer that arrives before the call has returned its id is
+     * kept and paired once it has (T-0138). Every round trip of a call made
+     * in the measured window is kept, by type.
      */
-    private static final class Acknowledgements {
-        private final Map<ClOrdId, Long> sentAt = new ConcurrentHashMap<>();
+    static final class Acknowledgements {
+        private static final Pairing DONE = new Pairing(0L, CallType.NEW, false);
+
+        private final Map<ClOrdId, Pairing> pairings = new ConcurrentHashMap<>();
+        private final Map<CallType, Samples> samples = new EnumMap<>(CallType.class);
         private final LongAdder count = new LongAdder();
         private final LongAdder nanos = new LongAdder();
         private final LongAdder over10Millis = new LongAdder();
         private final AtomicLong slowest = new AtomicLong();
+        private volatile long measureFrom = Long.MAX_VALUE;
+        private volatile long measureUntil = Long.MAX_VALUE;
 
-        void sent(final ClOrdId id, final long at) {
-            sentAt.put(id, at);
+        Acknowledgements() {
+            for (final CallType type : CallType.values()) {
+                samples.put(type, new Samples());
+            }
         }
 
+        void measureFrom(final long nanoTime) {
+            measureFrom = nanoTime;
+        }
+
+        void measureUntil(final long nanoTime) {
+            measureUntil = nanoTime;
+        }
+
+        /** A call has returned its id; it started at {@code start}, read before the call. */
+        void sent(final ClOrdId id, final CallType type, final long start) {
+            pairings.compute(id, (_, held) -> {
+                if (held == null) {
+                    return new Pairing(start, type, false);
+                }
+                if (held.early()) {
+                    record(type, start, held.at());
+                    return DONE;
+                }
+                return held;
+            });
+        }
+
+        /** A report or cancel reject for {@code id} has reached the agent's mailbox. */
         void answered(final ClOrdId id) {
-            final Long at = sentAt.remove(id);
-            if (at == null) {
-                return;
+            final long now = System.nanoTime();
+            pairings.compute(id, (_, held) -> {
+                if (held == null) {
+                    return new Pairing(now, CallType.NEW, true);
+                }
+                if (held != DONE && !held.early()) {
+                    record(held.type(), held.at(), now);
+                    return DONE;
+                }
+                return held;
+            });
+        }
+
+        /** Wait, at most {@code timeoutNanos}, for every call to have been answered and every answer paired. */
+        void awaitAnswers(final long timeoutNanos) {
+            final long deadline = System.nanoTime() + timeoutNanos;
+            while ((unanswered() > 0L || unpaired() > 0L) && System.nanoTime() - deadline < 0L) {
+                LockSupport.parkNanos(10L * NANOS_PER_MILLI);
             }
-            final long took = System.nanoTime() - at;
+        }
+
+        /** Calls whose answer has not come. */
+        long unanswered() {
+            return pairings.values().stream().filter(p -> p != DONE && !p.early()).count();
+        }
+
+        /** Answers to an id no call has returned. */
+        long unpaired() {
+            return pairings.values().stream().filter(p -> p != DONE && p.early()).count();
+        }
+
+        /** The round trips kept, by type, in nanoseconds, sorted. */
+        Map<CallType, long[]> roundTrips() {
+            final Map<CallType, long[]> trips = new EnumMap<>(CallType.class);
+            for (final Map.Entry<CallType, Samples> entry : samples.entrySet()) {
+                trips.put(entry.getKey(), entry.getValue().sorted());
+            }
+            return trips;
+        }
+
+        private void record(final CallType type, final long start, final long answeredAt) {
+            final long took = answeredAt - start;
             count.increment();
             nanos.add(took);
             slowest.accumulateAndGet(took, Math::max);
             if (took > 10L * NANOS_PER_MILLI) {
                 over10Millis.increment();
+            }
+            if (start - measureFrom >= 0L && start - measureUntil < 0L) {
+                Objects.requireNonNull(samples.get(type)).add(took);
+            }
+        }
+
+        /**
+         * One id's state: a call sent and waiting ({@code at} its start), an answer before its call
+         * returned ({@code early}, {@code at} its arrival), or {@link #DONE}.
+         */
+        private record Pairing(long at, CallType type, boolean early) { }
+
+        /** A growable list of round trips, added to from any thread. */
+        private static final class Samples {
+            private long[] values = new long[1_024];
+            private int size;
+
+            synchronized void add(final long value) {
+                if (size == values.length) {
+                    values = Arrays.copyOf(values, size * 2);
+                }
+                values[size++] = value;
+            }
+
+            synchronized long[] sorted() {
+                final long[] copy = Arrays.copyOf(values, size);
+                Arrays.sort(copy);
+                return copy;
             }
         }
     }
@@ -558,7 +769,7 @@ final class ScaleHarness {
             final long start = System.nanoTime();
             try {
                 final ClOrdId id = delegate.submit(order);
-                acks.sent(id, System.nanoTime());
+                acks.sent(id, CallType.NEW, start);
                 return id;
             } catch (final RuntimeException e) {
                 failures.increment();
@@ -573,7 +784,7 @@ final class ScaleHarness {
             final long start = System.nanoTime();
             try {
                 final ClOrdId id = delegate.cancel(request);
-                acks.sent(id, System.nanoTime());
+                acks.sent(id, CallType.CANCEL, start);
                 return id;
             } catch (final RuntimeException e) {
                 failures.increment();
@@ -588,7 +799,7 @@ final class ScaleHarness {
             final long start = System.nanoTime();
             try {
                 final ClOrdId id = delegate.replace(request);
-                acks.sent(id, System.nanoTime());
+                acks.sent(id, CallType.REPLACE, start);
                 return id;
             } catch (final RuntimeException e) {
                 failures.increment();

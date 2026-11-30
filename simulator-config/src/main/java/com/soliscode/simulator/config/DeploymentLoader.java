@@ -51,6 +51,7 @@ public final class DeploymentLoader {
 
     private static final JsonSchema SCHEMA = Documents.schema("deployment.schema.json");
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
+    private static final long NANOS_PER_MILLI = 1_000_000L;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^}]*)}");
     private static final List<String> PLACEHOLDERS = List.of("n", "population", "index");
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]+");
@@ -156,6 +157,8 @@ public final class DeploymentLoader {
         final String pattern = sessions.path("name_pattern").asText(Deployment.DEFAULT_NAME_PATTERN);
         checkPattern(pattern, problems);
         final List<SessionName> names = sessionNames(sessions.path("names"), launchNode.isObject(), problems);
+        final Protocols protocols = protocols(deployment.path("protocols"), catalog, problems);
+        checkFixpPort(address, launchNode, problems);
         return new Deployment(
                 source,
                 mode,
@@ -170,7 +173,29 @@ public final class DeploymentLoader {
                         ? StatusRequestType.SNAPSHOT : StatusRequestType.SUBSCRIBE,
                 new SessionNaming(pattern, Math.max(0, sessions.path("first_number").asInt(1)), names),
                 launch,
-                protocols(deployment.path("protocols"), catalog, problems));
+                protocols);
+    }
+
+    /**
+     * The market's binary order-entry port (T-0138, F-009 R-02): {@code connect_to.port_fixp} and {@code
+     * launch.ports.fixp} each refused equal to another of the market's ports. Whether one is needed, or
+     * refused for want of a population on it, follows the populations' order entry against the scenario,
+     * which the file alone does not give: {@link Deployment#sessionNames} checks it.
+     */
+    private static void checkFixpPort(final JsonNode address, final JsonNode launchNode,
+                                      final List<Problem> problems) {
+        final JsonNode portFixp = address.path("port_fixp");
+        if (portFixp.isInt()
+                && (portFixp.equals(address.path("port_a")) || portFixp.equals(address.path("port_b")))) {
+            problems.add(new Problem("deployment.market.connect_to.port_fixp",
+                    "port_fixp must differ from port_a and port_b"));
+        }
+        final JsonNode ports = launchNode.path("ports");
+        final JsonNode fixp = ports.path("fixp");
+        if (fixp.isInt() && (fixp.equals(ports.path("order_entry")) || fixp.equals(ports.path("market_data")))) {
+            problems.add(new Problem("deployment.market.launch.ports.fixp",
+                    "fixp must differ from order_entry and market_data"));
+        }
     }
 
     /** A market is given one way: {@code connect_to}, for one already running, or {@code launch}. */
@@ -244,12 +269,14 @@ public final class DeploymentLoader {
                     address.path("host").asText(""),
                     address.path("port_a").asInt(0),
                     mode == SessionMode.SPLIT ? address.path("port_b").asInt(0) : 0,
+                    address.path("port_fixp").asInt(0),
                     address.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID));
         }
         return new MarketAddress(
                 Deployment.LAUNCHED_MARKET_HOST,
                 launchNode.path("ports").path("order_entry").asInt(0),
                 launchNode.path("ports").path("market_data").asInt(0),
+                launchNode.path("ports").path("fixp").asInt(0),
                 launchNode.path("comp_id").asText(Deployment.DEFAULT_MARKET_COMP_ID));
     }
 
@@ -260,8 +287,11 @@ public final class DeploymentLoader {
      */
     private static Protocols protocols(final JsonNode given, final ProtocolCatalog catalog,
                                        final List<Problem> problems) {
+        // The default, fix-4.4, with the build's traits for it: among them the check's symbol, reserved (F-003 R-18).
+        final Protocol fixOrderEntry = new Protocol(Protocol.FIX_4_4.name(), Map.of(),
+                catalog.traits(Role.ORDER_ENTRY, Protocol.FIX_4_4.name(), Map.of()));
         if (!given.isObject()) {
-            return Protocols.DEFAULT;
+            return new Protocols(fixOrderEntry, Protocol.FIX_4_4, List.of());
         }
         final String at = "deployment.protocols";
         final Protocol orderEntry = protocol(given.path("order_entry"), Role.ORDER_ENTRY, at + ".order_entry",
@@ -284,7 +314,7 @@ public final class DeploymentLoader {
                             entryAt + ".market_data", catalog, problems) : null));
         }
         return new Protocols(
-                orderEntry != null ? orderEntry : Protocol.FIX_4_4,
+                orderEntry != null ? orderEntry : fixOrderEntry,
                 marketData != null ? marketData : Protocol.FIX_4_4,
                 populations);
     }
@@ -307,20 +337,67 @@ public final class DeploymentLoader {
         while (fields.hasNext()) {
             final Map.Entry<String, JsonNode> field = fields.next();
             final String key = field.getKey();
-            if ("protocol".equals(key)) {
-                continue;
-            }
-            if (!catalog.settings(role, name).contains(key)) {
-                problems.add(new Problem(at + "." + key, name + " takes no setting " + key + " for "
-                        + role.description()));
-            } else if (Protocol.REQUESTS.equals(key) && !REQUESTS.contains(field.getValue().asText())) {
-                problems.add(new Problem(at + "." + key, "'" + field.getValue().asText()
-                        + "' is not one of per-instrument, combined"));
-            } else {
-                settings.put(key, field.getValue().asText());
+            if (!"protocol".equals(key)) {
+                final String value = field.getValue().asText();
+                final String wrong = setting(role, name, key, value, catalog);
+                if (wrong == null) {
+                    settings.put(key, value);
+                } else {
+                    problems.add(new Problem(at + "." + key, wrong));
+                }
             }
         }
-        return new Protocol(name, settings);
+        final Deployment.Traits traits = catalog.traits(role, name, settings);
+        for (final String required : traits.requiredSettings().stream().sorted().toList()) {
+            if (!given.has(required)) {
+                problems.add(new Problem(at, name + " needs the setting " + required
+                        + settingValues(role, name, required, catalog)));
+            }
+        }
+        return new Protocol(name, settings, traits);
+    }
+
+    /** What is wrong with one setting of a protocol the build has; {@code null} if nothing is. */
+    private static @Nullable String setting(final Role role, final String name, final String key,
+                                            final String value, final ProtocolCatalog catalog) {
+        if (!catalog.settings(role, name).contains(key)) {
+            return name + " takes no setting " + key + " for " + role.description();
+        }
+        if (Protocol.REQUESTS.equals(key) && !REQUESTS.contains(value)) {
+            return "'" + value + "' is not one of per-instrument, combined";
+        }
+        final List<String> values = catalog.values(role, name, key);
+        if (!values.isEmpty() && !values.contains(value)) {
+            return "this build has no " + key + " " + value + " for " + name + "; it has " + String.join(", ", values);
+        }
+        if (Protocol.KEEPALIVE_INTERVAL.equals(key)) {
+            return keepaliveProblem(value);
+        }
+        return null;
+    }
+
+    /** The values a setting may take, as {@code ", one of a, b"}, or nothing if the build fixes none. */
+    private static String settingValues(final Role role, final String name, final String setting,
+                                        final ProtocolCatalog catalog) {
+        final List<String> values = catalog.values(role, name, setting);
+        return values.isEmpty() ? "" : ", one of " + String.join(", ", values);
+    }
+
+    /** What is wrong with a keepalive interval: not a duration, not whole milliseconds, or out of range. */
+    private static @Nullable String keepaliveProblem(final String value) {
+        final long nanos = Durations.parseNanos(value);
+        final long millis = nanos / NANOS_PER_MILLI;
+        if (nanos < 0L) {
+            return "'" + value + "' is not a duration; write it like 10s or 500ms";
+        }
+        if (nanos % NANOS_PER_MILLI != 0L) {
+            return "'" + value + "' is not a whole number of milliseconds, which is all a FIXP keepalive interval "
+                    + "can be";
+        }
+        if (millis < Protocol.MIN_KEEPALIVE_MILLIS || millis > Protocol.MAX_KEEPALIVE_MILLIS) {
+            return "'" + value + "' is outside " + Protocol.MIN_KEEPALIVE_MILLIS + "ms to 1h";
+        }
+        return null;
     }
 
     /** {@code sessions.status_requests}: the schema has refused any other value; absent, order entry. */

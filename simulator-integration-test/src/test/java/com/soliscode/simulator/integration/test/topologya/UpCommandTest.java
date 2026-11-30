@@ -167,6 +167,48 @@ final class UpCommandTest {
     }
 
     /**
+     * F-010 AC-29, F-009 R-11 (T-0138): a bundle whose noise traders'
+     * order entry is FIXP 1.1 with the market's SBE schema. The launched
+     * market is told to turn binary order entry on, on a port of its
+     * choosing, which the simulator reads from its readiness file, and to
+     * take the noise traders' order-entry sessions as FIXP; the noise
+     * traders trade over it.
+     */
+    @Test
+    void runsABundleWhoseNoiseTradersOrderEntryIsFixp() throws IOException {
+        final Path bundle = bundle("duration: 5s", READY_TIMEOUT, """
+                  sessions: { status_requests: market_data }
+                  protocols:
+                    populations:
+                      - { population: noise, order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 } }
+                """, "", "30s");
+
+        final int status = up(bundle, new StopSignal(), ArtioMarketLink::connect);
+
+        assertThat(status).as(text(err)).isEqualTo(SimulatorCli.EXIT_OK);
+        final List<String> noise = text(out).lines().filter(line -> line.contains(" noise[")).toList();
+        assertThat(noise).hasSize(2).allSatisfy(line -> {
+            assertThat(line).contains(" oe=fixp-1.1 md=fix-4.4 ");
+            final Matcher traded = Pattern.compile("traded=(\\d+)").matcher(line);
+            assertThat(traded.find()).as(line).isTrue();
+            assertThat(Long.parseLong(traded.group(1))).as("traded over FIXP by %s", line).isPositive();
+        });
+        final Path run = runDirectory();
+        final String configuration = Files.readString(run.resolve(MarketProcess.CONFIGURATION));
+        // Binary order entry on, on a port of the market's choosing, beside the settings market.yaml gives.
+        assertThat(configuration).contains("    fixp:\n").contains("\n      enabled: true\n      port: 0\n")
+                .containsPattern("target-comp-id: \"SIM_AGENT2.OE\"\\s+protocol: \"FIXP\"")
+                .containsPattern("target-comp-id: \"SIM_AGENT3.OE\"\\s+protocol: \"FIXP\"")
+                .containsPattern("target-comp-id: \"SIM_AGENT1.OE\"\\s+heartbeat-interval");
+        final List<String> agents = Files.readAllLines(run.resolve("report-agents.csv"));
+        assertThat(agents).hasSize(AGENTS + 1);
+        assertThat(agents.get(1)).contains(",makers,").contains(",fix-4.4,fix-4.4,");
+        for (final String row : agents.subList(2, AGENTS + 1)) {
+            assertThat(row).contains(",noise,").contains(",fixp-1.1,fix-4.4,");
+        }
+    }
+
+    /**
      * A market whose clock the bundle sets nine hours behind this
      * machine's runs and trades: the simulator writes the anchor its
      * time counts from, and the market's time is the bundle's (T-0080).

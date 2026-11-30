@@ -347,7 +347,17 @@ releases, and what each changes for a caller, are listed in `../market/RELEASES.
    which `UpCommandTest` and `AdminUiBrowserTest` launch with; those tests and
    `BundleReleasesTest.everyBundleThatLaunchesTheMarketSetsEverySetting` fail, listing the
    settings, until it and the bundles are brought up to date.
-5. Run the full `verify`.
+5. If `FixpSchemasMatchMarketTest` fails, the release changed one of the FIXP schemas (T-0138):
+   copy it from the release's `market-session` jar (`sbe/`) into
+   `simulator-connector/src/main/sbe/`, record its new checksum in `FixpSchemasTest` and the
+   F-003 design ("Codecs and the schema files"), and move the code with it.
+6. Run the full `verify`.
+
+**The order-entry latency runs** (T-0138, F-003 AC-86) are on demand, about 15 minutes:
+`mvn -pl simulator-integration-test -Djacoco.skip=true -Dlatency.run=true -Dsimulator.test.extra.flags=-Xmx4g -Dtest=OrderEntryLatencyTest -Dsurefire.failIfNoSpecifiedTests=false test`.
+`simulator.test.extra.flags`, empty by default, follows the shared test flags in `argLine`; the
+figures go to `simulator-integration-test/target/latency/order-entry.csv`, and the means over the
+runs into the F-003 design's "Latency" table.
 
 Besides embedding the market, the integration tests start it as a separate process
 (`UpCommandTest`, T-0057), from the release's executable jar,

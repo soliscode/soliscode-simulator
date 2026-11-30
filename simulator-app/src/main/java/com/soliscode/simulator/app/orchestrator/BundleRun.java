@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 
 import com.soliscode.simulator.app.AgentStatus;
 import com.soliscode.simulator.app.ArtioMarketLink;
+import com.soliscode.simulator.app.BuiltProtocols;
 import com.soliscode.simulator.app.MarketLink;
 import com.soliscode.simulator.app.MarketUnreachableException;
 import com.soliscode.simulator.app.RunSummary;
@@ -120,7 +121,7 @@ public final class BundleRun {
         this.status = new AtomicReference<>(new RunStatus(runId, bundle.directory().toString(), scenarioId,
                 RunState.CREATED, clock.instant(), runDirectory.toString(), bundle.deployment().launch() != null,
                 0L, bundle.deployment().market().orderEntryPort(), bundle.deployment().market().marketDataPort(),
-                0, null));
+                bundle.deployment().market().fixpPort(), 0, null));
     }
 
     /**
@@ -209,11 +210,11 @@ public final class BundleRun {
                 move(RunState.STARTING_MARKET);
                 market = startMarket(launch, deployment);
                 final MarketProcess started = market;
-                update(s -> s.withMarket(started.pid(), started.ports().orderEntry(), started.ports().marketData()));
+                final MarketConfiguration.Ports bound = started.ports();
+                update(s -> s.withMarket(started.pid(), bound.orderEntry(), bound.marketData(), bound.fixp()));
                 started.onUnexpectedExit(() -> marketExited(started));
                 deployment = deployment.withMarket(new Deployment.MarketAddress(Deployment.LAUNCHED_MARKET_HOST,
-                        started.ports().orderEntry(), started.ports().marketData(),
-                        deployment.market().compId()));
+                        bound.orderEntry(), bound.marketData(), bound.fixp(), deployment.market().compId()));
             }
             move(RunState.CONNECTING);
             // A market launched here runs its clock at the scenario's time rate (T-0081).
@@ -265,7 +266,7 @@ public final class BundleRun {
         // The ports the deployment fixes, and 0 for the rest: the market chooses those, and its readiness
         // file says which it bound (market release 0.1.18).
         final MarketConfiguration.Ports ports = new MarketConfiguration.Ports(deployment.market().orderEntryPort(),
-                deployment.market().marketDataPort(), 0, 0);
+                deployment.market().marketDataPort(), 0, 0, deployment.market().fixpPort());
         final String configuration;
         // The moment the market's time counts from, if the bundle moves its clock: orders are stamped in its time.
         final Instant anchor = clock.instant();
@@ -277,7 +278,8 @@ public final class BundleRun {
         } catch (final IllegalArgumentException e) {
             throw new MarketProcessException(Objects.requireNonNullElse(e.getMessage(), e.toString()), List.of());
         }
-        return MarketProcess.start(launch, configuration, runDirectory, stop::isRequested);
+        return MarketProcess.start(launch, configuration, runDirectory,
+                BuiltProtocols.anyFixp(bundle.agentProtocols()), stop::isRequested);
     }
 
     /** The market died during the run: end the run, with the cause. */

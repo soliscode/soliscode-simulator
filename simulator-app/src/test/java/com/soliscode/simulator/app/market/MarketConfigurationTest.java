@@ -344,10 +344,10 @@ final class MarketConfigurationTest {
         assertThat(clock.path("anchor").asText()).isEqualTo(ANCHOR.toString());
         assertThat(MarketConfiguration.venueClock(settings, ANCHOR, 20.0).at(ANCHOR.plusSeconds(180)))
                 .as("three minutes are an hour").isEqualTo(Instant.parse("2026-10-28T21:30:00Z"));
-        assertThat(MarketConfiguration.scenarioRefusals(fast, settings)).isEmpty();
-        assertThat(MarketConfiguration.scenarioRefusals(fast, "market:\n  matching: {}\n")).singleElement()
+        assertThat(MarketConfiguration.scenarioRefusals(fast, fix44(1), settings)).isEmpty();
+        assertThat(MarketConfiguration.scenarioRefusals(fast, fix44(1), "market:\n  matching: {}\n")).singleElement()
                 .asString().startsWith("market.yaml: market.clock: an ACCELERATED scenario's market runs its clock");
-        assertThat(MarketConfiguration.scenarioRefusals(fast, null)).hasSize(1);
+        assertThat(MarketConfiguration.scenarioRefusals(fast, fix44(1), null)).hasSize(1);
     }
 
     @Test
@@ -421,7 +421,7 @@ final class MarketConfigurationTest {
         assertThat(instruments.get(1).path("price-basis").asText()).isEqualTo("PER_UNIT");
         assertThat(instruments.get(1).has("reference")).isFalse();
         assertThat(instruments.get(1).path("eod").path("settlement-lag-days").asInt()).isEqualTo(1);
-        assertThat(MarketConfiguration.scenarioRefusals(bonds, settings)).isEmpty();
+        assertThat(MarketConfiguration.scenarioRefusals(bonds, fix44(1), settings)).isEmpty();
     }
 
     @Test
@@ -433,7 +433,7 @@ final class MarketConfigurationTest {
                         "by-instrument.NOTE.tick: the simulator writes it, from the scenario's tick_size; remove it");
         assertThat(MarketConfiguration.refusals("by-instrument: { NOTE: 1 }\n")).containsExactly(
                 "by-instrument.NOTE: must be a mapping of the market's settings for the instrument");
-        assertThat(MarketConfiguration.scenarioRefusals(SCENARIO, "by-instrument: { GONE: { eod: {} } }\n"))
+        assertThat(MarketConfiguration.scenarioRefusals(SCENARIO, fix44(2), "by-instrument: { GONE: { eod: {} } }\n"))
                 .containsExactly("market.yaml: by-instrument.GONE: the scenario lists no instrument GONE");
         assertThatThrownBy(() -> write("by-instrument: { GONE: { eod: {} } }\n"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("GONE");

@@ -80,6 +80,9 @@ public final class ArtioMarketLink implements MarketLink {
             probe("order-entry", address.host(), address.orderEntryPort());
             probe("market-data", address.host(), address.marketDataPort());
         }
+        if (address.fixpPort() != 0) {
+            probe("binary order-entry", address.host(), address.fixpPort());
+        }
         return new ArtioMarketLink(address);
     }
 
@@ -93,8 +96,7 @@ public final class ArtioMarketLink implements MarketLink {
     public MarketConnector open(final AgentId agent, final Deployment.AgentProtocols protocols,
                                 final KernelHandle kernel, final MailboxSink mailbox) {
         final boolean shared = address.sessionMode() == SessionMode.SHARED;
-        final SessionEndpoint orderEntry = new SessionEndpoint(address.host(), address.orderEntryPort(),
-                address.marketCompId(), BuiltProtocols.of(protocols.orderEntry()));
+        final SessionEndpoint orderEntry = orderEntry(agent, protocols.orderEntry());
         final ArtioMarketConnector connector;
         try {
             connector = shared
@@ -150,6 +152,22 @@ public final class ArtioMarketLink implements MarketLink {
         bootstrap.close();
     }
 
+    /**
+     * The agent's order-entry endpoint: the FIX port, or for a FIXP protocol (T-0138, F-003 R-33) the market's
+     * binary order-entry port, with the protocol's settings.
+     */
+    private SessionEndpoint orderEntry(final AgentId agent, final Deployment.Protocol protocol) {
+        if (!BuiltProtocols.of(protocol).isFixp()) {
+            return new SessionEndpoint(address.host(), address.orderEntryPort(), address.marketCompId(),
+                    BuiltProtocols.of(protocol));
+        }
+        if (address.fixpPort() == 0) {
+            throw new ScenarioRunException("the order entry of " + agent.value() + " is " + protocol.name()
+                    + ", but the market's binary order-entry port is not known; give connect_to.port_fixp");
+        }
+        return SessionEndpoint.fixp(address.host(), address.fixpPort(), BuiltProtocols.fixpSettings(protocol));
+    }
+
     /** A market-data protocol's {@code requests}, or {@code otherwise} when it gives none. */
     static SubscriptionRequestMode requestMode(final Deployment.Protocol marketData,
                                                final SubscriptionRequestMode otherwise) {
@@ -179,6 +197,9 @@ public final class ArtioMarketLink implements MarketLink {
      *                       the one port
      * @param marketDataPort its FIX market-data port; unused in shared
      *                       mode
+     * @param fixpPort       its binary order-entry port, FIXP 1.1, which
+     *                       an agent on {@code fixp-1.1} dials (T-0138);
+     *                       0 for none
      * @param marketCompId   the CompID the market answers to
      * @param subscriptionRequests whether it is sent one market-data
      *                       request per instrument or one for all
@@ -198,7 +219,7 @@ public final class ArtioMarketLink implements MarketLink {
      *                       the market as decimals and are read back
      *                       (T-0086): the scenario's
      */
-    public record Address(String host, int orderEntryPort, int marketDataPort, String marketCompId,
+    public record Address(String host, int orderEntryPort, int marketDataPort, int fixpPort, String marketCompId,
                           SubscriptionRequestMode subscriptionRequests, TradingStatusRequests statusRequests,
                           TradingStatusRequestType statusRequestType, SessionMode sessionMode,
                           int heartbeatIntervalSeconds, VenueClock venueClock, PriceGrid prices) {
@@ -209,6 +230,7 @@ public final class ArtioMarketLink implements MarketLink {
          * @param host           host name or address
          * @param orderEntryPort its FIX order-entry port; in shared mode, the one port
          * @param marketDataPort its FIX market-data port; unused in shared mode
+         * @param fixpPort       its binary order-entry port; 0 for none
          * @param marketCompId   the CompID the market answers to
          * @param subscriptionRequests whether it is sent one market-data request per instrument or one for all
          * @param statusRequests which session carries the requests for instruments' trading status, or none
@@ -246,7 +268,7 @@ public final class ArtioMarketLink implements MarketLink {
         public Address(final String hostArg, final int orderEntryPortArg, final int marketDataPortArg,
                        final String marketCompIdArg, final SubscriptionRequestMode subscriptionRequestsArg,
                        final SessionMode sessionModeArg, final int heartbeatIntervalSecondsArg) {
-            this(hostArg, orderEntryPortArg, marketDataPortArg, marketCompIdArg, subscriptionRequestsArg,
+            this(hostArg, orderEntryPortArg, marketDataPortArg, 0, marketCompIdArg, subscriptionRequestsArg,
                     TradingStatusRequests.ORDER_ENTRY, TradingStatusRequestType.SUBSCRIBE, sessionModeArg,
                     heartbeatIntervalSecondsArg,
                     VenueClock.MACHINE, PriceGrid.NONE);
@@ -280,7 +302,10 @@ public final class ArtioMarketLink implements MarketLink {
          */
         public static Address of(final Deployment deployment, final Scenario scenario) {
             final Deployment.MarketAddress market = deployment.market();
-            return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), market.compId(),
+            // The binary port only if some agent uses it: none is probed for no one (T-0138).
+            final int fixpPort = deployment.dialsFixpPort(scenario) ? market.fixpPort() : 0;
+            return new Address(market.host(), market.orderEntryPort(), market.marketDataPort(), fixpPort,
+                    market.compId(),
                     deployment.marketDataRequests() == Deployment.MarketDataRequests.COMBINED
                             ? SubscriptionRequestMode.COMBINED : SubscriptionRequestMode.PER_INSTRUMENT,
                     statusRequests(deployment.statusRequests()),
@@ -325,7 +350,7 @@ public final class ArtioMarketLink implements MarketLink {
          * @return a copy of this address with that clock
          */
         public Address withVenueClock(final VenueClock clock) {
-            return new Address(host, orderEntryPort, marketDataPort, marketCompId, subscriptionRequests,
+            return new Address(host, orderEntryPort, marketDataPort, fixpPort, marketCompId, subscriptionRequests,
                     statusRequests, statusRequestType, sessionMode, heartbeatIntervalSeconds, clock, prices);
         }
     }

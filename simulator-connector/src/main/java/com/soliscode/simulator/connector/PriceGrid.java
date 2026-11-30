@@ -89,6 +89,20 @@ public final class PriceGrid {
         return ticks.get(symbol);
     }
 
+    /**
+     * This grid with one more instrument, or one instrument's tick replaced. For the check of order
+     * entry's symbol, which no market lists and which is priced at a tick of one.
+     *
+     * @param symbol the instrument
+     * @param tick   its tick
+     * @return a new grid
+     */
+    PriceGrid withTick(final String symbol, final BigDecimal tick) {
+        final Map<String, Tick> all = new HashMap<>(ticks);
+        all.put(symbol, Tick.of(symbol, tick));
+        return new PriceGrid(Map.copyOf(all));
+    }
+
     /** The instrument's tick; refused if the grid does not list it. */
     Tick require(final String symbol) {
         final Tick tick = ticks.get(symbol);
@@ -180,8 +194,48 @@ public final class PriceGrid {
             if (price.isNaNValue()) {
                 throw new IllegalArgumentException(field + " is not numeric");
             }
-            final long digits = price.value();
-            final int priceScale = price.scale();
+            return ticks(price.value(), price.scale(), field, offTick);
+        }
+
+        /**
+         * The mantissa of the price {@code ticks} ticks make, at a constant
+         * exponent such as FIXP's -9 (F-003 R-33): the ticks times the tick
+         * times {@code 10^-exponent}, exactly.
+         *
+         * @param priceTicks the price in ticks
+         * @param exponent   the price's exponent, not positive
+         * @throws IllegalArgumentException if the tick has more decimals than the exponent gives
+         * @throws ArithmeticException if the mantissa does not fit a long
+         */
+        long mantissa(final long priceTicks, final int exponent) {
+            final int decimals = -exponent;
+            if (decimals < scale || decimals > MAX_TICK_SCALE) {
+                throw new IllegalArgumentException("the tick of " + symbol + " has " + scale
+                        + " decimals, more than a price at exponent " + exponent + " holds");
+            }
+            return Math.multiplyExact(priceDigits(priceTicks), POWERS_OF_TEN[decimals - scale]);
+        }
+
+        /**
+         * The whole number of ticks a mantissa at a constant exponent
+         * makes, by {@link #ticks(DecimalFloat, String, OffTickListener)}'s
+         * rule: the nearest tick when it is off one, with {@code offTick}
+         * told.
+         *
+         * @param mantissa the price's mantissa
+         * @param exponent the price's exponent, not positive
+         * @param field    the field's name and tag, for messages
+         * @param offTick  told of a price that is not a whole number of ticks
+         * @return the ticks
+         */
+        long ticksOfMantissa(final long mantissa, final int exponent, final String field,
+                             final OffTickListener offTick) {
+            return ticks(mantissa, -exponent, field, offTick);
+        }
+
+        /** The ticks of the price {@code digits} at {@code priceScale} decimals makes. */
+        private long ticks(final long digits, final int priceScale, final String field,
+                           final OffTickListener offTick) {
             // price / tick = (digits / 10^p) / (unscaled / 10^t), brought to one scale.
             final int common = Math.max(priceScale, scale);
             if (common - priceScale > MAX_TICK_SCALE || common - scale > MAX_TICK_SCALE) {

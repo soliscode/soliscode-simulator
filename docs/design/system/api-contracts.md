@@ -6,7 +6,7 @@ This document states what the code does today. Things an ADR designs that are no
 
 | Boundary | Other side | Contract | Section |
 |----------|------------|----------|---------|
-| Wire | The market under test | FIX 4.4 over TCP; FIX 5.0 SP2 market data over FIXT.1.1 for a population whose deployment says so | [2](#2-fix-44-wire-contract), [2.13](#213-fix-50-sp2-market-data-over-fixt11) |
+| Wire | The market under test | FIX 4.4 over TCP; FIX 5.0 SP2 market data over FIXT.1.1 for a population whose deployment says so; FIXP 1.1 order entry with SBE application messages likewise (Built, T-0138) | [2](#2-fix-44-wire-contract), [2.13](#213-fix-50-sp2-market-data-over-fixt11), [2.14](#214-fixp-11-order-entry-with-sbe-application-messages) |
 | Code | An agent kind | Java, package `com.soliscode.simulator.agent.api` | [3](#3-agent-facing-java-api) |
 | Files | A scenario author, an operator | `scenario.yaml`, `deployment.yaml` | [4](#4-scenarioyaml), [5](#5-deploymentyaml) |
 | Shell | An operator | `validate` and `run` commands | [6](#6-command-line) |
@@ -29,7 +29,7 @@ The simulator is a FIX **initiator**. The market is the acceptor. Messages are e
 
 Sources: [ADR-003](decisions/003-market-connectivity.md), [F-003](../features/003-market-connector/requirements.md).
 
-Every session speaks FIX 4.4 unless the deployment gives its population another protocol ([5.1](#51-keys), `protocols`); the one other today is FIX 5.0 SP2 market data over FIXT.1.1, in [2.13](#213-fix-50-sp2-market-data-over-fixt11) (Built, T-0136).
+Every session speaks FIX 4.4 unless the deployment gives its population another protocol ([5.1](#51-keys), `protocols`); the one other today is FIX 5.0 SP2 market data over FIXT.1.1, in [2.13](#213-fix-50-sp2-market-data-over-fixt11) (Built, T-0136). FIXP 1.1 order entry with SBE application messages, in [2.14](#214-fixp-11-order-entry-with-sbe-application-messages), is built (T-0138).
 
 ### 2.1 Sessions
 
@@ -40,7 +40,7 @@ Every session speaks FIX 4.4 unless the deployment gives its population another 
 | `TargetCompID` (56) | The market's CompID. From the deployment's `comp_id` or `--market-comp-id`, default `MARKET`. |
 | `SenderCompID` (49), split mode | `<agent id>.OE` on the order-entry session, `<agent id>.MD` on the market-data session |
 | `SenderCompID` (49), shared mode | `<agent id>` on the one session |
-| Order-entry session carries | Out: 35=D, F, G, and e by default (`sessions.status_requests`, [5.1](#51-keys)). In: 35=8, 9, f. |
+| Order-entry session carries | Out: 35=D, F, G, and e by default (`sessions.status_requests`, [5.1](#51-keys)). In: 35=8, 9, f. A population whose order entry is `fixp-1.1` has no FIX order-entry session: [2.14](#214-fixp-11-order-entry-with-sbe-application-messages) (Designed). |
 | Market-data session carries | Out: 35=V, and e when the deployment says `market_data`. In: 35=W, X, Y, f, j. |
 | Logon timeout | 10 s per session |
 
@@ -333,7 +333,77 @@ Built by T-0087 ([F-003](../features/003-market-connector/requirements.md) R-23)
 | `ApplVerID` (1128) | Not sent: the Logon's default applies. A message from the market whose `ApplVerID` is not `9`, and every message of a logon whose `DefaultApplVerID` is not `9`, is refused as a decode failure; a Logon without one is invalid and Artio drops the connection ([F-003](../features/003-market-connector/requirements.md) R-32). |
 | Carries | Out: 35=V, and e when the deployment says `market_data` (`sessions.status_requests`). In: 35=W, X, Y, f, j. |
 
-Each message is sent and read with the fields 2.5 to 2.10a give for FIX 4.4, which FIX 5.0 SP2 keeps with the same tags and meanings, and the agent is told the same events. A field FIX 5.0 SP2 adds is read past. Session messages, numbering, the heartbeat and the Logout are as 2.1. Order entry has no FIX 5.0 SP2 form in this build.
+Each message is sent and read with the fields 2.5 to 2.10a give for FIX 4.4, which FIX 5.0 SP2 keeps with the same tags and meanings, and the agent is told the same events. A field FIX 5.0 SP2 adds is read past. Session messages, numbering, the heartbeat and the Logout are as 2.1. Order entry has no FIX 5.0 SP2 form in this build; its binary form is 2.14 (Designed).
+
+### 2.14 FIXP 1.1 order entry with SBE application messages
+
+**Built** (T-0138, [F-003](../features/003-market-connector/requirements.md) R-33). The order-entry session of a population whose deployment gives it `order_entry: { protocol: fixp-1.1, application: oe-sbe-v1 }` ([5.1](#51-keys)). Its market data stays on FIX (2.5 to 2.10a, or 2.13). Codecs are generated at build time by the SBE tool from two schemas in `simulator-connector/src/main/sbe/`: `fixp-session.xml`, the FIX Trading Community's FIXP 1.1 session schema (id 2748, version 0), unmodified, CC BY-ND 4.0, with its notice beside it; and `oe-sbe-v1.xml`, the market project's order-entry schema (id 300, version 1), each with its SHA-256 recorded and checked.
+
+| Property | Value |
+|----------|-------|
+| Transport | Plain TCP to the market's binary order-entry port: `connect_to.port_fixp`, or a launched market's `fixp-port` ([5.1](#51-keys)) |
+| Framing | Simple Open Framing Header: `uint32` message length (the header's 6 bytes included) and `uint16` encoding type `0xEB50`, both big-endian; a frame of another type, or of a length below 14 or above 65,535, ends the connection |
+| Message header | SBE: `blockLength`, `templateId`, `schemaId`, `version`, each `uint16`, little-endian; bodies little-endian |
+| Schemas | 2748 for a session message; 300 for an application message of `oe-sbe-v1` |
+| Session identity | No CompIDs. `Credentials`, in the form the application schema gives (for `oe-sbe-v1`, the market project's `<client-comp-id>[:<password>]`, UTF-8): the session's name `<agent>.OE`, no password. A FIXP session id, a random UUID (version 4) written as 16 bytes in RFC 4122 order, chosen at the first connection of the run and kept across reconnects |
+| Flows | The simulator's Idempotent, the market's Recoverable; both numbered implicitly, no number on an application message |
+| Times | `uint64` nanoseconds since the epoch, on the market's clock (`VenueClock`, 5.3); a request's `Timestamp` is unique for the session id, raised by one when the clock has not moved past the last |
+| Keepalive | One interval per direction: the `Establish`'s, the deployment's `keepalive_interval` (default 10 s), is how long the simulator may be silent; the `EstablishmentAck`'s how long the market may. A `Sequence` after the smaller of the two with nothing sent; the connection dropped after twice the acknowledged interval with no frame heard, an `UnsequencedHeartbeat` included |
+| Logon timeout | 10 s for the negotiation and establishment of a connection; again for each `RetransmitRequest` to its `Retransmission`; and at most that long before a session still recovering is reported up |
+
+**Session messages, Out.**
+
+| Template | Message | When | Fields |
+|----------|---------|------|--------|
+| 1 | `Negotiate` | A connection with no FIXP session: the first of the run, and one whose session the market refused as unnegotiated or finished | `SessionId` a new UUID; `Timestamp`; `ClientFlow` 1 (Idempotent); `Credentials` |
+| 5 | `Establish` | After `NegotiationResponse`, or at once on a connection with a session | `SessionId`; `Timestamp`; `KeepaliveInterval` (ms); `NextSeqNo` the next number out, 1 for a new session; `Credentials` |
+| 8 | `Sequence` | After a keepalive interval with nothing sent; after each `EstablishmentAck`, and after any other session message the simulator sends (`RetransmitRequest`, `FinishedReceiving`), before its next application message (FIXP 1.1 §3.5.1, §4.8, §7.3.1.1) | `NextSeqNo` the next number out |
+| 11 | `RetransmitRequest` | For a gap in the market's numbers, one at a time, the next once the previous batch's advertised `Count` has come; not for what the market holds at a run's first negotiation | `SessionId`; `Timestamp`; `FromSeqNo` the gap's first; `Count` at most the batch, 1,000 by default, halved after the same count is refused twice as over the limit. Never a second in flight on a connection: a request unanswered by its deadline ends the connection and is asked again after the next `EstablishmentAck`; a range is given up after two attempts |
+| 14 | `Terminate` | `disconnect()`; in answer to the market's; a sequence error; a retransmitted batch stalled past the logon timeout; twice the acknowledged keepalive interval with nothing heard; a frame that cannot be read | `SessionId`; `Code` 0 (Finished) with `Reason` `Finished`, or 1 (UnspecifiedError) with `Keepalive lapsed`, `Sequence error: next <n> below <m>`, `Retransmission incomplete`, `Finish incomplete` or `Decoding error: <what>` |
+| 16 | `FinishedReceiving` | In answer to the market's `FinishedSending`, once its `LastSeqNo` is taken in | `SessionId` |
+
+Not sent: `UnsequencedHeartbeat` (10), `FinishedSending` (15), `Topic`, `Context`, `Applied`, `NotApplied`, `MessageTemplate`.
+
+**Session messages, In.**
+
+| Template | Message | Read | What the connector does |
+|----------|---------|------|-------------------------|
+| 2 | `NegotiationResponse` | `SessionId`, `RequestTimestamp`, `ServerFlow` | Establishes. A `ServerFlow` other than 0 (Recoverable) fails the connection |
+| 3 | `NegotiationReject` | `RequestTimestamp`, `Code`, `Reason` | Fails the connection, naming both |
+| 6 | `EstablishmentAck` | `RequestTimestamp`, `KeepaliveInterval`, `NextSeqNo` | Keeps the market's interval. `NextSeqNo` null fails the connection. At a run's first negotiation the numbering starts at `NextSeqNo` less one, nothing asked for, the numbers skipped logged at INFO; otherwise, against the highest number known (taken in, held, or in an open gap): past it plus one opens a gap for the new numbers only, and below it, within the same session id, a sequence error: logged at ERROR, counted, `Terminate` and the same session id re-established, nothing delivered twice |
+| 7 | `EstablishmentReject` | `RequestTimestamp`, `Code`, `Reason` | 0 (Unnegotiated): negotiates a new session on a new connection, in the same attempt. Any other: fails the connection, naming both |
+| 8 | `Sequence` | `NextSeqNo` | Sets the next number in; against the highest number known (taken in, held, or in an open gap): past it plus one, opens a gap for the new numbers only; below it, outside a retransmission, a sequence error, as for an `EstablishmentAck`; ends a retransmitted run |
+| 12 | `Retransmission` | `RequestTimestamp`, `NextSeqNo`, `Count` | Taken as the answer only if `RequestTimestamp` is the outstanding request's and the range is inside the one asked for; the next `Count` numbered messages are numbered from `NextSeqNo`, apart from the live numbering, and the batch is complete when they have come; before then, a `Sequence` or `Retransmission` ends it early and numbering follows the new message, a matching `RetransmitReject` or a `FinishedSending` ends it and numbering waits for the next of those two, and a `Terminate` ends the connection (each WARN, what the batch did not bring staying unresolved); an `UnsequencedHeartbeat`, an ignored template or an unsolicited `FinishedReceiving` does not end it, and `Applied` and `NotApplied` count toward its `Count` (FIXP 1.1 §7.3.1.1, §4.5). A stale one is consumed without advancing the request, each message delivered only if still missing |
+| 13 | `RestransmitReject` (the published spelling) | `RequestTimestamp`, `Code`, `Reason` | A stale one (not the outstanding request's `RequestTimestamp`) is logged at WARN and ignored: it ends no batch, changes no numbering, completes nothing and sends no request. 2 (RequestLimitExceeded): asks again with the same count, and for half as many after a second refusal; at a count of one refused twice, that number is given up. 0 (OutOfRange), 1 (InvalidSession): the range is lost, logged at ERROR and counted |
+| 14 | `Terminate` | `Code`, `Reason` | Answered with `Terminate` (Finished) and logged at WARN, unless it answers the simulator's; the connection closed; reconnected unless stopping |
+| 17 | `Applied` | `FromSeqNo`, `Count` | Takes a number in the market's flow (the published schema: "an application message; consumes a sequence number"). Logged at DEBUG and counted |
+| 18 | `NotApplied` | `FromSeqNo`, `Count` | Takes a number in the market's flow, likewise. Logged at WARN and counted; nothing is sent again |
+| 15 | `FinishedSending` | `LastSeqNo` | Opens any range missing through `LastSeqNo`; once every number through it has been delivered, answered with `FinishedReceiving`. If a range through it cannot be recovered, or was given up earlier in the session, no `FinishedReceiving`: logged at ERROR, counted, `Terminate` (`Finish incomplete`), the session reported down and its UUID abandoned: the next connection negotiates a new one, which asks for its gap; a repeated one, the finishing market's heartbeat, counts as heard and is answered again once `FinishedReceiving` has gone, without starting over; then the market's `Terminate` ends the FIXP session, and the next connection negotiates a new one |
+| 10 | `UnsequencedHeartbeat` | | Counts as heard; otherwise ignored |
+| 16 | `FinishedReceiving` | | Logged and ignored |
+
+A `SessionId` other than the session's is logged and the message ignored. An answer that carries no messages (`NegotiationResponse`, `NegotiationReject`, `EstablishmentAck`, `EstablishmentReject`, `RetransmitReject`) whose `RequestTimestamp` is not the `Timestamp` of the request it answers (FIXP 1.1) is logged and ignored; a stale `Retransmission` is consumed as row 12 says, its messages numbered by a replay cursor of their own and each delivered only if still missing. A template the schema defines that a client never receives (1, 5, 9, 11, 4, 19) is logged and ignored; only a template the schema does not define ends the connection as a frame that cannot be read. A message whose `blockLength` is below its template's, or whose block or data overruns its frame, is refused as the market refuses one: for a session message, a frame that cannot be read; for an application message, a decode failure that takes its number.
+
+**Application messages, Out** (schema 300). Every field the table does not give is null or empty: `CharNULL` 0, a price `INT64_MIN`, `QtyNULL` `INT64_MIN`, `Int32NULL` `INT32_MIN`, `UInt64NULL` all ones, a string all zeros. No message carries a time of the simulator's: the schema has none.
+
+| Template | FIX | Sent by | Fields set |
+|----------|-----|---------|------------|
+| 1 | `NewOrderSingle` (35=D) | `submit`, the check of order entry | `clOrdId` (11, `char[20]`) the 18-digit ClOrdID; `account` (1, `char[16]`) only if the order has one; `symbol` (55, `char[16]`); `side` (54) `1` or `2`; `ordType` (40) `1` or `2`; `timeInForce` (59) as 2.2; `price` (44) unless `ordType` `1`, the ticks times the tick times 10^9 (the check's symbol at a tick of 1); `orderQty` (38) |
+| 2 | `OrderCancelRequest` (35=F) | `cancel` | `clOrdId`; `origClOrdId` (41, `char[20]`); `symbol`; `side`. The schema has no `OrderQty`, which FIX's 35=F carries |
+| 3 | `OrderCancelReplaceRequest` (35=G) | `replace` | `clOrdId`; `origClOrdId`; `symbol`; `side`; `ordType`; `price` unless `ordType` `1`; `orderQty` the new total. No `timeInForce` and no `account`, as on FIX (2.4) |
+
+A text value longer than its field, one with a character other than printable US-ASCII (the fields' `characterEncoding`), and a price whose mantissa does not fit an `int64`, are refused before anything is written, and the caller is told by `ConnectorNotReadyException`. No other application message is sent: not `OrderMassCancelRequest` (4), and nothing for market data, trading status or RFQ.
+
+**Application messages, In.** Each begins with the market's `seqNum` (1001), `sendingTimeEpochNs` (1002) and `possRetrans` (1003); `seqNum` is checked against the implicit number, which rules, and a difference logged and counted; the other two are not read.
+
+| Template | FIX | Delivered as | Read |
+|----------|-----|--------------|------|
+| 10 | `ExecutionReport` (35=8) | `ExecutionReportEvent`, as 2.6 | `clOrdId` (required: empty is a decode failure); `origClOrdId` (empty: null); `symbol`; `side`; `execType`; `leavesQty`, `cumQty`; `lastQty` (null: 0); `lastPx` (null: 0; its mantissa divided by the tick's, the nearest tick when off it, counted and logged); `ordType` (`D`: `previouslyQuoted`); `text` (length 0: null). Not read: `orderId`, `execId`, `ordStatus`, `avgPx`, and the rest |
+| 11 | `OrderCancelReject` (35=9) | `OrderCancelRejectEvent`, as 2.7 | `clOrdId`; `origClOrdId` (empty: none); `cxlRejResponseTo` (`1` or `2`, else a decode failure); `cxlRejReason` (null: −1); `text` |
+| 13 | `BusinessMessageReject` (35=j) | `BusinessRejectEvent` | `refMsgType`, a template id, given as the FIX `MsgType` of the template (`D`, `F`, `G`, `q` for 1 to 4; another as its number); `businessRejectReason`; `businessRejectRefId` (empty: none); `text`. `refSeqNum`, the refused message's FIXP number, is logged |
+| 12 | `OrderMassCancelReport` (35=r) | nothing | Taken by its number |
+
+Any other template of the schema, and a message of another schema id, takes its number and is counted as a decode failure. A message whose number was taken in already is dropped and counted; one past a gap is held and delivered after the gap, so the agent is told each message once, in the market's order.
 
 ## 3. Agent-facing Java API
 
@@ -923,12 +993,13 @@ Unknown keys are refused. Keys marked * are required.
 | | `launch` | mapping | | How the simulator starts the market itself ([F-010](../features/010-scenario-bundles/requirements.md) R-05). Exactly one of `connect_to` and `launch`. |
 | | `market_data_requests` | `per-instrument` or `combined` | `per-instrument` | See [2.5](#25-marketdatarequest-35v-out). |
 | | `unreachable_limit` | duration | `60s` | How long a run goes on, of wall-clock time, with no agent holding its sessions with the market, before it fails ([6.3](#63-what-run-does) step 6, F-008 R-14). |
-| `deployment.protocols` | `order_entry` | `{ protocol, <settings> }` | `{ protocol: fix-4.4 }` | Every population's order-entry protocol, unless it says otherwise (Built, T-0136, F-009 R-11). Order entry: `fix-4.4`, which takes no settings. |
+| `deployment.protocols` | `order_entry` | `{ protocol, <settings> }` | `{ protocol: fix-4.4 }` | Every population's order-entry protocol, unless it says otherwise (Built, T-0136, F-009 R-11). Order entry: `fix-4.4`, which takes no settings; or `fixp-1.1` ([2.14](#214-fixp-11-order-entry-with-sbe-application-messages), Built, T-0138), which takes `application` (required: `oe-sbe-v1`) and `keepalive_interval` (whole milliseconds, `100ms` to `1h`, default `10s`). |
 | | `market_data` | `{ protocol, requests }` | `{ protocol: fix-4.4 }` | Every population's market-data protocol: `fix-4.4` (2.1 to 2.10a) or `fix-5.0sp2` ([2.13](#213-fix-50-sp2-market-data-over-fixt11)). `requests`, `per-instrument` or `combined`, is as `market.market_data_requests`, for these agents; without it, that key's value. |
 | | `populations` | list of `{ population, order_entry, market_data }` | empty | A population's own protocols, for either role or both; a role given replaces the default for it whole. A population the scenario lacks, or listed twice, is refused; in shared mode a population's two protocols must be the same. |
 | `deployment.market.connect_to` | `host` * | text | | |
 | | `port_a` * | integer 1 to 65535 | | FIX order entry. In shared mode, the one port. |
 | | `port_b` | integer 1 to 65535 | | FIX market data. Required in split mode, refused in shared mode. |
+| | `port_fixp` | integer 1 to 65535 | | Binary order entry, FIXP 1.1 (Built, T-0138). Required when a population's order entry is `fixp-1.1`, refused otherwise; differs from `port_a` and `port_b`. |
 | | `comp_id` | text | `MARKET` | The market's CompID. |
 | `deployment.market.launch` | `jar` | path | | The market's executable jar. Exactly one of `jar` and `release`. |
 | | `release` | three numbers, `0.1.27` | | A release of the market, whose jar `com.soliscode:market-app:<release>:jar:boot` is taken from the local Maven repository (`maven.repo.local`, or `~/.m2/repository`). |
@@ -937,9 +1008,9 @@ Unknown keys are refused. Keys marked * are required.
 | | `stop_timeout` | duration | `30s` | How long the market has to exit after `SIGTERM`, before it is killed. |
 | | `heap` | `<n>m` or `<n>g` | `1g` | The market's `-Xmx`. |
 | | `comp_id` | text | `MARKET` | The CompID the market answers to. |
-| | `ports` | `{ order_entry, market_data }`, integers 1 to 65535, different | chosen by the market | The market's FIX ports. Without them, and always for its drop-copy and HTTP ports, the market is given 0 and chooses a free port, which its readiness file reports (market release 0.1.18). |
+| | `ports` | `{ order_entry, market_data, fixp }`, integers 1 to 65535, different; `fixp` (Built, T-0138) only when a population's order entry is `fixp-1.1` | chosen by the market | The market's FIX ports. Without them, and always for its drop-copy and HTTP ports, the market is given 0 and chooses a free port, which its readiness file reports (market release 0.1.18). |
 
-A protocol the build lacks for its role, and a setting the protocol does not take, are refused at their place, naming the protocols the build has. A launched market is on this machine (`127.0.0.1`) and needs `sessions.mode: split`. Relative paths are relative to the deployment file's directory. `deployment.controller` and `deployment.processes` are refused, each with a message saying it is not supported in this version.
+A protocol the build lacks for its role, and a setting the protocol does not take, are refused at their place, naming the protocols the build has. Beside a population on `fixp-1.1` (Built, T-0138, F-009 R-11) these are refused too, naming the population: an RFQ kind; `sessions.status_requests` `order_entry`, given or by default; a symbol of its instruments over 16 characters (any instrument's, for a launched market); a tick of more than 9 decimals; shared mode. A launched market is on this machine (`127.0.0.1`) and needs `sessions.mode: split`. Relative paths are relative to the deployment file's directory. `deployment.controller` and `deployment.processes` are refused, each with a message saying it is not supported in this version.
 
 ### 5.2 Session names
 
@@ -963,7 +1034,7 @@ A deployment is checked against the scenario it is paired with, and refused if `
 
 ### 5.3 In a bundle
 
-A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, an `each-instrument:` mapping and a `by-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, `md-fix.dialects` (T-0136), the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`, and `clock.rate`.
+A deployment in a scenario bundle ([F-010](../features/010-scenario-bundles/requirements.md) R-02) has the same keys. It is checked against the bundle's scenario when the bundle is loaded, as `validate` checks a scenario and a deployment given together, and the problems are reported with the bundle's others. A `launch` in a bundle takes its jar relative to the bundle, and its settings can only be the bundle's `market.yaml`, which may hold only a `market:` mapping, a `left-out:` mapping, an `each-instrument:` mapping and a `by-instrument:` mapping, and may not set what the simulator derives: `instruments`, `firms`, `sessions.list`, `sessions.acceptor-comp-id`, `md-fix.dialects` (T-0136), the order-entry, market-data, and drop-copy ports, `readiness-file`, `work-dir`, `clock.rate`, and (Built, T-0138) `order-entry.fixp.enabled` and `order-entry.fixp.port`. With binary order entry on, `left-out:` may not cover a `market.order-entry.fixp.*` setting.
 
 `each-instrument:` (T-0080) holds settings, in the market's own keys for an instrument, that go into every instrument the simulator writes (5.5): a trading schedule or a price band, for example. It may not set the fields the simulator writes from the scenario (`id`, `symbol`, `tick`, `lowest-price`, `highest-price`, `min-qty`, `max-qty`, `lot-size`, `price-basis`, `shard`), and it is not checked against the release's list of settings, which lists `market.instruments` as one setting: the market checks it as it starts.
 
@@ -998,7 +1069,7 @@ The value is the reason, as text, and may not be empty. Refused: a listed settin
 What a launched market is started with, written by `MarketConfiguration` in `simulator-app`, the one class that knows the market's format, to `market.yml` in the run directory, and passed with `--spring.config.additional-location`. Two parts, and nothing else (until T-0079 a layer of the simulator's own defaults came first: the market's feature catalog, continuous trading, and the risk limits, which NASDAQ Mini's `market.yaml` now sets):
 
 1. The bundle's `market.yaml`'s `market:` mapping (5.4).
-2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`, which, when the scenario has an `RfqRequesterAgent` or `RfqDealerAgent` population, has (#116) `rfq-role` `DEALER` for an `RfqDealerAgent` and `REQUESTER` for every other agent (#116; without one, no role, the market's `BOTH`); a market-data session `<agent>.MD` per agent, and in `md-fix.dialects` each bound to the market's dialect for its population's market-data protocol, `fix.4.4.standard` for `fix-4.4` and `fix.5.0sp2.standard` for `fix-5.0sp2` (T-0136); the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
+2. What the simulator derives: one instrument per scenario instrument, ids from 1 in the scenario's order, `tick` and `lowest-price` the instrument's `tick_size` as written, and `highest-price` 10^8 ticks, each a decimal string (release 0.1.24's keys; a tick with more than the 9 decimals the market holds prices to is refused by `validate` and `up`), `min-qty` and `lot-size` the instrument's lot, `max-qty` 10^12, `price-basis` the scenario's, `shard` 0, and whatever `market.yaml`'s `each-instrument:` and `by-instrument:` give (5.4); `clock.rate`, the scenario's time rate, and `clock.anchor`, the moment it writes the file, when `market.yaml` moves the clock (5.4); one firm per agent, named and numbered in the scenario's order, with the order-entry session `<agent>.OE`, which, when the scenario has an `RfqRequesterAgent` or `RfqDealerAgent` population, has (#116) `rfq-role` `DEALER` for an `RfqDealerAgent` and `REQUESTER` for every other agent (#116; without one, no role, the market's `BOTH`); a market-data session `<agent>.MD` per agent, and in `md-fix.dialects` each bound to the market's dialect for its population's market-data protocol, `fix.4.4.standard` for `fix-4.4` and `fix.5.0sp2.standard` for `fix-5.0sp2` (T-0136); (Built, T-0138) `order-entry.fixp.enabled`, true when a population's order entry is `fixp-1.1` and false otherwise, with `order-entry.fixp.port`, the deployment's or 0, when true, and each such agent's order-entry session written with `protocol` `FIXP` and without `heartbeat-interval` or `rfq-role`, the market's binary port then read from the readiness file's `fixp-port`; the acceptor's CompID; the four ports, each the deployment's or 0 for the market to choose; the readiness file and work directory under the run directory's `venue/`; and `server.port`.
 
 Every string is written quoted, since the market reads YAML 1.1, in which some ticker symbols are booleans. `validate --market-config` prints it as the market is given it, with 0 for the ports the market chooses.
 
@@ -1116,7 +1187,7 @@ For a bundle:
   market.yaml: settings passed through to the market[ when the simulator starts it (this deployment connects to a market already running)]
 ```
 
-The `launches` line appears only for a deployment with `launch`, and the last only if the bundle has a `market.yaml`. For a launched market the deployment's line says `<mode> sessions to <comp id>, a market the simulator starts on this machine, on ports the market chooses`, or `on ports <order entry> and <market data>` where the deployment fixes them.
+The `launches` line appears only for a deployment with `launch`, and the last only if the bundle has a `market.yaml`. For a launched market the deployment's line says `<mode> sessions to <comp id>, a market the simulator starts on this machine, on ports the market chooses`, or `on ports <order entry> and <market data>` where the deployment fixes them. A deployment that gives the market's binary order-entry port (T-0138) adds `, binary order entry at :<port_fixp>` to a running market's line, and `, binary order entry on <fixp>` to a launched market's where `launch.ports.fixp` fixes it; a population on it shows `oe=fixp-1.1` in the protocols.
 
 With `--market-config` the lines are printed as YAML comments, followed by one more comment line and the market's configuration ([5.5](#55-the-markets-configuration)); with `--expand` as well, the scenario comes first, then a `---` line.
 
@@ -1230,7 +1301,7 @@ A figure the period gave nothing to measure, and a target the table does not giv
 |-----------------|------|--------|
 | `GET /api/bundles` | | `[{name, valid, problems[], scenarioId, instruments, agents, launches}]`, every bundle checked as `validate` checks it |
 | `POST /api/bundles/{name}/validate` | | one such object |
-| `GET /api/runs` | | `[RunStatus]`, oldest first: `{runId, bundle, scenarioId, state, since, runDirectory, marketLaunched, marketPid, orderEntryPort, marketDataPort, agents, failure}`, `state` one of `CREATED`, `STARTING_MARKET`, `CONNECTING`, `RUNNING`, `STOPPING`, `FINISHED`, `FAILED` |
+| `GET /api/runs` | | `[RunStatus]`, oldest first: `{runId, bundle, scenarioId, state, since, runDirectory, marketLaunched, marketPid, orderEntryPort, marketDataPort, fixpPort, agents, failure}` (`fixpPort` Built, T-0138: the market's binary order-entry port, 0 for none), `state` one of `CREATED`, `STARTING_MARKET`, `CONNECTING`, `RUNNING`, `STOPPING`, `FINISHED`, `FAILED` |
 | `POST /api/runs` | `{"bundle": "<name>"}` | 201 and the new run's `RunStatus`; the run goes on on its own |
 | `GET /api/runs/{id}` | | its `RunStatus` |
 | `POST /api/runs/{id}/stop` | | its `RunStatus`; the run then stops in order. Stopping an ended run does nothing |
@@ -1261,6 +1332,7 @@ A refusal is `{"code": ..., "message": ...}`: 400 `MISSING_BUNDLE`; 404 `NO_SUCH
 | Contract | Version marker | Rule today |
 |----------|----------------|------------|
 | FIX | `BeginString=FIX.4.4` and the bundled dictionary | One version. The simulator reads only the fields in section 2 and ignores the rest, so a market may add fields. |
+| FIXP and SBE (Built, T-0138) | The SBE header's schema id and version | The session schema 2748 version 0, and one version of each application schema, `oe-sbe-v1` version 1. A message of a later version is read by its block length, its new fields read past; the build's copies of the schemas are checked against the release it tests against. |
 | `scenario.yaml`, `deployment.yaml` | `schema_version: 1` | Any other version is refused with a message naming the version this build reads. Unknown keys are refused, so a file written for a later version does not half-run. |
 | Java API | None | No compatibility promise yet. |
 
@@ -1272,6 +1344,7 @@ No migration or deprecation policy exists yet.
 |------|-------------|-------------------|
 | `onMarketEvent`, `MarketEvent` | [ADR-007](decisions/007-event-model.md) | Handler and record exist. Nothing produces the event. |
 | `onControl`, `ControlEvent`, a control command | [ADR-009](decisions/009-scenario-configuration-model.md) | Handler and record exist. Nothing produces the event. The command line has only `validate` and `run`. |
+| FIXP 1.1 order entry with SBE application messages | [F-003](../features/003-market-connector/requirements.md) R-33, T-0138 | Built, 2.14: `fixp-1.1` is in the registry, a deployment may give it to a population's order entry ([5.1](#51-keys)), a launched market is told of it ([5.5](#55-the-markets-configuration)), and the integration tests against release 0.1.35 and the latency comparison with FIX 4.4 ([F-003 design](../features/003-market-connector/design.md), "Latency") are built. |
 | Unsubscribe | [ADR-003](decisions/003-market-connectivity.md) | `ArtioSessionSender` can encode `SubscriptionRequestType=2`. `MarketConnector` has no method that sends it. |
 | Stop orders | — | `OrderType.STOP` and `STOP_LIMIT` exist. `Order` has no stop price and tag 99 is not sent. |
 | Latency on delivery, per-population `latency`, parity groups | [ADR-008](decisions/008-information-model.md) | Not built. The `latency` key is refused. |

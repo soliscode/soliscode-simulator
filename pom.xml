@@ -51,8 +51,12 @@
              agent in front of this property's value, and a plain <argLine> would drop the agent. The
              embedded market (Artio engine, Aeron MediaDriver, Spring reflection) needs the add-opens. -->
         <simulator.test.jvm.flags>--enable-preview --sun-misc-unsafe-memory-access=allow -XX:+EnableDynamicAgentLoading -Xshare:off --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED</simulator.test.jvm.flags>
-        <argLine>${simulator.test.jvm.flags}</argLine>
-        <soliscode.failsafe.argLine>${simulator.test.jvm.flags}</soliscode.failsafe.argLine>
+        <!-- T-0138: flags for one on-demand run, after the shared ones, empty by default: the latency
+             runs give the heap here (-Dsimulator.test.extra.flags=-Xmx4g), not in the shared flags, which
+             every test JVM of every module takes. -->
+        <simulator.test.extra.flags></simulator.test.extra.flags>
+        <argLine>${simulator.test.jvm.flags} ${simulator.test.extra.flags}</argLine>
+        <soliscode.failsafe.argLine>${simulator.test.jvm.flags} ${simulator.test.extra.flags}</soliscode.failsafe.argLine>
 
         <!-- Dependency versions — pinned in lockstep with the market project's
              dependency-management table (../market/docs/tech-design/reference/

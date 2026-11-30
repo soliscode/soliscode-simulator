@@ -90,7 +90,8 @@
                   "additionalProperties": false,
                   "properties": {
                     "order_entry": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                    "market_data": { "type": "integer", "minimum": 1, "maximum": 65535 }
+                    "market_data": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "fixp": { "type": "integer", "minimum": 1, "maximum": 65535 }
                   }
                 }
               }
@@ -103,6 +104,7 @@
                 "host": { "type": "string", "minLength": 1 },
                 "port_a": { "type": "integer", "minimum": 1, "maximum": 65535 },
                 "port_b": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "port_fixp": { "type": "integer", "minimum": 1, "maximum": 65535 },
                 "comp_id": { "type": "string", "minLength": 1 }
               }
             },

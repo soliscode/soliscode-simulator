@@ -121,7 +121,7 @@ import com.soliscode.simulator.agent.api.TradingStatusEvent;
  * are not delivered to the agent. A {@code TestRequest} would not do:
  * the market answers it even in that instant.
  */
-public final class ArtioMarketConnector implements MarketConnector {
+public final class ArtioMarketConnector implements MarketConnector, OrderEntryEvents {
 
     /** The symbol of the order-entry check: one no market lists, so that the check is rejected. */
     static final String CHECK_SYMBOL = "SIM-ORDER-ENTRY-CHECK";
@@ -342,6 +342,16 @@ public final class ArtioMarketConnector implements MarketConnector {
      */
     KernelHandle kernelHandle() {
         return kernel;
+    }
+
+    /**
+     * The time an inbound event is stamped with: the agent's simulated time (F-003 R-33).
+     *
+     * @return the kernel's current time
+     */
+    @Override
+    public long currentTime() {
+        return kernel.currentTime();
     }
 
     /**
@@ -870,6 +880,7 @@ public final class ArtioMarketConnector implements MarketConnector {
      *
      * @param event the reject, decoded
      */
+    @Override
     public void onBusinessReject(final BusinessRejectEvent event) {
         Objects.requireNonNull(event, "event");
         mailbox.enqueue(agentId, event);
@@ -883,6 +894,7 @@ public final class ArtioMarketConnector implements MarketConnector {
      *
      * @param event the report, decoded
      */
+    @Override
     public void onExecutionReport(final ExecutionReportEvent event) {
         Objects.requireNonNull(event, "event");
         if (checkIds.contains(event.clOrdId())) {
@@ -906,6 +918,7 @@ public final class ArtioMarketConnector implements MarketConnector {
      *                     OrderCancelRejectEvent#NO_REASON}
      * @param text         {@code Text} from the wire, if present
      */
+    @Override
     public void onOrderCancelReject(final ClOrdId clOrdId,
                                     final @Nullable ClOrdId origClOrdId,
                                     final OrderCancelRejectEvent.ResponseTo responseTo,
@@ -1080,6 +1093,7 @@ public final class ArtioMarketConnector implements MarketConnector {
      * @param role        the session's role
      * @param nowLoggedOn whether it is now logged on
      */
+    @Override
     public void onSessionStateChange(final SessionRole role, final boolean nowLoggedOn) {
         Objects.requireNonNull(role, "role");
         // First, before any input changes: a decision taken from the sessions before this report is dropped
@@ -1451,8 +1465,8 @@ public final class ArtioMarketConnector implements MarketConnector {
         final ClOrdId id = clOrdIds.next();
         checkIds.add(id);
         try {
-            send(orderEntrySession, new FixOutboundMessage.NewOrder(id, CHECK_SYMBOL, Side.BUY, OrderType.LIMIT,
-                    TimeInForce.IMMEDIATE_OR_CANCEL, CHECK_QUANTITY, CHECK_PRICE_TICKS, null), "OE");
+            send(orderEntrySession, new FixOutboundMessage.NewOrder(id, orderEntrySession.checkSymbol(), Side.BUY,
+                    OrderType.LIMIT, TimeInForce.IMMEDIATE_OR_CANCEL, CHECK_QUANTITY, CHECK_PRICE_TICKS, null), "OE");
         } catch (final ConnectorNotReadyException e) {
             // Not taken; the timeout sends another, as for one the market lost.
             LOG.debug("Connector for agent {}: order-entry check {} not sent: {}", agentId, id, e.getMessage());

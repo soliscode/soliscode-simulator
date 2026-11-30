@@ -50,8 +50,9 @@ import com.soliscode.simulator.connector.VenueClock;
  *   <li><b>what the simulator derives</b>: the instruments, from the
  *       scenario; a firm with an order-entry session for each agent and
  *       a market-data session for each, named as the deployment names
- *       them; the acceptor's CompID; the ports; and the readiness file
- *       and working directory. {@code market.yaml} may not set any of
+ *       them; the acceptor's CompID; the ports; whether binary order
+ *       entry (FIXP) is on, and its port, from the agents' order-entry
+ *       protocols (T-0138); and the readiness file and working directory. {@code market.yaml} may not set any of
  *       these ({@link #refusals}): there would be two sources for one
  *       fact.</li>
  * </ol>
@@ -133,6 +134,10 @@ public final class MarketConfiguration {
             Map.entry("sessions.acceptor-comp-id", "the deployment's comp_id"),
             Map.entry("md-fix.dialects", "the deployment's market-data protocol for each population (T-0136)"),
             Map.entry("order-entry.port", "the deployment, or 0 for a port the market chooses"),
+            Map.entry("order-entry.fixp.enabled", "the deployment's order-entry protocols: on when a population's "
+                    + "is fixp-1.1 (T-0138)"),
+            Map.entry("order-entry.fixp.port", "the deployment's launch.ports.fixp, or 0 for a port the market "
+                    + "chooses (T-0138)"),
             Map.entry("market-data.port", "the deployment, or 0 for a port the market chooses"),
             Map.entry("drop-copy.port", "0, for a port the market chooses"),
             Map.entry("readiness-file", "the run directory"),
@@ -300,7 +305,9 @@ public final class MarketConfiguration {
      * @param protocols     what every agent's sessions speak, in the
      *                      scenario's order (T-0136, F-009 R-11): each
      *                      market-data session is bound to the market's
-     *                      dialect for its protocol
+     *                      dialect for its protocol, and an order-entry
+     *                      session on {@code fixp-1.1} is a FIXP session,
+     *                      with binary order entry switched on (T-0138)
      * @param marketCompId  the CompID the market answers to
      * @param marketYaml    the bundle's {@code market.yaml}, or {@code null}
      * @param ports         the market's ports, 0 for each it chooses
@@ -328,7 +335,7 @@ public final class MarketConfiguration {
         Objects.requireNonNull(readinessFile, "readinessFile");
         Objects.requireNonNull(workDirectory, "workDirectory");
         Objects.requireNonNull(anchor, "anchor");
-        final List<String> mismatched = scenarioRefusals(scenario, marketYaml);
+        final List<String> mismatched = scenarioRefusals(scenario, protocols, marketYaml);
         if (!mismatched.isEmpty()) {
             throw new IllegalArgumentException("the market cannot be given the scenario: " + mismatched);
         }
@@ -352,6 +359,13 @@ public final class MarketConfiguration {
         market.withObjectProperty("clock").put("rate", scenario.timeRate());
 
         market.withObjectProperty("order-entry").put("port", ports.orderEntry());
+        // Binary order entry on only when used: with it on, the market refuses a symbol it could not carry.
+        final boolean fixp = BuiltProtocols.anyFixp(protocols);
+        final ObjectNode binary = market.withObjectProperty("order-entry").withObjectProperty("fixp");
+        binary.put("enabled", fixp);
+        if (fixp) {
+            binary.put("port", ports.fixp());
+        }
         market.withObjectProperty("market-data").put("port", ports.marketData());
         market.withObjectProperty("drop-copy").put("port", ports.dropCopy());
         market.put("readiness-file", readinessFile.toString());
@@ -366,11 +380,17 @@ public final class MarketConfiguration {
             final ObjectNode firm = firms.addObject();
             firm.put("name", name);
             firm.put("id", Deployment.launchedFirmId(i));
-            final ObjectNode orderEntry = session(firm.putArray("sessions").addObject(), name + ".OE")
-                    .put("allowed-instruments", "*");
-            final String role = roles.get(i);
-            if (role != null) {
-                orderEntry.put("rfq-role", role);
+            final ArrayNode sessionList = firm.putArray("sessions");
+            if (BuiltProtocols.of(protocols.get(i).orderEntry()).isFixp()) {
+                // A FIXP session takes neither heartbeat-interval nor rfq-role: its agent is never RFQ's.
+                fixpSession(sessionList.addObject(), name + ".OE").put("allowed-instruments", "*");
+            } else {
+                final ObjectNode orderEntry = session(sessionList.addObject(), name + ".OE")
+                        .put("allowed-instruments", "*");
+                final String role = roles.get(i);
+                if (role != null) {
+                    orderEntry.put("rfq-role", role);
+                }
             }
             session(marketData.addObject(), name + ".MD").put("session-type", "MARKET_DATA");
             // Every market-data session bound to its protocol's dialect, so none rests on default-dialect.
@@ -392,6 +412,8 @@ public final class MarketConfiguration {
         return switch (BuiltProtocols.of(marketData)) {
             case FIX_4_4 -> "fix.4.4.standard";
             case FIX_5_0_SP2 -> "fix.5.0sp2.standard";
+            case FIXP_1_1 -> throw new IllegalArgumentException(
+                    "fixp-1.1 serves order entry alone; it has no market-data dialect");
         };
     }
 
@@ -438,17 +460,23 @@ public final class MarketConfiguration {
      * What is wrong with a scenario and its {@code market.yaml} together,
      * for the market the simulator launches: an instrument whose tick the
      * market cannot hold, one with more than {@value #PRICE_DECIMALS}
-     * decimals, named with its tick; and a symbol in {@value
+     * decimals, named with its tick; with binary order entry on (T-0138),
+     * an instrument whose symbol is longer than a FIXP session holds,
+     * which the market refuses at its start; and a symbol in {@value
      * #BY_INSTRUMENT} that the scenario does not list. Each names the file
      * it is in. Empty if nothing is.
      *
      * @param scenario   the bundle's scenario
+     * @param protocols  every agent's protocols, in the scenario's order
      * @param marketYaml the bundle's {@code market.yaml}, or {@code null}
      * @return each thing wrong, as a line beginning with the file it is in
      */
-    public static List<String> scenarioRefusals(final Scenario scenario, final @Nullable String marketYaml) {
+    public static List<String> scenarioRefusals(final Scenario scenario,
+                                                final List<Deployment.AgentProtocols> protocols,
+                                                final @Nullable String marketYaml) {
         final List<String> refusals = new ArrayList<>();
         tickRefusals(scenario).forEach(refusal -> refusals.add(Bundle.SCENARIO + ": " + refusal));
+        symbolRefusals(scenario, protocols).forEach(refusal -> refusals.add(Bundle.SCENARIO + ": " + refusal));
         if (scenario.timeMode() == Scenario.TimeMode.ACCELERATED
                 && (marketYaml == null || !clockMoved(settings(marketYaml).path("clock")))) {
             refusals.add(Bundle.MARKET + ": market.clock: an ACCELERATED scenario's market runs its clock "
@@ -483,6 +511,34 @@ public final class MarketConfiguration {
             if (tick.scale() > PRICE_DECIMALS) {
                 refusals.add(instrument.id() + ": its tick_size, " + tick.toPlainString() + ", has more than the "
                         + PRICE_DECIMALS + " decimals the market holds prices to");
+            }
+        }
+        return refusals;
+    }
+
+    /**
+     * With binary order entry on (T-0138), the scenario's instruments whose symbol is longer than a FIXP
+     * session holds, every one of them: the market refuses at its start any configured symbol it could not
+     * carry. Empty with it off.
+     */
+    private static List<String> symbolRefusals(final Scenario scenario,
+                                               final List<Deployment.AgentProtocols> protocols) {
+        int most = Integer.MAX_VALUE;
+        String spoken = "";
+        for (final Deployment.AgentProtocols agent : protocols) {
+            final Deployment.Protocol orderEntry = agent.orderEntry();
+            final int length = orderEntry.traits().symbolLength();
+            if (BuiltProtocols.of(orderEntry).isFixp() && length > 0 && length < most) {
+                most = length;
+                spoken = orderEntry.name() + " with " + orderEntry.settings().get(Deployment.Protocol.APPLICATION);
+            }
+        }
+        final List<String> refusals = new ArrayList<>();
+        for (final Scenario.InstrumentSpec instrument : scenario.instruments()) {
+            if (instrument.id().length() > most) {
+                refusals.add(instrument.id() + ": its symbol has " + instrument.id().length() + " characters, and "
+                        + "binary order entry, on for " + spoken + ", holds at most " + most + "; the market "
+                        + "refuses at its start a symbol it could not carry");
             }
         }
         return refusals;
@@ -527,6 +583,14 @@ public final class MarketConfiguration {
     private static ObjectNode session(final ObjectNode session, final String targetCompId) {
         session.put("target-comp-id", targetCompId);
         session.put("heartbeat-interval", HEARTBEAT_SECONDS);
+        session.put("cancel-on-disconnect", false);
+        return session;
+    }
+
+    /** A firm's FIXP order-entry session (T-0138): its protocol, and no FIX heartbeat. */
+    private static ObjectNode fixpSession(final ObjectNode session, final String targetCompId) {
+        session.put("target-comp-id", targetCompId);
+        session.put("protocol", "FIXP");
         session.put("cancel-on-disconnect", false);
         return session;
     }
@@ -668,6 +732,21 @@ public final class MarketConfiguration {
      *                   does not use but must keep from colliding
      * @param web        its HTTP server: health and the administrative
      *                   commands
+     * @param fixp       its binary order-entry acceptor, FIXP 1.1
+     *                   (T-0138); 0 when it has none or chooses it
      */
-    public record Ports(int orderEntry, int marketData, int dropCopy, int web) { }
+    public record Ports(int orderEntry, int marketData, int dropCopy, int web, int fixp) {
+
+        /**
+         * The ports of a market without binary order entry.
+         *
+         * @param orderEntryArg its FIX order-entry acceptor
+         * @param marketDataArg its FIX market-data acceptor
+         * @param dropCopyArg   its FIX drop-copy acceptor
+         * @param webArg        its HTTP server
+         */
+        public Ports(final int orderEntryArg, final int marketDataArg, final int dropCopyArg, final int webArg) {
+            this(orderEntryArg, marketDataArg, dropCopyArg, webArg, 0);
+        }
+    }
 }
