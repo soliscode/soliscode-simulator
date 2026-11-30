@@ -294,6 +294,16 @@ final class DeploymentLoaderTest {
     }
 
     @Test
+    void shouldRefuseNamesThatAreNotAListOfMappingsAtTheirPlace() {
+        assertThat(problemsOf(MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions:\n    names: { makers: MM.PRIMARY }\n")))
+                .extracting(Problem::location).containsExactly("deployment.sessions.names");
+        assertThat(problemsOf(MINIMAL.replace("deployment:\n",
+                "deployment:\n  sessions:\n    names: [ MM.PRIMARY ]\n")))
+                .extracting(Problem::location).containsExactly("deployment.sessions.names[0]");
+    }
+
+    @Test
     void shouldRefuseThePartsOfAdr009ThisVersionLeavesOutAndSayWhy() {
         final List<Problem> problems = problemsOf(resource("deployments/adr-009-deployment.yaml"));
 

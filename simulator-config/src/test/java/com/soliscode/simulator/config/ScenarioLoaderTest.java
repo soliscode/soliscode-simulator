@@ -434,6 +434,14 @@ final class ScenarioLoaderTest {
                 .satisfies(p -> assertThat(p.message()).contains("not valid YAML").containsIgnoringCase("duplicate"));
     }
 
+    @Test
+    void shouldRefuseInstrumentsThatAreNotAListOfMappingsAtTheirPlace() {
+        assertThat(problemsOf(HEADER + "instruments: AAPL\npopulations:\n" + NOISE))
+                .extracting(Problem::location).contains("instruments");
+        assertThat(problemsOf(HEADER + "instruments: [ AAPL ]\npopulations:\n" + NOISE))
+                .extracting(Problem::location).contains("instruments[0]");
+    }
+
     // ---- helpers -----------------------------------------------------------
 
     private static String maker(final String extraParameterLines) {

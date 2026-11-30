@@ -417,7 +417,8 @@ public final class ScenarioLoader {
 
         private void resolveInstruments(final JsonNode list) {
             final Map<String, Integer> firstSeen = new LinkedHashMap<>();
-            for (int i = 0; i < list.size(); i++) {
+            // Anything but a list the schema has refused; only a list's entries are read.
+            for (int i = 0; list.isArray() && i < list.size(); i++) {
                 final JsonNode node = list.get(i);
                 final String at = "instruments[" + i + "]";
                 if (!node.isObject() || !node.path("id").isTextual()) {

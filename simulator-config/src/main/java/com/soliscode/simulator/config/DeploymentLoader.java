@@ -228,9 +228,10 @@ public final class DeploymentLoader {
     private static List<SessionName> sessionNames(final JsonNode given, final boolean launched,
                                                   final List<Problem> problems) {
         final List<SessionName> names = new ArrayList<>();
-        for (int i = 0; i < given.size(); i++) {
+        // Anything but a list of mappings the schema has refused; only a list's mapping entries are read.
+        for (int i = 0; given.isArray() && i < given.size(); i++) {
             final JsonNode entry = given.get(i);
-            if (entry.path("population").isTextual() && entry.path("index").isInt()
+            if (entry.isObject() && entry.path("population").isTextual() && entry.path("index").isInt()
                     && entry.path("name").isTextual()) {
                 final String name = entry.path("name").asText();
                 checkName(name, "deployment.sessions.names[" + i + "].name", problems);
